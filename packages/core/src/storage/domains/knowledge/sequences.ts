@@ -34,6 +34,13 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS = 8;
 /** At most this many characters in an item's one-line title (and a link's title). */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
+/**
+ * Whether a title (an item's or a link's) is within {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE}, counted in UTF-16 code
+ * units: an astral character such as an emoji counts as two.
+ */
+export function knowledgeSequenceTitleFits(title: string): boolean {
+  return title.length <= MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE;
+}
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
 const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 2500;
@@ -282,6 +289,10 @@ export interface SearchKnowledgeSequenceItemsInput {
    * title, body, link titles or string property values ({@link knowledgeSequenceItemSearchText}).
    */
   query: string;
+  /** Require every named top-level property to equal its JSON scalar, without coercion. */
+  properties?: Record<string, string | number | boolean | null>;
+  /** Last hit's item id from the same search. No results if that hit no longer matches or is unreadable. */
+  cursor?: string;
   /** Only items of live sequence pages readable under this scope. */
   read: KnowledgeReadScope;
   /** Only these sequences. */
@@ -297,6 +308,23 @@ export interface SearchKnowledgeSequenceItemsInput {
   /** See {@link knowledgeSequenceTypeFilter}. */
   types?: string[];
   untyped?: boolean;
+}
+
+/** Validate the same bounded, scalar-only predicate before any adapter ranks items. */
+export function checkKnowledgeSearchProperties(properties: SearchKnowledgeSequenceItemsInput['properties']): void {
+  if (properties === undefined) return;
+  if (
+    !properties ||
+    typeof properties !== 'object' ||
+    Array.isArray(properties) ||
+    isJsonValue(properties) !== true ||
+    Object.values(properties).some(value => value !== null && typeof value === 'object') ||
+    new TextEncoder().encode(JSON.stringify(properties)).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES
+  ) {
+    throw new RangeError(
+      `properties must be a JSON object of scalar values up to ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes.`,
+    );
+  }
 }
 
 export type KnowledgeSequencePurgeResult = { purgedIds: string[]; done: boolean };
@@ -824,7 +852,7 @@ export function checkKnowledgeSequenceItemInput(
       invalid('stampScopeIds', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}.`);
     }
   }
-  if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
+  if (title && (!knowledgeSequenceTitleFits(title) || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
   if (links) {
@@ -839,7 +867,7 @@ export function checkKnowledgeSequenceItemInput(
         protocol = undefined;
       }
       if (protocol !== 'http:' && protocol !== 'https:') invalid('links', 'must be http(s) URLs.');
-      if (link.title && link.title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE) {
+      if (link.title && !knowledgeSequenceTitleFits(link.title)) {
         invalid('links', `titles are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
       }
     }

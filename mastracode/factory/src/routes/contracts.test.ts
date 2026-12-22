@@ -15,6 +15,7 @@ import {
 import { buildAttentionRoutes } from './attention.js';
 import { buildAutomationRunRoutes } from './automation-runs.js';
 import { BoardRoutes } from './boards.js';
+import { ConfigRoutes } from './config.js';
 import {
   attentionQuerySchema,
   createProjectBodySchema,
@@ -26,10 +27,11 @@ import {
   updateProjectBodySchema,
 } from './contracts.js';
 import { IntakeRouteRoutes } from './intake-routes.js';
-import { modelDefaultsRoutes } from './model-pack-routes.js';
+import { IntakeRoutes } from './intake.js';
 import { ProjectRoutes } from './projects.js';
 import { SandboxEnvRoutes } from './sandbox-envs.js';
 import { SkillRoutes } from './skills.js';
+import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
 import { buildToolCatalogRoute } from './tool-catalog.js';
 import { WorkItemRoutes } from './work-items.js';
 
@@ -90,8 +92,10 @@ function registeredFactoryRoutes() {
     sandboxEnvs: {},
     writable: true,
   } as never).routes();
+  const sessions = buildSourceControlSessionRoutes({ auth: {}, sourceControls: [] } as never);
   const toolCatalog = buildToolCatalogRoute({} as never, { builtins: () => [] });
-  const modelDefaults = modelDefaultsRoutes({ auth: {} as never });
+  // Config routes serve the caller's model defaults, providers and models.
+  const modelDefaults = new ConfigRoutes({ auth: {}, controller: {} } as never).routes();
   return [
     ...projects,
     ...work,
@@ -101,8 +105,10 @@ function registeredFactoryRoutes() {
     ...skills,
     ...intakeRoutes,
     ...sandboxEnvs,
+    ...sessions,
     toolCatalog,
     ...modelDefaults,
+    ...new IntakeRoutes({ auth: {} } as never).routes(),
   ];
 }
 

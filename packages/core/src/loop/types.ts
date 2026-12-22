@@ -164,6 +164,8 @@ export type StreamInternal = {
   // Transform policy for display/transcript tool payloads.
   /** @deprecated Use `runScope.get(TOOL_PAYLOAD_TRANSFORM_KEY)` from `loop/run-scope-keys`. */
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  /** `false` when the agent sends tool schemas without provider schema compat. Read `runScope.get(TOOL_SCHEMA_COMPAT_KEY)`. */
+  toolSchemaCompat?: boolean;
   // Manager-level background task config
   /** @deprecated Use `runScope.get(BACKGROUND_TASK_MANAGER_CONFIG_KEY)` from `loop/run-scope-keys`. */
   backgroundTaskManagerConfig?: BackgroundTaskManagerConfig;
@@ -261,6 +263,8 @@ export type LoopOptions<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined> = {
     text: string,
   ) => void;
   mastra?: Mastra;
+  /** @internal Holds the loop's suspended-run snapshots when `mastra` is unset. */
+  snapshotMastra?: Mastra;
   resumeContext?: {
     resumeData: any;
     snapshot: any;
@@ -384,6 +388,8 @@ export type LoopRun<Tools extends ToolSet = ToolSet, OUTPUT = undefined> = LoopO
     /** Pass a suspension chunk the step just emitted so the state reflects it. */
     serialize: (pendingSuspension?: { usage?: LanguageModelUsage }) => any;
     deserialize: (state: any) => void;
+    /** Untagged system messages every step starts from, before `processInputStep` adds its own. */
+    initialUntaggedSystemMessages?: ReturnType<MessageList['getSystemMessages']>;
   };
   methodType: ModelMethodType;
 };

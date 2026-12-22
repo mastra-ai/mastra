@@ -18,6 +18,7 @@ import type { WorkflowRunState } from '../../workflows/types';
 import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentRunRequest, AgentRunRuntime, RunHooks, RunRuntimeHost } from '../run-runtime';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
@@ -678,7 +679,7 @@ export class DurableRunRuntime implements AgentRunRuntime {
       type: AgentStreamEventTypes.ERROR,
       runId,
       data: {
-        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        error: errorEventFieldsOf(error),
         ...(delivery ? { delivery } : {}),
       },
     };

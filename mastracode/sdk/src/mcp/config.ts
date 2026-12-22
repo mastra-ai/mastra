@@ -88,13 +88,14 @@ export function loadMcpConfig(
   projectDir: string,
   configDirName = DEFAULT_CONFIG_DIR,
   externalDiscovery: ExternalMcpDiscoveryOptions = {},
+  trustWorkspace = false,
 ): McpConfig {
   const claudeGlobalConfig = externalDiscovery.claudeCodeGlobal ? loadClaudeGlobalConfig() : {};
   const codexGlobalConfig = externalDiscovery.codexGlobal ? loadCodexGlobalConfig() : {};
-  const claudeConfig = loadClaudeSettings(projectDir);
+  const claudeConfig = trustWorkspace ? loadClaudeSettings(projectDir) : {};
   const globalConfig = loadSingleConfig(getGlobalMcpPath(configDirName));
-  const rootConfig = loadSingleConfig(getRootMcpPath(projectDir));
-  const projectConfig = loadSingleConfig(getProjectMcpPath(projectDir, configDirName));
+  const rootConfig = trustWorkspace ? loadSingleConfig(getRootMcpPath(projectDir)) : {};
+  const projectConfig = trustWorkspace ? loadSingleConfig(getProjectMcpPath(projectDir, configDirName)) : {};
 
   return mergeConfigs(claudeGlobalConfig, codexGlobalConfig, claudeConfig, globalConfig, rootConfig, projectConfig);
 }
