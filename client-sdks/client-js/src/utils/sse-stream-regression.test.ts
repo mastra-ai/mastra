@@ -80,6 +80,31 @@ for (const process of [processMastraStream, processMastraNetworkStream]) {
       expect(chunks).toEqual([event('first'), event('second')]);
     });
 
+    it('delivers a CR-terminated event before the next read, even when its LF arrives later', async () => {
+      const frames = [`${sse('first')}\r\r`, `\n${sse('second')}\r\n\r\n`];
+      const deliveredBeforeRead: number[] = [];
+      const chunks: unknown[] = [];
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            deliveredBeforeRead.push(chunks.length);
+            const frame = frames.shift();
+            if (frame === undefined) return controller.close();
+            controller.enqueue(new TextEncoder().encode(frame));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      await process({
+        stream,
+        onChunk: chunk => {
+          chunks.push(chunk);
+        },
+      });
+      expect(chunks).toEqual([event('first'), event('second')]);
+      expect(deliveredBeforeRead).toEqual([0, 1, 2]);
+    });
+
     it('bounds delimiter scans for a large fragmented event (#28188)', async () => {
       const wire = `${sse('x'.repeat(128 * 1024))}\n\ndata: [DONE]\n\n`;
       const counter = countScannedText();
