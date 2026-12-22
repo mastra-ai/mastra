@@ -291,12 +291,20 @@ describe('Knowledge reembed()', () => {
       expect(vector.sources()).not.toContain(`page:${a!.id}`);
       expect(vector.sources()).not.toContain(`page:${b!.id}`);
     });
+    it('does not reuse an incomplete generation after the model dimension changes', async () => {
+      await make().reembed({ limit: 2 });
+      state.dimension = 8;
+      const result = await make().reembed();
+      expect(result.failed).toEqual([]);
+      expect([...vector.indexes.values()].filter(index => index.rows.size).map(index => index.dimension)).toEqual([8]);
+      expect(vector.ids()).toHaveLength(7);
+    });
     it('resumes an incomplete generation even without a pause callback', async () => {
       await make().reembed({ limit: 2 });
       const saved = batches.flat();
       expect(saved.length).toBeGreaterThan(0);
       await make().reembed({ limit: 2 });
-      expect(batches.flat()).toEqual(saved);
+      expect(batches.flat().filter(text => text !== 'dimension')).toEqual(saved);
     });
     it('replays a lost checkpoint without billing saved inputs in an incomplete generation', async () => {
       const options = { limit: 2, pauseOnError: shouldPause };
@@ -304,7 +312,7 @@ describe('Knowledge reembed()', () => {
       const saved = batches.flat();
       expect(saved.length).toBeGreaterThan(0);
       await make().reembed(options);
-      expect(batches.flat()).toEqual(saved);
+      expect(batches.flat().filter(text => text !== 'dimension')).toEqual(saved);
     });
     it('removes already published chunks before accepting a later rejection', async () => {
       await seedLongPage();
