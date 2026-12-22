@@ -115,6 +115,7 @@ describe('pagePath with an importer root', () => {
     const child = (id: string, parentId: string, name: string): KnowledgePagePayload => ({
       ...linear,
       id,
+      scopeId: linear.id,
       parentId,
       isScope: false,
       address: undefined,
@@ -125,5 +126,24 @@ describe('pagePath with an importer root', () => {
     const leaf = child('l', 'r', 'Plan');
     const byId = new Map([linear, root, leaf].map(page => [page.id, page]));
     expect(pagePath(leaf, byId)).toBe('Linear');
+  });
+
+  it('keeps two ordinary ancestors that share a name', () => {
+    const acme: KnowledgePagePayload = { ...scope('org:acme', 'Acme'), id: 'acme' };
+    const page = (id: string, parentId: string, name: string): KnowledgePagePayload => ({
+      ...acme,
+      id,
+      scopeId: acme.id,
+      parentId,
+      isScope: false,
+      address: undefined,
+      name,
+      key: id,
+    });
+    const outer = page('outer', 'acme', 'Support');
+    const inner = page('inner', 'outer', 'Support');
+    const faq = page('faq', 'inner', 'FAQ');
+    const byId = new Map([acme, outer, inner, faq].map(each => [each.id, each]));
+    expect(pagePath(faq, byId)).toBe('Acme › Support › Support');
   });
 });
