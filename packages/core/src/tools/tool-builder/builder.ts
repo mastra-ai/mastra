@@ -1231,6 +1231,7 @@ export class CoreToolBuilder extends MastraBase {
         modelId: model.modelId,
         supportsStructuredOutputs,
         provider: model.provider,
+        specificationVersion: model.specificationVersion,
       };
 
       // OpenAI only needs every field listed as required (nullable) in strict mode. Without strict, that rewrite
