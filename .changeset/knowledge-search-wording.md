@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-The `knowledge_search` tool description no longer says how matching works. It used to say search was keyword-only unless the Knowledge it was created from had semantic search, which was wrong for hosts that list tools from one Knowledge and search through another with a vector index. The description and its `query` parameter now read the same either way and describe the query as a search term or short phrase.
+Fixed the `knowledge_search` tool description telling agents that search was keyword-only when results were also ranked by meaning. The description now reads the same whether or not semantic search is set up, and it notes that paged search can return fewer items than an unpaged search.
