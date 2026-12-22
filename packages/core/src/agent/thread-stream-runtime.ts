@@ -5139,6 +5139,19 @@ export class AgentThreadStreamRuntime {
     return this.#isParkedRun(this.#getState(pubsub), runId);
   }
 
+  /**
+   * The admitted run parked here that a stop of the thread would cancel, unless the stop names a run or is a local
+   * teardown. It gave up its claim, so a turn of another process may hold the thread by now.
+   * @internal
+   */
+  parkedAdmittedRun(options: AgentAbortThreadOptions, pubsub?: PubSub) {
+    if (options.expectedRunId !== undefined || options.localOnly) return undefined;
+    const state = this.#getState(pubsub);
+    const record = state.threadRunsById.get(this.getActiveThreadRunId(options, pubsub) ?? '');
+    if (!record?.admitted || !this.#isParkedRun(state, record.runId)) return undefined;
+    return { runId: record.runId, agent: record.agent, requestContext: record.streamOptions.requestContext };
+  }
+
   #isParkedRun(state: AgentThreadRuntimeState, runId: string): boolean {
     const record = state.threadRunsById.get(runId);
     return state.suspendedRunIds.has(runId) || record?.lifecycle === 'suspended' || record?.lifecycle === 'suspending';
@@ -11068,13 +11081,26 @@ export class AgentThreadStreamRuntime {
           return agent.abortThreadStream(abort);
         }
         // A parked storage-backed run is closed as the agent's own abort closes it.
-        return this.abortThread(
-          abort,
-          resolvedPubSub,
-          abort.localOnly
-            ? undefined
-            : runId => state.threadRunsById.get(runId)?.agent.__closeParkedRunSignals?.(runId),
-        );
+        const abortHere = () =>
+          this.abortThread(
+            abort,
+            resolvedPubSub,
+            abort.localOnly
+              ? undefined
+              : runId => state.threadRunsById.get(runId)?.agent.__closeParkedRunSignals?.(runId),
+          );
+        const parked = this.parkedAdmittedRun(abort, resolvedPubSub);
+        const passedOn = parked?.agent.__abortRunPastParked?.(abort);
+        if (!passedOn) return abortHere();
+        void passedOn
+          .then(stopped => stopped || abortHere())
+          .catch(error => {
+            agent.__getLogger?.()?.warn?.('Failed to abort the thread run past a parked one', {
+              threadId: options.threadId,
+              error,
+            });
+          });
+        return false;
       },
       unsubscribe,
       stream: (async function* () {

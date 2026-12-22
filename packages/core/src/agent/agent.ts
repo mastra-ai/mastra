@@ -10960,6 +10960,39 @@ export class Agent<
   }
 
   abortThreadStream(options: AgentAbortThreadOptions): boolean {
+    const passedOn = this.__abortRunPastParked(options);
+    if (!passedOn) return this.#abortThreadStreamNow(options);
+    // The synchronous API cannot wait for the store to say which run holds the thread.
+    void passedOn
+      .then(stopped => stopped || this.#abortThreadStreamNow(options))
+      .catch(error => {
+        this.#mastra?.getLogger?.()?.warn?.('Failed to abort the thread run past a parked one', {
+          agentId: this.id,
+          threadId: options.threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return false;
+  }
+
+  /**
+   * Stops the run that took the thread over from an admitted run parked here: that one is the running reply then, and
+   * stopping the parked one would cancel its approval. Only the store tells, since this process may not have heard of
+   * the takeover. Resolves `false` when no other run holds the thread, so the parked one is the one to stop;
+   * `undefined` without a parked run here.
+   * @internal
+   */
+  __abortRunPastParked(options: AgentAbortThreadOptions): Promise<boolean> | undefined {
+    const pubsub = this.getPubSub();
+    const parked = agentThreadStreamRuntime.parkedAdmittedRun(options, pubsub);
+    if (!parked) return undefined;
+    const asked = { ...options, requestContext: options.requestContext ?? parked.requestContext };
+    return this.#threadHolderRunId(asked)
+      .catch(() => undefined)
+      .then(holder => !!holder && holder !== parked.runId && this.#abortThreadHolder(holder, options));
+  }
+
+  #abortThreadStreamNow(options: AgentAbortThreadOptions): boolean {
     const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     // The synchronous API cannot report the asynchronous lease-owner lookup.
@@ -11124,15 +11157,16 @@ export class Agent<
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
   async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
     if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
+    if (await this.__abortRunPastParked(options)) return true;
     const holderOptions = this.#abortOfThreadHolder(options);
     const aborted = this.#abortThreadStreamLocally(options);
     if (aborted || options.localOnly) return aborted;
     return this.#abortThreadLeaseOwner(holderOptions);
   }
 
-  /** Stop the lease owner even when this process has no thread subscription. */
-  async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
-    const runId = await this.executionEngine.threadHolderRunId(
+  /** The run that holds the thread, in any process: its signal run, or the owner of its lease. */
+  async #threadHolderRunId(options: AgentAbortThreadOptions): Promise<string | undefined> {
+    return this.executionEngine.threadHolderRunId(
       this.getPubSub(),
       options,
       await admittedOrLeased<SignalRunAdmissionStore | undefined>(
@@ -11142,9 +11176,19 @@ export class Agent<
         runLookup(options),
       ),
     );
+  }
+
+  /** Stop the lease owner even when this process has no thread subscription. */
+  async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
+    const runId = await this.#threadHolderRunId(options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
+    return this.#abortThreadHolder(runId, options);
+  }
+
+  /** Asks `runId`, which holds the thread in any process, to stop. */
+  async #abortThreadHolder(runId: string, options: AgentAbortThreadOptions): Promise<true> {
     // Only the thread request clears queued input before the run drains it.
     const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
     // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are

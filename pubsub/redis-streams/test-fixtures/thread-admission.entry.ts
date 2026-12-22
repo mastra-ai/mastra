@@ -18,6 +18,7 @@
  *   {"cmd":"queue","text":...}             -> queued {id, accepted, error?}
  *   {"cmd":"cancel","ids":[...]}           -> cancelled {ids, error?}
  *   {"cmd":"abort","resourceId","threadId"} -> abort {aborted, error?}  (the method the abort route calls)
+ *                                             (or with `via`: `abortThreadStream`, or the `subscription` it opened)
  *   {"cmd":"recover-active"}               -> recovered-active {runs}   (what a boot with automatic recovery runs)
  *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  *   {"cmd":"subscribe"}                    -> sub {part, runId, ...} per part a thread subscriber reads
@@ -649,6 +650,8 @@ async function drain(output: { fullStream: AsyncIterable<any> }, untilApproval =
 const options = { memory, maxSteps: 4 };
 /** The thread a subscriber names; with `noResource`, by its id alone. */
 const watched = (cmd: { noResource?: boolean }) => (cmd.noResource ? { threadId: env.THREAD! } : target);
+/** The subscription the last `subscribe` opened, for a stop asked on it. */
+let followed: { abort: () => boolean } | undefined;
 const commands: Record<string, (cmd: any) => Promise<void>> = {
   async stream(cmd) {
     const to = agentNamed(cmd.agent);
@@ -727,6 +730,14 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     emit('cancelled', { ids: cancelledSignalIds });
   },
   async abort(cmd) {
+    if (cmd.via === 'abortThreadStream') {
+      emit('abort', { aborted: agent.abortThreadStream({ ...target, ...caller() }) });
+      return;
+    }
+    if (cmd.via === 'subscription') {
+      emit('abort', { aborted: followed!.abort() });
+      return;
+    }
     emit('abort', {
       aborted: await agent.__abortThreadStreamAcrossProcesses({
         resourceId: cmd.resourceId,
@@ -756,6 +767,7 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
       withInitialHistory: true,
       withRunStatus: true,
     });
+    followed = subscription;
     void (async () => {
       for await (const chunk of subscription.stream as AsyncIterable<any>) emit('sub', subPart(chunk));
       emit('sub-closed');

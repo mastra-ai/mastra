@@ -9,6 +9,7 @@ import { DurableAgent } from '../durable-agent';
 const RUNS_ON_WRAPPER = new Set([
   '__abortLocalRun',
   '__abortRunAcknowledged',
+  '__abortRunPastParked',
   '__abortThreadStreamAcrossProcesses',
   '__closeParkedRunSignals',
   '__getDrainPendingSignals',

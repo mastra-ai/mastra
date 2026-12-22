@@ -1832,8 +1832,12 @@ describe('a thread runs one turn at a time across servers', () => {
     // A turn that asks for an approval gives up the thread to a turn already waiting for it, not only to later ones. At
     // the default lease TTL, whose recheck comes 15 s after the wait began.
     describe('a turn asks for an approval while others wait for the thread', () => {
-      const parkWithWaiters = async (waiters: Array<{ on: 'other' | 'third' | 'owner'; cmd: object }>) => {
-        const d = await start(engine);
+      /** With `holdPrepare`, the first turn that waited gets the thread, is held there, and then fails to start. */
+      const parkWithWaiters = async (
+        waiters: Array<{ on: 'other' | 'third' | 'owner'; cmd: object }>,
+        holdPrepare = false,
+      ) => {
+        const d = await start(engine, holdPrepare ? { HOLD_PREPARE: '1' } : undefined);
         const ttl = { MASTRA_AGENT_THREAD_LEASE_TTL_MS: undefined };
         const owner = await d.server('owner', ttl);
         d.hold('A-ask');
@@ -1855,6 +1859,7 @@ describe('a thread runs one turn at a time across servers', () => {
           await owner.next('history');
         }
         const parked = owner.next('parked');
+        if (holdPrepare) d.hold('prepare');
         d.release('A-ask');
         return { d, owner, servers, parked, asked: async () => (await d.closed('A-ask')).at };
       };
@@ -1896,6 +1901,102 @@ describe('a thread runs one turn at a time across servers', () => {
           owner.send({ cmd: 'approve', runId });
           expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
           oneAtATime(d);
+          await settled(d);
+        },
+        180_000,
+      );
+
+      // The turn that waited is the running reply now, on every server: a stop is for it, not for the run it waited for.
+      // A synchronous stop can't wait for the store to say which run that is, so it answers `false` and stops it after.
+      it.each([
+        ['the abort route', 'owner', undefined, true],
+        ['the abort route', 'other', undefined, true],
+        ['abortThreadStream()', 'owner', 'abortThreadStream', false],
+        // It heard the turn that waited register, so it asks that one at once.
+        ['a subscription', 'owner', 'subscription', true],
+      ])(
+        'a stop through %s on the server %s stops the turn that waited, and the approval works after it',
+        async (_, asked, via, aborted) => {
+          const { d, owner, servers, parked } = await parkWithWaiters([
+            { on: 'other', cmd: { text: 'direct: hello' } },
+          ]);
+          d.hold('B');
+          const { runId } = await parked;
+          await d.opened('B');
+          const server = servers[asked]!;
+          if (via === 'subscription') {
+            server.send({ cmd: 'subscribe' });
+            await until(() => server.all('sub')[0], 'the client to follow the thread');
+          }
+          const stopped = servers.other!.next('done');
+          server.send({ cmd: 'abort', ...d.thread, via });
+          expect(await server.next('abort')).toMatchObject({ aborted });
+          expect(await d.closed('B')).toMatchObject({ aborted: true });
+          expect((await stopped).reply).toBe('');
+
+          owner.send({ cmd: 'approve', runId });
+          expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
+          await settled(d);
+        },
+        180_000,
+      );
+
+      it.each([
+        ['the abort route', undefined],
+        ['abortThreadStream()', 'abortThreadStream'],
+        ['a subscription', 'subscription'],
+      ])(
+        'a stop through %s while the approval holds the thread cancels it',
+        async (_, via) => {
+          const { d, owner, parked } = await parkWithWaiters([]);
+          const { runId } = await parked;
+          if (via === 'subscription') {
+            owner.send({ cmd: 'subscribe' });
+            await until(() => owner.all('sub')[0], 'the client to follow the thread');
+          }
+          owner.send({ cmd: 'abort', ...d.thread, via });
+          await owner.next('abort');
+          const memory = (await d.store.getStore('memory'))!;
+          await until(
+            async () => (await memory.getSignalRun({ threadId: d.thread.threadId })) === null,
+            'the thread to be free',
+          );
+          owner.send({ cmd: 'approve', runId });
+          expect((await owner.next('approved')).error).toBeDefined();
+          expect(d.events('pay-executed')).toEqual([]);
+          owner.send({ cmd: 'stream', text: 'direct: hello' });
+          expect(await owner.next('done')).toMatchObject({ reply: 'B aPaid=false' });
+        },
+        180_000,
+      );
+
+      // The turn that waited has the thread and is still preparing: no client has heard of it yet.
+      it.each([
+        ['the abort route', undefined],
+        ['abortThreadStream()', 'abortThreadStream'],
+        ['a subscription', 'subscription'],
+      ])(
+        'a stop through %s before the turn that waited is announced leaves the approval answerable',
+        async (_, via) => {
+          const { d, owner, servers, parked } = await parkWithWaiters(
+            [{ on: 'other', cmd: { text: 'direct: hello' } }],
+            true,
+          );
+          const { runId } = await parked;
+          await until(() => servers.other!.all('preparing')[0], 'the turn that waited to get the thread');
+          if (via === 'subscription') {
+            owner.send({ cmd: 'subscribe' });
+            await until(() => owner.all('sub')[0], 'the client to follow the thread');
+          }
+          owner.send({ cmd: 'abort', ...d.thread, via });
+          expect(await owner.next('abort')).toMatchObject({ aborted: via === undefined });
+          const ended = servers.other!.next('done');
+          d.release('prepare');
+          await ended;
+          expect(d.events('model-open', 'B')).toEqual([]);
+
+          owner.send({ cmd: 'approve', runId });
+          expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
           await settled(d);
         },
         180_000,
