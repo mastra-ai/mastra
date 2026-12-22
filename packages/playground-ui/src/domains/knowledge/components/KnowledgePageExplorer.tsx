@@ -1,6 +1,6 @@
 import { Network } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 import {
@@ -716,6 +716,26 @@ interface MentionSelection {
   target: KnowledgePagePayload;
   point: { x: number; y: number };
   pane: { width: number; height: number };
+}
+
+/**
+ * Escape that belongs to the explorer itself, not to something open on top of it or a field using the key: a
+ * portaled menu, popover or dialog (its events reach the explorer through React but not through the DOM), an
+ * expanded combobox, a text field, or a key that is part of an IME composition.
+ */
+function isPageEscape(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return false;
+  const target = event.target;
+  if (!(target instanceof Element) || !event.currentTarget.contains(target)) return false;
+  return !target.closest('input, textarea, select, [contenteditable="true"], [aria-expanded="true"], [role="dialog"]');
+}
+
+/** React Flow draws the returning graph's nodes a frame or two after it mounts, so wait for the node a moment. */
+const NODE_FOCUS_FRAMES = 30;
+function focusGraphNode(container: HTMLElement, pageId: string, frames = NODE_FOCUS_FRAMES) {
+  const node = container.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(pageId)}"]`);
+  if (node) node.focus({ preventScroll: true });
+  else if (frames > 0) requestAnimationFrame(() => focusGraphNode(container, pageId, frames - 1));
 }
 
 /** What a clicked mention line stands for: the notes on one page that mention the other. */
@@ -1458,6 +1478,7 @@ export function KnowledgePageExplorer({
   const [treeOpen, setTreeOpen] = useState(true);
   const [drawerLastId, setDrawerLastId] = useState<string>();
   const viewTabs = useRef<HTMLDivElement>(null);
+  const graphContainer = useRef<HTMLDivElement>(null);
   const showPagesButton = useRef<HTMLElement>(null);
   const hidePagesButton = useRef<HTMLElement>(null);
   const focusTabOnPageOpen = useRef(false);
@@ -1484,10 +1505,40 @@ export function KnowledgePageExplorer({
     setHistory(current => current.slice(0, -1));
     onSelect(backTo);
   };
+  // A page opened from a graph node (or its drawer) closes back to the graph on Escape, focused on its node.
+  // It holds only while that page stays on screen: the host can change the page or the view too (browser history,
+  // a link), and a page it brings up never jumps to the graph.
+  const openedFromGraph = useRef(false);
+  const shownPageId = showPage ? selectedPageId : undefined;
+  useEffect(() => {
+    if (!shownPageId) return;
+    return () => {
+      openedFromGraph.current = false;
+    };
+  }, [shownPageId]);
   const openPage = (pageId: string, itemId?: string) => {
+    openedFromGraph.current = false;
     if (itemId === undefined) onSelect(pageId);
     else onSelect(pageId, itemId);
     onViewChange('page');
+  };
+  const openFromGraph = (pageId: string) => {
+    // The node unmounts with the graph, so focus would fall to the body; it goes to the view tab instead.
+    focusTabOnPageOpen.current = true;
+    openPage(pageId);
+    openedFromGraph.current = true;
+  };
+  const returnToGraph = () => {
+    const pageId = selectedPageId;
+    flushSync(() => onViewChange('graph'));
+    if (pageId && graphContainer.current) focusGraphNode(graphContainer.current, pageId);
+  };
+  const onPageKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    // A mention popup on screen takes the Escape first, through its own listener. One hidden with the graph can't.
+    const popupShown = !!mention && graphShown;
+    if (!showPage || !openedFromGraph.current || popupShown || !isPageEscape(event)) return;
+    event.preventDefault();
+    returnToGraph();
   };
   const frameInGraph = (pageId: string) => {
     onSelect(pageId);
@@ -1660,7 +1711,9 @@ export function KnowledgePageExplorer({
 
   return (
     <KnowledgePagesByRef.Provider value={fetchedPages}>
+      {/* On the explorer, not the page: Open page moves focus to the view tab, above the page. */}
       <div
+        onKeyDown={onPageKeyDown}
         className={cn(
           'flex min-h-0 flex-1 flex-col',
           floatingToolbar && 'relative isolate',
@@ -1688,7 +1741,7 @@ export function KnowledgePageExplorer({
                 ref={viewTabs}
                 value={tabValue}
                 defaultTab={tabValue}
-                onValueChange={next => onViewChange(next)}
+                onValueChange={onViewChange}
                 aria-label="View"
                 layout={floatingToolbar ? 'flow' : undefined}
                 className={floatingToolbar ? 'max-w-full min-w-0' : undefined}
@@ -1790,6 +1843,7 @@ export function KnowledgePageExplorer({
                 !flush && !floatingToolbar && 'rounded-xl border border-border',
                 view === 'graph' || pageOverGraph ? 'block' : 'hidden',
               )}
+              ref={graphContainer}
               data-testid="knowledge-graph-container"
             >
               {graphShown && !pageOverGraph ? (
@@ -1867,7 +1921,7 @@ export function KnowledgePageExplorer({
                     // Hosts resolve a `?page=` with no view to the page view, so say graph outright.
                     frameInGraph(page.id);
                   }}
-                  onOpen={page => openPage(page.id)}
+                  onOpen={page => openFromGraph(page.id)}
                   onClearSelection={() => {
                     setMention(null);
                     if (selectedPageId) onSelect(null);
@@ -1898,7 +1952,9 @@ export function KnowledgePageExplorer({
                   onTransitionEnd={event => {
                     if (!drawerPageId && event.target === event.currentTarget) setDrawerLastId(undefined);
                   }}
-                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
+                  // Clipped: unclipped, the drawer's content leaks into the page's scroll height, and focusing a node
+                  // on click then scrolls the whole explorer.
+                  className={`absolute top-[calc(var(--knowledge-toolbar-inset)+0.5rem)] right-2 bottom-2 z-10 flex w-96 overflow-hidden transition duration-slow ease-out-custom motion-reduce:transition-none ${drawerPageId ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-4 opacity-0'}`}
                 >
                   {drawerShownId ? (
                     <DataPanel variant="inline" title="Page details">
@@ -1913,8 +1969,7 @@ export function KnowledgePageExplorer({
                             tooltip="Open page"
                             aria-label="Open page"
                             onClick={() => {
-                              focusTabOnPageOpen.current = true;
-                              openPage(drawerShownId);
+                              openFromGraph(drawerShownId);
                             }}
                           >
                             <IconSquareArrowTopRight />
@@ -1939,8 +1994,7 @@ export function KnowledgePageExplorer({
                           highlightMentionOf={highlightMentionOf}
                           compact
                           onOpenPage={() => {
-                            focusTabOnPageOpen.current = true;
-                            openPage(drawerShownId);
+                            openFromGraph(drawerShownId);
                           }}
                           sequencePreview={
                             hostPreviews && drawerPage?.sequence ? sequencePreviewList(drawerPage) : undefined
@@ -1956,7 +2010,7 @@ export function KnowledgePageExplorer({
                 <section
                   ref={focusPageTabOnMount}
                   aria-label="Selected page"
-                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
+                  className="absolute inset-y-2 right-2 left-[calc(var(--knowledge-tree-inset)+0.5rem)] z-20 flex overflow-hidden transition-[left] duration-slow ease-out-custom motion-reduce:transition-none"
                 >
                   <DataPanel variant="inline" title="Page">
                     <DataPanel.Header>
