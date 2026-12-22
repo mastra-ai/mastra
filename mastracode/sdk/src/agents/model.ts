@@ -28,7 +28,6 @@ import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
   hasCredentialTenantResolver,
-  isFactoryTenant,
   prepareCredentialTenant,
   resolveCredentialScope,
   resolveCredentialStore,
@@ -363,7 +362,7 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     // Nobody chose this model, so naming it would only confuse.
     const unchosenModel = isUnchosenModel(options?.requestContext, modelId);
     // Connecting a provider can't help here, whoever does it: only the routing decides which credentials apply.
-    if (!factoryScope && isFactoryTenant(resolveTenantFromRequestContext(options?.requestContext))) {
+    if (!factoryScope && resolveTenantFromRequestContext(options?.requestContext)?.noPersonalCredentials) {
       const missing = unchosenModel
         ? 'No model is set for this chat.'
         : `No usable ${providerId} credential is available for ${normalizedModelId}.`;

@@ -26,14 +26,8 @@ export interface CredentialTenant {
   userId: string;
   /** Exclusive credential scope for this request. */
   credentialScope: CredentialScope;
-}
-
-/**
- * The Factory itself, running work no person started (`factoryPrincipalId` in `@mastra/factory`). Nobody can sign in
- * as it, so it never has personal credentials.
- */
-export function isFactoryTenant(tenant: Pick<CredentialTenant, 'userId'> | undefined): boolean {
-  return tenant?.userId.startsWith('factory-project:') === true;
+  /** No person is behind `userId`, so nobody can connect personal credentials for it. Set by the host. */
+  noPersonalCredentials?: true;
 }
 
 /**
