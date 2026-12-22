@@ -27,13 +27,6 @@ function admittingStorage() {
   return { storage, memory };
 }
 
-/** An in-process bus that says it reaches other processes, as a broker does. */
-class BrokerBus extends EventEmitterPubSub {
-  override get deliversAcrossProcesses() {
-    return true;
-  }
-}
-
 /** A model that answers every request with `text`. */
 const answering = (text: string) =>
   new MockLanguageModelV2({
@@ -69,71 +62,9 @@ function nativeAgent(memory: DynamicArgument<MastraMemory>, storage: InMemorySto
   return { agent: mastra.getAgent('agent'), mastra };
 }
 
-// The thread runtime, preparation, abort and settlement all read this answer: one that outlived a storage swap would
-// have some of them take the thread lease while others admit the same agent's runs.
+// The engine's own answers (storage swaps, the in-memory rules, failed lookups) are proven in
+// thread-admission-rules.test.ts; these are the agent's uses of them.
 describe('threadAdmissionStore', () => {
-  it('answers again after the memory or Mastra storage is swapped', async () => {
-    const admitting = admittingStorage();
-    const memory = new MockMemory({ storage: admitting.storage });
-    const { agent, mastra } = nativeAgent(memory, new InMemoryStore());
-
-    expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
-    // Settled: answered without yielding, which keeps the lease timing of agents that aren't admitted.
-    expect(threadAdmissionStore(agent)).toBe(admitting.memory);
-
-    memory.setStorage(new InMemoryStore());
-    expect(await threadAdmissionStore(agent)).toBeUndefined();
-
-    memory.setStorage(admitting.storage);
-    expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
-
-    const unfenced = new InMemoryStore();
-    unfenced.stores.workflows!.supportsRunFencing = () => false;
-    mastra.setStorage(unfenced);
-    expect(await threadAdmissionStore(agent)).toBeUndefined();
-  });
-
-  // The in-memory store admits only within this process: its pointers, claims and fences are nobody else's. A run a
-  // broker bus carries to another process, or a memory kept apart from Mastra's workflows, is outside what it sees.
-  it('admits through the in-memory store only when memory and workflows share it and every bus stays in the process', async () => {
-    const storage = new InMemoryStore();
-    const memoryStore = await storage.getStore('memory');
-    const local = nativeAgent(new MockMemory({ storage }), storage);
-    expect(await threadAdmissionStore(local.agent)).toBe(memoryStore);
-
-    // Memory on a store of its own, apart from the store that holds the run claims.
-    const apart = nativeAgent(new MockMemory({ storage: new InMemoryStore() }), new InMemoryStore());
-    expect(await threadAdmissionStore(apart.agent)).toBeUndefined();
-
-    // Mastra's bus reaches other processes.
-    const brokered = new InMemoryStore();
-    const broker = nativeAgent(new MockMemory({ storage: brokered }), brokered, new BrokerBus());
-    expect(await threadAdmissionStore(broker.agent)).toBeUndefined();
-
-    // The agent's own bus changes after registration: read at every call, never kept.
-    local.agent.__setPubSub(new BrokerBus());
-    expect(threadAdmissionStore(local.agent)).toBeUndefined();
-    local.agent.__setPubSub(new EventEmitterPubSub());
-    expect(threadAdmissionStore(local.agent)).toBe(memoryStore);
-  });
-
-  it('keeps the thread lease for an in-memory store that declares its signals shared across processes', async () => {
-    const storage = new InMemoryStore();
-    const memoryStore = (await storage.getStore('memory'))!;
-    Object.defineProperty(memoryStore, 'pendingSignalsSharedAcrossProcesses', { value: true });
-    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
-    expect(await threadAdmissionStore(agent)).toBeUndefined();
-  });
-
-  it('keeps no failed answer', async () => {
-    const admitting = admittingStorage();
-    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
-    vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
-
-    await expect(threadAdmissionStore(agent)).rejects.toThrow('storage unavailable');
-    expect(await threadAdmissionStore(agent)).toBe(admitting.memory);
-  });
-
   it('a failed lookup leaves a thread abort to the lease', async () => {
     const admitting = admittingStorage();
     const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
