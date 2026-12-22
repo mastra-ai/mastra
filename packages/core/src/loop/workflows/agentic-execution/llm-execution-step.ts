@@ -85,6 +85,7 @@ import {
   BACKGROUND_TASK_MANAGER_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
   EAGER_TOOL_EXECUTION_KEY,
+  FAILED_STEP_USAGE_KEY,
   GENERATE_ID_KEY,
   INITIAL_SIGNAL_ECHOES_KEY,
   MEMORY_CONFIG_KEY,
@@ -3503,6 +3504,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         });
 
         safeEnqueue(controller, errorChunk);
+        tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
         await options?.onError?.({ error: deferredError });
         runState.setState({ deferredErrorChunk: undefined });
       }
@@ -3635,6 +3637,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             // For now, we just capture the tripwire
           } else {
             logger?.error('Error in processOutputStep processors:', error);
+            // The model call finished, so the run's onError counts the tokens it reported.
+            tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
             throw error;
           }
         }
