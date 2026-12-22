@@ -400,6 +400,30 @@ function failurePartOf(runId: string, failure: unknown, generation: number | und
   };
 }
 
+/**
+ * Repeat an admitted run's `run-suspended` once its claim is released, for a turn that waits for the thread: the first
+ * one, which goes out with the prompt, comes before the release. See `AgentThreadStreamRuntime.announceParkedRunReleased`.
+ */
+async function announceParkedRunReleased(mastra: Mastra, event: Event, claim: DurableExecutionClaim): Promise<void> {
+  const input = event.data?.stepResults?.input;
+  const streamId = claim.threadStream?.streamId;
+  const { threadId, resourceId } = input?.state ?? {};
+  if (!input?.threadAdmitted || !streamId || !threadId || !claim.agentId) return;
+  await boundedThreadWrite(
+    async () =>
+      agentThreadStreamRuntime.publishProducedRunSuspended(
+        mastra.getAgentById(claim.agentId!).getPubSub() ?? mastra.pubsub,
+        { threadId, resourceId },
+        { runId: event.runId, streamId },
+      ),
+    error =>
+      mastra.getLogger()?.warn('Failed to announce that a parked durable run gave up its claim', {
+        runId: event.runId,
+        error,
+      }),
+  );
+}
+
 /** Called only after the root terminal handler has persisted and published its outcome. */
 export async function settleEventedDurableExecution(mastra: Mastra, event: Event): Promise<void> {
   if (!isRootTerminal(event)) return;
@@ -463,6 +487,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   // After the run's last run-stream event (finalize's FINISH went out inside its step, a failure's ERROR above) and
   // before the lease release, so a follower never sees the thread free while the run still looks live.
   await publishProducedRunEnd(mastra, event);
+  if (event.type === 'workflow.suspend') await announceParkedRunReleased(mastra, event, claim);
   if (claim.threadId && event.type !== 'workflow.suspend') {
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,

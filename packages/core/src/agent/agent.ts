@@ -14396,6 +14396,9 @@ export class Agent<
               if (finished) await this.deleteRunSnapshots(runId);
               if (finished) await releaseRemoteAbortListener(runId, this.#mastra);
             });
+            if (result?.status === 'suspended') {
+              agentThreadStreamRuntime.announceParkedRunReleased(runId, this.getPubSub());
+            }
             if (result?.status === 'failed') {
               throw this.executionEngine.workflowFailureError((result as any).error, 'Workflow recover failed');
             }
@@ -15039,11 +15042,12 @@ export class Agent<
     return {
       executionFence,
       admissionStore: () => this.__threadAdmissionStore(lookup),
-      waitForHolder: (thread, holder) =>
+      waitForHolder: (thread, holder, live) =>
         agentThreadStreamRuntime.waitForThreadRunToEnd(
           this as unknown as Agent<any, any, any, any>,
           thread,
           holder,
+          live,
           this.getPubSub(),
           lookup,
         ),

@@ -22,6 +22,7 @@ import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
 import { errorEventFieldsOf } from '../streams/events';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
@@ -824,6 +825,9 @@ export class DurableRunRuntime {
     // second terminal event. Non-timeout bookkeeping failures still surface.
     if (!wrote && error && (settlement === 'orphaned' || (!totalTimeout && settlement === 'owned'))) {
       await reportError(error);
+    }
+    if (status === 'suspended' && settlement === 'owned') {
+      agentThreadStreamRuntime.announceParkedRunReleased(runId, this.#agent.getPubSub());
     }
   }
 

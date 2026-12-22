@@ -652,6 +652,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   suspensions?: Map<string | undefined, AgentThreadRunSuspension>;
   /** When the record was parked as suspended (ms epoch); drives the TTL sweep. */
   suspendedAt?: number;
+  /** Turns here that wait for this admitted run and may run once it parks. */
+  parkWaiters?: Array<() => void>;
   threadId: string;
   resourceId?: string;
   streamOptions: AgentExecutionOptions<OUTPUT>;
@@ -7891,6 +7893,22 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * @internal Repeat an admitted run's `run-suspended` once the run's claim is released. The first one goes out with the
+   * prompt, before the release, and a turn waiting for the thread can only take it over after it. Followers already get
+   * one per prompt. Skipped for a run that a resume continues here already, and for one whose first announcement is
+   * still to come: that one follows the release.
+   */
+  announceParkedRunReleased(runId: string, pubsub?: PubSub): void {
+    const record = this.#getState(pubsub).threadRunsById.get(runId);
+    if (!record?.admitted || record.lifecycle !== 'suspended') return;
+    this.#publish(pubsub, this.#threadKey(record.resourceId, record.threadId), {
+      type: 'run-suspended',
+      runId,
+      streamId: record.streamId,
+    });
+  }
+
+  /**
    * @internal End a produced stream for its followers, from the process that ended the run, and trim the run's output
    * from the thread topic as the relay does when its run ends: at once when storage saved a successful run, otherwise
    * after the delay that lets live followers finish reading.
@@ -7940,6 +7958,8 @@ export class AgentThreadStreamRuntime {
     // Keep the record intact for resume routing while bounding how long a parked
     // run remains cached in this process.
     record.suspendedAt = Date.now();
+    record.parkWaiters?.forEach(wake => wake());
+    record.parkWaiters = undefined;
     const state = this.#getState(pubsub);
     // A suspended worker no longer renews the thread. Restore the parked runtime's
     // deadline and fence if the shared dispatch had put its timer in passive mode.
@@ -9271,17 +9291,17 @@ export class AgentThreadStreamRuntime {
           if (!this.#isThreadBlockingRun(state, activeRecord)) {
             return;
           }
+          const admitted =
+            activeRecord.admitted &&
+            (await admittedOrLeased(
+              agent,
+              () => true,
+              () => false,
+              lookup,
+            ));
           if (
             !this.#isActivelyRunning(activeRecord) &&
-            (options.untilSuspended ||
-              activeRecord.agent.id === agent.id ||
-              (activeRecord.admitted &&
-                (await admittedOrLeased(
-                  agent,
-                  () => true,
-                  () => false,
-                  lookup,
-                ))))
+            (options.untilSuspended || activeRecord.agent.id === agent.id || admitted)
           ) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
@@ -9289,7 +9309,11 @@ export class AgentThreadStreamRuntime {
             // caller's admission takes the thread over from any agent's parked run.
             return 'suspended';
           }
-          await activeRecord.output._waitUntilFinished().catch(() => {});
+          const finished = activeRecord.output._waitUntilFinished().catch(() => {});
+          // An admitted run keeps its output open while it is parked, and gives up the thread then.
+          await (admitted
+            ? Promise.race([finished, new Promise<void>(wake => (activeRecord.parkWaiters ??= []).push(wake))])
+            : finished);
           // Awaiting a record that is already settled but still blocking (a persisted-signal
           // broadcast, a suspended run) does not yield the macrotask queue, so re-checking here would
           // spin on microtasks and starve the timers that end the wait. Force a macrotask whenever the
@@ -9327,14 +9351,15 @@ export class AgentThreadStreamRuntime {
 
   /**
    * The wait `waitForCrossAgentThreadRun` makes for a run another process holds, for a run `agent`'s admission found
-   * holding the thread: until that run's terminal event, or until the store names another run or a recheck finds its
-   * execution claim gone.
+   * holding the thread: until that run's terminal event, until it parked and gave up its execution claim, or until the
+   * store names another run or a recheck finds that claim gone. `live`: the claim was live when the admission read it.
    * @internal
    */
   async waitForThreadRunToEnd(
     agent: Agent<any, any, any, any>,
     thread: { threadId: string; resourceId?: string },
     runId: string,
+    live: boolean,
     pubsub?: PubSub,
     lookup?: AdmissionLookup,
   ): Promise<void> {
@@ -9342,6 +9367,7 @@ export class AgentThreadStreamRuntime {
       agent,
       threadId: thread.threadId,
       admitting: true,
+      live,
       lookup,
     });
   }
@@ -9430,9 +9456,16 @@ export class AgentThreadStreamRuntime {
     untilSuspended = false,
     /**
      * The waiting agent: when its memory store admits runs, the store's holder says whether `runId` still holds.
-     * `admitting`: the store refused the agent's run the thread, so `runId` is the store's holder.
+     * `admitting`: the store refused the agent's run the thread, so `runId` is the store's holder; `live`: with a live
+     * claim.
      */
-    waiter?: { agent: Agent<any, any, any, any>; threadId: string; admitting?: boolean; lookup?: AdmissionLookup },
+    waiter?: {
+      agent: Agent<any, any, any, any>;
+      threadId: string;
+      admitting?: boolean;
+      live?: boolean;
+      lookup?: AdmissionLookup;
+    },
   ): Promise<'ended' | 'suspended'> {
     const store = await this.#admissionStoreFor(waiter?.agent, waiter?.lookup);
     // Whether the store names another run than `runId`, none counting only for a run the store named before. A read
@@ -9492,29 +9525,34 @@ export class AgentThreadStreamRuntime {
     };
     // A run the waiting agent's engine admits holds no lease: its execution claim says whether it still runs, and a
     // claim that can't be read says nothing.
-    const checkClaim = async (agent: Agent<any, any, any, any>) => {
+    const claimGone = async () => {
+      const claim = await this.#readRunClaimInTime({ agent: waiter!.agent, runId });
+      return claim === 'released' || claim === 'unfenced';
+    };
+    const checkClaim = async () => {
       if (settled) return;
-      const claim = await this.#readRunClaimInTime({ agent, runId });
+      const gone = await claimGone();
       if (settled) return;
-      if (claim === 'released' || claim === 'unfenced' || (await movedOn())) {
+      if (gone || (await movedOn())) {
         clearRemoteActive();
         finish();
         return;
       }
       if (!settled) timer = setTimeout(() => void check(), AGENT_THREAD_LEASE_TTL_MS);
     };
-    const check = () => (store === undefined ? checkLease() : checkClaim(waiter!.agent));
+    const check = () => (store === undefined ? checkLease() : checkClaim());
     // A new wait hears the thread's past events again: one read at a time answers them all, and one more follows when
     // events arrived during it, so a change they announce is never missed.
     let reading = false;
     let readAgain = false;
+    let parkHeard = false;
     const finishIfMovedOn = async () => {
       readAgain = true;
       if (reading) return;
       reading = true;
       while (readAgain && !settled) {
         readAgain = false;
-        if (await movedOn()) {
+        if ((await movedOn()) || (parkHeard && (await claimGone()))) {
           clearRemoteActive();
           finish();
         }
@@ -9544,6 +9582,10 @@ export class AgentThreadStreamRuntime {
       } else if (untilSuspended && data?.type === 'run-suspended' && data.runId === runId) {
         outcome = 'suspended';
         finish();
+      } else if (store !== undefined && data?.type === 'run-suspended' && data.runId === runId) {
+        // Announced before the parked run releases its claim, and again after.
+        parkHeard = true;
+        void finishIfMovedOn();
       } else if (isEnd || data?.type === 'run-registered') {
         // Another run started or ended on the thread after it took it over from `runId`, which may never end itself.
         void finishIfMovedOn();
@@ -9560,8 +9602,8 @@ export class AgentThreadStreamRuntime {
           if (store === undefined) throw error;
         });
       subscribed = true;
-      // The thread may have moved on before this subscription could see it.
-      if (waiter?.admitting && (await movedOn())) finish();
+      // The thread may have moved on, or a holder read as live let go of it, before this subscription could see it.
+      if (waiter?.admitting && ((await movedOn()) || (waiter.live && (await claimGone())))) finish();
       // It may have parked before this subscription could see it.
       if (untilSuspended && this.#isSuspendedRun(this.#getState(resolvedPubSub), runId)) {
         outcome = 'suspended';
