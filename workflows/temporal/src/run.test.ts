@@ -514,12 +514,17 @@ describe('TemporalRun', () => {
     );
     const run = await workflow.createRun({ runId: 'test-run' });
 
-    await expect(run.resumeAsync({ step: 'approval', resumeData: { approved: true } })).resolves.toEqual({
-      runId: 'test-run',
-    });
+    const tracingOptions = { metadata: { approvedBy: 'ops' } };
+    await expect(
+      run.resumeAsync({ step: 'approval', resumeData: { approved: true }, tracingOptions }),
+    ).resolves.toEqual({ runId: 'test-run' });
 
     expect(getHandle).toHaveBeenCalledWith('test-run');
-    expect(signal).toHaveBeenCalledWith('mastra.resume', { step: 'approval', resumeData: { approved: true } });
+    expect(signal).toHaveBeenCalledWith('mastra.resume', {
+      step: 'approval',
+      resumeData: { approved: true },
+      tracingOptions,
+    });
   });
 
   it('cancels the matching Temporal workflow before updating local state', async () => {
