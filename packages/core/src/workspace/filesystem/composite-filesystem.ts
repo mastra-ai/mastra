@@ -377,8 +377,11 @@ export class CompositeFilesystem<
     if (!virtual) return r.fs.readdir(r.fsPath, options);
 
     // A root mount owns this directory and other mounts sit below it, so list both.
-    // The directory may exist only as the parent of a mount.
-    if (r.fsPath !== '' && !(await r.fs.exists(r.fsPath))) return virtual;
+    // The root may have nothing at this path, or a file, when it is only the parent of a mount.
+    if (r.fsPath !== '') {
+      if (!(await r.fs.exists(r.fsPath))) return virtual;
+      if ((await r.fs.stat(r.fsPath)).type !== 'directory') return virtual;
+    }
     const mounted = new Set(virtual.map(entry => entry.name));
     const entries = await r.fs.readdir(r.fsPath, options);
     return [...entries.filter(entry => !mounted.has(entry.name)), ...virtual];

@@ -60,6 +60,12 @@ describe('CompositeFilesystem with a mount at / (#33181)', () => {
     expect((await create('/', '/virtual/data').readdir('/virtual')).map(entry => entry.name)).toEqual(['data']);
   });
 
+  it('lists a mount parent when the root has a file with that name', async () => {
+    await writeFile(join(project, 'virtual'), 'file');
+    const entries = await create('/', '/virtual/data').readdir('/virtual');
+    expect(entries.map(entry => entry.name)).toEqual(['data']);
+  });
+
   it('still reports a missing directory', async () => {
     await expect(create('/').readdir('/missing')).rejects.toThrow();
   });
