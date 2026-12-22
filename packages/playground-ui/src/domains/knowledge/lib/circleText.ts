@@ -20,12 +20,14 @@ function textWidth(text: string): number {
 
 function cutToWidth(word: string, maxEms: number): string {
   if (textWidth(word) <= maxEms) return word;
+  // The circle can only wrap after a colon, so a cut part keeps its own.
+  const ending = word.endsWith(':') ? `${ELLIPSIS}:` : ELLIPSIS;
   let kept = '';
   for (const letter of word) {
-    if (kept && textWidth(kept + letter + ELLIPSIS) > maxEms) break;
+    if (kept && textWidth(kept + letter + ending) > maxEms) break;
     kept += letter;
   }
-  return kept + ELLIPSIS;
+  return kept + ending;
 }
 
 /** The text with any word wider than the circle cut short with an ellipsis, so words never break mid-way. */

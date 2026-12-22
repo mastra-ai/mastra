@@ -21,6 +21,10 @@ describe('fitWords', () => {
     expect(wrappedLineCount('aaa\u00a0aaa', 6)).toBe(1);
   });
 
+  it('keeps the colon of a part it cuts, so the name can still wrap there', () => {
+    expect(fitWords('WWWWWWWW:WWWWWWWW', 6)).toBe('WWWWW\u2026:WWWWW\u2026');
+  });
+
   it('gives letters outside the Latin alphabet their full width', () => {
     expect(fitWords('\u65e5\u672c\u8a9e\u30ac\u30a4\u30c9', 5)).toBe('\u65e5\u672c\u8a9e\u30ac\u2026');
     expect(fitWords('\u041f\u043e\u043b\u0438\u0442\u0438\u043a\u0430', 6)).toBe(
