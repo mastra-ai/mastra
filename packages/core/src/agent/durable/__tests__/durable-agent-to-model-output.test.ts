@@ -268,6 +268,68 @@ describe('DurableAgent toModelOutput parity', () => {
     expect(callArg).toBeDefined();
   });
 
+  it.each([
+    ['DurableAgent', (agent: Agent<any, any, any>) => createDurableAgent({ agent, pubsub })],
+    ['EventedAgent', (agent: Agent<any, any, any>) => createEventedAgent({ agent })],
+  ] as const)(
+    'does not run toModelOutput on a suspended %s tool call',
+    async (_agentType, createAgent) => {
+      const prompts: unknown[] = [];
+      const toModelOutputSpy = vi.fn((result: { status: string }) => ({
+        type: 'text',
+        value: `Mapped: ${result.status}`,
+      }));
+      const suspendingTool = createTool({
+        id: 'suspending-tool',
+        description: 'Waits for confirmation',
+        inputSchema: z.object({ query: z.string() }),
+        resumeSchema: z.object({ confirmed: z.boolean() }),
+        execute: async (_input, context) => {
+          if (!context?.agent?.resumeData) {
+            await context?.agent?.suspend?.({ awaiting: 'confirmation' });
+            return undefined as any;
+          }
+          return { status: 'confirmed' };
+        },
+        toModelOutput: toModelOutputSpy,
+      });
+      const baseAgent = new Agent({
+        name: 'suspending-agent',
+        instructions: 'Use the tool.',
+        model: createToolCallingModel('suspending-tool', { query: 'test' }, prompt => prompts.push(prompt)),
+        tools: { 'suspending-tool': suspendingTool },
+      });
+      const agent = createAgent(baseAgent);
+
+      new Mastra({
+        agents: { 'suspending-agent': agent as any },
+        logger: false,
+        storage: new InMemoryStore(),
+      });
+
+      const first = await agent.stream('Use the tool');
+      let runId: string | undefined;
+      for await (const chunk of first.fullStream) {
+        runId ??= (chunk as any).runId;
+        if (chunk.type === 'tool-call-suspended') break;
+      }
+      expect(runId).toBeDefined();
+      expect(toModelOutputSpy).not.toHaveBeenCalled();
+      first.cleanup();
+
+      const resumed = await agent.resume(runId!, { confirmed: true }, { toolCallId: 'tc-1' });
+      for await (const chunk of resumed.output.fullStream) {
+        if (chunk.type === 'finish') break;
+      }
+      resumed.cleanup();
+
+      expect(toModelOutputSpy).toHaveBeenCalledTimes(1);
+      expect(toModelOutputSpy).toHaveBeenCalledWith({ status: 'confirmed' });
+      expect(JSON.stringify(prompts.at(-1))).toContain('Mapped: confirmed');
+    },
+    30_000,
+  );
+
   it('computes toModelOutput before non-enumerable execution metadata crosses the durable boundary', async () => {
     const metadataSymbol = Symbol.for('test.durable.tool.metadata');
     const toModelOutputSpy = vi.fn((result: Record<PropertyKey, unknown>) => ({

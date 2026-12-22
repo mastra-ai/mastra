@@ -3310,7 +3310,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             existingProviderMetadata: providerMetadata as Record<string, unknown> | undefined,
             parentSpan: stepSpan,
           })) as typeof providerMetadata;
-        } else if (toModelOutput && outcome.status === 'success') {
+        } else if (toModelOutput && outcome.status === 'success' && !wasSuspended && outcome.rawResult != null) {
           modelOutputComputed = true;
           const mappingSpan = stepSpan?.createChildSpan({
             type: SpanType.MAPPING,
