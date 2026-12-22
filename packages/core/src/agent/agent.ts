@@ -287,8 +287,8 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
-import { runLookup } from './durable/thread-admission';
-import type { AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
+import { admittedOrLeased, runLookup } from './durable/thread-admission';
+import type { AdmissionAnswer, AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -2250,9 +2250,7 @@ export class Agent<
   }
 
   /** The memory store that admits this agent's runs to their threads; see `threadAdmissionStore`. @internal */
-  __threadAdmissionStore(
-    lookup: AdmissionLookup = {},
-  ): SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined> {
+  __threadAdmissionStore(lookup: AdmissionLookup = {}): AdmissionAnswer {
     // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
     if (!this.#mastra) return undefined;
     const engine = this.#engine();
@@ -2278,17 +2276,6 @@ export class Agent<
   /** Whether the agent's own memory is a function of the request context. */
   #hasFunctionMemory(): boolean {
     return this.hasOwnMemory() && !this.__hasFixedMemory();
-  }
-
-  /** Whether this agent's runs are admitted to their threads or lease them; see `AgentExecutionEngine.admittedOrLeased`. @internal */
-  __admittedOrLeased<T>(
-    admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
-    leased: () => T | Promise<T>,
-    lookup?: AdmissionLookup,
-  ): T | Promise<T> {
-    // Unregistered agents are never admitted, and never ask the engine, as `__usesSharedRunLog`.
-    if (!this.#mastra) return leased();
-    return this.#engine().admittedOrLeased(() => this.__threadAdmissionStore(lookup), admitted, leased);
   }
 
   /** Whether run frames are published by workers on Mastra's shared log. @internal */
@@ -11134,7 +11121,8 @@ export class Agent<
     const runId = await this.executionEngine.threadHolderRunId(
       this.getPubSub(),
       options,
-      await this.__admittedOrLeased<SignalRunAdmissionStore | undefined>(
+      await admittedOrLeased<SignalRunAdmissionStore | undefined>(
+        this,
         store => store,
         () => undefined,
         runLookup(options),
@@ -11284,7 +11272,11 @@ export class Agent<
     if (!this.#mastra) return false;
     const engine = this.#engine();
     if (engine.durable && this.#hasFunctionMemory()) return true;
-    return engine.mayStoreSignals(this.logger, () => this.__threadAdmissionStore());
+    if (this.__usesSharedRunLog()) return true;
+    // A lookup that fails rejects here, unlike in `admittedOrLeased`: read as `false`, it would leave the run's signals
+    // open unreported.
+    const store = this.__threadAdmissionStore();
+    return store instanceof Promise ? store.then(admitting => admitting !== undefined) : store !== undefined;
   }
 
   /**
@@ -15121,7 +15113,7 @@ export class Agent<
               storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
             },
           );
-          const admit = await this.executionEngine.beforeHistoryRead(run);
+          const admit = await this.executionEngine.threadAdmission(run, 'start');
           return (
             admit &&
             (async thread => {
