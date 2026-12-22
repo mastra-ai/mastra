@@ -438,6 +438,15 @@ describe('Knowledge semantic search over sequence items', () => {
     expect(description).not.toMatch(/keyword only/);
   });
 
+  it('describes search the same way whether or not this Knowledge has semantic search', async () => {
+    // A host can list tools from one Knowledge and search through another that has the index,
+    // so the description must stay true either way.
+    const plain = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    const description = knowledge.createTools().knowledge_search!.description!;
+    expect(plain.createTools().knowledge_search!.description).toBe(description);
+    expect(description).toMatch(/by meaning/);
+  });
+
   describe('importer flushes', () => {
     class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
       async import(_ctx: KnowledgeImporterContext<Record<string, never>, never>) {}
