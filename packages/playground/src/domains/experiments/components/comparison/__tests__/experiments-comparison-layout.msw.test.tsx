@@ -556,7 +556,7 @@ describe('experiments comparison table', () => {
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
       expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
     });
   });
 
@@ -566,12 +566,25 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       const baseline = await findSummaryOf('Baseline');
-      await waitFor(() => expect(within(baseline).getByText('Total cost')).toBeTruthy());
+      await waitFor(() => expect(within(baseline).getByText('Agent cost')).toBeTruthy());
       expect(within(baseline).getByText('$0.002')).toBeTruthy();
 
       const contender = summaryOf('Contender 1');
       expect(within(contender).getByText('$0.003')).toBeTruthy();
       expect(within(contender).getByText('+100.0%')).toBeTruthy();
+    });
+
+    it("shows each experiment's judge cost apart from its agent cost", async () => {
+      useMetricsUsage();
+      renderComparison();
+
+      const baseline = await findSummaryOf('Baseline');
+      await waitFor(() => expect(within(baseline).getByText('Judge cost')).toBeTruthy());
+      expect(within(baseline).getByText('$0.004')).toBeTruthy();
+
+      const contender = summaryOf('Contender 1');
+      expect(within(contender).getByText('$0.002')).toBeTruthy();
+      expect(within(contender).getByText('-50.0%')).toBeTruthy();
     });
 
     it('reveals the absolute cost difference when the contender delta is focused', async () => {
@@ -625,7 +638,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => expect(within(sideOf('item-a', 'Baseline')).getByText(/"Paris"/)).toBeTruthy());
-      expect(screen.queryByText('Total cost')).toBeNull();
+      expect(screen.queryByText('Agent cost')).toBeNull();
       expect(screen.queryByText('Cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
       expect(screen.queryByText('Tokens')).toBeNull();

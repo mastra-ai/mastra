@@ -369,6 +369,10 @@ export class InngestWorkflow<
 
     // Return a new Run instance with object parameters
     const existingInMemoryRun = this.runs.get(runIdToUse);
+    // A cached run takes the resourceId passed here, as a new one does.
+    if (existingInMemoryRun && options?.resourceId !== undefined) {
+      (existingInMemoryRun as { resourceId?: string }).resourceId = options.resourceId;
+    }
     const newRun = new InngestRun<TEngineType, TSteps, TState, TInput, TOutput, TRequestContext>(
       {
         workflowId: this.id,
@@ -592,7 +596,23 @@ export class InngestWorkflow<
 
           initialState ??= snapshot?.value;
           if (resume.stepResults === undefined && snapshot?.context !== undefined) {
-            resume = { ...resume, stepResults: snapshot.context };
+            const stepResults = { ...snapshot.context };
+            const resumedId = resume.steps?.[0];
+            const resumesForeach = this.executionGraph.steps.some(
+              entry =>
+                entry.type === 'foreach' &&
+                (entry.step.type === 'step' ? entry.step.step.id : entry.step.id) === resumedId,
+            );
+            if (resumesForeach) {
+              // Each item's start write replaces the foreach's stored record, so a later replay would
+              // lose the finished items. Only this record is memoized: the whole snapshot can exceed
+              // Inngest's step output limit.
+              stepResults[resumedId] = await step.run(
+                `workflow.${this.id}.resume-foreach.${resumedId}`,
+                async () => snapshot.context[resumedId],
+              );
+            }
+            resume = { ...resume, stepResults };
           }
         }
 

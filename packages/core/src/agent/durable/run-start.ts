@@ -152,6 +152,7 @@ async function prepareAndStartDurableRun<OUTPUT>(
     // Stream segments and generate registry entries have distinct release guards.
     // Neither may tear down state registered by a newer execution.
     const releaseRunState = () => {
+      host.hooks.forgetRunRelease(runId, runCleanup.run);
       if (segment !== undefined) {
         if (!runtime.releaseSegment(runId, segment, registryEntry)) return;
       } else if (runtime.registry.get(runId) === registryEntry) {
@@ -247,6 +248,8 @@ async function prepareAndStartDurableRun<OUTPUT>(
       messageListFollowsStream: () => !engine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
+    // A terminal event during setup can release the segment before it is registered here.
+    if (!runCleanup.done) host.hooks.rememberRunRelease(runId, performCleanup);
 
     const producedThreadStream = runtime.producesThreadStream(workflowInput.options?.callOutputProcessors === true);
     // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.

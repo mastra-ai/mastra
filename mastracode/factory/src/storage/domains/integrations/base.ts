@@ -169,12 +169,23 @@ export interface IntegrationStorageHandle<
     delete(id: string): Promise<boolean>;
     /** Targeted cleanup, always org-scoped. Returns the number of rows deleted. */
     deleteWhere(where: { orgId: string; targetKey?: string; sessionId?: string }): Promise<number>;
+    /**
+     * Moves the org's subscriptions `fn` maps to a new target (e.g. when the
+     * external object's key changes). Rows `fn` returns null for are left as
+     * they are. Returns the number of rows moved.
+     */
+    rekey(
+      orgId: string,
+      fn: (row: IntegrationSubscription<TSubscription>) => { targetKey: string; data: TSubscription } | null,
+    ): Promise<number>;
   };
   settings: {
     /** The `(org, user)` config, or `null` when never saved. */
     get(orgId: string, userId: string): Promise<TSettings | null>;
     /** Upsert the `(org, user)` config (`created_at` preserved on update). */
     save(orgId: string, userId: string, config: TSettings): Promise<void>;
+    /** Saves the `(org, user)` config only if none is saved. Returns whether this call saved it. */
+    create(orgId: string, userId: string, config: TSettings): Promise<boolean>;
   };
 }
 
@@ -278,14 +289,17 @@ export class IntegrationStorage extends FactoryStorageDomain {
     });
   }
 
-  /** A typed handle pre-scoped to `integrationId`. */
+  /**
+   * A typed handle pre-scoped to `integrationId`. Pass a transaction's `ops`
+   * to read and write inside that transaction.
+   */
   forIntegration<
     TConnection = Record<string, unknown>,
     TSettings = Record<string, unknown>,
     TSubscription = Record<string, unknown>,
-  >(integrationId: string): IntegrationStorageHandle<TConnection, TSettings, TSubscription> {
+  >(integrationId: string, ops?: FactoryStorageOps): IntegrationStorageHandle<TConnection, TSettings, TSubscription> {
     if (!integrationId) throw new Error('[IntegrationStorage] integrationId is required.');
-    const db = () => this.#db;
+    const db = () => ops ?? this.#db;
     const scoped = { integration_id: integrationId };
 
     const mapConnection = async (row: ConnectionRow): Promise<IntegrationConnection<TConnection>> => ({
@@ -423,6 +437,20 @@ export class IntegrationStorage extends FactoryStorageDomain {
             ...(where.sessionId !== undefined ? { session_id: where.sessionId } : {}),
           });
         },
+        rekey: async (orgId, fn) => {
+          const rows = await db().findMany<SubscriptionRow>('integration_subscriptions', { ...scoped, org_id: orgId });
+          let moved = 0;
+          for (const row of rows) {
+            const next = fn(mapSubscription(row));
+            if (!next) continue;
+            moved += await db().updateMany(
+              'integration_subscriptions',
+              { ...scoped, id: row.id },
+              { target_key: next.targetKey, data: next.data, updated_at: new Date() },
+            );
+          }
+          return moved;
+        },
       },
       settings: {
         get: async (orgId, userId) => {
@@ -461,6 +489,23 @@ export class IntegrationStorage extends FactoryStorageDomain {
             }
           }
           throw lastError;
+        },
+        create: async (orgId, userId, config) => {
+          const now = new Date();
+          try {
+            await db().insertOne('integration_settings', {
+              ...scoped,
+              org_id: orgId,
+              user_id: userId,
+              config: await this.encryption.encrypt(config),
+              created_at: now,
+              updated_at: now,
+            });
+            return true;
+          } catch (error) {
+            if (error instanceof UniqueViolationError) return false;
+            throw error;
+          }
         },
       },
     };

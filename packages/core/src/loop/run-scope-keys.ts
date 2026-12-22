@@ -93,6 +93,7 @@ export const INITIAL_SIGNAL_ECHOES_KEY = createRunScopeKey<CreatedAgentSignal[]>
 // --- Tool payload transform ------------------------------------------------
 
 export const TOOL_PAYLOAD_TRANSFORM_KEY = createRunScopeKey<ToolPayloadTransformPolicy>('loop:toolPayloadTransform');
+export const TOOL_SCHEMA_COMPAT_KEY = createRunScopeKey<boolean>('loop:toolSchemaCompat');
 
 export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
   import('./shared/continuation-core').ContinuationStopCause | undefined

@@ -128,25 +128,22 @@ describe('A2A method names through the HTTP adapter', () => {
   });
 
   it.each(['SubscribeToTask', 'tasks/resubscribe'])(
-    'dispatches %s as SSE and closes for a completed task',
+    'rejects %s for a completed task with UnsupportedOperation',
     async method => {
       const response = await request(method, { id: 'task-1' }, '1.0', 'subscription');
       expect(response.status).toBe(200);
-      expect(response.headers.get('Content-Type')).toContain('text/event-stream');
-      const events = (await response.text())
-        .split('\n')
-        .filter(line => line.startsWith('data: '))
-        .map(line => JSON.parse(line.slice(6)));
-      expect(events).toEqual([
+      const text = await response.text();
+      const payloads = text.includes('data: ')
+        ? text
+            .split('\n')
+            .filter(line => line.startsWith('data: '))
+            .map(line => JSON.parse(line.slice(6)))
+        : [JSON.parse(text)];
+      expect(payloads).toEqual([
         expect.objectContaining({
           jsonrpc: '2.0',
           id: 'subscription',
-          result: {
-            task: expect.objectContaining({
-              id: 'task-1',
-              status: expect.objectContaining({ state: 'TASK_STATE_COMPLETED' }),
-            }),
-          },
+          error: expect.objectContaining({ code: -32004 }),
         }),
       ]);
     },
@@ -227,13 +224,13 @@ describe('A2A method names through the HTTP adapter', () => {
   });
 
   it.each([
-    { method: 'UnknownMethod', params: { id: 'task-1' } },
-    { method: 'GetTask', params: { id: 123 } },
-    { method: 'SendMessage', params: {} },
-  ])('rejects invalid HTTP payloads for $method', async ({ method, params }) => {
-    const response = await request(method, params);
-    expect(response.status).toBe(400);
+    { method: 'UnknownMethod', params: { id: 'task-1' }, code: -32601 },
+    { method: 'GetTask', params: { id: 123 }, code: -32602 },
+    { method: 'SendMessage', params: {}, code: -32602 },
+  ])('answers invalid payloads for $method with a JSON-RPC error', async ({ method, params, code }) => {
+    const response = await request(method, params, '', 'bad-payload');
+    expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toContain('application/json');
-    expect(await response.json()).toHaveProperty('error');
+    expect(await response.json()).toMatchObject({ jsonrpc: '2.0', id: 'bad-payload', error: { code } });
   });
 });

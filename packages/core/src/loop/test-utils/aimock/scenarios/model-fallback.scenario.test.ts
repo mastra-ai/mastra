@@ -1,10 +1,10 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v5';
-import { it, expect, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { LLMock } from '@copilotkit/aimock';
 import { MockMemory } from '../../../../memory/mock';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
 /**
  * Model-list fallback across engines (moved from durable-agent-model-fallback,
@@ -25,6 +25,11 @@ const FAILED = {
 const RATE_LIMITED = {
   error: { message: 'rate limited', type: 'rate_limit_error', code: 'rate_limit_exceeded' },
   status: 429,
+} as const;
+
+const UNAUTHORIZED = {
+  error: { message: 'bad key', type: 'invalid_request_error', code: 'invalid_api_key' },
+  status: 401,
 } as const;
 
 const SHORT_TIMEOUT_MS = 200;
@@ -118,6 +123,64 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(await output.text).toBe('Fallback used');
     expect(calledModels(requests)).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+  });
+
+  // #33459: a non-retryable error skips the entry's retries; a retryable one uses them.
+  describe.each(['stream', 'generate'] as const)('through %s', method => {
+    async function callAgent(fixtures: (llm: LLMock) => void, expectStreamError: boolean) {
+      const llm = getMock();
+      const model = modelList(llm, [
+        { id: 'primary-model', maxRetries: 1 },
+        { id: 'fallback-model', maxRetries: 1 },
+      ]);
+      if (method === 'stream') {
+        const { output, requests, streamError } = await runLoopScenario({
+          engine,
+          errorProcessors: [],
+          llm,
+          prompt: 'hi',
+          model,
+          fixtures,
+          expectStreamError,
+        });
+        const text = expectStreamError ? undefined : await output.text;
+        return { called: calledModels(requests), text, error: streamError ?? output.error };
+      }
+      fixtures(llm);
+      const shared = await createSharedAgent(llm, { engine, errorProcessors: [], model });
+      let text: string | undefined;
+      let error: unknown;
+      try {
+        const result = await shared.agent.generate('hi', { errorProcessors: [] });
+        text = result.text;
+        error = result.error;
+      } catch (e) {
+        error = e;
+      } finally {
+        if (engine !== 'inngest') await shared.mastra.shutdown({ drainTimeout: 1000 });
+      }
+      return { called: calledModels(llm.getRequests()), text, error };
+    }
+
+    it('moves straight to the next model on a non-retryable error', async () => {
+      const { called, text, error } = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, UNAUTHORIZED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, UNAUTHORIZED);
+      }, true);
+      expect(called).toEqual(['primary-model', 'fallback-model']);
+      expect(text).toBeUndefined();
+      expect(String((error as any)?.message ?? JSON.stringify(error))).toContain('bad key');
+    });
+
+    it('uses the entry retries on a retryable error before falling back', async () => {
+      const { called, text, error } = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, RATE_LIMITED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: 'Fallback used' });
+      }, false);
+      expect(called).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+      expect(error).toBeUndefined();
+      expect(text).toBe('Fallback used');
+    });
   });
 
   it('never calls a disabled entry', async () => {
@@ -303,6 +366,27 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(calledModels(requests)).toEqual(['primary-model']);
   });
 
+  it('drops null optional keys when prepareStep returns the caller schema to a strict model', async () => {
+    // A step that hands back the caller's own schema object keeps the run's null conversion.
+    const schema = z.object({ reply: z.string(), note: z.string().optional() });
+    const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema },
+      prepareStep: async () => ({ structuredOutput: { schema } }),
+      model: () => [{ id: 'primary-model', model: openai('primary-model'), maxRetries: 0 }],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ reply: 'hi' });
+  });
+
   it('drops null optional keys when a strict fallback model answers structured output', async () => {
     // The primary sends a non-strict schema; the OpenAI fallback sends a strict one and answers
     // optional keys with null, which the schema only accepts once nulls become undefined.
@@ -380,9 +464,7 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(object).toEqual({ reply: 'hi' });
   });
 
-  // Durable engines validate against the agent's schema even when prepareStep sets its own, as on main.
-  const itValidatesStepSchema = engine === 'normal' || engine === 'fs' ? it : it.fails;
-  itValidatesStepSchema('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
+  it('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
     const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
     const { output, requests } = await runLoopScenario({
       engine,

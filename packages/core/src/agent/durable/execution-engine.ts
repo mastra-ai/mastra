@@ -118,7 +118,8 @@ function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolea
 
 export interface DurableWorkflowOptions {
   maxSteps?: number;
-  storesRunsInJournal: boolean;
+  /** The agent's configured storage version. Undefined takes the engine's default. */
+  storageVersion?: 1 | 2;
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
   logger: IMastraLogger;
   guardrailLogger?: IMastraLogger;
@@ -162,6 +163,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   createRunRuntime(host: RunRuntimeHost): DurableRunRuntime {
     return new DurableRunRuntime(host, this);
   }
+
+  /** Storage version of new runs when the agent doesn't set `storageVersion`. */
+  readonly defaultStorageVersion: 1 | 2 = 1;
 
   /** Default-engine runs publish from the process that executes them. */
   usesSharedRunLog(_logger: IMastraLogger): boolean {
@@ -519,21 +523,35 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * The persisted snapshots of active runs: `running` ones, and `pending` ones whose start was written. An evented
    * start is stored `pending` with the run's input until a worker takes it, so a start whose caller stopped before
    * any worker took it or settled it stays `pending`; recovery restarts it like a run that stopped while running.
+   *
+   * Runs leave and enter these statuses while the scan pages, so it doesn't page by offset alone: a run leaving the
+   * set would shift a later one past a batch boundary. Each batch instead ends at the oldest `createdAt` read so far,
+   * which a run leaving or a newer run starting doesn't move. When a batch is all one or two milliseconds of runs, that
+   * bound can't move, so the window is paged by offset and then checked for runs the pages skipped. `pending` is
+   * scanned before `running` so a run that starts between the two scans is still listed, and each run is yielded once.
    */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
-    for (const status of ['running', 'pending'] as const) {
-      for (let storagePage = 0; ; storagePage++) {
+    const seen = new Set<string>();
+    const summary: { reduces?: boolean } = {};
+    for (const status of ['pending', 'running'] as const) {
+      // Offset paging, at a fixed `toDate`, is the fallback when ties or the adapter's ordering stop the bound moving.
+      let toDate = options.toDate;
+      let storagePage = 0;
+      let newestFirst = true;
+      for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
           workflowName: this.workflowIds.loop,
           status,
           ...options,
+          toDate,
           perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
           page: storagePage,
         });
         for (const run of runs) {
+          if (seen.has(run.runId)) continue;
           let snapshot = run.snapshot;
           if (typeof snapshot === 'string') {
             try {
@@ -542,12 +560,98 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
               continue;
             }
           }
-          if (isActiveSnapshot(snapshot)) yield { run, snapshot };
+          if (!isActiveSnapshot(snapshot)) continue;
+          seen.add(run.runId);
+          yield { run, snapshot };
         }
-        // Stop also when an adapter ignores pagination and returns everything.
-        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
-        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
+        // Stop also when an adapter ignores pagination and returns everything. A full first page isn't trusted to be
+        // the last: adapters count in a separate query, so a run finishing in between can lower `total` below an unread
+        // run. Later pages that stop on `total` are covered by the skipped-run check.
+        if (
+          runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE ||
+          (storagePage > 0 && (storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total)
+        ) {
+          if (storagePage > 0 && newestFirst) {
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, options.fromDate, toDate, seen, summary);
+          }
+          break;
+        }
+
+        // The bound relies on `listWorkflowRuns()` listing newest `createdAt` first, which adapters that sort do. A batch
+        // that isn't in that order turns the bound off, so adapters that don't sort keep offset paging. A batch sharing
+        // one `createdAt` doesn't show the order (an oldest-first adapter lists it the same way), so it isn't bounded.
+        const createdAt = runs.map(run => new Date(run.createdAt).getTime());
+        newestFirst &&= createdAt.every((time, i) => i === 0 || time <= createdAt[i - 1]!);
+        // Keep the oldest row's millisecond in range: rows sharing it may not have been read, and the adapter may
+        // store `createdAt` more precisely than the `Date` it returns. Rows read again are skipped above.
+        const oldestTime = createdAt[createdAt.length - 1]!;
+        const oldest = new Date(oldestTime + 1);
+        const nextToDate = options.toDate && options.toDate < oldest ? options.toDate : oldest;
+        if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
+          if (storagePage > 0) {
+            // Rows skipped while paging by offset sort before this batch's first row, so they're at or after its
+            // oldest one. Rows older than that are read under the new bound.
+            const fromDate =
+              options.fromDate && options.fromDate.getTime() > oldestTime ? options.fromDate : new Date(oldestTime);
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, fromDate, toDate, seen, summary);
+          }
+          toDate = nextToDate;
+          storagePage = 0;
+        } else {
+          storagePage++;
+        }
       }
+    }
+  }
+
+  /**
+   * After the scan has paged a window of runs by offset, lists the ones it skipped. A run changing status while the
+   * window is paged shifts the others, so offset pages can skip a run that stayed active. One summary read lists every
+   * run in the window at a single moment, with small rows; any run in it the pages didn't return is read by ID. Adapters
+   * that ignore `summary` would return full snapshots for the whole window, so they're left as offset paging alone.
+   */
+  async *#listSkippedSnapshots(
+    workflowsStore: WorkflowsStorage,
+    status: 'pending' | 'running',
+    options: { resourceId?: string; fromDate?: Date; toDate?: Date },
+    fromDate: Date | undefined,
+    toDate: Date | undefined,
+    seen: Set<string>,
+    summary: { reduces?: boolean },
+  ) {
+    const query = { workflowName: DurableStepIds.AGENTIC_LOOP, status, ...options, fromDate, toDate, summary: true };
+    if (summary.reduces === undefined) {
+      const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: 1, page: 0 });
+      let snapshot: unknown = runs[0]?.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot);
+        } catch {
+          snapshot = undefined;
+        }
+      }
+      // Nothing in the window to test with: decide on a later window.
+      if (!snapshot || typeof snapshot !== 'object') return;
+      summary.reduces = !('context' in snapshot);
+    }
+    if (!summary.reduces) return;
+
+    const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: false });
+    for (const { runId } of runs) {
+      if (seen.has(runId)) continue;
+      const run = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+      if (!run) continue;
+      let snapshot = run.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot) as WorkflowRunState;
+        } catch {
+          continue;
+        }
+      }
+      if (!isActiveSnapshot(snapshot)) continue;
+      seen.add(runId);
+      yield { run, snapshot };
     }
   }
 
@@ -737,7 +841,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       // in-process engine (see resolveWorkflowEngine).
       engine: this.resolveWorkflowEngine(options.logger),
       shouldPersistSnapshot: this.resolveShouldPersistSnapshot(options.shouldPersistSnapshot),
-      autoStorageVersion: options.storesRunsInJournal,
+      autoStorageVersion: (options.storageVersion ?? this.defaultStorageVersion) === 2,
       getMastra: () => this.mastra,
     });
   }
@@ -754,7 +858,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   getWorkflow(options: DurableWorkflowOptions) {
     if (!this.#workflow) {
-      if (options.storesRunsInJournal) {
+      // Only an explicit version 2 warns: the default falls back to version 1 silently.
+      if (options.storageVersion === 2) {
         // Workflow creation is synchronous; inspect the registered store without initializing it.
         const storage = this.mastra?.getStorage();
         const workflowsStore = storage?.stores?.workflows;
@@ -829,7 +934,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       error.name = typeof serialized.details?.name === 'string' ? serialized.details.name : 'Error';
       return markErrorForStreamRejection(error);
     }
-    return new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
+    const error = new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
+    const { status, code, expose } = serialized as { status?: unknown; code?: unknown; expose?: unknown };
+    if (typeof status === 'number') Object.assign(error, { status });
+    if (typeof code === 'string' || typeof code === 'number') Object.assign(error, { code });
+    if (typeof expose === 'boolean') Object.assign(error, { expose });
+    return error;
   }
   workflowExecutionError(workflowError: unknown, fallbackMessage: string): Error {
     const serialized = (workflowError ?? {}) as { code?: unknown; id?: unknown };
@@ -1246,6 +1356,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
+
+  // On version 1, an evented run publishes megabytes of workflow events (#30236).
+  override readonly defaultStorageVersion: 1 | 2 = 2;
 
   /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
   static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {

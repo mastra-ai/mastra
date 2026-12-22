@@ -5,7 +5,7 @@
 // so installing it asked npmjs for those versions and failed with ERR_PNPM_NO_MATCHING_VERSION.
 //
 // This puts the checkout in that state for real: it adds a patch changeset for each of core's
-// workspace dependencies, runs the same `pnpm changeset-cli version` as the version-packages
+// workspace dependencies, runs the same `pnpm changeset version` as the version-packages
 // workflow (again while a bumped version is already on npmjs, as on a branch behind the latest
 // release), then runs compat.sh.
 //
@@ -63,13 +63,13 @@ for (let round = 1; published.length > 0; round++) {
       `Still on npmjs after ${MAX_ROUNDS} version rounds: ${published.map(name => `${name}@${versionOf(name)}`).join(', ')}`,
     );
   }
-  // A unique name: in pre mode, .changeset/pre.json records consumed changesets by name and skips them.
+  // A unique name: in pre mode, consumed changesets move to .changeset/pre/ and a reused name would collide there.
   writeFileSync(
     join(root, `.changeset/mcp-compat-version-packages-regression-${Date.now()}-${round}.md`),
     `---\n${published.map(name => `'${name}': patch`).join('\n')}\n---\n\nMCP compat regression check: simulate a version-packages PR.\n`,
   );
   const previous = Object.fromEntries(published.map(name => [name, versionOf(name)]));
-  execFileSync('pnpm', ['changeset-cli', 'version'], { cwd: root, stdio: 'inherit' });
+  execFileSync('pnpm', ['changeset', 'version'], { cwd: root, stdio: 'inherit' });
 
   const stillPublished = [];
   for (const name of published) {

@@ -2,8 +2,12 @@ import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import {
+  registerTenantCredentialResolver,
+  resetTenantCredentialResolverForTests,
+} from '../routes/tenant-credentials.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { hydrateSessionDefaultModel } from './default-model-hydration.js';
@@ -108,6 +112,33 @@ describe('scenario: a new user session starts on its owner default model', () =>
 
     expect(reopened.model.get()).toBe('openai/gpt-5.6');
   });
+});
+
+describe('scenario: a chat starts on a built-in model nobody chose', () => {
+  afterEach(() => resetTenantCredentialResolverForTests());
+
+  it.each(['openai/gpt-5.5', 'anthropic/claude-opus-4-6'])(
+    'stops calling the model unchosen once someone picks %s',
+    async picked => {
+      const { seed, controller } = await mountController();
+      registerTenantCredentialResolver(seed.credentials);
+      await controller.createSession({ resourceId: 'session-1', id: 'session-1', ownerId: 'code' });
+      // The UI binds the chat's thread after the session exists; nobody has picked a model yet.
+      const session = await controller.createSession({
+        resourceId: 'session-1',
+        id: 'session-1',
+        ownerId: 'code',
+        threadId: 'session-1',
+      });
+      const unchosen = () => (session.state.get() as Record<string, unknown>).factoryUnchosenModelId;
+      expect(unchosen()).toBe('openai/gpt-5.5');
+
+      await session.model.switch(picked);
+
+      expect(session.model.get()).toBe(picked);
+      expect(unchosen()).toBeUndefined();
+    },
+  );
 });
 
 describe('scenario: a hybrid Factory splits sessions from work-item runs', () => {

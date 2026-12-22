@@ -140,6 +140,34 @@ function resolveOutputText(messageList: MessageList): string {
   return lastResponseMessage ? coreContentToString(lastResponseMessage.content) : '';
 }
 
+/** A failed MessageHistory save, which the strict queue flush retries. */
+function isMessageHistoryFailure(error: unknown): boolean {
+  const details = (error as { details?: { failedStepId?: unknown } } | undefined)?.details;
+  return details?.failedStepId === 'processor:message-history';
+}
+
+/**
+ * Remove the last step's text from the reply when output processing failed on it, so the
+ * unchecked answer is never saved. Drops the reply entirely if nothing else is left in it.
+ */
+function dropUncheckedFinalText(messageList: MessageList): void {
+  const reply = messageList.get.response
+    .db()
+    .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
+  if (!reply) return;
+  if (reply.content.metadata && 'structuredOutput' in reply.content.metadata) {
+    const { structuredOutput: _rejected, ...metadata } = reply.content.metadata;
+    reply.content.metadata = metadata;
+  }
+  const parts = reply.content.parts;
+  const lastStepStart = parts.findLastIndex(part => part.type === 'step-start');
+  reply.content.parts = parts.filter(
+    (part, index) => index <= lastStepStart || (part.type !== 'text' && part.type !== 'reasoning'),
+  );
+  delete reply.content.content;
+  if (!reply.content.parts.some(part => part.type !== 'step-start')) messageList.removeByIds([reply.id]);
+}
+
 /**
  * Run the side effects that happen after the durable agentic loop reaches its
  * terminal state. Every durable engine calls this before emitting its finish
@@ -358,6 +386,7 @@ export async function runDurableFinishSideEffects({
   const outputTextBeforeProcessing = resolveOutputText(messageList);
 
   let rewrittenStepTexts: string[] | undefined;
+  let processorFailure: { error: unknown } | undefined;
   // Keep this MessageList for every later phase. ProcessorRunner applies
   // returned message arrays back onto it, including removals and replacements.
   if (!leavesOutputToCaller && registryEntry?.outputProcessors?.length) {
@@ -455,10 +484,18 @@ export async function runDurableFinishSideEffects({
           },
         };
       }
-      effectiveLogger.warn('[DurableAgent] Error running output processors', { runId, error });
-      // Ordinary history can retry through the strict queue flush below. OM owns
-      // its final write and skips that flush, so its failure must propagate here.
+      // Match Agent: a failing output processor (e.g. a guardrail whose backend is down)
+      // fails the turn instead of releasing the unchecked answer (#33470). A failed history
+      // save is retried by the strict queue flush below, unless OM owns the final write.
       if (durableState?.observationalMemory) throw error;
+      if (isMessageHistoryFailure(error)) {
+        effectiveLogger.warn('[DurableAgent] Error saving message history', { runId, error });
+      } else {
+        // Earlier steps (e.g. a completed tool call) were already through processing, so keep them;
+        // only the last step's text went unchecked. Save the rest, then fail the turn.
+        dropUncheckedFinalText(messageList);
+        processorFailure = { error };
+      }
     }
   }
 
@@ -522,6 +559,8 @@ export async function runDurableFinishSideEffects({
       throw error;
     }
   }
+
+  if (processorFailure) throw processorFailure.error;
 
   let titleGeneration: Promise<void> | undefined;
   let titleForStream: Promise<string | undefined> | undefined;
