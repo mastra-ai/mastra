@@ -104,6 +104,32 @@ export function toCanonicalModelItems(models: ModelItem[]): ModelItem[] {
   return [...byId.values()];
 }
 
+/**
+ * Keeps the models that match `query`, ranked: the typed id itself, ids containing every typed word, then models that
+ * only match fuzzily (typos). Each rank keeps the order of `models`. The order `fuzzyFilter` returns is not used: it
+ * takes the first letters it finds, so `opus` scores better scattered over `openrouter/...` than as a word further on.
+ */
+function searchModels(models: ModelItem[], query: string): ModelItem[] {
+  const typed = query.trim().toLowerCase();
+  // Split like fuzzyFilter does, so every literal match is a fuzzy match too.
+  const words = typed.split(/[\s/]+/);
+  const fuzzyMatches = new Set(
+    fuzzyFilter(models, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`),
+  );
+
+  const exact: ModelItem[] = [];
+  const literal: ModelItem[] = [];
+  const fuzzyOnly: ModelItem[] = [];
+  for (const model of models) {
+    if (!fuzzyMatches.has(model)) continue;
+    const id = model.id.toLowerCase();
+    if (id === typed) exact.push(model);
+    else if (words.every(word => id.includes(word))) literal.push(model);
+    else fuzzyOnly.push(model);
+  }
+  return [...exact, ...literal, ...fuzzyOnly];
+}
+
 // =============================================================================
 // ModelSelectorComponent
 // =============================================================================
@@ -172,11 +198,7 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
 
   setFilter(query: string): void {
     this.query = query;
-    // Apply fuzzy filter if there's a query, otherwise show all
-    // Sorting already puts models with API keys first
-    this.filteredModels = query
-      ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
-      : this.allModels;
+    this.filteredModels = query ? searchModels(this.allModels, query) : this.allModels;
 
     // Show "Use: query" only for a complete provider/model-shaped ID.
     // Plain search terms should select the best catalog match on Enter.

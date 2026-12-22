@@ -110,6 +110,92 @@ describe('model search', () => {
     selector.handleInput('\r');
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'mock/model-2' }));
   });
+
+  describe('against a gateway that also serves openrouter/... ids', () => {
+    const netlify = (modelName: string, useCount = 0): ModelItem => ({
+      id: `netlify/${modelName}`,
+      provider: 'netlify',
+      modelName,
+      hasApiKey: true,
+      useCount,
+    });
+    const catalog = [
+      netlify('openrouter/sao10k/l3-lunaris-8b'),
+      netlify('openrouter/scaledown/extract'),
+      netlify('anthropic/claude-sonnet-4-6'),
+      netlify('anthropic/claude-sonnet-5'),
+      netlify('anthropic/claude-opus-4-8'),
+      netlify('anthropic/claude-opus-5'),
+    ];
+
+    function search(query: string, options: { models?: ModelItem[]; currentModelId?: string } = {}) {
+      const selector = new ModelSelectorComponent({
+        tui: { requestRender: vi.fn() } as unknown as TUI,
+        models: options.models ?? catalog,
+        currentModelId: options.currentModelId,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      });
+      selector.setFilter(query);
+      return selector
+        .render(100)
+        .map(line =>
+          stripAnsi(line)
+            .replace(/^[→\s]+/, '')
+            .replace(/ ✓.*$/, '')
+            .trim(),
+        )
+        .filter(Boolean);
+    }
+
+    it('lists the opus models before ids that only have its letters scattered', () => {
+      expect(search('opus')).toEqual([
+        'netlify/anthropic/claude-opus-4-8',
+        'netlify/anthropic/claude-opus-5',
+        'netlify/anthropic/claude-sonnet-4-6',
+        'netlify/anthropic/claude-sonnet-5',
+        'netlify/openrouter/sao10k/l3-lunaris-8b',
+        'netlify/openrouter/scaledown/extract',
+      ]);
+    });
+
+    it('lists models with every typed word before models with only some of them', () => {
+      const expected = [
+        'netlify/anthropic/claude-opus-4-8',
+        'netlify/anthropic/claude-opus-5',
+        'netlify/anthropic/claude-sonnet-4-6',
+        'netlify/anthropic/claude-sonnet-5',
+        'netlify/openrouter/scaledown/extract',
+      ];
+      expect(search('claude opus')).toEqual(expected);
+      expect(search('Opus CLAUDE')).toEqual(expected);
+    });
+
+    it('keeps the current model, then the most used one, first among the matches', () => {
+      const rows = search('opus', {
+        models: [...catalog, netlify('anthropic/claude-opus-5-5', 3), netlify('anthropic/claude-opus-5-6')],
+        currentModelId: 'netlify/anthropic/claude-opus-5-6',
+      });
+      expect(rows.slice(0, 4)).toEqual([
+        'netlify/anthropic/claude-opus-5-6',
+        'netlify/anthropic/claude-opus-5-5',
+        'netlify/anthropic/claude-opus-4-8',
+        'netlify/anthropic/claude-opus-5',
+      ]);
+    });
+
+    it('still finds a model through a typo', () => {
+      expect(search('claude opuss')).toContain('netlify/anthropic/claude-opus-5');
+    });
+
+    it('puts a fully typed id first, before longer ids that contain it', () => {
+      const direct = { id: 'openai/gpt-6.2-sol', provider: 'openai', modelName: 'gpt-6.2-sol', hasApiKey: true };
+      expect(search('openai/gpt-6.2-sol', { models: [netlify('openai/gpt-6.2-sol', 3), direct] })).toEqual([
+        'openai/gpt-6.2-sol',
+        'netlify/openai/gpt-6.2-sol',
+      ]);
+    });
+  });
 });
 
 describe('Codex fast model selection', () => {

@@ -4,7 +4,8 @@ import type { McE2eScenario } from './types.js';
 
 export const modelSearchScenario = {
   name: 'model-search',
-  description: 'Searches connected models and keeps the current mode unchanged when API-key entry is cancelled.',
+  description:
+    'Searches connected models, lists real matches first, and keeps the current mode unchanged when API-key entry is cancelled.',
   testName: 'changes the current mode model with /model and aborts a cancelled key prompt',
   prepare({ appDataDir }) {
     const settingsPath = join(appDataDir, 'settings.json');
@@ -20,7 +21,7 @@ export const modelSearchScenario = {
         name: 'Model Search E2E',
         url: 'http://127.0.0.1:43212/v1',
         apiKey: 'sk-model-search-e2e',
-        models: ['old-model', 'new-model'],
+        models: ['old-model', 'new-model', 'pulsar-e2e', 'claude-opus-e2e'],
       },
     ];
     settings.customModelPacks = [
@@ -46,6 +47,14 @@ export const modelSearchScenario = {
     runtime.startLiveOutput(terminal);
     await runtime.waitForScreenText(/Project:\s+mastra/i, terminal);
     await runtime.waitForScreenText(/\bbuild · model-search-e2e\/old-model/i, terminal, 8_000);
+
+    terminal.submit('/model');
+    await runtime.waitForScreenText(/Select Model/i, terminal, 8_000);
+    // `model-search-e2e/pulsar-e2e` has the letters of `opus` in order and scores better than the id with the word itself.
+    terminal.write('opus e2e');
+    await runtime.waitForScreenText(/→ model-search-e2e\/claude-opus-e2e/i, terminal, 8_000);
+    terminal.write('\x1b');
+    await runtime.waitForScreenTextAbsent(/Select Model/i, terminal, 8_000);
 
     terminal.submit('/model');
     await runtime.waitForScreenText(/Select Model/i, terminal, 8_000);
