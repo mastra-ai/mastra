@@ -19,6 +19,8 @@ import type {
   VaultGrantLink,
   VaultPrincipal,
   VaultScope,
+  VaultCaller,
+  VaultCallerInput,
   GrantSigner,
   ResolvedCredential,
 } from './index';
@@ -326,6 +328,18 @@ export class Vault implements VaultBroker {
     return row;
   }
   readonly grants = this.#grants();
+
+  /** Resolves who a tool call acts as. `null` means the call gets no Vault access. */
+  async caller(input: VaultCallerInput): Promise<VaultCaller | null> {
+    if (this.#opts.scope) return (await this.#opts.scope(input)) ?? null;
+    const user = input.requestContext?.get('user') as { id?: unknown } | undefined;
+    const userId = typeof user?.id === 'string' && user.id ? user.id : undefined;
+    const agentId = input.agentId || undefined;
+    const orgId = this.#opts.orgId ?? 'default';
+    if (userId) return { orgId, principal: agentId ? { userId, agentId } : { userId } };
+    if (agentId) return { orgId, principal: { agentId } };
+    return null;
+  }
   #grants(bound?: VaultSubject, principal?: VaultPrincipal): VaultBroker['grants'] {
     return {
       create: async input => {
