@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
+import { effectsReady } from '../../../.storybook/tests/effects-ready';
 import { AgentChatFeaturesProvider } from '@/domains/agents/chat/features';
 import type { AgentChatFeatures, ToolActivityOptions } from '@/domains/agents/chat/features';
 import { ChatRunningContext } from '@/domains/chat/context/chat-context';
@@ -353,6 +354,7 @@ export const RollingLine: Story = {
     const canvas = within(canvasElement);
     // The second call folds the run into one line after a beat.
     const folds = { timeout: 3000 };
+    await effectsReady();
     await userEvent.keyboard('{ArrowRight}{ArrowRight}');
     await canvas.findByRole('group', { name: /^Reading docs\/refund-policy\.md/ }, folds);
     await userEvent.keyboard('{ArrowRight}');
