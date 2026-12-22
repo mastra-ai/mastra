@@ -244,6 +244,14 @@ describe('KnowledgePageGraph', () => {
       expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
     });
 
+    it('names a scope with its address on hover, so two scopes with one name can be told apart', async () => {
+      const user = userEvent.setup();
+      renderGraph({ pages: [page('team', null, { name: 'Team', address: 'team:support' })] });
+      const scope = document.querySelector<HTMLElement>('[data-page-id="team"] .knowledge-circle');
+      await user.hover(scope ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Team (team:support)');
+    });
+
     it('keeps the whole page name in the tooltip, and the circle text to the circle', () => {
       renderGraph({
         pages: [
@@ -645,6 +653,13 @@ describe('KnowledgePageGraph', () => {
         expect(onHover).toHaveBeenLastCalledWith('ticket');
         fireEvent.mouseLeave(dot('ticket'));
         expect(onHover).toHaveBeenLastCalledWith(null);
+        // Reaching the dot by keyboard gives its name the same count.
+        const wrapper = dot('ticket').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('ticket node not drawn');
+        fireEvent.focus(wrapper);
+        expect(wrapper.getAttribute('aria-label')).toContain('(6 not shown)');
+        fireEvent.blur(wrapper);
+        expect(wrapper.getAttribute('aria-label')).not.toContain('not shown');
       });
 
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {

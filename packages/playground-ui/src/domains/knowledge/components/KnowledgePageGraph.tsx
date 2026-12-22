@@ -13,7 +13,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { CSSProperties, ReactElement, ReactNode, SVGProps } from 'react';
 
 import { arcPoints } from '../lib/arcPath';
-import { fitWords } from '../lib/circleText';
+import { fitWords, wrappedLineCount } from '../lib/circleText';
 import {
   fitAllViewport,
   fitDuration,
@@ -625,15 +625,17 @@ function circleName(page: KnowledgePagePayload, kind: string): string {
 }
 
 /**
- * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a page's circle
- * already shows its kind, name and counts, so it only adds the full name when the circle cuts it short.
+ * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a scope adds its
+ * address; a page's circle already shows its kind, name and counts, so it only adds the full name when the circle
+ * cuts it short.
  */
 function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact: boolean): string | undefined {
   const { page } = data;
   if (isPlaceholder(page) || isRestCircle(page) || isScopeGroup(page)) return circleTooltip(data, kind);
   const name = scopeTitle(page);
-  const lines = compact ? 2 : 3;
-  const cut = fitWords(name, fit) !== name || name.length > fit * lines;
+  // Two scopes can share a name (Team at team:a and team:b); their addresses tell them apart.
+  if (page.isScope && page.address && name !== page.address) return `${name} (${page.address})`;
+  const cut = fitWords(name, fit) !== name || wrappedLineCount(name, fit) > (compact ? 2 : 3);
   return cut ? name : undefined;
 }
 
@@ -2304,6 +2306,18 @@ function KnowledgePageGraphInner({
     if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
   }, []);
   const onNodeMouseLeave = useCallback(() => setHoveredId(null), []);
+  // A node the keyboard lands on is treated as hovered, so its name and highlight match what a pointer gets.
+  const focusedNode = (target: EventTarget) => {
+    if (!(target instanceof HTMLElement) || !target.matches('.react-flow__node')) return undefined;
+    return latest.current.laidOut.nodes.find(node => node.id === target.dataset.id);
+  };
+  const onNodeFocus = (event: React.FocusEvent) => {
+    const node = focusedNode(event.target);
+    if (node) onNodeMouseEnter(event, node);
+  };
+  const onNodeBlur = (event: React.FocusEvent) => {
+    if (focusedNode(event.target)) setHoveredId(null);
+  };
   const onNodeClick = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') {
       const tag = node.data as PageFlowNode['data'] & Partial<ItemTagData>;
@@ -2358,6 +2372,8 @@ function KnowledgePageGraphInner({
       data-emphasis={neighbours ? 'on' : undefined}
       data-testid="knowledge-page-graph"
       onKeyDown={onKeyDown}
+      onFocus={onNodeFocus}
+      onBlur={onNodeBlur}
       onWheelCapture={stopSettling}
       onPointerDownCapture={event => {
         stopSettling();
