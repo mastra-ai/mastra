@@ -400,7 +400,6 @@ describe('NotificationsLibSQL', () => {
     const updated = await store.updateNotification({
       id: 'summary-then-deliver',
       threadId: 'thread-1',
-      summaryAt: null,
       summarySignalId: 'summary-signal-1',
     });
 

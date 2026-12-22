@@ -169,18 +169,20 @@ async function recordDeliveryFailure({
   record,
   now,
   error,
+  releaseSummary = false,
 }: {
   storage: NotificationsStorage;
   record: NotificationRecord;
   now: Date;
   error: unknown;
+  /** Put back the `summaryAt` this dispatch cleared by claiming. Never set it for a claim another dispatch may hold. */
+  releaseSummary?: boolean;
 }) {
   await storage.updateNotification({
     id: record.id,
     threadId: record.threadId,
     ...resolveDeliveryFailureUpdate(record),
-    // A summary claims its records by clearing `summaryAt`; restore it so a failed summary retries.
-    summaryAt: record.summaryAt,
+    ...(releaseSummary ? { summaryAt: record.summaryAt } : {}),
     lastDeliveryAttemptAt: now,
     lastDeliveryError: errorMessage(error),
   });
@@ -195,17 +197,19 @@ async function deferBlockedDelivery({
   storage,
   records,
   now,
+  releaseSummary = false,
 }: {
   storage: NotificationsStorage;
   records: NotificationRecord[];
   now: Date;
+  /** Put back the `summaryAt` this dispatch cleared by claiming, so the next pass finds the records due. */
+  releaseSummary?: boolean;
 }) {
   for (const record of records) {
     await storage.updateNotification({
       id: record.id,
       threadId: record.threadId,
-      // A summary claims its records by clearing `summaryAt`; put it back so the next pass finds them due.
-      summaryAt: record.summaryAt,
+      ...(releaseSummary ? { summaryAt: record.summaryAt } : {}),
       lastDeliveryAttemptAt: now,
     });
   }
@@ -303,11 +307,14 @@ async function sendNotificationSummary({
   mastra,
   storage,
   records,
+  claimed,
   now,
 }: {
   mastra: Mastra;
   storage: NotificationsStorage;
   records: NotificationRecord[];
+  /** Filled with the records this dispatch claims, so the caller can release them if sending fails. */
+  claimed: Set<NotificationRecord>;
   now: Date;
 }): Promise<{ records: NotificationRecord[]; signal: CreatedAgentSignal } | null> {
   const first = records[0];
@@ -325,12 +332,12 @@ async function sendNotificationSummary({
   });
   if (decision.hold) return null;
   // Claim before sending, so of overlapping dispatches over one due set only one summarizes each
-  // record. Narrowed in place: the caller's failure handling then covers only the claimed records.
-  const claimed: NotificationRecord[] = [];
-  for (const record of records) {
-    if (await storage.claimNotificationSummary({ threadId: record.threadId, id: record.id, now })) claimed.push(record);
+  // record. Records another dispatch claimed are dropped in place, so the caller's failure handling
+  // leaves them alone.
+  for (const record of [...records]) {
+    if (await storage.claimNotificationSummary({ threadId: record.threadId, id: record.id, now })) claimed.add(record);
+    else records.splice(records.indexOf(record), 1);
   }
-  records.splice(0, records.length, ...claimed);
   if (records.length === 0) return null;
   // The all-low-priority batch persists without waking, so it never starts a
   // run. It still needs the policy's request context: resolving the agent's
@@ -368,7 +375,7 @@ async function sendNotificationSummary({
   // propagate so the caller records the notifications as failed deliveries.
   const accepted = await result.accepted;
   if (accepted.action === 'blocked') {
-    await deferBlockedDelivery({ storage, records, now });
+    await deferBlockedDelivery({ storage, records, now, releaseSummary: true });
     return null;
   }
   await result.persisted;
@@ -512,14 +519,15 @@ async function dispatchRecords({
 
     for (const item of items) {
       if (item.type === 'summary') {
+        const claimed = new Set<NotificationRecord>();
         try {
-          const result = await sendNotificationSummary({ mastra, storage, records: item.records, now });
+          const result = await sendNotificationSummary({ mastra, storage, records: item.records, claimed, now });
           if (!result) continue;
           delivered.push(...result.records);
           signals.push(result.signal);
         } catch (error) {
           for (const record of item.records) {
-            await recordDeliveryFailure({ storage, record, now, error });
+            await recordDeliveryFailure({ storage, record, now, error, releaseSummary: claimed.has(record) });
             failed.push({ record, error: errorMessage(error) });
           }
         }
