@@ -472,7 +472,8 @@ describeForAllEngines('AIMock loop scenario: callbacks from defaultOptions', eng
     await result.consumeStream?.();
     result.cleanup?.();
 
-    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    // On Inngest the run's own workflow reports it, after the iteration's workflow ended the stream.
+    await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 5_000 });
     expect(errors[0].error).toBeInstanceOf(Error);
     expect(errors[0].error.message).toContain('Lookup result rejected');
     expect(Object.keys(errors[0].error)).not.toContain('mastraRunUsage');
