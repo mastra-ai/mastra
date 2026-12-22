@@ -291,6 +291,26 @@ class TemporalExecutionEngine {
     return payload;
   }
 
+  // The run is suspended when a step waits for its resume and no parallel step next to it still
+  // runs or has failed. A client that waits for the run reads this status.
+  reportStatus(stepResults, group) {
+    const suspended = group?.running > 0 || group?.failed ? [] : [...this.suspendedSteps];
+    this.currentResult = {
+      status: suspended.length > 0 ? 'suspended' : 'running',
+      input: this.initData,
+      state: this.initialState,
+      steps: stepResults,
+      ...(suspended.length > 0 && {
+        suspended: suspended.map(id => [id]),
+        suspendPayload: Object.fromEntries(suspended.map(id => [id, stepResults[id].suspendPayload])),
+        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, {
+          stepId
+        }])),
+        ...this.trace
+      })
+    };
+  }
+
   // Record steps in the core StepResult shape ({ status, payload, output, startedAt, endedAt }).
   async recordStep(stepResults, id, payload, run, group) {
     const startedAt = Date.now();
@@ -319,24 +339,11 @@ class TemporalExecutionEngine {
           this.resumeLabels.set(label, id);
         }
       }
-      this.currentResult = {
-        status: 'suspended',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults,
-        suspended: [[id]],
-        suspendPayload: {
-          [id]: suspendPayload
-        },
-        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, {
-          stepId
-        }])),
-        ...this.trace
-      };
       this.suspendedSteps.add(id);
       if (group) {
         group.running--;
       }
+      this.reportStatus(stepResults, group);
       try {
         // The run is suspended only when nothing in it still runs. A sibling branch that still runs
         // keeps the run span open, so its failure still fails the run span.
@@ -365,12 +372,7 @@ class TemporalExecutionEngine {
           }
         }
       }
-      this.currentResult = {
-        status: 'running',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults
-      };
+      this.reportStatus(stepResults, group);
       if (this.suspendedSpan) {
         const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
@@ -403,12 +405,7 @@ class TemporalExecutionEngine {
       startedAt,
       endedAt: Date.now()
     };
-    this.currentResult = {
-      status: 'running',
-      input: this.initData,
-      state: this.initialState,
-      steps: stepResults
-    };
+    this.reportStatus(stepResults, group);
     return output;
   }
   activityParams(inputData, extra = {}) {
@@ -530,6 +527,7 @@ class TemporalExecutionEngine {
           };
           const settled = await Promise.allSettled(entry.steps.map(step => this.executeEntry(step, inputData, stepResults, group).then(output => {
             group.running--;
+            this.reportStatus(stepResults, group);
             // The last running branch ended while another waits for its resume.
             if (this.runSpan?.snapshot && group.running === 0 && this.suspendedSteps.size > 0) {
               return this.suspendRunSpan().then(() => output);
