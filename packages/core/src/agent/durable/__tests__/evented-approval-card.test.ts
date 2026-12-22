@@ -249,6 +249,7 @@ describe('an evented run that asks for approval posts one approval card', () => 
     it(`answering the card another process posted with ${action} resumes the run and replies in the thread`, async () => {
       const { platform, click, deployedOn } = await runUntilParked({ handOff: true, liveRender: true });
       await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      expect(deployedOn).toHaveLength(0);
       await click(action);
       await vi.waitFor(
         () => expect(platform.posts.some(post => JSON.stringify(post.content).includes('All done.'))).toBe(true),
