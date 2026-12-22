@@ -18,12 +18,6 @@ export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<Sign
 /** The stored message a run starts with. `gone` is set when it was cancelled or another run took it first. */
 export type StoredStartInput = { signal: { id: string }; gone?: boolean };
 
-/** Finds the store of one agent's threads, for one call. */
-export interface ThreadStoreFinder {
-  find: () => AdmissionAnswer;
-  callsMemoryFunction: boolean;
-}
-
 /** What an agent knows about where its threads are stored. */
 export interface ThreadStoreSource {
   mastra: Mastra;

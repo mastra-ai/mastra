@@ -46,12 +46,7 @@ async function setup() {
     resourceId,
   });
   /** The hold of one server. */
-  const hold = (
-    findStore: () => AdmissionAnswer,
-    resourceId = 'customer',
-    runtime = new AgentThreadStreamRuntime(),
-    callsMemoryFunction = false,
-  ) =>
+  const pick = (findStore: () => AdmissionAnswer, resourceId = 'customer', runtime = new AgentThreadStreamRuntime()) =>
     engine.threadHold(
       {
         runtime,
@@ -59,8 +54,9 @@ async function setup() {
         agent,
         memory: new CallMemory({ getMemory: async () => new MockMemory({ storage }) }, new RequestContext()),
       },
-      { find: findStore, callsMemoryFunction },
+      findStore,
     );
+  const hold = async (...args: Parameters<typeof pick>) => pick(...args);
 
   const claimRun = async () => {
     const workflowsStore = (await storage.getStore('workflows'))!;
@@ -77,7 +73,7 @@ async function setup() {
     return run;
   };
 
-  return { hold, store, pubsub, claimRun, thread: threadOf('customer') };
+  return { pick, hold, store, pubsub, claimRun, thread: threadOf('customer') };
 }
 
 /** Puts `run` on the thread as a start does. Resolves how it leaves again. */
@@ -88,53 +84,27 @@ async function enterStoredThread(hold: ThreadHold, run: ExecutionFence) {
 }
 
 describe('how a durable agent holds a thread', () => {
-  it('is known at once when the store is, and always the lease without a resource', async () => {
-    const { hold, store } = await setup();
+  it('is picked at once when the store is known, and is always the lease without a resource', async () => {
+    const { pick, store } = await setup();
 
-    expect(hold(() => store).usesLease).toBe(false);
-    expect(hold(() => undefined)).toBeInstanceOf(LeaseThreadHold);
+    expect(pick(() => store)).toBeInstanceOf(DurableThreadHold);
+    expect(pick(() => undefined)).toBeInstanceOf(LeaseThreadHold);
 
     const findStore = vi.fn(() => store);
-    const engineHold = hold(findStore, '');
-    expect(engineHold.usesLease).toBe(true);
+    expect(pick(findStore, '')).toBeInstanceOf(LeaseThreadHold);
     expect(findStore).not.toHaveBeenCalled();
   });
 
-  it('can only be asked once storage has answered', async () => {
-    const { hold, store } = await setup();
-    const held = hold(async () => store);
+  it('is picked once storage has answered, and not at all when storage fails', async () => {
+    const { pick, store } = await setup();
 
-    expect(held).toBeInstanceOf(DurableThreadHold);
-    expect(() => held.usesLease).toThrow('Await `hold.settle()` first');
+    expect(await pick(async () => store)).toBeInstanceOf(DurableThreadHold);
+    expect(await pick(async () => undefined)).toBeInstanceOf(LeaseThreadHold);
 
-    await held.settle();
-    expect(held.settle()).toBeUndefined();
-    expect(held.usesLease).toBe(false);
-  });
-
-  it('calls a memory function only once a caller needs the answer', async () => {
-    const { hold, store } = await setup();
-    const findStore = vi.fn(async () => store);
-    const held = hold(findStore, 'customer', undefined, true);
-    expect(findStore).not.toHaveBeenCalled();
-
-    expect(await held.activeRun()).toBeUndefined();
-    expect(held.usesLease).toBe(false);
-    expect(findStore).toHaveBeenCalledTimes(1);
-  });
-
-  it('is the lease after a failure, until storage answers', async () => {
-    const { hold, store } = await setup();
-    const findStore = vi.fn<() => Promise<SignalRunAdmissionStore>>(async () => store);
-    findStore.mockRejectedValueOnce(new Error('storage unavailable'));
-    const held = hold(findStore);
-
-    await held.settle();
-    expect(held.usesLease).toBe(true);
-
-    expect(await held.reserve('run')).toEqual({ acquired: true, owner: 'run' });
-    expect(held.usesLease).toBe(false);
-    expect(findStore).toHaveBeenCalledTimes(2);
+    const failing = async () => {
+      throw new Error('storage unavailable');
+    };
+    await expect(pick(failing)).rejects.toThrow('storage unavailable');
   });
 });
 
@@ -144,8 +114,8 @@ describe.each(['the lease', 'storage'] as const)('a thread held through %s', kin
     const usesStorage = kind === 'storage';
     const findStore = () => (usesStorage ? store : undefined);
     const runtime = new AgentThreadStreamRuntime();
-    const here = hold(findStore, 'customer', runtime);
-    const elsewhere = hold(findStore);
+    const here = await hold(findStore, 'customer', runtime);
+    const elsewhere = await hold(findStore);
     const run = await claimRun();
     const { runId } = run;
     const announced = (id: string): AnnouncedRun => ({ runId: id, hasClaim: usesStorage, storesSignals: usesStorage });
@@ -176,8 +146,8 @@ describe.each(['the lease', 'storage'] as const)('a thread held through %s', kin
 describe('a start on a thread that another server holds', () => {
   it('is refused by the lease, which names the holder, until the holder gives it back', async () => {
     const { hold } = await setup();
-    const here = hold(() => undefined);
-    const elsewhere = hold(() => undefined);
+    const here = await hold(() => undefined);
+    const elsewhere = await hold(() => undefined);
     await elsewhere.reserve('holder');
 
     const refused = await here.reserve('run');
@@ -191,8 +161,8 @@ describe('a start on a thread that another server holds', () => {
   it('waits when storage holds the thread, and takes no lease', async () => {
     const { hold, store, pubsub, claimRun } = await setup();
     const lease = vi.spyOn(pubsub, 'acquireLease');
-    const here = hold(() => store);
-    const elsewhere = hold(() => store);
+    const here = await hold(() => store);
+    const elsewhere = await hold(() => store);
     const [holder, run] = await Promise.all([claimRun(), claimRun()]);
     const leave = await enterStoredThread(elsewhere, holder);
     // Resolves once the store refused the thread to `run`.
@@ -210,41 +180,25 @@ describe('a start on a thread that another server holds', () => {
   });
 });
 
-describe('a stop while storage cannot be found', () => {
-  it('reaches the run on the lease, and fails when the lease names none', async () => {
-    const { hold } = await setup();
-    const held = hold(async () => {
-      throw new Error('storage unavailable');
-    });
-    await expect(held.runToStop()).rejects.toThrow('storage unavailable');
-
-    await hold(() => undefined).reserve('run');
-    expect(await held.runToStop()).toBe('run');
-  });
-});
-
 describe('a message for the run on a thread', () => {
   const signal = createSignal({ type: 'user', contents: 'also add a note' });
 
   it('is not answered by a lease', async () => {
     const { hold } = await setup();
-    const held = hold(() => undefined);
+    const held = await hold(() => undefined);
 
     expect(held.sendToHolder({ signal, queued: false, ifActive: 'deliver' })).toBeUndefined();
   });
 
   it('gets the answer its sender asked for, and none on a free thread', async () => {
     const { hold, store, claimRun } = await setup();
-    const elsewhere = hold(() => store);
+    const elsewhere = await hold(() => store);
     const send = (options: { ifActive?: 'deliver' | 'persist' | 'discard'; onlyRunId?: string; scopes?: string[] }) =>
       elsewhere.sendToHolder({ signal, queued: false, ifActive: 'deliver', ...options });
     expect(await send({ ifActive: 'persist' })).toBeUndefined();
 
     const run = await claimRun();
-    await enterStoredThread(
-      hold(() => store),
-      run,
-    );
+    await enterStoredThread(await hold(() => store), run);
     const holderRunId = run.runId;
 
     const saved = { holderRunId, accepted: { action: 'persist' } };

@@ -6,14 +6,12 @@ import type { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import type { AgentSignalActiveBehavior, SendAgentSignalAccepted } from '../types';
 import type { CallMemory } from './call-memory';
 
+/** A promise only until storage has answered. Rejects when it can't be asked. */
+export type PickedThreadHold = ThreadHold | Promise<ThreadHold>;
+
 /** How an agent's runs hold one thread. The agent's execution engine picks the class. */
 export interface ThreadHold {
-  /** Resolves once storage has said how the thread is held. `undefined` when that is known already. */
-  settle(): Promise<void> | undefined;
-  /**
-   * Whether runs take the legacy thread lease. Throws until `settle()` resolved. The hold of a started run never
-   * throws.
-   */
+  /** Whether runs on this thread take the legacy thread lease, which the runtime renews and releases. */
   readonly usesLease: boolean;
 
   /** The run on the thread that still executes or is parked. */
