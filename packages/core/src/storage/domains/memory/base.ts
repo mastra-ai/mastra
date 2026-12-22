@@ -174,9 +174,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * Mark `fence` as retired once the execution holding it has settled, by
    * setting `retiredAt` from the store's clock. Only takes effect while
    * `fence` is still the run's current fence, so a late retire cannot mark a
-   * newer execution's fence. Returns whether it took effect. Retiring does not
-   * change which writes are accepted; it only makes the fence eligible for
-   * `memory.runFences` retention.
+   * newer execution's fence. Returns whether it took effect. Retiring makes
+   * the fence eligible for `memory.runFences` retention, and makes
+   * `tryAdmitSignalRun` refuse it; every other write still accepts it.
    */
   async retireRunFence(_fence: RunFence): Promise<boolean> {
     throw runFencingNotSupportedError('memory', this.constructor.name);
@@ -332,9 +332,10 @@ export abstract class MemoryStorage extends StorageDomain {
   //   signal run, and not claimable until that run closes or another run
   //   replaces it, which moves the row to pending.
   // - message: under T, saved like any other message.
-  // Taken rows belong to T, not to the run that took them. The thread lease, or the run fence a claim carries, lets one run of T take signals at a time. So a claim
-  // by T's signal run also returns rows that an earlier run took and never
-  // closed. The thread row records T's signal run, the only run allowed to
+  // Taken rows belong to T, not to the run that took them. The thread lease,
+  // or the run fence a claim carries, lets one run of T take signals at a
+  // time. So a claim by T's signal run also returns rows that an earlier run
+  // took and never closed. The thread row records T's signal run, the only run allowed to
   // insert for a run or claim. A signal sent to T belongs to T whatever
   // resource its message named.
   //
@@ -395,6 +396,10 @@ export abstract class MemoryStorage extends StorageDomain {
   //   SQL to tell them apart, and the layout has neither. A delete or update
   //   could test the thread id it read, but would then skip a write that races
   //   an ordinary move of the message to another thread, so it writes by id.
+  // - A thread deleted while a run holds it, whose id an app then reuses for a
+  //   new thread, is that app's choice and not guarded here. The old run's
+  //   claims and close find it is no longer the signal run and change nothing,
+  //   but a later admission of that run (a resume) records it on the new thread.
   // - No store filters queued rows out of reads by message id. A caller that
   //   must not treat one as a message checks
   //   `isQueueThreadId(message.threadId)`, as `dbMessagesToStateSignals` does.
@@ -518,7 +523,8 @@ export abstract class MemoryStorage extends StorageDomain {
    *
    * With `fence` (for `runId`), on adapters that implement `tryAdmitSignalRun`: rejects with
    * `RunFenceConflictError` and changes nothing unless it is the run's current memory fence.
-   * Other adapters ignore it.
+   * Other adapters ignore it. A retired fence is not refused here or by `closeSignalRun`: an
+   * execution's fence is retired only once it has settled, after its last claim and close.
    * @experimental
    */
   async claimPendingSignals(_args: {
@@ -535,8 +541,9 @@ export abstract class MemoryStorage extends StorageDomain {
    * id never names a queued row: a run consumes a row by claiming it or by
    * starting with it, a claim never returns a queued row, and a run that
    * keeps its signals here named itself the signal run through
-   * `setSignalRun` before it started, which made the thread's queued rows
-   * pending. Then, if the
+   * `setSignalRun` or `tryAdmitSignalRun` before it started, which made the
+   * thread's queued rows pending (an admitted run's own input rows it took as
+   * taken). Then, if the
    * thread's signal run is still `runId`, move its other taken rows and its
    * queued rows to pending and clear the signal run. A close that comes after another run
    * became the signal run deletes only what it consumed and leaves the other

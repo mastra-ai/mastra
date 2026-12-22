@@ -184,8 +184,11 @@ class ThreadMetadataCallbackError {
   constructor(readonly cause: unknown) {}
 }
 
-/** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
-class SignalRunAdmissionRefused extends Error {
+/**
+ * Thrown inside `tryAdmitSignalRun`'s transaction to roll it back, then answered from `holder`: admitted when the
+ * thread already names the admitting run, refused otherwise (with `inputGone` when an input row was gone).
+ */
+class SignalRunAdmissionRollback extends Error {
   constructor(
     readonly holder: string | null,
     readonly inputGone = false,
@@ -200,6 +203,8 @@ export class MemoryLibSQL extends MemoryStorage {
   readonly supportsObservationalMemoryHistorySearch = true;
   override readonly supportsPendingSignals: boolean = true;
 
+  // False for an in-memory database, an embedded replica (`syncUrl`) and a local client passed in, so thread
+  // admission never names this store for them and their runs keep the thread lease.
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return this.#sharedAcrossProcesses;
   }
@@ -2158,10 +2163,10 @@ export class MemoryLibSQL extends MemoryStorage {
             // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread
             // has since moved to another resource): admitted with nothing checked or moved, so rows sent to it
             // meanwhile stay claimable.
-            if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+            if (holder === fence.runId) throw new SignalRunAdmissionRollback(holder);
             if (thread.resourceId !== resourceId) throw notFound();
             if (predecessor) {
-              if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);
+              if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRollback(holder);
               // The predecessor's close: its consumed rows go, its other taken rows go back to pending.
               await tx.execute({
                 sql: `DELETE FROM "${TABLE_MESSAGES}" WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
@@ -2198,12 +2203,12 @@ export class MemoryLibSQL extends MemoryStorage {
                       WHERE thread_id IN (?, ?) AND id IN (SELECT value FROM json_each(?))`,
                 args: [takenId, pendingId, queuedId, JSON.stringify(inputs)],
               });
-              if (taken.rowsAffected < inputs.length) throw new SignalRunAdmissionRefused(holder, true);
+              if (taken.rowsAffected < inputs.length) throw new SignalRunAdmissionRollback(holder, true);
             }
             return { acquired: true as const };
           }).catch((error: unknown) => {
             // Answered here, once rolled back, so the write retry neither sees nor logs a refusal.
-            if (!(error instanceof SignalRunAdmissionRefused)) throw error;
+            if (!(error instanceof SignalRunAdmissionRollback)) throw error;
             if (error.holder === fence.runId) return { acquired: true as const };
             return {
               acquired: false as const,
@@ -2338,9 +2343,10 @@ export class MemoryLibSQL extends MemoryStorage {
     const isSignalRun = `EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`;
     const takenThreadId = takenQueueThreadId(threadId);
     try {
-      // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
-      // bug outside storage; this does not guard against it. Rows of a run that ended without its
-      // close come back here, consumed ones included, instead of staying out of reach.
+      // Taken rows belong to the thread, not to a run. Without a fence, a second live run taking on this
+      // thread is a bug outside storage that this does not guard against; with one, a run whose fence a
+      // successor raised is refused. Rows of a run that ended without its close come back here,
+      // consumed ones included, instead of staying out of reach.
       // With a fence, every statement is gated on it, in one batch behind its check.
       const [, claimed] = await this.#signalRunBatch(
         'claimPendingSignals',
@@ -2382,9 +2388,10 @@ export class MemoryLibSQL extends MemoryStorage {
     const takenThreadId = takenQueueThreadId(threadId);
     try {
       // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-      // close of an earlier run deletes what that run consumed. A second live run taking on this
-      // thread is a bug outside storage; this does not guard against it. The delete goes by id;
-      // ids are assumed unique.
+      // close of an earlier run deletes what that run consumed. Without a fence, a second live run
+      // taking on this thread is a bug outside storage that this does not guard against; with one, the
+      // close is refused or changes nothing once the run lost the thread. The delete goes by id; ids are
+      // assumed unique.
       // The move reads the signal run before the last statement clears it.
       const isSignalRun = `EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`;
       await this.#signalRunBatch('closeSignalRun', this.#signalRunFenceCheck(fence, runId, 'closeSignalRun'), [

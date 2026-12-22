@@ -1015,9 +1015,10 @@ export class InMemoryMemory extends MemoryStorage {
     this.assertSignalRunFence(fence, runId, 'claimPendingSignals');
     if (!this.db.threads.has(threadId) || this.db.signalRunIds.get(threadId) !== runId) return [];
 
-    // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
-    // bug outside storage; this does not guard against it. Rows of a run that ended without its
-    // close come back here, consumed ones included, instead of staying out of reach.
+    // Taken rows belong to the thread, not to a run. Without a fence, a second live run taking on this
+    // thread is a bug outside storage that this does not guard against; with one, a run whose fence a
+    // successor raised is refused above. Rows of a run that ended without its close come back here,
+    // consumed ones included, instead of staying out of reach.
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);
@@ -1043,9 +1044,10 @@ export class InMemoryMemory extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
     this.assertSignalRunFence(fence, runId, 'closeSignalRun');
     // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-    // close of an earlier run deletes what that run consumed. A second live run taking on this
-    // thread is a bug outside storage; this does not guard against it. The delete goes by id;
-    // ids are assumed unique.
+    // close of an earlier run deletes what that run consumed. Without a fence, a second live run
+    // taking on this thread is a bug outside storage that this does not guard against; with one, the
+    // close is refused or changes nothing once the run lost the thread. The delete goes by id; ids are
+    // assumed unique.
     const current = this.db.signalRunIds.get(threadId) === runId;
     // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the signal run on
     // (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a consumed id left under taken now

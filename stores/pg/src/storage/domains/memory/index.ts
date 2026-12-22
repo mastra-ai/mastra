@@ -129,8 +129,11 @@ const READ_COMMITTED: TxOptions = { isolationLevel: 'read committed' };
 const READ_ONLY_UNTIL_BEGIN: TxOptions = { readOnlyUntilBegin: true };
 const READ_COMMITTED_READ_ONLY_UNTIL_BEGIN: TxOptions = { ...READ_COMMITTED, ...READ_ONLY_UNTIL_BEGIN };
 
-/** Thrown inside `tryAdmitSignalRun`'s transaction to roll it back and answer with the current signal run. */
-class SignalRunAdmissionRefused extends Error {
+/**
+ * Thrown inside `tryAdmitSignalRun`'s transaction to roll it back, then answered from `holder`: admitted when the
+ * thread already names the admitting run, refused otherwise (with `inputGone` when an input row was gone).
+ */
+class SignalRunAdmissionRollback extends Error {
   constructor(
     readonly holder: string | null,
     readonly inputGone = false,
@@ -2560,11 +2563,11 @@ export class MemoryPG extends MemoryStorage {
         // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread has
         // since moved to another resource): answered as admitted below, with nothing checked or moved, so rows
         // sent to it meanwhile stay claimable. Throwing rolls back a predecessor raise.
-        if (holder === fence.runId) throw new SignalRunAdmissionRefused(holder);
+        if (holder === fence.runId) throw new SignalRunAdmissionRollback(holder);
         if (thread.resourceId !== resourceId) throw notFound();
         if (predecessor) {
           // A refused raise must not survive either: throwing rolls back the raise of a run that moved on.
-          if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRefused(holder);
+          if (!raised || holder !== predecessor.fence.runId) throw new SignalRunAdmissionRollback(holder);
         } else if (holder !== null) {
           return { acquired: false as const, holder };
         }
@@ -2591,12 +2594,12 @@ export class MemoryPG extends MemoryStorage {
         ]);
         // A missing input throws to roll back everything above.
         if (inputs.length && (results.at(-1) as unknown[]).length < inputs.length) {
-          throw new SignalRunAdmissionRefused(holder, true);
+          throw new SignalRunAdmissionRollback(holder, true);
         }
         return { acquired: true as const };
       }, READ_COMMITTED);
     } catch (error) {
-      if (error instanceof SignalRunAdmissionRefused) {
+      if (error instanceof SignalRunAdmissionRollback) {
         if (error.holder === fence.runId) return { acquired: true };
         return { acquired: false, holder: error.holder, ...(error.inputGone && { inputGone: true as const }) };
       }
@@ -2755,9 +2758,10 @@ export class MemoryPG extends MemoryStorage {
           [threadId],
         );
         if (thread?.signalRunId !== runId) return { resourceId: undefined, rows: [] };
-        // Taken rows belong to the thread, not to a run. A second live run taking on this thread is
-        // a bug outside storage; this does not guard against it. Rows of a run that ended without
-        // its close come back here, consumed ones included, instead of staying out of reach.
+        // Taken rows belong to the thread, not to a run. Without a fence, a second live run taking on
+        // this thread is a bug outside storage that this does not guard against; with one, a run whose
+        // fence a successor raised is refused. Rows of a run that ended without its close come back
+        // here, consumed ones included, instead of staying out of reach.
         const [, claimed] = await runFlight(
           t,
           () => this.#sendPendingSignalsClaim(t, messagesTable, threadId, consumedIds),
@@ -2826,8 +2830,9 @@ export class MemoryPG extends MemoryStorage {
           [threadId],
         );
         // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-        // close of an earlier run deletes what that run consumed. A second live run taking on this
-        // thread is a bug outside storage; this does not guard against it. The delete goes by id;
+        // close of an earlier run deletes what that run consumed. Without a fence, a second live run
+        // taking on this thread is a bug outside storage that this does not guard against; with one,
+        // the close is refused or changes nothing once the run lost the thread. The delete goes by id;
         // ids are assumed unique.
         const current = thread?.signalRunId === runId;
         // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the
