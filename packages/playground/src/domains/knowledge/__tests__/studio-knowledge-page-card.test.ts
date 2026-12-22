@@ -31,7 +31,7 @@ describe('studioPageCard', () => {
     expect(studioPageCard(view(refunds, [scope, policies]), tree(3))).toEqual({
       name: 'Refunds',
       kind: 'Page',
-      path: expect.stringContaining('›'),
+      path: 'Acme › Policies',
       childCount: '3',
     });
   });
