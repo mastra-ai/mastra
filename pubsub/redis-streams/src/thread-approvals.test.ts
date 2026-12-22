@@ -214,13 +214,13 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message to a turn parked on an appr
 describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while others wait for the thread', engine => {
   type Label = 'owner' | 'other' | 'third';
   /**
-   * `owner` parks a turn on an approval while `waiters` wait for the thread. With `holdPrepare`, the first turn that
-   * waited gets the thread and is held there before it starts.
+   * `owner` parks a turn on an approval while `waiters` wait for the thread. `holds` are taken before the turn that
+   * asks goes on, so a waiter that runs at once can't miss them.
    */
   const parkWithWaiters = async (
     d: Deployment,
     waiters: Array<{ on: Label; cmd: Record<string, unknown> }>,
-    holdPrepare = false,
+    holds: string[] = [],
   ) => {
     const owner = await d.server('owner');
     d.hold('A-ask');
@@ -240,7 +240,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while oth
     // A turn on the owner waits in its thread runtime, before it asks the store: it is past that once it answers.
     if (remote < waiters.length) await owner.ask({ cmd: 'history' }, 'history');
     const parked = owner.next('parked');
-    if (holdPrepare) d.hold('prepare');
+    for (const who of holds) d.hold(who);
     d.release('A-ask');
     return { owner, servers, parked, asked: async () => (await d.closed('A-ask')).at };
   };
@@ -293,8 +293,11 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while oth
 
   it('an approval given while the turn that waited runs waits for it, and runs as soon as it ends', async ctx => {
     const d = await startDeployment(ctx, engine, DEFAULT_TTL);
-    const { owner, servers, parked } = await parkWithWaiters(d, [{ on: 'other', cmd: { text: 'direct: hello' } }]);
-    d.hold('B');
+    const { owner, servers, parked } = await parkWithWaiters(
+      d,
+      [{ on: 'other', cmd: { text: 'direct: hello' } }],
+      ['B'],
+    );
     const { runId } = await parked;
     await d.opened('B');
     const refused = owner.all('admission-refused').length;
@@ -354,8 +357,11 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while oth
     'a stop through %s on the server that parked stops the turn that waited, and the approval works after it',
     async ([, via], ctx) => {
       const d = await startDeployment(ctx, engine, DEFAULT_TTL);
-      const { owner, servers, parked } = await parkWithWaiters(d, [{ on: 'other', cmd: { text: 'direct: hello' } }]);
-      d.hold('B');
+      const { owner, servers, parked } = await parkWithWaiters(
+        d,
+        [{ on: 'other', cmd: { text: 'direct: hello' } }],
+        ['B'],
+      );
       const { runId } = await parked;
       await d.opened('B');
       if (via === 'subscription') await owner.ask({ cmd: 'subscribe' }, 'sub');
@@ -381,7 +387,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while oth
       const { owner, servers, parked } = await parkWithWaiters(
         d,
         [{ on: 'other', cmd: { text: 'direct: hello' } }],
-        true,
+        ['prepare'],
       );
       const { runId } = await parked;
       await until(() => servers.other!.all('preparing')[0], 'the turn that waited to get the thread');

@@ -120,10 +120,11 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
       await d.opened('first');
       waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
       expect(await d.waitedOrWent('second')).toBe('waited');
+      const answered = waiter.next('done');
       if (how === 'fails') d.release('first');
       else owner.send({ cmd: 'abort', ...d.thread });
 
-      const done = await waiter.next('done');
+      const done = await answered;
       expect(done.error).toBeUndefined();
       expect((await d.opened('second')).at - (await d.closed('first')).at).toBeLessThan(5_000);
     },
@@ -220,10 +221,11 @@ describe.concurrent('evented: a turn started by a tool of the turn that holds th
       const reader = await d.server('reader', { NO_WORKERS: '1' });
       const worker = await d.server('worker', { NEST_START: how });
       const nested = worker.next('nested', 60_000);
+      const done = reader.next('done', 60_000);
       reader.send({ cmd: 'stream', text: 'nest: start a turn from the tool' });
       expect(await nested).toMatchObject({ name: 'AgentThreadLeaseConflictError' });
       expect((await nested).ms).toBeLessThan(2_000);
-      expect(await reader.next('done', 60_000)).toMatchObject({ reply: 'nest done' });
+      expect(await done).toMatchObject({ reply: 'nest done' });
       expect(d.events('model-open', 'inner')).toEqual([]);
     },
     180_000,
