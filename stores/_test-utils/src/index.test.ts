@@ -26,8 +26,7 @@ describe('Pending agent signals on InMemoryStore', () => {
   });
 });
 
-// One process, so the peer is the same store: each call checks and writes without yielding, which is what makes
-// the races in the suite resolve to one winner.
+// The rows live in one process, so the peer is the same store.
 describe('Signal run admission on the in-memory memory store', () => {
   const db = new InMemoryDB();
   const storage = new MastraCompositeStore({

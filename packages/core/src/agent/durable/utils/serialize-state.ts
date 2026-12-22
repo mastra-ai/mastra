@@ -383,7 +383,7 @@ export function createWorkflowInput(params: {
   agentId: string;
   agentName?: string;
   signalsStored?: boolean;
-  threadAdmitted?: boolean;
+  holdsThreadInStorage?: boolean;
   agentVersionId?: string;
   messageList: MessageList;
   tools: Record<string, CoreTool>;
@@ -415,7 +415,7 @@ export function createWorkflowInput(params: {
     agentId: params.agentId,
     agentName: params.agentName,
     ...(params.signalsStored ? { signalsStored: true } : {}),
-    ...(params.threadAdmitted ? { threadAdmitted: true } : {}),
+    ...(params.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
     agentVersionId: params.agentVersionId,
     messageListState: params.messageList.serialize(),
     toolsMetadata: serializeToolsMetadata(params.tools),

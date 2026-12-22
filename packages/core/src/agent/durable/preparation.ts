@@ -73,11 +73,11 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
-import type { ThreadAdmitter } from './execution-engine';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
 import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
+import type { ThreadAdmitter } from './thread-turn';
 import type {
   DurableAgentStreamOptions,
   DurableAgenticWorkflowInput,
@@ -510,7 +510,7 @@ async function prepareInScope<OUTPUT>(
   const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
-  let threadAdmitted = false;
+  let holdsThreadInStorage = false;
   if (memory && threadId && resourceId) {
     if (!existingThread) {
       // The thread may have been created while the rest of the group resolved, so read it again
@@ -538,18 +538,18 @@ async function prepareInScope<OUTPUT>(
     // run decided.
     if (admitThread && resumedSignalsStored === undefined && !memoryConfig?.readOnly) {
       await admitThread({ threadId, resourceId });
-      threadAdmitted = true;
+      holdsThreadInStorage = true;
     }
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
     // thread, even when it was started on a thread held for it. A resume keeps what its run decided. An admitted run
     // stores its signals whatever its engine.
-    if (resumedSignalsStored ?? ((signalsStoredOption || threadAdmitted) && !memoryConfig?.readOnly)) {
+    if (resumedSignalsStored ?? ((signalsStoredOption || holdsThreadInStorage) && !memoryConfig?.readOnly)) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };
         // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
         // as it is: another run may have used the thread since. An admitted run is already named.
-        if (resumedSignalsStored === undefined && !threadAdmitted) await store.setSignalRun({ threadId, runId });
+        if (resumedSignalsStored === undefined && !holdsThreadInStorage) await store.setSignalRun({ threadId, runId });
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
@@ -975,7 +975,7 @@ async function prepareInScope<OUTPUT>(
     agentId: publicAgentId,
     agentName: publicAgentName,
     signalsStored,
-    threadAdmitted,
+    holdsThreadInStorage,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,

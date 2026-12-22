@@ -1,64 +1,36 @@
-/**
- * Thread admission: a durable start or resume makes itself the thread's signal run with the memory store's
- * `tryAdmitSignalRun`, gated by the run's memory fence, instead of taking the thread lease. It applies only where
- * {@link threadAdmissionStore} names a store; every other run keeps the thread lease.
- */
 import type { MastraMemory } from '../../memory/memory';
 import { RequestContext } from '../../request-context';
+import type { MastraCompositeStore } from '../../storage/base';
+import { hasInMemoryBacking, sameInMemoryBacking } from '../../storage/domains/inmemory-backing';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
-import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../workflows/constants';
-import type { WorkflowRunState } from '../../workflows/types';
+import { pendingSignalsStoreOf } from '../stored-signals';
 import { supportsRunFencing } from './execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
 
-/** The store that admits an agent's runs, `undefined` when they take the lease; a promise while that is resolving. */
+/** `undefined` when the agent's runs use the thread lease. A promise until storage has answered. */
 export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 
-/**
- * The stored message a follow-up starts with. Its admission takes the message's row; when the row no longer waits
- * (another run took it, or it was cancelled), the admission sets `gone` and refuses the run.
- */
+/** The stored message a run starts with. `gone` is set when it was cancelled or another run took it first. */
 export type StoredStartInput = { signal: { id: string }; gone?: boolean };
 
-/** `store`, when it admits signal runs for every process of a deployment and fences run writes. */
-export async function admissionStoreOf(store: MemoryStorage | undefined): Promise<SignalRunAdmissionStore | undefined> {
-  if (!store || typeof store.tryAdmitSignalRun !== 'function' || !store.pendingSignalsSharedAcrossProcesses) {
-    return undefined;
-  }
-  return (await supportsRunFencing(store)) ? (store as SignalRunAdmissionStore) : undefined;
-}
+export type FoundStore = { store: SignalRunAdmissionStore; inProcess: boolean } | 'none';
 
-/**
- * What a caller knows of the memory of an agent whose `memory` is a function; other agents ignore it. The function is
- * called with `requestContext`, and never without one: the lookup then fails. The memory it returned is kept here, so
- * a caller that asks again with the same lookup, even at the same time, does not call it again.
- */
+// TEMP: until the callers use `ThreadHold`.
 export type AdmissionLookup = {
   requestContext?: RequestContext;
   memory?: MastraMemory | Promise<MastraMemory | undefined>;
 };
 
-/** The lookup of a call that starts a run, or may: without a request context the run gets an empty one. */
-export const runLookup = (call: { requestContext?: RequestContext } | undefined): AdmissionLookup => ({
-  requestContext: call?.requestContext ?? new RequestContext(),
-});
-
-/**
- * The memory store that admits `agent`'s runs to their threads, as its execution engine answers (see
- * `AgentExecutionEngine.threadAdmissionStore`), or `undefined` for an object that is no agent. The agent
- * gives its own code (preparation, resume and abort) the same answer, so they agree with the thread runtime.
- */
-export function threadAdmissionStore(agent: unknown, lookup?: AdmissionLookup): AdmissionAnswer {
-  const owner = agent as { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer } | undefined;
-  return typeof owner?.__threadAdmissionStore === 'function' ? owner.__threadAdmissionStore(lookup) : undefined;
+export function runLookup(call: { requestContext?: RequestContext } | undefined): AdmissionLookup {
+  return { requestContext: call?.requestContext ?? new RequestContext() };
 }
 
-/**
- * Decides between the two ways `agent`'s runs hold a thread: `admitted`, with the store that admits them, so they hold
- * no thread lease; `leased` otherwise, as for every run that takes the lease and for a lookup that fails. Runs without
- * waiting where {@link threadAdmissionStore} answers without a promise, as it does for plain agents.
- */
+export function threadAdmissionStore(agent: unknown, lookup?: AdmissionLookup): AdmissionAnswer {
+  const owner = agent as { __threadAdmissionStore?: (lookup?: AdmissionLookup) => AdmissionAnswer } | undefined;
+  return owner?.__threadAdmissionStore?.(lookup);
+}
+
 export function admittedOrLeased<T>(
   agent: unknown,
   admitted: (store: SignalRunAdmissionStore) => T | Promise<T>,
@@ -72,16 +44,51 @@ export function admittedOrLeased<T>(
     () => leased(),
   );
 }
+// END TEMP
 
-/**
- * The status a run's saved loop snapshot shows it ended with: its own status, or `failed` for a `running` snapshot
- * with a failed step, which fails the loop. A run whose terminal delivery was abandoned (evented) keeps such a
- * snapshot: the step's failure was saved, the run's end never was. `undefined` for a run that has not ended.
- */
-export function endedRunStatus(snapshot: WorkflowRunState): WorkflowRunState['status'] | undefined {
-  if (snapshot.status !== 'running') {
-    return TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
-  }
-  const steps = Object.entries((snapshot.context ?? {}) as Record<string, { status?: string } | undefined>);
-  return steps.some(([id, result]) => id !== 'input' && result?.status === 'failed') ? 'failed' : undefined;
+// Kept per pair of storages, so that a swapped storage is looked up again.
+const foundStores = new WeakMap<object, WeakMap<object, FoundStore | Promise<FoundStore>>>();
+
+export function findAdmissionStore(
+  mastraStorage: MastraCompositeStore,
+  memoryStorage: MastraCompositeStore,
+  resolveMemory: () => Promise<MastraMemory | undefined>,
+): FoundStore | Promise<FoundStore> {
+  const found = foundStores.get(mastraStorage) ?? new WeakMap<object, FoundStore | Promise<FoundStore>>();
+  foundStores.set(mastraStorage, found);
+
+  const known = found.get(memoryStorage);
+  if (known) return known;
+
+  const lookup = readAdmissionStore(mastraStorage, resolveMemory);
+  found.set(memoryStorage, lookup);
+  // The next run looks again after a failure.
+  lookup.then(
+    store => found.set(memoryStorage, store),
+    () => found.delete(memoryStorage),
+  );
+  return lookup;
+}
+
+async function readAdmissionStore(
+  mastraStorage: MastraCompositeStore,
+  resolveMemory: () => Promise<MastraMemory | undefined>,
+): Promise<FoundStore> {
+  // Checked before the memory is resolved: without run claims, a memory that fails to resolve must not fail the run.
+  const workflowsStore = await mastraStorage.getStore('workflows');
+  const claimsRuns = await supportsRunFencing(workflowsStore);
+  if (!claimsRuns) return 'none';
+
+  const memory = await resolveMemory();
+  const store = await pendingSignalsStoreOf(memory);
+  if (typeof store?.tryAdmitSignalRun !== 'function') return 'none';
+
+  // An in-memory store knows only the runs of its own database, even when it says that it is shared.
+  const inProcess = hasInMemoryBacking(store);
+  const shared = store.pendingSignalsSharedAcrossProcesses;
+  const seesEveryHolder = inProcess ? !shared && sameInMemoryBacking(store, workflowsStore) : shared;
+  if (!seesEveryHolder) return 'none';
+
+  const fencesWrites = await supportsRunFencing(store);
+  return fencesWrites ? { store: store as SignalRunAdmissionStore, inProcess } : 'none';
 }

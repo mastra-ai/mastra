@@ -42,7 +42,7 @@ import {
 import { recordInMemoryBacking } from '../inmemory-backing';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
-import type { PendingSignalEnqueueResult } from './base';
+import type { PendingSignalEnqueueResult, TryAdmitSignalRunArgs, TryAdmitSignalRunResult } from './base';
 import {
   assertActiveObservationsApplied,
   compareObservationalMemoryHeadOrder,
@@ -124,25 +124,28 @@ export class InMemoryMemory extends MemoryStorage {
     return this.raiseFence(fence);
   }
 
-  /** {@link raiseRunFence} without awaiting, so a caller can make it part of one atomic step. */
+  /** {@link raiseRunFence} without a promise, for use inside a synchronous step. */
   private raiseFence(fence: RunFence): boolean {
     if (!this.canRaiseFence(fence)) return false;
+
     // Every write un-retires the fence.
     this.db.runFences.set(fence.runId, { generation: fence.generation, ownerId: fence.ownerId });
     return true;
   }
 
-  /** Whether {@link raiseFence} would accept `fence`, changing nothing: no fence, an older one, or `fence` itself. */
+  /** Whether the run has no fence yet, an older one, or `fence` itself. */
   private canRaiseFence(fence: RunFence): boolean {
     const current = this.db.runFences.get(fence.runId);
-    return !current || current.generation < fence.generation || matchesRunFence(current, fence);
+    if (!current) return true;
+
+    return current.generation < fence.generation || matchesRunFence(current, fence);
   }
 
-  // This store has no retention: retiring marks the fence so that `tryAdmitSignalRun` refuses an execution that
-  // already settled, and nothing is ever pruned.
+  // Only `tryAdmitSignalRun` reads the mark: this store never prunes fences.
   async retireRunFence(fence: RunFence): Promise<boolean> {
     const current = this.db.runFences.get(fence.runId);
     if (!current || !matchesRunFence(current, fence)) return false;
+
     current.retired = true;
     return true;
   }
@@ -884,81 +887,83 @@ export class InMemoryMemory extends MemoryStorage {
     return this.db.signalRunIds.get(threadId) ?? null;
   }
 
-  // Every check runs before the first write, and nothing is awaited in between, so a refusal changes nothing and no
-  // other call on this store sees part of the step.
+  // Every check comes before the first write and nothing is awaited, so a refusal changes nothing.
   async tryAdmitSignalRun({
     threadId,
     resourceId,
     fence,
     predecessor,
-    resume = false,
+    resume,
     inputIds = [],
-  }: {
-    threadId: string;
-    resourceId: string;
-    fence: RunFence;
-    predecessor?: { fence: RunFence; consumedIds: string[] };
-    resume?: boolean;
-    inputIds?: string[];
-  }): Promise<{ acquired: true } | { acquired: false; holder: string | null; inputGone?: true }> {
+  }: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
     assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
-    if (predecessor?.fence.runId === fence.runId) throw new Error('A run cannot be its own predecessor');
-    const current = this.db.runFences.get(fence.runId);
-    if (!current || current.retired || !matchesRunFence(current, fence)) {
+
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new Error('A run cannot be its own predecessor');
+    }
+
+    const currentFence = this.db.runFences.get(fence.runId);
+    if (currentFence?.retired || !matchesRunFence(currentFence, fence)) {
       throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
     }
+
     const thread = this.db.threads.get(threadId);
     const notFound = () => new Error(`Thread ${threadId} not found for resource ${resourceId}`);
     if (!thread) throw notFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
     const holder = this.db.signalRunIds.get(threadId) ?? null;
-    // Already the signal run (a retry of an admission that committed, or a resume of a run whose thread has since
-    // moved to another resource): admitted with nothing checked or moved.
     if (holder === fence.runId) return { acquired: true };
+
     if (thread.resourceId !== resourceId) throw notFound();
-    if (predecessor) {
-      if (holder !== predecessor.fence.runId || !this.canRaiseFence(predecessor.fence)) {
-        return { acquired: false, holder };
-      }
-    } else if (holder !== null) {
-      return { acquired: false, holder };
-    }
+
+    const expectedHolder = predecessor ? predecessor.fence.runId : null;
+    if (holder !== expectedHolder) return { acquired: false, holder };
+
+    if (predecessor && !this.canRaiseFence(predecessor.fence)) return { acquired: false, holder };
+
+    const hasInput = inputIds.every(id => this.isInputWaiting(threadId, id, predecessor?.consumedIds));
+    if (!hasInput) return { acquired: false, holder, inputGone: true };
 
     const pendingId = pendingQueueThreadId(threadId);
     const takenId = takenQueueThreadId(threadId);
-    const queuedId = queuedQueueThreadId(threadId);
-    const consumed = new Set(predecessor?.consumedIds ?? []);
-    // The inputs are checked as they will be once the predecessor is settled: its taken rows it did not consume go
-    // back to pending, so they are available too.
-    const inputs = [...new Set(inputIds)];
-    const available = (id: string) => {
-      const row = this.db.messages.get(id);
-      if (!row) return false;
-      if (row.thread_id === pendingId || row.thread_id === queuedId) return true;
-      return !!predecessor && row.thread_id === takenId && !consumed.has(id);
-    };
-    if (!inputs.every(available)) return { acquired: false, holder, inputGone: true };
 
     if (predecessor) {
       this.raiseFence(predecessor.fence);
-      // The predecessor's close: its consumed rows go, its other taken rows go back to pending.
-      for (const row of [...this.db.messages.values()]) {
-        if (row.thread_id !== takenId) continue;
-        if (consumed.has(row.id)) this.db.messages.delete(row.id);
-        else row.thread_id = pendingId;
+      for (const id of predecessor.consumedIds) {
+        if (this.db.messages.get(id)?.thread_id === takenId) this.db.messages.delete(id);
       }
+      this.moveSignalRows({ from: takenId, to: pendingId });
     }
-    // Queued rows waited for a run that is gone, as with `setSignalRun`.
+
     this.releaseQueuedRows(threadId);
     this.db.signalRunIds.set(threadId, fence.runId);
-    // After the settlement, so what it returned to pending waits too.
+
     if (resume) {
-      for (const row of this.db.messages.values()) {
-        if (row.thread_id === pendingId) row.thread_id = queuedId;
-      }
+      this.moveSignalRows({ from: pendingId, to: queuedQueueThreadId(threadId) });
     }
-    // Last, after the settlement and the resume hold, so the inputs end up taken whatever moved them before.
-    for (const id of inputs) this.db.messages.get(id)!.thread_id = takenId;
+
+    for (const id of inputIds) {
+      this.db.messages.get(id)!.thread_id = takenId;
+    }
+
     return { acquired: true };
+  }
+
+  private moveSignalRows({ from, to }: { from: string; to: string }): void {
+    for (const row of this.db.messages.values()) {
+      if (row.thread_id === from) row.thread_id = to;
+    }
+  }
+
+  /** Also true for a taken row that replacing the predecessor would return to pending. */
+  private isInputWaiting(threadId: string, id: string, predecessorConsumedIds: string[] | undefined): boolean {
+    const storedUnder = this.db.messages.get(id)?.thread_id;
+    if (storedUnder === pendingQueueThreadId(threadId)) return true;
+    if (storedUnder === queuedQueueThreadId(threadId)) return true;
+    if (storedUnder !== takenQueueThreadId(threadId)) return false;
+
+    return predecessorConsumedIds !== undefined && !predecessorConsumedIds.includes(id);
   }
 
   /** Rejects a claim or close that carries `fence` unless it is `runId`'s current memory fence. */
@@ -1015,10 +1020,7 @@ export class InMemoryMemory extends MemoryStorage {
     this.assertSignalRunFence(fence, runId, 'claimPendingSignals');
     if (!this.db.threads.has(threadId) || this.db.signalRunIds.get(threadId) !== runId) return [];
 
-    // Taken rows belong to the thread, not to a run. Without a fence, a second live run taking on this
-    // thread is a bug outside storage that this does not guard against; with one, a run whose fence a
-    // successor raised is refused above. Rows of a run that ended without its close come back here,
-    // consumed ones included, instead of staying out of reach.
+    // Includes rows of a run that ended without its close, consumed ones too: taken rows belong to the thread.
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);
@@ -1043,16 +1045,12 @@ export class InMemoryMemory extends MemoryStorage {
   }): Promise<void> {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
     this.assertSignalRunFence(fence, runId, 'closeSignalRun');
-    // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-    // close of an earlier run deletes what that run consumed. Without a fence, a second live run
-    // taking on this thread is a bug outside storage that this does not guard against; with one, the
-    // close is refused or changes nothing once the run lost the thread. The delete goes by id; ids are
-    // assumed unique.
     const current = this.db.signalRunIds.get(threadId) === runId;
-    // A fenced close of a run that is no longer the signal run deletes nothing: whoever moved the signal run on
-    // (`tryAdmitSignalRun` with this run as predecessor) settled its rows, and a consumed id left under taken now
-    // belongs to that successor.
+
+    // The run that replaced this one settled its rows, and a row still taken belongs to that run.
+    // Without a fence, a late close still deletes what its run consumed.
     if (fence && !current) return;
+
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);

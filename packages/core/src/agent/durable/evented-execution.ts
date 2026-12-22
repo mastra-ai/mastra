@@ -408,7 +408,7 @@ async function announceParkedRunReleased(mastra: Mastra, event: Event, claim: Du
   const input = event.data?.stepResults?.input;
   const streamId = claim.threadStream?.streamId;
   const { threadId, resourceId } = input?.state ?? {};
-  if (!input?.threadAdmitted || !streamId || !threadId || !claim.agentId) return;
+  if (!input?.holdsThreadInStorage || !streamId || !threadId || !claim.agentId) return;
   await boundedThreadWrite(
     async () =>
       agentThreadStreamRuntime.publishProducedRunSuspended(

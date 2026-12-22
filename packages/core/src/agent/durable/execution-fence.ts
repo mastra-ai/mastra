@@ -1105,7 +1105,6 @@ export class ExecutionFence implements RunFenceScope {
     };
   }
 
-  /** This claim as a storage run fence, or `undefined` when the claim has no generation. */
   get runFence(): RunFence | undefined {
     if (this.generation === undefined) return undefined;
     return { runId: this.runId, generation: this.generation, ownerId: this.executionId };

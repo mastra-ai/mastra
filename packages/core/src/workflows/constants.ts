@@ -1,6 +1,5 @@
 import type { WorkflowRunStatus } from './types';
 
-/** The stored statuses a run never leaves. */
 export const TERMINAL_WORKFLOW_RUN_STATUSES: ReadonlySet<WorkflowRunStatus> = new Set<WorkflowRunStatus>([
   'success',
   'failed',

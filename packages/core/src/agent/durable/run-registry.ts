@@ -155,10 +155,12 @@ export function getRunRegistryEntry(runId: string, mastra: Mastra | undefined): 
   return globalRunRegistry.get(runId, mastra);
 }
 
-/** Whether a Mastra instance in this process on the same raw bus as `pubsub` holds an entry for the run. */
 export function isRunRegisteredOnBus(runId: string, pubsub: PubSub): boolean {
+  const entries = entriesOf(runId, false);
+  if (!entries) return false;
+
   const bus = pubsub.__rawBus();
-  return [...(entriesOf(runId, false)?.values() ?? [])].some(entry => entry.mastra?.pubsub.__rawBus() === bus);
+  return [...entries.values()].some(entry => entry.mastra?.pubsub.__rawBus() === bus);
 }
 
 /**

@@ -226,7 +226,6 @@ import type {
   ExecutionCompletion,
   InheritedExecutionOptions,
   TerminalPublishWrapper,
-  ThreadAdmissionRun,
 } from './durable/execution-engine';
 import type { DurableExecutionClaim, UntrackedRunLiveness } from './durable/execution-fence';
 import {
@@ -290,6 +289,7 @@ import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
 import { admittedOrLeased, runLookup } from './durable/thread-admission';
 import type { AdmissionAnswer, AdmissionLookup, SignalRunAdmissionStore } from './durable/thread-admission';
+import type { ThreadAdmissionRun } from './durable/thread-turn';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -383,6 +383,7 @@ import {
 } from './suspended-run-snapshot';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
+import { agentThreadStreamKey } from './thread-stream-topic';
 import { formatToolName, recordRawToolNames } from './tool-name';
 import { TripWire } from './trip-wire';
 import { isDurableAgentLike } from './types';
@@ -14230,7 +14231,7 @@ export class Agent<
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       const { requestContext } = recoveryState;
       const memory = await this.#durableRuntime.coverMemory(executionFence, requestContext, true);
-      await this.executionEngine.beforeRecoveredRun(
+      await this.executionEngine.beforeRecoveredRunOld(
         this.#threadAdmissionRun(executionFence, { requestContext, memory }),
         workflowInput,
         claimedSnapshot,
@@ -15190,7 +15191,11 @@ export class Agent<
                   consumedIds: [],
                   fence: executionFence.runFence,
                 });
-                await agentThreadStreamRuntime.announceUnstartedRun(runId, thread, this.getPubSub());
+                const key = agentThreadStreamKey(thread.resourceId, thread.threadId);
+                await agentThreadStreamRuntime.announceUnstartedRun(
+                  { ...thread, key, pubsub: this.getPubSub()! },
+                  runId,
+                );
               };
             })
           );
