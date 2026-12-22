@@ -644,6 +644,11 @@ export class S3Filesystem extends MastraFilesystem {
       return;
     }
 
+    await this.deleteObject(path, options);
+  }
+
+  /** Deletes the object at this exact key, leaving any keys nested under it. */
+  private async deleteObject(path: string, options?: RemoveOptions): Promise<void> {
     const client = await this.getReadyClient();
 
     try {
@@ -691,8 +696,12 @@ export class S3Filesystem extends MastraFilesystem {
   }
 
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
+    if (this.toKey(src) === this.toKey(dest)) {
+      throw (await this.exists(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
+    }
+
     await this.copyFile(src, dest, options);
-    await this.deleteFile(src, { force: true });
+    await this.deleteObject(src, { force: true });
   }
 
   // ---------------------------------------------------------------------------

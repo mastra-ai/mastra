@@ -407,6 +407,11 @@ export class AzureBlobFilesystem extends MastraFilesystem {
       return;
     }
 
+    await this.deleteObject(path, options);
+  }
+
+  /** Deletes the object at this exact key, leaving any keys nested under it. */
+  private async deleteObject(path: string, options?: RemoveOptions): Promise<void> {
     const containerClient = await this.getReadyContainer();
     const blobClient = containerClient.getBlobClient(this.toKey(path));
 
@@ -475,8 +480,12 @@ export class AzureBlobFilesystem extends MastraFilesystem {
 
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     this.assertWritable(dest, 'move');
+    if (this.toKey(src) === this.toKey(dest)) {
+      throw (await this.exists(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
+    }
+
     await this.copyFile(src, dest, options);
-    await this.deleteFile(src, { force: true });
+    await this.deleteObject(src, { force: true });
   }
 
   // ---------------------------------------------------------------------------

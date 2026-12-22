@@ -397,6 +397,29 @@ describe('FilesSDKFilesystem', () => {
       expect(mockFiles.delete).toHaveBeenCalledWith('src.txt');
     });
 
+    it('refuses to move a file onto itself', async () => {
+      const { fs, mockFiles } = createFs();
+      mockFiles.list.mockResolvedValue({ items: [createMockStoredFile('a.txt', 'A')], cursor: undefined });
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
+      expect(mockFiles.delete).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when moving a missing file onto itself', async () => {
+      const { fs } = createFs();
+
+      await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
+    it('deletes only the source key when other keys share its prefix', async () => {
+      const { fs, mockFiles } = createFs();
+      mockFiles.list.mockResolvedValue({ items: [createMockStoredFile('a/keep.txt', 'KEEP')], cursor: undefined });
+
+      await fs.moveFile('/a', '/z');
+
+      expect(mockFiles.delete.mock.calls).toEqual([['a']]);
+    });
+
     it('throws FileNotFoundError on NotFound', async () => {
       const { fs, mockFiles } = createFs();
       const error = Object.assign(new Error('NotFound'), { code: 'NotFound' });
