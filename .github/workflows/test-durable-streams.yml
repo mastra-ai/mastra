@@ -104,15 +104,15 @@ jobs:
       # Each test uses its own Postgres schema and Redis key prefix (none flushes the shared
       # Redis), so the files run in parallel; a 3s lease (production keeps 15s) shortens
       # the takeover waits they assert on.
-      # Cases within one file run one after another, and each takeover case waits out the broker's
-      # production 60s reclaim idle threshold, so the step's wall time is the time until the last
-      # scheduled file finishes, including any wait for a free worker, which is at least the slowest
-      # file. The takeover matrix is therefore split per store and the API-loss matrix kept separate,
-      # which balances the files across the 3 workers instead of parking ~9 minutes in one of them.
-      # Keep --max-workers at 3: each case spawns its own worker processes against the shared
-      # Redis and Postgres, so peak concurrency, not file count, is what this job is sized for.
+      # Each takeover case waits out the broker's production 60s reclaim idle threshold, so the step's
+      # wall time is the time until the last scheduled file finishes, which is at least the slowest
+      # file. The takeover matrix is therefore split per store and the API-loss matrix kept separate.
+      # The thread-* files run up to 3 cases at once (describe.concurrent, --maxConcurrency), each on
+      # its own thread, schema and prefix; their cases mostly wait for held calls and lapsing claims.
+      # Each case spawns its own server processes, so peak concurrency, not file count, is what this
+      # job is sized for: 4 workers with 3 cases each left over half the CPU idle on 5 cores.
       - name: Run durability tests
-        run: pnpm vitest run --file-parallelism --max-workers=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts src/suspend-after-persist-cross-process.test.ts src/thread-admission-cross-process.test.ts
+        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts src/suspend-after-persist-cross-process.test.ts src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts
         working-directory: pubsub/redis-streams
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'

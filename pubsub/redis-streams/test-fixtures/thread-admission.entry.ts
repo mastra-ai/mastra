@@ -1,5 +1,5 @@
 /**
- * One server of a deployment sharing Postgres and Redis, for `thread-admission-cross-process.test.ts`. Every server
+ * One server of a deployment sharing Postgres and Redis, for the `thread-*.test.ts` files. Every server
  * registers the same durable agents `support` and `billing` (ENGINE: `default-off`, `default-auto` or `evented`) on
  * one thread, and `plain`, which is not durable. Commands go to `support` unless `stream`, `subscribe` or `history`
  * names another `agent`; with `noResource`, those three name the thread by its id alone.
@@ -23,7 +23,8 @@
  *   {"cmd":"recover","runId":...}          -> recovered {reply, types, error?}
  *   {"cmd":"subscribe"}                    -> sub {part, runId, ...} per part a thread subscriber reads
  *   {"cmd":"history"}                      -> history {activeRunId}     (what a client opening the thread is shown)
- * and reports model-open/model-close {who, ...}, pay-executed, thread-lease {method} (any PubSub lease call on the
+ * and reports model-open/model-close {who, ...}, pay-executed, lookup-executed, unsubscribed {topic} (once the server
+ * stopped reading a topic, as its workers do when it shuts down), thread-lease {method} (any PubSub lease call on the
  * thread's key), and admission-refused (each time the store answers this process that another run holds the thread;
  * the test uses it only to know a turn reached the gate). It exits when stdin closes.
  *
@@ -106,6 +107,8 @@ type Turn = {
   reply?: string;
   tool?: string;
   input?: Record<string, unknown>;
+  callId?: string;
+  lookups: number;
   signal: boolean;
   transient: boolean;
   arthur: boolean;
@@ -126,8 +129,10 @@ function turnOf(prompt: Prompt): Turn {
     .filter(m => m.role === 'user')
     .map(m => textOf(m.content))
     .reverse()
-    .find(text => /^(name|ask|direct|pay|queued|look|nest|inner|live|book|answer):/.test(text));
+    .find(text => /^(multi|name|ask|direct|pay|queued|look|nest|inner|live|book|answer):/.test(text));
   const flags = {
+    /** How many of the `multi` turn's lookups the prompt carries. */
+    lookups: new Set(all.match(/call-lookup-m\d/g) ?? []).size,
     signal: said('SIGNAL_T'),
     transient: said('TRANSIENT_S'),
     arthur: said('my name is Arthur'),
@@ -136,6 +141,10 @@ function turnOf(prompt: Prompt): Turn {
     asked: prompt.filter(m => m.role === 'user').map(m => textOf(m.content)),
   };
   switch (own?.split(':')[0]) {
+    case 'multi':
+      // Three model calls, M0 to M2, each but the last calling `lookup`.
+      if (flags.lookups >= 2) return { who: `M${flags.lookups}`, reply: 'multi done', ...flags };
+      return { who: `M${flags.lookups}`, tool: 'lookup', callId: `call-lookup-m${flags.lookups}`, ...flags };
     case 'name':
       return { who: 'first', reply: 'noted', ...flags };
     case 'ask':
@@ -199,10 +208,13 @@ const model = {
   },
   async doStream({ prompt, abortSignal }: { prompt: Prompt; abortSignal?: AbortSignal }) {
     const turn = turnOf(prompt);
+    // The hold is taken before the call is reported open, so a test that holds `who` again once it saw the call open
+    // holds the next call, not this one.
+    const held = existsSync(file(`hold-${turn.who}`));
+    if (held) rmSync(file(`hold-${turn.who}`), { force: true });
     emit('model-open', { ...turn, tool: undefined, reply: undefined });
     if (turn.who === 'N' && turn.reply) await nestReported;
-    if (existsSync(file(`hold-${turn.who}`))) {
-      rmSync(file(`hold-${turn.who}`), { force: true });
+    if (held) {
       while (!existsSync(file(`release-${turn.who}`)) && !abortSignal?.aborted) await sleep(20);
     }
     emit('model-close', { who: turn.who, aborted: !!abortSignal?.aborted });
@@ -212,7 +224,7 @@ const model = {
         stream: chunks([
           {
             type: 'tool-call',
-            toolCallId: `call-${turn.tool}${turn.input ? '-again' : ''}`,
+            toolCallId: turn.callId ?? `call-${turn.tool}${turn.input ? '-again' : ''}`,
             toolName: turn.tool,
             input: JSON.stringify(turn.input ?? {}),
           },
@@ -268,7 +280,10 @@ const lookup = createTool({
   id: 'lookup',
   description: 'Looks the invoice up.',
   inputSchema: z.object({}),
-  execute: async () => ({ found: true }),
+  execute: async () => {
+    emit('lookup-executed');
+    return { found: true };
+  },
 });
 /** Asks the user for a city: suspends until it is resumed with one. */
 const city = createTool({
@@ -358,11 +373,12 @@ class ReportingPubSub extends RedisStreamsPubSub {
     return super.subscribe(topic, this.#reporting.get(cb) ?? this.#reportRedeliveries(topic, cb), options);
   }
   override async unsubscribe(topic: string, cb: EventCallback) {
-    return super.unsubscribe(topic, this.#reporting.get(cb) ?? cb);
+    await super.unsubscribe(topic, this.#reporting.get(cb) ?? cb);
+    emit('unsubscribed', { topic });
   }
   // With FAIL_ROOT_FINISH, the broker refuses the outcome of a turn's root run on `workflows-finish`, every time and
   // marked as not worth redelivering, so the processor abandons the run's terminal delivery after its end was saved.
-  override async publish(topic: string, event: any) {
+  override async publish(topic: string, event: any, options?: { localOnly?: boolean }) {
     if (
       env.FAIL_ROOT_FINISH &&
       topic === 'workflows-finish' &&
@@ -381,12 +397,12 @@ class ReportingPubSub extends RedisStreamsPubSub {
         emit('park-repeat-held', { runId: event.data.runId });
         void (async () => {
           while (!existsSync(file('release-park-repeat'))) await sleep(20);
-          await super.publish(topic, event);
+          await super.publish(topic, event, options);
         })();
         return;
       }
     }
-    return super.publish(topic, event);
+    return super.publish(topic, event, options);
   }
   #parks = new Map<string, number>();
   override async acquireLease(key: string, owner: string, ttlMs: number) {

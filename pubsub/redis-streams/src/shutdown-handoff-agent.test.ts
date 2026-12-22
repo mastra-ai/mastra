@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { agentThreadStreamRuntime } from '../../../packages/core/src/agent/thread-stream-runtime';
 import { REDIS_URL } from '../test-fixtures/harness';
+import { MEMORY, startDeployment, TWO_ENGINES, until } from '../test-fixtures/thread-admission.servers';
 import { RedisStreamsPubSub } from './index';
 
 // Short leases, so a lease the old instance stopped renewing lapses within the test.
@@ -517,4 +518,77 @@ describe('shutdown() while the instance executes a run of a default-engine durab
     },
     60_000,
   );
+});
+
+// Servers of one deployment as their own processes, sharing one thread (COR-1713); see
+// `test-fixtures/thread-admission.servers.ts`.
+describe.each(TWO_ENGINES)('%s: shutdown() of a server with a turn on a shared thread', engine => {
+  // #31622: a deploy stops a server in the same tick a message woke the thread there, before the send was answered.
+  // Shutdown waits for that wake and drains the turn it started, so the message is answered and the thread is free.
+  it.for(['an instance', 'a function'])(
+    'answers once a message that woke a turn as it began, and the next turn on another server reads it (memory is %s)',
+    async (memoryIs, ctx) => {
+      const d = await startDeployment(ctx, engine, MEMORY[memoryIs]);
+      const [stopping, other] = await d.servers('stopping', 'other');
+      for (const server of [stopping, other]) await server.ask({ cmd: 'subscribe' }, 'sub');
+      const { accepted } = await stopping.ask(
+        { cmd: 'signal', idle: 'wake', shutdown: true, text: 'name: my name is Arthur' },
+        'signal',
+      );
+      expect(accepted).toMatchObject({ action: 'wake' });
+      await until(() => stopping.exited, 'the stopping server to exit');
+
+      const { runId } = accepted;
+      expect(await d.threadRun()).toBeNull();
+      expect((await d.workflows.getRunOwnership({ runId }))?.live ?? false).toBe(false);
+      const ends = () =>
+        other
+          .all('sub')
+          .filter(
+            event => event.runId === runId && ['finish', 'error', 'abort', 'thread-run-status'].includes(event.part),
+          );
+      await until(() => ends().some(event => event.part === 'thread-run-status'), 'the other server to see the end');
+      expect(ends().map(event => [event.part, event.status])).toEqual([
+        ['finish', undefined],
+        ['thread-run-status', 'success'],
+      ]);
+
+      expect(await other.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).toMatchObject({
+        reply: 'name-known:true',
+      });
+      expect(d.events('model-open', 'second').map(call => call.replies)).toEqual([['noted']]);
+      expect(await d.storedCount('name: my name is Arthur')).toBe(1);
+      expect(await d.storedCount('noted', 'assistant')).toBe(1);
+    },
+    180_000,
+  );
+
+  // R25: a turn waiting for the thread on a server that shuts down never gets it, so the next turn elsewhere runs at
+  // once instead of waiting for a turn whose server is gone.
+  it('a turn waiting on it never gets the thread, and the next turn elsewhere runs at once', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const [owner, stopping] = await d.servers('owner', 'stopping');
+    d.hold('first');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    stopping.send({ cmd: 'stream', text: 'direct: hello' });
+    await until(() => stopping.all('admission-refused')[0], 'the turn to wait');
+    // Work in flight on the stopping server keeps its shutdown draining.
+    d.hold('inner');
+    stopping.send({ cmd: 'read', text: 'inner: hello' });
+    await d.opened('inner');
+    const failed = until(() => stopping.all('done').find(event => event.error), 'the waiting turn to be refused');
+    stopping.send({ cmd: 'shutdown' });
+    const first = owner.next('done');
+    d.release('first');
+    expect(await first).toMatchObject({ reply: 'noted' });
+
+    expect((await failed).error?.id).toBe('DURABLE_AGENT_EXECUTION_ABANDONED');
+    expect(await d.threadRun()).toBeNull();
+    expect(await owner.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).toMatchObject({
+      reply: 'name-known:true',
+    });
+    expect(d.events('model-open', 'B')).toEqual([]);
+    d.release('inner');
+  }, 180_000);
 });
