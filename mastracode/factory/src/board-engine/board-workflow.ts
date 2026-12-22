@@ -37,6 +37,8 @@ const runStateSchema = z.object({
   runKey: z.string().optional(),
   /** The failure code that left the card needing attention, never its error text. */
   failure: z.string().optional(),
+  /** When the next attempt of the card's failed phase run may start (epoch ms); cleared by anything else the card does. */
+  retryAt: z.number().int().nonnegative().optional(),
   /** When a `running` or `probing` card is looked at again if nothing else happened (epoch ms). */
   deadlineAt: z.number().int().nonnegative().optional(),
   /** A live probe past its deadline was given a running window once; past that one too, it is overdue. */
@@ -57,7 +59,7 @@ const runStateSchema = z.object({
  */
 export type FactoryCardRunState = Omit<
   FactoryCardRunRecord,
-  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended' | 'era'
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended' | 'era' | 'retryAt'
 >;
 
 /** Everything the run carries from one input to the next. */

@@ -6,6 +6,19 @@ import type { SchemaCompatLayer } from '../schema-compatibility';
 
 type SuccessResult<T = unknown> = StandardSchemaV1.SuccessResult<T>;
 
+export function testArrayWithoutItems(layer: SchemaCompatLayer) {
+  it('validates array arguments without an items schema', async () => {
+    const compat = layer.processToCompatSchema({
+      type: 'object',
+      properties: { values: { type: 'array' } },
+      required: ['values'],
+    });
+    const value = { values: ['x', null, { nested: 1 }] };
+    expect(await compat['~standard'].validate(value)).toEqual({ value });
+    expect((await compat['~standard'].validate({ values: 'x' })).issues).toBeDefined();
+  });
+}
+
 /**
  * Universal test suite — works for ALL providers.
  * Tests JSON schema generation, shouldApply, passthrough/additionalProperties,
@@ -442,7 +455,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const processed = layer.processToCompatSchema(schema);
 
       const result = processed['~standard'].validate({ name: 'John', value: null }) as SuccessResult;
-      expect(result.value).toEqual({ name: 'John', value: undefined });
+      expect(result.value).toEqual({ name: 'John', value: null });
     });
 
     it('should handle .nullable().optional()', () => {
@@ -454,7 +467,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const processed = layer.processToCompatSchema(schema);
 
       const result = processed['~standard'].validate({ name: 'John', value: null }) as SuccessResult;
-      expect(result.value).toEqual({ name: 'John', value: undefined });
+      expect(result.value).toEqual({ name: 'John', value: null });
     });
 
     it('should handle unions with optional', () => {
@@ -575,7 +588,7 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
       const data = result.value as Record<string, any>;
       expect(data.request.City).toBeUndefined();
       expect(data.request.Slug).toBeUndefined();
-      expect(data.eventImageFile).toBeUndefined();
+      expect(data.eventImageFile).toBeNull();
     });
 
     it('should convert null to undefined via transform for optional properties', () => {
@@ -1003,12 +1016,16 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
 
       const json = layer.processToJSONSchema(schema);
 
-      // Strict mode cannot express an open-ended map, so the value schema is not kept either.
-      // Assert the whole node, so that record support must update this expectation on purpose.
+      // Strict mode cannot express an open-ended map, so it is sent as a list of key/value entries,
+      // which validation reads back into the map. Assert the whole node.
       expect(json.properties!['flags']).toEqual({
-        type: 'object',
-        additionalProperties: false,
-        required: [],
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { key: { type: 'string' }, value: { type: 'string' } },
+          required: ['key', 'value'],
+          additionalProperties: false,
+        },
       });
     });
   });

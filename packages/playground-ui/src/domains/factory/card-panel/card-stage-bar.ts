@@ -106,9 +106,3 @@ export function stageDescription(
   if (context === openContext) return 'Factory works on it in this session';
   return `Factory works on it in the ${contextLabel(context, board.phases)} session`;
 }
-
-export function enteredCurrentStageAt(item: WorkItem, stage: string): number | undefined {
-  const entry = item.stageHistory.findLast(candidate => candidate.stage === stage && !candidate.exitedAt);
-  const at = entry ? Date.parse(entry.enteredAt) : Number.NaN;
-  return Number.isNaN(at) ? undefined : at;
-}

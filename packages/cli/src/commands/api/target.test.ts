@@ -891,6 +891,8 @@ describe('resolveTarget', () => {
       '/web/config/om',
       '/web/config/om/:role/model',
       '/web/config/om/thresholds',
+      '/web/intake/config',
+      '/web/intake/bindings',
       '/web/config/om/observe-attachments',
       '/web/user-sessions/:sessionId',
       '/web/user-sessions/:sessionId/title',
