@@ -83,7 +83,10 @@ function expectAppendOnly(prompts: LanguageModelV2Prompt[]) {
   expect(third.slice(0, second.length)).toEqual(second);
   expect(third[second.length]).toMatchObject({
     role: 'assistant',
-    content: [{ type: 'tool-result', toolCallId: SEARCH_ID }, { type: 'text', text: 'Answer 2.' }],
+    content: [
+      { type: 'tool-result', toolCallId: SEARCH_ID },
+      { type: 'text', text: 'Answer 2.' },
+    ],
   });
 }
 

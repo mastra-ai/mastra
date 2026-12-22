@@ -103,7 +103,9 @@ describe('deferred provider tool result prompt prefix (#33189)', () => {
 
       const webSearchCalls = thirdRequest.flatMap(m =>
         Array.isArray(m.content)
-          ? m.content.filter((p: { type: string; toolCallId?: string }) => p.type === 'tool-call' && p.toolCallId === 'srvtoolu_01')
+          ? m.content.filter(
+              (p: { type: string; toolCallId?: string }) => p.type === 'tool-call' && p.toolCallId === 'srvtoolu_01',
+            )
           : [],
       );
       expect(webSearchCalls).toHaveLength(1);
