@@ -225,8 +225,14 @@ export interface KnowledgeExplorerSequenceViewProps {
 export interface KnowledgeExplorerSource {
   /** One page; `noteCursor` fetches a later page of its notes. Disabled when `pageId` is null. */
   usePage: (pageId: string | null, noteCursor?: string) => KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>;
-  /** Search hits for `query`; `note` is a short host line shown under them, such as how they were ranked. */
-  useSearch: (query: string) => { data?: { results: Array<{ page: KnowledgePagePayload }>; note?: ReactNode } };
+  /**
+   * Search hits for `query`; `note` is a short host line shown under them, such as how they were ranked.
+   * `isPlaceholderData` marks an earlier query's answer kept while this one loads (e.g. `keepPreviousData`).
+   */
+  useSearch: (query: string) => {
+    data?: { results: Array<{ page: KnowledgePagePayload }>; note?: ReactNode };
+    isPlaceholderData?: boolean;
+  };
   /** Tree levels, one result per request in order (e.g. `useQueries`). Enables the lazily loaded tree and child pages. */
   useTreeLevels?: (
     requests: KnowledgeExplorerTreeRequest[],
@@ -929,7 +935,8 @@ function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSe
   const search = source.useSearch(query);
   const searching = query.trim().length >= MIN_SEARCH_LENGTH;
   const results = searching ? (search.data?.results ?? []) : [];
-  const answered = searching && search.data !== undefined;
+  // A kept earlier answer isn't this query's: no empty message or note until it answers.
+  const answered = searching && search.data !== undefined && !search.isPlaceholderData;
   const note = answered ? search.data?.note : undefined;
   const seen = new Set<string>();
   const pages = results
