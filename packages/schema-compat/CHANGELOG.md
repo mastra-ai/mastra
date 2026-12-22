@@ -1,5 +1,11 @@
 # @mastra/schema-compat
 
+## 1.5.0-alpha.1
+
+### Patch Changes
+
+- Fixed a crash when validating Claude, DeepSeek and Meta tool calls with nonempty arrays whose JSON Schema omits `items`. Mastra now passes the array through to the original validator. ([#34130](https://github.com/mastra-ai/mastra/pull/34130))
+
 ## 1.5.0-alpha.0
 
 ### Minor Changes

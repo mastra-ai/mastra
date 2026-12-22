@@ -1396,6 +1396,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
   workspace,
   outputWriter,
   mastra,
+  snapshotMastra,
   tracingScope,
   rotateResponseMessageId: rotateLoopResponseMessageId,
   eagerCoordinator,
@@ -1453,7 +1454,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       currentIteration++;
       // Resolve run-scoped state from either the Mastra-managed RunScope or
       // the legacy `_internal` bag (back-compat for tests).
-      const scopeCtx: RunScopeContext = { mastra, runId, _internal };
+      const scopeCtx: RunScopeContext = { mastra: mastra ?? snapshotMastra, runId, _internal };
 
       // Input queued while this request has produced only reasoning cancels the request
       // (not the run), and the step returns so the loop asks again with that input.

@@ -1,6 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import type { RequestContext } from '../../request-context';
 import type { VaultStorage } from '../../storage/domains/vault/base';
 import type { VaultEncryption } from './encryption';
 import type { CredentialSource } from './source';
@@ -255,6 +256,15 @@ export interface VaultSessionWrite {
   expectedMac: string | null;
 }
 
+export interface VaultCallerInput {
+  requestContext?: RequestContext<any>;
+  agentId?: string;
+  toolName?: string;
+}
+
+/** The scope and principal a tool call uses Vault as. */
+export type VaultCaller = VaultScope & { principal: VaultPrincipal };
+
 export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
 
 export interface VaultOptions {
@@ -262,7 +272,13 @@ export interface VaultOptions {
   /** Encrypts grant secrets at rest, e.g. `new LocalEncryption({ keys })` or a KMS-backed `VaultEncryption`. */
   encryption: VaultEncryption;
   serverId?: string;
-  toolScope?: { projectId: string; environmentId: string };
+  /** Org for tool callers when `scope` is not set. Defaults to `'default'`. */
+  orgId?: string;
+  /**
+   * Who a tool call acts as. Return `null` to deny Vault access for that call.
+   * Without it, the caller is the user your auth provider authenticated and the running agent, in `orgId`.
+   */
+  scope?: (input: VaultCallerInput) => VaultCaller | null | Promise<VaultCaller | null>;
   signer?: GrantSigner;
   /** Sources of any param type; Vault validates each grant's params with its source's schema before use. */
   sources?: CredentialSource<any>[];

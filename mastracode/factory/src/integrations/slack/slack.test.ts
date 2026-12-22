@@ -2110,6 +2110,7 @@ describe('session start (onSessionStart)', () => {
       },
       state: { get: vi.fn(() => ({})), set: vi.fn(async () => {}) },
       subagents: { model: { set: vi.fn(async (_: { modelId: string; agentType?: string }) => {}) } },
+      subscribe: vi.fn(() => () => {}),
       /** The model a restarted process would restore from the thread. */
       restoredModel: () => settings.get('currentModelId') ?? settings.get(`modeModelId_${mode}`) ?? null,
     };

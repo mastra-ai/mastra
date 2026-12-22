@@ -593,6 +593,7 @@ describe('prepareFactoryRuleBinding', () => {
             mode: { resolve: () => ({ defaultModelId: 'openai/gpt-6.3-astra' }) },
             model: { switch: switchModel },
             subagents: { model: { set: vi.fn(async () => undefined) } },
+            subscribe: () => () => {},
           }));
           const coordinator = new FactoryStartCoordinator(
             { createSession, queryThreadById: async () => null } as never,
