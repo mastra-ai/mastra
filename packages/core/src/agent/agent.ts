@@ -10812,9 +10812,18 @@ export class Agent<
           toDate,
           perPage: storagePageSize,
           page: storagePage,
+          // A thread has few suspended runs, but a page of everyone's full snapshots can be larger
+          // than the heap: list those as summaries and read each run on its own below.
+          summary: !threadId,
         });
 
-        for (const run of workflowRuns) {
+        for (const listedRun of workflowRuns) {
+          const run = threadId
+            ? listedRun
+            : await workflowsStore.getWorkflowRunById({ runId: listedRun.runId, workflowName });
+          // Ended and deleted since it was listed.
+          if (!run) continue;
+
           let snapshot = run.snapshot;
           if (typeof snapshot === 'string') {
             try {
@@ -12133,8 +12142,14 @@ export class Agent<
       toolCallId?: string;
     } & { model?: DynamicArgument<MastraModelConfig> },
   ): Promise<MastraModelOutput<OUTPUT> | MastraModelOutput<TOutput>> {
-    if (this.#resolveExecutionEngine())
-      return this.#resumeDurableStream(resumeData, streamOptions as DurableAgentResumeOptions<TOutput>);
+    if (this.#resolveExecutionEngine()) {
+      try {
+        return await this.#resumeDurableStream(resumeData, streamOptions as DurableAgentResumeOptions<TOutput>);
+      } catch (error) {
+        if (!(await this.#isUnfinishedPlainRun(error, streamOptions?.runId))) throw error;
+        // Falls through: the run was suspended before this agent ran on a durable engine.
+      }
+    }
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(
       streamOptions?.runId ?? '',
       this.getPubSub(),
@@ -12144,6 +12159,20 @@ export class Agent<
     } finally {
       releaseResumeHold();
     }
+  }
+
+  /**
+   * Whether a durable resume failed only because the plain engine suspended this agent's run, before
+   * the agent moved to a durable one. Such a run finishes on the plain engine. A run of another agent
+   * sharing the storage, or one that names no agent, is refused, as `listSuspendedRuns()` skips it.
+   * A run another resume claimed counts too: the plain engine takes over a claim whose process died.
+   */
+  async #isUnfinishedPlainRun(error: unknown, runId: string | undefined): Promise<boolean> {
+    if (!runId || !(error instanceof MastraError) || error.id !== 'AGENT_RESUME_NO_SNAPSHOT_FOUND') return false;
+    const workflowsStore = await this.#plainEngine().workflowsStore(this.#mastra);
+    const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: AGENTIC_LOOP_WORKFLOW_ID, runId });
+    if (!snapshot || getSnapshotAgentId(snapshot) !== this.id) return false;
+    return snapshot.status === 'suspended' || snapshot.resumeClaimedAt !== undefined;
   }
 
   async #resumeDurableStream(
@@ -13397,19 +13426,29 @@ export class Agent<
 
       // Recovered runs run the agent's default lifecycle callbacks like stream() does, then the
       // caller's. Both run (rather than the caller replacing the default) because
-      // recoverActiveRuns() and automatic recovery always pass their own bookkeeping callbacks.
+      // recoverActiveRuns() and automatic recovery always pass their own bookkeeping callbacks,
+      // which must still run when a default callback throws.
       const defaultOptions = await this.getDefaultOptions({ requestContext });
       const onFinish = async (result: any) => {
-        await defaultOptions?.onFinish?.(result);
-        await options?.onFinish?.(result);
+        try {
+          await defaultOptions?.onFinish?.(result);
+        } finally {
+          await options?.onFinish?.(result);
+        }
       };
       const onErrorCallback = async (error: any) => {
-        await defaultOptions?.onError?.(error);
-        await options?.onError?.(error);
+        try {
+          await defaultOptions?.onError?.(error);
+        } finally {
+          await options?.onError?.(error);
+        }
       };
       const onAbortCallback = async (data: any) => {
-        await defaultOptions?.onAbort?.(data);
-        await options?.onAbort?.(data);
+        try {
+          await defaultOptions?.onAbort?.(data);
+        } finally {
+          await options?.onAbort?.(data);
+        }
       };
 
       // Persistent backends may retain chunks from the pre-crash segment.
@@ -13439,8 +13478,11 @@ export class Agent<
         onFinish,
         onStreamFinished: scheduleAutoCleanup,
         onError: async error => {
-          await onErrorCallback(error);
-          scheduleAutoCleanup();
+          try {
+            await onErrorCallback(error);
+          } finally {
+            scheduleAutoCleanup();
+          }
         },
         onAbort: async data => {
           try {
@@ -16581,14 +16623,9 @@ export class Agent<
               });
               started = true;
               releaseAfterTerminal = cleanup;
-              try {
-                const workflowExecution = getRunRegistryEntry(targetRunId, this.#mastra)?.workflowExecution;
-                if (workflowExecution) {
-                  await workflowExecution;
-                }
-              } catch (error) {
-                cleanup();
-                throw error;
+              const workflowExecution = getRunRegistryEntry(targetRunId, this.#mastra)?.workflowExecution;
+              if (workflowExecution) {
+                await workflowExecution;
               }
               if (runError) throw runError;
               return { runId: targetRunId, status: 'success' };

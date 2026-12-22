@@ -57,7 +57,7 @@ import type { SetMcpRequestAuth } from './mcp-auth';
 import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
 import { retainRequestWhileBodyIsOpen } from './retain-request';
 import type { ServerContext, ServerRoute } from './routes';
-import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission } from './routes';
+import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission, getServerRoutes } from './routes';
 import { getBuiltInRouteFGAConfig } from './routes/fga-manifest';
 
 export * from './routes';
@@ -1154,7 +1154,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     const customRoutes = (this.customApiRoutes ?? serverConfig?.apiRoutes ?? []).filter(
       route => !route._mastraInternal,
     );
-    const routes = [...SERVER_ROUTES, ...customRoutes] as ServerRoute[];
+    const routes = [...getServerRoutes(this.mastra), ...customRoutes] as ServerRoute[];
 
     if (fgaProvider.validatePermissions) {
       const permissions = [...new Set(routes.flatMap(route => getRoutePermissions(route)))];
@@ -1538,7 +1538,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Builds the OpenAPI spec object with servers field and custom route paths.
    */
   private buildOpenAPISpec(config: { title: string; version: string; description: string }, prefix?: string): any {
-    const openApiSpec = generateOpenAPIDocument(SERVER_ROUTES, config);
+    const openApiSpec = generateOpenAPIDocument(getServerRoutes(this.mastra), config);
 
     if (prefix) {
       openApiSpec.servers = [{ url: prefix }];
@@ -1597,7 +1597,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
     // Register routes sequentially to maintain order - important for routers where
     // more specific routes (e.g., /versions/compare) must be registered before
     // parameterized routes (e.g., /versions/:versionId)
-    for (const route of SERVER_ROUTES) {
+    for (const route of getServerRoutes(this.mastra)) {
       await this.registerRoute(this.app, resolveServerRoute(route, this.mastra, SERVER_ROUTES), {
         prefix: this.prefix,
       });
