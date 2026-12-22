@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RecordedToolCard } from '../recorded-tool-card';
 import { ToolCard } from '../tool-card';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { TooltipProvider } from '@/ds/components/Tooltip';
@@ -186,5 +187,42 @@ describe('a paused request_credential call', () => {
     const { approveToolcall } = renderCard();
     fireEvent.click(await screen.findByRole('button', { name: 'Continue without it' }));
     expect(approveToolcall).toHaveBeenCalledWith('call-1', { requestId: 'req-1' });
+  });
+});
+
+describe('a settled request_credential call', () => {
+  const answered = [
+    { status: 'fulfilled', text: 'Acme login saved to Vault' },
+    { status: 'declined', text: 'Acme login request declined' },
+    { status: 'expired', text: 'Acme login request expired' },
+  ];
+
+  it.each(answered)('says only how it was answered: $status', async ({ status, text }) => {
+    server.use(http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })));
+    const call = {
+      toolName: 'request_credential',
+      toolCallId: 'call-1',
+      input: { label: 'Acme login', reason: 'Acme rejected the saved key' },
+      output: { status, ref: 'grant-1' },
+      state: 'output-available',
+    };
+    render(
+      <MastraReactProvider baseUrl={BASE_URL}>
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <TooltipProvider>
+              <div data-testid="live">
+                <ToolCard {...call} />
+              </div>
+              <div data-testid="recorded">
+                <RecordedToolCard {...call} />
+              </div>
+            </TooltipProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MastraReactProvider>,
+    );
+    expect((await screen.findByTestId('live')).textContent).toBe(text);
+    expect(screen.getByTestId('recorded').textContent).toBe(text);
   });
 });

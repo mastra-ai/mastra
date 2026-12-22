@@ -66,6 +66,13 @@ const STATUS_TEXT = {
   declined: 'Credential request declined.',
 };
 
+/** What is left of the form once the call has settled. */
+export const CredentialAnswer = ({ text }: { text: string }) => (
+  <Txt as="p" variant="body-sm" tone="muted">
+    {text}
+  </Txt>
+);
+
 export interface CredentialRequestToolErrorProps {
   toolCallId: string;
   requestId: string;

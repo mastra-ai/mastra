@@ -11,8 +11,8 @@ import { ToolBadge } from './badges/tool-badge';
 import { ToolResumeAnswer } from './badges/tool-resume-answer';
 import { useDeferredInputRequest } from './badges/use-deferred-input-request';
 import { useWorkflowStream, WorkflowBadge } from './badges/workflow-badge';
-import { credentialRequestId } from './credential-request';
-import { CredentialRequestTool, CredentialRequestToolError } from './credential-request-tool';
+import { credentialAnswerText, credentialRequestId } from './credential-request';
+import { CredentialAnswer, CredentialRequestTool, CredentialRequestToolError } from './credential-request-tool';
 import { suspendedMcpInputRequest } from './mcp-input-request';
 import { SubmitPlanTool } from './submit-plan-tool';
 import { ToolResultMedia } from './tool-result-media';
@@ -206,6 +206,11 @@ export const ToolCardInner = ({
         const requestId = credentialRequestId(suspension?.suspendPayload);
         if (readOnly || isNetwork || !requestId) break;
         return <CredentialRequestCard key={requestId} toolCallId={toolCallId} requestId={requestId} />;
+      }
+      case 'credential_answer': {
+        const text = credentialAnswerText(input, output);
+        if (!text) break;
+        return <CredentialAnswer text={text} />;
       }
       case 'submit_plan':
         return (
