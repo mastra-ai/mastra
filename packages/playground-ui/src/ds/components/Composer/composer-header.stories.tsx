@@ -137,9 +137,6 @@ function ToggleHeaderPreview() {
 
   return (
     <div className="flex flex-col gap-4">
-      <Button type="button" size="sm" onClick={() => setVisible(!visible)}>
-        Toggle context
-      </Button>
       <Composer aria-label="Message composer">
         <ComposerHeader open={visible}>
           <OptionalContext />
@@ -149,6 +146,10 @@ function ToggleHeaderPreview() {
           <ComposerActions />
         </ComposerBox>
       </Composer>
+      {/* Below the composer: the open header floats over whatever sits above it. */}
+      <Button type="button" size="sm" onClick={() => setVisible(!visible)}>
+        Toggle context
+      </Button>
     </div>
   );
 }
