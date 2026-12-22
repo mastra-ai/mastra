@@ -375,7 +375,11 @@ async function sendNotificationSummary({
   // propagate so the caller records the notifications as failed deliveries.
   const accepted = await result.accepted;
   if (accepted.action === 'blocked') {
-    await deferBlockedDelivery({ storage, records, now, releaseSummary: true });
+    for (const record of records) {
+      await deferBlockedDelivery({ storage, records: [record], now, releaseSummary: true });
+      // Another dispatch may claim it from here on, so a later failure must not release it again.
+      claimed.delete(record);
+    }
     return null;
   }
   await result.persisted;

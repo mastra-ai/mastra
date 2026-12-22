@@ -1459,6 +1459,35 @@ describe('notification inbox', () => {
       await expect(summaryAt(own!)).resolves.toEqual(now);
       await expect(summaryAt(own === 'n1' ? 'n2' : 'n1')).resolves.toBeUndefined();
     });
+
+    it('does not reopen a released record when releasing a blocked summary fails partway', async () => {
+      const { storage, claim, summaryAt } = await setup(['n1', 'n2'], { summaryAt: now });
+      const update = storage.updateNotification.bind(storage);
+      let released: string | undefined;
+      let failedOnce = false;
+      vi.spyOn(storage, 'updateNotification').mockImplementation(async input => {
+        if (!released) {
+          released = input.id;
+          return update(input);
+        }
+        if (!failedOnce) {
+          failedOnce = true;
+          await expect(claim(released)).resolves.toBe(true);
+          throw new Error('release failed');
+        }
+        return update(input);
+      });
+      const sendSignal = vi.fn(signal => ({
+        accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+        signal,
+      }));
+
+      await dispatchDueNotifications({ mastra: { getAgentById: async () => ({ sendSignal }) } as any, storage, now });
+
+      expect(failedOnce).toBe(true);
+      await expect(summaryAt(released!)).resolves.toBeUndefined();
+      await expect(summaryAt(released === 'n1' ? 'n2' : 'n1')).resolves.toEqual(now);
+    });
   });
 
   it('keeps the persist behavior for all-low-priority summaries and passes only the policy request context', async () => {
