@@ -40,6 +40,8 @@ export {
   SandboxNotReadyError,
   SandboxUnsupportedFeatureError,
   SandboxAbortError,
+  SANDBOX_ASLEEP,
+  isSandboxAsleepError,
   IsolationUnavailableError,
   MountError,
   MountNotSupportedError,

@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
+import { isSandboxAsleepError } from '../sandbox/errors';
 import type { ProcessHandle } from '../sandbox/process-manager/process-handle';
 import { markExitSeen, watchExit, willNotifyOnExit } from './execute-command';
 import { coerceNumericString, emitWorkspaceMetadata, getDynamicSandboxCacheKeyHint, requireSandbox } from './helpers';
@@ -73,13 +74,19 @@ Use this after starting a background command with execute_command (background: t
       // leaves the process running. The run's abortSignal is forwarded, so aborting the run
       // (e.g. a user stop) kills the process, mirroring the spawn-time `abortSignal` convention.
       let result: Awaited<ReturnType<typeof handle.wait>> | undefined;
+      let slept = false;
       const waited = waitSeconds !== undefined && handle.exitCode === undefined;
       if (waited) {
-        result = await waitForExit(handle, waitSeconds * 1000, context?.abortSignal, (type, output) => {
-          void context?.writer
-            ?.custom({ type, data: { output, timestamp: Date.now(), toolCallId }, transient: true })
-            .catch(() => {});
-        });
+        try {
+          result = await waitForExit(handle, waitSeconds * 1000, context?.abortSignal, (type, output) => {
+            void context?.writer
+              ?.custom({ type, data: { output, timestamp: Date.now(), toolCallId }, transient: true })
+              .catch(() => {});
+          });
+        } catch (error) {
+          if (!isSandboxAsleepError(error)) throw error;
+          slept = true;
+        }
       }
 
       if (result) {
@@ -112,8 +119,9 @@ Use this after starting a background command with execute_command (background: t
         'stderr',
       );
 
-      const stillRunningNote =
-        running && waited
+      const stillRunningNote = slept
+        ? `The sandbox went to sleep with this process in it. It's paused, not ended. Call get_process_output again with waitSeconds to wake the sandbox and keep waiting.`
+        : running && waited
           ? `Still running after waiting ${formatSeconds(waitSeconds)}.${willNotifyOnExit(handle) ? " You'll be notified when it exits." : ''} Call get_process_output again to keep waiting, or kill_process to stop it.`
           : undefined;
 
