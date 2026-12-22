@@ -10514,15 +10514,10 @@ export class Agent<
     } catch (error) {
       // Release the thread reservation taken by waitForCrossAgentThreadRun so
       // a failed setup does not block subsequent runs on this thread.
-      agentThreadStreamRuntime.releaseThreadRunReservation(
-        mergedOptions.runId,
-        threadStreamPubSub,
-        {
-          agent: this,
-          streamOptions: preparedOptions,
-        },
-        preparedOptions.abortSignal,
-      );
+      agentThreadStreamRuntime.releaseThreadRunReservation(mergedOptions.runId, threadStreamPubSub, {
+        failedRun: { agent: this, streamOptions: preparedOptions },
+        expectedAbortSignal: preparedOptions.abortSignal,
+      });
       throw error;
     }
   }
@@ -12490,12 +12485,9 @@ export class Agent<
       // Release the thread reservation taken by waitForCrossAgentThreadRun so
       // a failed resume does not block subsequent runs on this thread.
       if (preparedOptions) {
-        agentThreadStreamRuntime.releaseThreadRunReservation(
-          runId,
-          threadStreamPubSub,
-          undefined,
-          preparedOptions.abortSignal,
-        );
+        agentThreadStreamRuntime.releaseThreadRunReservation(runId, threadStreamPubSub, {
+          expectedAbortSignal: preparedOptions.abortSignal,
+        });
       }
       throw error;
     }
@@ -15089,9 +15081,11 @@ export class Agent<
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
       if (reserved) {
-        agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub, undefined, undefined, {
-          agent: this as unknown as Agent<any, any, any, any>,
-          streamOptions: (options ?? {}) as AgentExecutionOptions<any>,
+        agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub, {
+          unstartedRun: {
+            agent: this as unknown as Agent<any, any, any, any>,
+            streamOptions: (options ?? {}) as AgentExecutionOptions<any>,
+          },
         });
       }
       throw error;

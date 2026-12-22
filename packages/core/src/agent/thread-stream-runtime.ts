@@ -9362,10 +9362,16 @@ export class AgentThreadStreamRuntime {
   releaseThreadRunReservation(
     runId: string,
     pubsub?: PubSub,
-    failedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>,
-    expectedAbortSignal?: AbortSignal,
-    /** A durable run that never got its thread. Signals that joined it get their own turn. */
-    unstartedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>,
+    {
+      failedRun,
+      expectedAbortSignal,
+      unstartedRun,
+    }: {
+      failedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>;
+      expectedAbortSignal?: AbortSignal;
+      /** A durable run that never got its thread. Signals that joined it get their own turn. */
+      unstartedRun?: Pick<AgentThreadRunRecord<any>, 'agent' | 'streamOptions'>;
+    } = {},
   ) {
     const state = this.#getState(pubsub);
     // Queued startups have their own catch path, which must restore input before draining anything else.
