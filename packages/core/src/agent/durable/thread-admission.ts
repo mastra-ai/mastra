@@ -1,8 +1,12 @@
+import type { PubSub } from '../../events/pubsub';
+import { reachesOtherProcesses } from '../../events/reach';
+import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
 import type { MastraCompositeStore } from '../../storage/base';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
-import { pendingSignalsStoreOf } from '../stored-signals';
+import { memoryStorageOf, pendingSignalsStoreOf } from '../stored-signals';
+import type { CallMemory } from '../thread-hold';
 import { supportsRunFencing } from './execution-fence';
 
 export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorage, 'tryAdmitSignalRun'>>;
@@ -13,9 +17,20 @@ export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<Sign
 /** The stored message a run starts with. `gone` is set when it was cancelled or another run took it first. */
 export type StoredStartInput = { signal: { id: string }; gone?: boolean };
 
-export type FoundStore = { store: SignalRunAdmissionStore; inProcess: boolean } | 'none';
+/** What an agent knows about where its threads are stored. */
+export interface ThreadStoreSource {
+  mastra: Mastra;
+  /** The agent's memory when it is an instance. */
+  fixedMemory: MastraMemory | undefined;
+  hasMemoryFunction: boolean;
+  callMemory: CallMemory;
+  /** The agent's own buses, besides Mastra's. */
+  buses: () => (PubSub | undefined)[];
+}
 
-/** Remembers which store holds threads, for the last pair of storages it was asked about. */
+type FoundStore = { store: SignalRunAdmissionStore; inProcess: boolean } | 'none';
+
+/** Finds the memory store that holds an agent's threads. Remembers the answer for the last pair of storages. */
 export class ThreadStoreLookup {
   #last?: {
     mastraStorage: MastraCompositeStore;
@@ -23,7 +38,39 @@ export class ThreadStoreLookup {
     found: FoundStore | Promise<FoundStore>;
   };
 
-  find(
+  /** A promise only until storage has answered. It can be left unawaited. */
+  find(source: ThreadStoreSource): AdmissionAnswer {
+    const answer = source.hasMemoryFunction ? this.#findByFunction(source) : this.#findFor(source, source.fixedMemory);
+    // Some callers never await it.
+    if (answer instanceof Promise) answer.catch(() => {});
+
+    return answer;
+  }
+
+  async #findByFunction(source: ThreadStoreSource): Promise<SignalRunAdmissionStore | undefined> {
+    const { mastra, callMemory } = source;
+    // Asked first: without run claims, the memory function must not be called at all.
+    const workflowsStore = await mastra.getStorage()?.getStore('workflows');
+    const claimsRuns = await supportsRunFencing(workflowsStore);
+    if (!claimsRuns) return undefined;
+
+    if (!callMemory.canLoad) throw new Error('Memory given as a function needs a request context');
+    const memory = await callMemory.load();
+    return this.#findFor(source, memory);
+  }
+
+  #findFor(source: ThreadStoreSource, memory: MastraMemory | undefined): AdmissionAnswer {
+    const mastraStorage = source.mastra.getStorage();
+    if (!memory || !mastraStorage) return undefined;
+
+    const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
+    if (!memoryStorage) return undefined;
+
+    const found = this.#read(mastraStorage, memoryStorage, () => source.callMemory.load());
+    return found instanceof Promise ? found.then(store => usableStore(store, source)) : usableStore(found, source);
+  }
+
+  #read(
     mastraStorage: MastraCompositeStore,
     memoryStorage: MastraCompositeStore,
     resolveMemory: () => Promise<MastraMemory | undefined>,
@@ -46,6 +93,17 @@ export class ThreadStoreLookup {
     );
     return reading;
   }
+}
+
+/** An in-memory store can't see a run that a bus carries to another process, so every bus must stay in this one. */
+function usableStore(found: FoundStore, { mastra, buses }: ThreadStoreSource): SignalRunAdmissionStore | undefined {
+  if (found === 'none') return undefined;
+  if (!found.inProcess) return found.store;
+  if (!mastra.pubsub || reachesOtherProcesses(mastra.pubsub)) return undefined;
+
+  // Read at every call: an agent's pubsub can be set after it was registered.
+  const leavesProcess = buses().some(bus => bus && reachesOtherProcesses(bus));
+  return leavesProcess ? undefined : found.store;
 }
 
 async function readAdmissionStore(

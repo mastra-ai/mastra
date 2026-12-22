@@ -239,7 +239,6 @@ import {
   producedThreadStream,
   readRunGeneration,
   resolveLeaseProvider,
-  supportsRunFencing,
 } from './durable/execution-fence';
 import {
   boundedThreadWrite,
@@ -287,6 +286,7 @@ import {
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
+import { ThreadStoreLookup } from './durable/thread-admission';
 import type { AdmissionAnswer } from './durable/thread-admission';
 import type { EnteringRun } from './durable/thread-turn';
 import type {
@@ -1336,6 +1336,8 @@ export class Agent<
 
   #executionEngine?: DefaultAgentExecutionEngine;
   #plainExecutionEngine?: PlainAgentExecutionEngine;
+  /** Shared with forks: a fork made for one request would otherwise ask storage again. */
+  #threadStores = new ThreadStoreLookup();
 
   /** @internal One execution owner per Agent, initialized without starting a workflow. */
   protected get executionEngine(): DefaultAgentExecutionEngine {
@@ -1768,8 +1770,9 @@ export class Agent<
   }
 
   /** @internal */
-  __inheritMastraForFork(mastra: Mastra) {
+  __inheritMastraForFork(mastra: Mastra, parent: Agent<any, any, any, any>) {
     this.#mastra = mastra;
+    this.#threadStores = parent.#threadStores;
   }
 
   /** @internal */
@@ -2255,43 +2258,20 @@ export class Agent<
   __threadHold(options: ThreadHoldOptions): ThreadHold {
     // Asking the engine before registration would fix its choice too early.
     if (!this.#mastra) return new LeaseThreadHold(options);
-    return this.#engine().threadHold(options, () => this.__threadAdmissionStore(options.memory));
+    return this.#engine().threadHold(options, () => this.__findThreadStore(options.memory));
   }
 
   /** @internal The memory store that can hold this agent's threads. `undefined` when its runs take the lease. */
-  __threadAdmissionStore(callMemory?: CallMemory): AdmissionAnswer {
-    if (!this.#mastra) return undefined;
+  __findThreadStore(callMemory = new CallMemory(this, undefined)): AdmissionAnswer {
+    if (!this.#mastra || !this.#engine().durable) return undefined;
 
-    const engine = this.#engine();
-    if (engine.durable && this.#hasFunctionMemory()) {
-      return this.#threadStoreOfFunctionMemory(engine, callMemory);
-    }
-
-    return engine.threadAdmissionStore(
-      this.__getFixedMemory(),
-      () => this.getMemory({}),
-      () => this.#threadBuses(),
-    );
-  }
-
-  async #threadStoreOfFunctionMemory(engine: DefaultAgentExecutionEngine, callMemory: CallMemory | undefined) {
-    // Asked first: without run claims, the memory function must not be called at all.
-    const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
-    const claimsRuns = await supportsRunFencing(workflowsStore);
-    if (!claimsRuns) return undefined;
-
-    if (!callMemory?.canLoad) throw new Error('Memory given as a function needs a request context');
-    const memory = await callMemory.load();
-
-    return engine.threadAdmissionStore(
-      memory,
-      async () => memory,
-      () => this.#threadBuses(),
-    );
-  }
-
-  #threadBuses(): (PubSub | undefined)[] {
-    return [this.getPubSub(), this.__getStreamBus()?.pubsub];
+    return this.#threadStores.find({
+      mastra: this.#mastra,
+      fixedMemory: this.__getFixedMemory(),
+      hasMemoryFunction: this.#hasFunctionMemory(),
+      callMemory,
+      buses: () => [this.getPubSub(), this.__getStreamBus()?.pubsub],
+    });
   }
 
   #hasFunctionMemory(): boolean {
@@ -5064,6 +5044,7 @@ export class Agent<
     // to know a finished background task is already being reported.
     fork.activeStreamUntilIdle = this.activeStreamUntilIdle;
     fork.#durableRunReleases = this.#durableRunReleases;
+    fork.#threadStores = this.#threadStores;
 
     return fork;
   }
@@ -11321,14 +11302,14 @@ export class Agent<
     if (!this.#mastra || !this.#engine().durable) return true;
     if (this.#hasFunctionMemory() || this.__usesSharedRunLog()) return false;
 
-    return this.__threadAdmissionStore() === undefined;
+    return this.__findThreadStore() === undefined;
   }
 
   async #mayStoreSignals(): Promise<boolean> {
     // The function needs the run's request context, which no caller has. The run's snapshot decides later.
     if (this.#hasFunctionMemory() || this.__usesSharedRunLog()) return true;
 
-    const store = await this.__threadAdmissionStore();
+    const store = await this.__findThreadStore();
     return store !== undefined;
   }
 

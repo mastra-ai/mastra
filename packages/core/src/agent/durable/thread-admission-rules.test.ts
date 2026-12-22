@@ -14,11 +14,13 @@ import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import { RUN_FENCE_CONFLICT_ERROR_ID } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import { createSignal } from '../signals';
+import { CallMemory } from '../thread-hold';
 import { AgentThreadLeaseConflictError } from '../thread-stream-runtime';
 import { DurableStepIds } from './constants';
 import { DefaultAgentExecutionEngine } from './execution-engine';
 import { EXECUTION_ABANDONED_ERROR_ID, ExecutionFence } from './execution-fence';
 import { CONSUMED_SIGNAL_IDS_KEY } from './stored-signal-drain';
+import { ThreadStoreLookup } from './thread-admission';
 import type { SignalRunAdmissionStore, StoredStartInput } from './thread-admission';
 import { ThreadTurn } from './thread-turn';
 import type { ThreadTurnOptions } from './thread-turn';
@@ -45,41 +47,48 @@ class CrossProcessPubSub extends EventEmitterPubSub {
   }
 }
 
-function createEngine(storage: InMemoryStore, pubsub?: EventEmitterPubSub) {
-  const mastra = new Mastra({ storage, logger: false, ...(pubsub ? { pubsub } : {}) });
-  return { engine: new DefaultAgentExecutionEngine('agent', mastra), mastra };
+interface Server {
+  mastra: Mastra;
+  stores: ThreadStoreLookup;
 }
 
-function lookUpStore(engine: DefaultAgentExecutionEngine, memory: MockMemory, agentPubSub = new EventEmitterPubSub()) {
-  return engine.threadAdmissionStore(
-    memory,
-    async () => memory,
-    () => [agentPubSub],
-  );
+function createServer(storage: InMemoryStore, pubsub?: EventEmitterPubSub): Server {
+  const mastra = new Mastra({ storage, logger: false, ...(pubsub ? { pubsub } : {}) });
+  return { mastra, stores: new ThreadStoreLookup() };
+}
+
+function lookUpStore({ mastra, stores }: Server, memory: MockMemory, agentPubSub = new EventEmitterPubSub()) {
+  return stores.find({
+    mastra,
+    fixedMemory: memory,
+    hasMemoryFunction: false,
+    callMemory: new CallMemory({ getMemory: async () => memory }, undefined),
+    buses: () => [agentPubSub],
+  });
 }
 
 // Everything that starts, stops or sends to a run asks this. An outdated answer would leave some of them on the thread
 // lease and others on the store.
-describe('threadAdmissionStore', () => {
+describe('ThreadStoreLookup', () => {
   it('answers again after the memory or Mastra storage is swapped', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const { engine, mastra } = createEngine(new InMemoryStore());
+    const server = createServer(new InMemoryStore());
 
-    expect(await lookUpStore(engine, memory)).toBe(shared.memoryStore);
+    expect(await lookUpStore(server, memory)).toBe(shared.memoryStore);
     // No promise once it is known, so callers that must answer at once can.
-    expect(lookUpStore(engine, memory)).toBe(shared.memoryStore);
+    expect(lookUpStore(server, memory)).toBe(shared.memoryStore);
 
     memory.setStorage(new InMemoryStore());
-    expect(await lookUpStore(engine, memory)).toBeUndefined();
+    expect(await lookUpStore(server, memory)).toBeUndefined();
 
     memory.setStorage(shared.storage);
-    expect(await lookUpStore(engine, memory)).toBe(shared.memoryStore);
+    expect(await lookUpStore(server, memory)).toBe(shared.memoryStore);
 
     const withoutRunClaims = new InMemoryStore();
     withoutRunClaims.stores.workflows!.supportsRunFencing = () => false;
-    mastra.setStorage(withoutRunClaims);
-    expect(await lookUpStore(engine, memory)).toBeUndefined();
+    server.mastra.setStorage(withoutRunClaims);
+    expect(await lookUpStore(server, memory)).toBeUndefined();
   });
 
   // An in-memory store knows only the runs of its own process and database.
@@ -87,20 +96,20 @@ describe('threadAdmissionStore', () => {
     const storage = new InMemoryStore();
     const memoryStore = await storage.getStore('memory');
     const memory = new MockMemory({ storage });
-    const { engine } = createEngine(storage);
-    expect(await lookUpStore(engine, memory)).toBe(memoryStore);
+    const server = createServer(storage);
+    expect(await lookUpStore(server, memory)).toBe(memoryStore);
 
     const separateMemory = new MockMemory({ storage: new InMemoryStore() });
-    const { engine: engineWithSeparateMemory } = createEngine(new InMemoryStore());
-    expect(await lookUpStore(engineWithSeparateMemory, separateMemory)).toBeUndefined();
+    const serverWithSeparateMemory = createServer(new InMemoryStore());
+    expect(await lookUpStore(serverWithSeparateMemory, separateMemory)).toBeUndefined();
 
     const otherStorage = new InMemoryStore();
-    const { engine: engineOnBroker } = createEngine(otherStorage, new CrossProcessPubSub());
-    expect(await lookUpStore(engineOnBroker, new MockMemory({ storage: otherStorage }))).toBeUndefined();
+    const serverOnBroker = createServer(otherStorage, new CrossProcessPubSub());
+    expect(await lookUpStore(serverOnBroker, new MockMemory({ storage: otherStorage }))).toBeUndefined();
 
     // An agent's own pubsub can change after it was registered, so it is never part of the kept answer.
-    expect(lookUpStore(engine, memory, new CrossProcessPubSub())).toBeUndefined();
-    expect(lookUpStore(engine, memory, new EventEmitterPubSub())).toBe(memoryStore);
+    expect(lookUpStore(server, memory, new CrossProcessPubSub())).toBeUndefined();
+    expect(lookUpStore(server, memory, new EventEmitterPubSub())).toBe(memoryStore);
   });
 
   it('keeps the thread lease for an in-memory store that declares its signals shared across processes', async () => {
@@ -108,8 +117,8 @@ describe('threadAdmissionStore', () => {
     const memoryStore = (await storage.getStore('memory'))!;
     Object.defineProperty(memoryStore, 'pendingSignalsSharedAcrossProcesses', { value: true });
 
-    const { engine } = createEngine(storage);
-    expect(await lookUpStore(engine, new MockMemory({ storage }))).toBeUndefined();
+    const server = createServer(storage);
+    expect(await lookUpStore(server, new MockMemory({ storage }))).toBeUndefined();
   });
 
   it('keeps the thread lease for in-memory stores that come from another copy of the package', async () => {
@@ -118,37 +127,37 @@ describe('threadAdmissionStore', () => {
     const storage = new otherCopy.InMemoryStore() as unknown as InMemoryStore;
     expect(storage).not.toBeInstanceOf(InMemoryStore);
 
-    const { engine } = createEngine(storage);
-    expect(await lookUpStore(engine, new MockMemory({ storage }))).toBeUndefined();
+    const server = createServer(storage);
+    expect(await lookUpStore(server, new MockMemory({ storage }))).toBeUndefined();
   });
 
   it('reads the store once for simultaneous callers, and again after a failure', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const { engine } = createEngine(new InMemoryStore());
+    const server = createServer(new InMemoryStore());
     const getStore = vi.spyOn(shared.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
 
-    const failed = Promise.all([lookUpStore(engine, memory), lookUpStore(engine, memory)]);
+    const failed = Promise.all([lookUpStore(server, memory), lookUpStore(server, memory)]);
     await expect(failed).rejects.toThrow('storage unavailable');
     expect(getStore).toHaveBeenCalledTimes(1);
 
-    expect(await lookUpStore(engine, memory)).toBe(shared.memoryStore);
+    expect(await lookUpStore(server, memory)).toBe(shared.memoryStore);
   });
 
   // Callers that must answer at once start a lookup and never await it.
   it('a failed lookup nobody awaits is no unhandled rejection, and a waiting caller of the same lookup still gets it', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
-    const { engine } = createEngine(new InMemoryStore());
+    const server = createServer(new InMemoryStore());
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
 
     try {
       vi.spyOn(shared.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
-      const notAwaited = lookUpStore(engine, memory);
+      const notAwaited = lookUpStore(server, memory);
       expect(notAwaited).toBeInstanceOf(Promise);
-      await expect(lookUpStore(engine, memory)).rejects.toThrow('storage unavailable');
+      await expect(lookUpStore(server, memory)).rejects.toThrow('storage unavailable');
 
       await new Promise(resolve => setImmediate(resolve));
       expect(unhandled).toEqual([]);

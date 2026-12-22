@@ -1,7 +1,6 @@
 import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
-import type { MastraMemory } from '../memory/memory';
 import type { ExtendedRunRegistry } from './durable/run-registry';
 import type { AdmissionAnswer } from './durable/thread-admission';
 import type { AgentStreamBus } from './streams/bus';
@@ -96,13 +95,6 @@ export abstract class AgentExecutionEngine {
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
 
-  /** The store that gives this agent's runs their threads. `buses` are the agent's own, besides Mastra's. */
-  abstract threadAdmissionStore(
-    memory: MastraMemory | undefined,
-    resolveMemory: () => Promise<MastraMemory | undefined>,
-    buses: () => (PubSub | undefined)[],
-  ): AdmissionAnswer;
-
-  /** How this agent's runs hold a thread. `findStore` is the agent's `threadAdmissionStore`. */
+  /** How this agent's runs hold a thread. `findStore` finds the memory store that holds the agent's threads. */
   abstract threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold;
 }
