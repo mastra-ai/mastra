@@ -261,14 +261,30 @@ describe('KnowledgePageGraph', () => {
   describe("the focused page's parent", () => {
     const line = (id: string) => document.querySelector(`[data-id="${id}"]`);
 
-    it('is labelled Parent on its circle, with the up icon', async () => {
+    it('keeps its kind on its circle, and the focused page carries no caption', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       const nodes = await screen.findAllByTestId('knowledge-page-node');
       const parent = nodes.find(n => n.dataset.pageId === 'org');
       if (!parent) throw new Error('parent not drawn');
-      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('Parent');
+      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('Scope');
       const child = nodes.find(n => n.dataset.pageId === 'refunds');
-      expect(child && within(child).getByTestId('knowledge-page-caption').textContent).toBe('Page');
+      expect(child && within(child).queryByTestId('knowledge-page-caption')).toBeNull();
+    });
+
+    it('marks a parent page with the up icon alone, so the word never truncates in a small circle', async () => {
+      renderGraph({
+        pages: [
+          page('org', null, { name: 'Acme' }),
+          page('docs', 'org', { name: 'Docs' }),
+          page('faq', 'docs', { name: 'FAQ' }),
+        ],
+        selectedPageId: 'faq',
+      });
+      const parent = (await screen.findAllByTestId('knowledge-page-node')).find(n => n.dataset.pageId === 'docs');
+      if (!parent) throw new Error('parent not drawn');
+      const caption = within(parent).getByTestId('knowledge-page-caption');
+      expect(within(caption).getByTestId('knowledge-level-icon-ancestor')).toBeTruthy();
+      expect(caption.textContent).toBe('');
     });
 
     it('is joined to the focus by its own solid line, not the dashed child line, and the legend says so', async () => {
@@ -319,14 +335,16 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('legend', () => {
-    it('explains circles, lines and the pin', () => {
-      renderGraph();
-      const legend = screen.getByRole('list', { name: 'Legend' });
-      expect(
-        within(legend)
+    it('explains circles and lines, and the pin only once a pinned page is drawn', () => {
+      const { unmount } = renderGraph();
+      const items = () =>
+        within(screen.getByRole('list', { name: 'Legend' }))
           .getAllByRole('listitem')
-          .map(item => item.textContent),
-      ).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child', 'Pinned']);
+          .map(item => item.textContent);
+      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child']);
+      unmount();
+      renderGraph({ pinnedIds: ['refunds'] });
+      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child', 'Pinned']);
     });
 
     it('shows again when the window narrows after it was collapsed', () => {
@@ -812,7 +830,7 @@ describe('KnowledgePageGraph', () => {
     it('leaves an ordinary page as it was', async () => {
       renderGraph({ pages: sequences });
       await screen.findAllByTestId('knowledge-page-node');
-      expect(within(node('plain')).getByTestId('knowledge-page-caption').textContent).toBe('Page');
+      expect(within(node('plain')).queryByTestId('knowledge-page-caption')).toBeNull();
       expect(within(node('plain')).queryByTestId('knowledge-sequence-item-count')).toBeNull();
       expect(within(node('plain')).queryByTestId('knowledge-sequence-stack')).toBeNull();
     });

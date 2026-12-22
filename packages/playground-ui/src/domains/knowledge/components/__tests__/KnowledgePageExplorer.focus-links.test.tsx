@@ -199,7 +199,7 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
       container.querySelector(`[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`);
     for (const id of ['far-out', 'other-out', 'note-target', 'note-source']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBe('true');
-      // The farther-page variant: the legend dot's solid grey, no "Page" caption, no fade, name readable on it.
+      // The farther-page variant: the legend dot's solid grey, no caption, no fade, name readable on it.
       expect((circle(id) as HTMLElement).style.background, id).toBe('var(--muted-foreground)');
       expect((circle(id) as HTMLElement).style.opacity, id).toBe('');
       expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).toBeNull();
@@ -213,7 +213,10 @@ describe('KnowledgePageExplorer focused page links to pages the graph has not lo
     }
     for (const id of ['ward', 'authors']) {
       expect(circle(id)?.getAttribute('data-far'), id).toBeNull();
-      expect(circle(id)?.querySelector('[data-testid="knowledge-page-caption"]'), id).not.toBeNull();
+      expect((circle(id) as HTMLElement).style.background, id).toBe('');
+      expect((circle(id)?.querySelector('[data-testid="knowledge-circle-name"]') as HTMLElement).style.color, id).toBe(
+        '',
+      );
     }
   });
 

@@ -16,9 +16,14 @@
   outline-offset: 3px;
 }
 
-/* The focused page: a heavier border, so it reads as the centre of the graph. */
+/* The focused page: a heavier border, so it reads as the centre of the graph. A page's grey rim turns ink;
+   a scope keeps its blue, which is what tells it from a page. */
 .knowledge-circle[data-selected='true'] {
   border-width: 4px;
+}
+
+.knowledge-circle[data-selected='true']:not([data-scope]) {
+  border-color: var(--foreground);
 }
 
 /* A refocus: pages in both views glide and resize to their new place, new ones fade in, and ones that

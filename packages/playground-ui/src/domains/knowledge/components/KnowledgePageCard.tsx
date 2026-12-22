@@ -19,8 +19,8 @@ export interface KnowledgePageCardProps {
 }
 
 /**
- * What the explorer's graph tooltip says about a page: name, kind and ref, children, links. The graph's
- * dots and the hover cards on page links in chat both draw it.
+ * What the explorer's graph tooltip says about a page: name, kind and ref, children, links. The graph's circles,
+ * dots and the hover cards on page links in chat all draw it.
  */
 export function KnowledgePageCard({ name, kind, pageRef, path, childCount, links, notShown }: KnowledgePageCardProps) {
   const children =
