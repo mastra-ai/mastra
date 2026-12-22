@@ -49,6 +49,11 @@ export type VaultCredential =
   | { type: 'static'; header: string; prefix?: string }
   | { type: 'source'; source: string; params: Record<string, unknown> }
   /**
+   * Named secret fields (e.g. `username`, `password`) encrypted together. `fields` lists the names only.
+   * With `header` and `format`, `fetch` sends the header with `{{field}}` placeholders filled in.
+   */
+  | { type: 'fields'; fields: string[]; header?: string; format?: string }
+  /**
    * Binding grants only: borrow the credential of `grantId`, a user- or agent-owned grant the binding's principal
    * can use. Checked live on every request, so revoking the parent cuts the binding off immediately.
    */
@@ -73,6 +78,7 @@ export interface VaultGrant extends VaultScope {
 
 export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
+  | { type: 'fields'; values: Record<string, string>; header?: string; format?: string }
   | {
       type: 'source';
       source: string;

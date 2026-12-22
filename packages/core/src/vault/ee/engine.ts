@@ -193,6 +193,52 @@ function ownerOf(input: {
   if (input.agentId) return { kind: 'agent', id: input.agentId };
   throw new TypeError('A Vault grant needs a userId or agentId owner');
 }
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const MAX_FIELDS = 10;
+const MAX_FIELD_LENGTH = 8192;
+const PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
+
+/** Validates field-secret input without ever echoing a value in an error. */
+function parseFieldValues(credential: {
+  values: Record<string, string>;
+  header?: string;
+  format?: string;
+}): Record<string, string> {
+  const { values, header, format } = credential;
+  if (!values || typeof values !== 'object' || Array.isArray(values))
+    throw new TypeError('Field Vault grants require a values object');
+  const names = Object.keys(values);
+  if (names.length === 0 || names.length > MAX_FIELDS)
+    throw new TypeError(`Field Vault grants need 1 to ${MAX_FIELDS} fields`);
+  for (const name of names) {
+    if (!FIELD_NAME.test(name)) throw new TypeError(`Invalid Vault field name: ${name}`);
+    const v = values[name];
+    if (typeof v !== 'string' || !v || v.length > MAX_FIELD_LENGTH)
+      throw new TypeError(`Vault field ${name} must be a non-empty string up to ${MAX_FIELD_LENGTH} characters`);
+  }
+  if ((header === undefined) !== (format === undefined))
+    throw new TypeError('Field Vault grants need both header and format, or neither');
+  if (format !== undefined) {
+    if (typeof format !== 'string' || typeof header !== 'string' || !header)
+      throw new TypeError('Field Vault grant header and format must be strings');
+    const used = [...format.matchAll(PLACEHOLDER)].map(m => m[1]!);
+    if (used.length === 0) throw new TypeError('Field Vault grant format must use at least one {{field}}');
+    const unknown = used.filter(n => !names.includes(n));
+    if (unknown.length) throw new TypeError(`Field Vault grant format uses unknown fields: ${unknown.join(', ')}`);
+    // Header names and values are checked by Headers; a thrown message never includes the filled value.
+    try {
+      new Headers([[header, fillFormat(format, values)]]);
+    } catch {
+      throw new TypeError('Field Vault grant header is not a valid HTTP header');
+    }
+  }
+  return { ...values };
+}
+
+function fillFormat(format: string, values: Record<string, string>): string {
+  return format.replace(PLACEHOLDER, (_, name: string) => values[name] ?? '');
+}
+
 function publicGrant(row: StorageVaultGrant): VaultGrant {
   const { id, orgId, projectId, environmentId, label, hosts, credential, delegateAgentId, createdAt, revokedAt } = row;
   return {
@@ -407,7 +453,12 @@ export class Vault implements VaultBroker {
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
         const id = crypto.randomUUID();
-        let secret = credential.type === 'parent' ? undefined : credential.secret;
+        let secret =
+          credential.type === 'parent'
+            ? undefined
+            : credential.type === 'fields'
+              ? JSON.stringify(parseFieldValues(credential))
+              : credential.secret;
         if (secret !== undefined && typeof secret !== 'string')
           throw new TypeError('Vault grant secret must be a string');
         if (credential.type === 'static' && (typeof credential.secret !== 'string' || !credential.secret))
@@ -441,7 +492,7 @@ export class Vault implements VaultBroker {
             throw new TypeError('Vault grant hosts must be a non-empty array');
           const outside = grantHosts.filter(h => !parent.hosts.some(s => hostCovers(s, h)));
           if (outside.length) throw new Error(`Hosts not allowed by parent grant: ${outside.join(', ')}`);
-        } else if (credential.type === 'static') {
+        } else if (credential.type === 'static' || credential.type === 'fields') {
           if (!Array.isArray(hosts) || hosts.length === 0) throw new TypeError('Static Vault grants require hosts');
           grantHosts = hosts;
         } else {
@@ -490,7 +541,13 @@ export class Vault implements VaultBroker {
           credential:
             credential.type === 'static'
               ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
-              : credential.type === 'source'
+              : credential.type === 'fields'
+                ? {
+                    type: 'fields',
+                    fields: Object.keys(credential.values),
+                    ...(credential.header && { header: credential.header, format: credential.format }),
+                  }
+                : credential.type === 'source'
                 ? { type: 'source', source: credential.source, params: params ?? {} }
                 : { type: 'parent', grantId: credential.grantId },
           secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
@@ -761,6 +818,18 @@ export class Vault implements VaultBroker {
       }
       const { header, prefix = '' } = grant.credential;
       return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` } };
+    }
+
+    if (grant.credential.type === 'fields') {
+      const { header, format } = grant.credential;
+      if (!secret || !header || !format) return deny(403, 'no_credential');
+      let values: Record<string, string>;
+      try {
+        values = JSON.parse(await this.#openSecret(secret, grant.id));
+      } catch (err) {
+        return { ...deny(502, 'source_failed'), error: err };
+      }
+      return { ok: true, session, grant, headers: { [header]: fillFormat(format, values) } };
     }
 
     const credential = grant.credential;
