@@ -126,6 +126,26 @@ describe('durable agent cold resume keeps request context values updated before 
     expect(run.seen).toEqual(['blue']);
   });
 
+  it('rebuilds the agent with the values saved at suspension', async () => {
+    const run = await suspendForApproval();
+    const freshProcess = startProcess(run.storage, run.seen);
+    const callerContext = new RequestContext<unknown>([['format', 'card']]);
+    const prepare = vi.spyOn(freshProcess as any, 'prepare').mockImplementationOnce(async (_messages, options) => {
+      run.seen.push((options as any).requestContext.get('color'));
+      throw new Error('prepare failed');
+    });
+
+    await expect(
+      freshProcess.approveToolCall({ runId: run.runId, toolCallId: run.toolCallId, requestContext: callerContext }),
+    ).rejects.toThrow('prepare failed');
+
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(run.seen).toEqual(['blue']);
+    // A failed rebuild never leaves the run's start values on the caller's context.
+    expect(callerContext.get('color')).not.toBe('red');
+    expect(callerContext.get('format')).toBe('card');
+  });
+
   it('sees the updated value when resuming in the same process', async () => {
     const run = await suspendForApproval();
 
