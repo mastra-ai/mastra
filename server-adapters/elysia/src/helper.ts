@@ -1,7 +1,7 @@
 import {
   generateOpenAPIDocument,
   convertCustomRoutesToOpenAPIPaths,
-  SERVER_ROUTES,
+  getServerRoutes,
 } from '@mastra/server/server-adapter';
 import type { MastraServer } from './index';
 
@@ -91,7 +91,7 @@ export function getMastraOpenAPIDoc(
   }
 
   // Generate complete OpenAPI spec from Mastra's route definitions
-  const openApiSpec = generateOpenAPIDocument(SERVER_ROUTES, {
+  const openApiSpec = generateOpenAPIDocument(getServerRoutes((server as any).mastra), {
     title: options?.title || 'Mastra API',
     version: options?.version || '1.0.0',
     description: options?.description || 'Mastra Server API',
