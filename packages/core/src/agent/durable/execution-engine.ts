@@ -138,10 +138,11 @@ interface ThreadAdmission {
   /** The thread's existing wait for a run that holds it, until that run ends. */
   waitForHolder: (runId: string) => Promise<unknown>;
   /**
-   * The existing nonforced recovery of a crashed run of the agent, for a `recover` verdict. Settles when that attempt
-   * is over. A recovery's own admission refuses before it judges a holder, so it never starts another.
+   * The existing nonforced recovery of a crashed run of agent `agentId`, for a `recover` verdict. Settles when that
+   * attempt is over, `false` when this process can't recover the run. A recovery's own admission refuses before it
+   * judges a holder, so it never starts another.
    */
-  recoverHolder: (runId: string) => Promise<unknown>;
+  recoverHolder: (runId: string, agentId: string) => Promise<boolean>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
   /** `recovery`: one attempt, no wait and no retirement (a recovery of a run that already held the thread). */
@@ -158,8 +159,8 @@ export interface ThreadAdmissionRun {
   buses: () => (PubSub | undefined)[];
   /** The thread's existing wait for a run that holds it, until that run ends. */
   waitForHolder: (thread: { threadId: string; resourceId: string }, runId: string) => Promise<unknown>;
-  /** The existing nonforced recovery of a crashed run of the agent. Settles when that attempt is over. */
-  recoverHolder: (runId: string) => Promise<unknown>;
+  /** The existing nonforced recovery of a crashed run of agent `agentId`; `false` when it can't be recovered here. */
+  recoverHolder: (runId: string, agentId: string) => Promise<boolean>;
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
 }
@@ -167,12 +168,9 @@ export interface ThreadAdmissionRun {
 /** Admits a run to `thread`; see `DefaultAgentExecutionEngine.#admitThreadRun`. */
 export type ThreadAdmitter = (thread: { threadId: string; resourceId: string }) => Promise<void>;
 
-type AdmitResult = Awaited<ReturnType<SignalRunAdmissionStore['tryAdmitSignalRun']>>;
-
 type HolderVerdict =
   | { kind: 'wait' }
-  | { kind: 'refuse'; reason: string }
-  | { kind: 'recover' }
+  | { kind: 'recover'; agentId: string }
   | {
       kind: 'retire';
       reason: 'abandoned-before-checkpoint' | 'parked' | 'stopped-unrecovered' | 'ended';
@@ -1038,9 +1036,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
-   * What a run that finds its thread held by a run of this agent that stopped while `running` does about it. With
-   * automatic recovery it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever
-   * continues the run, so it takes the thread over.
+   * What a run that finds its thread held by a run that stopped while `running` does about it. With automatic recovery
+   * it starts that run's recovery, as the next boot or re-check would; otherwise nothing ever continues the run, so it
+   * takes the thread over.
    */
   strandedHolderVerdict(): 'recover' | 'retire' {
     return this.mastra?.recoveryConfig?.durableAgents === 'auto' ? 'recover' : 'retire';
@@ -1114,80 +1112,73 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /**
-   * Makes the caller the thread's signal run. Each live holder is waited for once with the thread's existing wait,
-   * then the caller tries again, so a caller that loses the thread to another waiter waits for that one next. A holder
-   * still there after its wait refuses the caller. A holder that nothing existing ever moves off the thread (parked or ended on this
-   * agent, or stopped where nothing recovers it) is retired by a nonforced takeover of its run claim, as `tryRecover`
-   * claims a run, a raised memory fence, a revalidation and an admission that names it as the exact predecessor with
-   * its committed consumed signal ids. A crashed holder this engine recovers is recovered, then waited for.
+   * Makes the caller the thread's signal run, however long the thread is held. A live holder is waited for with the
+   * thread's existing wait, then the caller tries again, so a caller that loses the thread to another waiter waits for
+   * that one next. A holder that nothing existing ever moves off the thread (parked, ended, or stopped where nothing
+   * recovers it), of any agent, is retired by a nonforced takeover of its run claim, as `tryRecover` claims a run, a
+   * raised memory fence, a revalidation and an admission that names it as the exact predecessor with its committed
+   * consumed signal ids. A crashed holder this engine recovers is recovered by its own agent, then waited for.
    *
    * An aborted caller is still admitted to a free thread; refused, it throws the signal's reason without taking over
-   * or waiting for the holder. Throws `AgentThreadLeaseConflictError` (a recovery: a not-active recovery error) for a
-   * holder it may neither wait for nor retire, that the caller runs inside, or that still holds the thread after the
-   * wait.
+   * or waiting for the holder. Throws `AgentThreadLeaseConflictError` only for a holder the caller runs inside, and a
+   * not-active recovery error for a recovery whose thread another run holds.
    */
   async #admitThreadRun(admission: ThreadAdmission): Promise<void> {
     const { store, threadId, resourceId, fence, abortSignal } = admission;
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     // `threadAdmissionStore` named a store only where Mastra's workflows store claims runs with generations.
     if (!workflowsStore) throw new AgentThreadLeaseConflictError(fence.runId, 'an unknown run');
-    // Each step is taken at most once per holder: a live holder's wait, a crashed holder's recovery, a retry after a
-    // declined retirement. A holder still there after its step made no progress. A changed answer is retried once.
-    const taken = new Set<string>();
-    const once = (step: HolderVerdict['kind'] | 'changed', holder: string) => {
-      const key = `${step}:${holder}`;
-      if (taken.has(key)) throw admissionRefusal(admission, holder, `still-held-${step}`);
-      taken.add(key);
-    };
+    // Crashed holders this process can't recover: each is retired instead on the next pass.
+    const unrecoverable = new Set<string>();
     for (;;) {
-      let result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
+      const result = await store.tryAdmitSignalRun({ threadId, resourceId, fence, ...admitArgs(admission) });
       if (result.acquired) return;
       abortSignal?.throwIfAborted();
-      // `null`: the thread's signal run changed while the store answered.
       const holder = result.holder;
-      if (holder !== null) {
-        if (admission.mode === 'recovery') throw admissionRefusal(admission, holder, 'held-by-another-run');
-        // The caller runs inside the holder's execution (a tool of the holder's run started this one): waiting would
-        // never end. Read from the execution's scope, since a caller may reuse an ended turn's request context.
-        if (currentRunFenceScope()?.generationFor?.(holder) !== undefined) {
-          throw admissionRefusal(admission, holder, 'nested');
-        }
-        const verdict = await this.#judgeHolder(workflowsStore, holder, admission, false);
-        if (verdict.kind === 'refuse') throw admissionRefusal(admission, holder, verdict.reason);
-        if (verdict.kind === 'retire') {
-          result = await this.#retireAndAdmit(workflowsStore, holder, verdict, admission);
-          if (result.acquired) return;
-        }
-        once(verdict.kind, holder);
-        // A declined retirement changed hands meanwhile: try again at once.
-        if (verdict.kind === 'retire') continue;
-        if (verdict.kind === 'recover') {
-          admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
-          const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder)).catch(error =>
+      // The thread was given back while the store answered.
+      if (holder === null) continue;
+      if (admission.mode === 'recovery') throw admissionRefusal(admission, holder, 'held-by-another-run');
+      // The caller runs inside the holder's execution (a tool of the holder's run started this one): waiting would
+      // never end. Read from the execution's scope, since a caller may reuse an ended turn's request context.
+      if (currentRunFenceScope()?.generationFor?.(holder) !== undefined) {
+        throw admissionRefusal(admission, holder, 'nested');
+      }
+      const verdict = await this.#judgeHolder(workflowsStore, holder, {
+        claimed: false,
+        recoverable: !unrecoverable.has(holder),
+      });
+      if (verdict.kind === 'retire' && (await this.#retireAndAdmit(workflowsStore, holder, verdict, admission))) return;
+      if (verdict.kind === 'recover') {
+        admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
+        const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder, verdict.agentId)).catch(
+          error => {
             admission.logger?.warn?.('Could not recover the crashed signal run of a thread', {
               threadId,
               holder,
               error,
-            }),
-          );
-          await untilAborted(recovering, abortSignal);
+            });
+            return true;
+          },
+        );
+        if (!(await untilAborted(recovering, abortSignal))) {
+          unrecoverable.add(holder);
+          continue;
         }
-        await untilAborted(admission.waitForHolder(holder), abortSignal);
-      } else {
-        once('changed', 'another run');
       }
+      // A declined retirement waits too: another run is taking the holder over, or the holder itself continues.
+      await untilAborted(admission.waitForHolder(holder), abortSignal);
     }
   }
 
   /**
    * What a contender may do about `holder`, from existing facts only: its run claim and its saved loop snapshot.
-   * `claimed` is set for the revalidation, when the contender itself holds the holder's claim.
+   * `claimed` is set for the revalidation, when the contender itself holds the holder's claim. `recoverable` is unset
+   * once this process is known not to be able to recover the holder.
    */
   async #judgeHolder(
     workflowsStore: WorkflowsStorage,
     holder: string,
-    admission: ThreadAdmission,
-    claimed: boolean,
+    { claimed, recoverable }: { claimed: boolean; recoverable: boolean },
   ): Promise<HolderVerdict> {
     const ownership = await workflowsStore.getRunOwnership({ runId: holder });
     if (ownership?.live && !claimed) return { kind: 'wait' };
@@ -1198,45 +1189,29 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     const generation = ownership?.generation ?? 0;
     if (!snapshot) return { kind: 'retire', reason: 'abandoned-before-checkpoint', snapshot: null, generation };
     const input = (snapshot.context as Record<string, any> | undefined)?.input;
-    if (snapshot.status === 'suspended') {
-      // Another agent's parked approval keeps the thread.
-      return input?.agentId === this.id
-        ? { kind: 'retire', reason: 'parked', snapshot, generation }
-        : { kind: 'refuse', reason: 'parked-other-agent' };
-    }
-    const ended = endedRunStatus(snapshot);
-    if (ended) {
-      // An ended run whose close did not clear the thread (its terminal delivery was abandoned) is settled as that
-      // close would, from the consumed set its committed state records. Only a run whose committed state can't be read
-      // keeps the thread.
-      return !input?.signalsStored || (await this.committedConsumedSignalIds(workflowsStore, snapshot)) !== undefined
-        ? { kind: 'retire', reason: 'ended', snapshot, generation }
-        : { kind: 'refuse', reason: `ended-${ended}` };
-    }
-    // A row with no restartable input (default engine, recovery off) can never be recovered.
-    if (snapshot.status === 'pending' && !input) {
+    if (snapshot.status === 'suspended') return { kind: 'retire', reason: 'parked', snapshot, generation };
+    // An ended run whose close did not clear the thread (its terminal delivery was abandoned) is settled as that close
+    // would, from the consumed set its committed state records.
+    if (endedRunStatus(snapshot)) return { kind: 'retire', reason: 'ended', snapshot, generation };
+    // A row that no recovery restarts: it has no input (default engine, recovery off), or its run never started.
+    if (!input || !isActiveSnapshot(snapshot)) {
       return { kind: 'retire', reason: 'abandoned-before-checkpoint', snapshot, generation };
     }
-    if (snapshot.status === 'running' && input?.agentId === this.id) {
-      // Nothing recovers it: it never leaves the thread otherwise.
-      if (this.strandedHolderVerdict() === 'retire') {
-        return { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
-      }
-      if (!claimed) return { kind: 'recover' };
-    }
-    return { kind: 'refuse', reason: `stopped-${snapshot.status}` };
+    return recoverable && this.strandedHolderVerdict() === 'recover'
+      ? { kind: 'recover', agentId: input.agentId }
+      : { kind: 'retire', reason: 'stopped-unrecovered', snapshot, generation };
   }
 
   /**
    * A nonforced takeover of a holder that existing facts show is gone, as `tryRecover` claims a run, then an admission
-   * past it.
+   * past it. Resolves whether the caller was admitted.
    */
   async #retireAndAdmit(
     workflowsStore: WorkflowsStorage,
     holder: string,
     observed: Extract<HolderVerdict, { kind: 'retire' }>,
     admission: ThreadAdmission,
-  ): Promise<AdmitResult> {
+  ): Promise<boolean> {
     const { store, threadId, resourceId, fence, logger } = admission;
     // An aborted caller never displaces a holder, such as a parked approval.
     admission.abortSignal?.throwIfAborted();
@@ -1246,28 +1221,31 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       leaseMs: EXECUTION_LEASE_TTL_MS,
       expectedGeneration: observed.generation,
     });
-    if (!claim.acquired) return { acquired: false, holder };
+    if (!claim.acquired) return false;
     const predecessorFence: RunFence = { runId: holder, generation: claim.record.generation, ownerId: fence.ownerId };
     try {
       // Every successful takeover fences the holder's memory writes, even when the revalidation declines.
       await (store as MemoryStorage).raiseRunFence(predecessorFence);
-      const recheck = await this.#judgeHolder(workflowsStore, holder, admission, true);
-      if (recheck.kind !== 'retire' || recheck.reason !== observed.reason) return { acquired: false, holder };
+      const recheck = await this.#judgeHolder(workflowsStore, holder, {
+        claimed: true,
+        recoverable: observed.reason !== 'stopped-unrecovered',
+      });
+      if (recheck.kind !== 'retire' || recheck.reason !== observed.reason) return false;
       const input = (recheck.snapshot?.context as Record<string, any> | undefined)?.input;
       const consumed =
         recheck.snapshot && input?.signalsStored
           ? await this.committedConsumedSignalIds(workflowsStore, recheck.snapshot)
           : [];
-      // The committed consumed set is unknown: refuse rather than guess.
-      if (!consumed) return { acquired: false, holder };
       logger?.info?.('Retiring the signal run of a thread', { threadId, holder, reason: recheck.reason });
-      return await store.tryAdmitSignalRun({
+      const result = await store.tryAdmitSignalRun({
         threadId,
         resourceId,
         fence,
-        predecessor: { fence: predecessorFence, consumedIds: consumed },
+        // When the committed consumed set can't be told, every signal the holder took goes to the next run again.
+        predecessor: { fence: predecessorFence, consumedIds: consumed ?? [] },
         ...admitArgs(admission),
       });
+      return result.acquired;
     } finally {
       await workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false);
     }
