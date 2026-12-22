@@ -358,16 +358,28 @@ export async function knowledgeDeliveredPins(run: KnowledgeRun, budget: PinBudge
     let text = pin.render(room);
     // Even a single listing line can exceed its share. Recheck estimates after slicing.
     for (let cap = room; estimateTokenCount(text) > room; cap--) text = sliceByTokens(text, 0, cap);
-    entries.push({ id: pin.id, text });
+    entries[index] = { id: pin.id, text };
     remaining -= estimateTokenCount(text);
   };
 
-  // Configured pages and listings arrive whole or share the budget equally, never with stored pins.
+  // Fit short configured entries first, sharing their unused tokens among those still cut.
+  // Render listings before cut pages so space left between whole lines goes back to page text.
   const sizes = candidates.map(pin => estimateTokenCount(pin.render(Infinity)));
   const configCount = configured.length + listings.length;
-  const overcommitted = sizes.slice(0, configCount).reduce((sum, size) => sum + size, 0) > remaining;
-  const share = overcommitted ? Math.floor(remaining / configCount) : Infinity;
-  for (let i = 0; i < configCount; i++) deliver(i, share);
+  const configSizes = sizes.slice(0, configCount);
+  const overcommitted = configSizes.reduce((sum, size) => sum + size, 0) > remaining;
+  const shortest = [...configSizes.keys()].sort((a, b) => sizes[a]! - sizes[b]!);
+  let left = configCount;
+  for (const i of shortest) {
+    if (sizes[i]! > Math.floor(remaining / left)) break;
+    deliver(i, sizes[i]!);
+    left--;
+  }
+  const cut = shortest.slice(configCount - left);
+  for (const i of [...cut.filter(i => i >= configured.length), ...cut.filter(i => i < configured.length)]) {
+    deliver(i, Math.floor(remaining / left));
+    left--;
+  }
 
   // Reserve minimum excerpts for a ranked prefix plus a count for every omitted pin.
   const minima = sizes.slice(configCount).map(size => Math.min(size, MIN_PIN_EXCERPT_TOKENS));
