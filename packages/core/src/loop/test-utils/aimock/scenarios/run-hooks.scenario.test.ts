@@ -1014,6 +1014,59 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     });
   });
 
+  it('give each suspension of a tool call its own event id, so hooks that skip repeated events see both', async () => {
+    const log: Logged[] = [];
+    const askUser = createTool({
+      id: 'askUser',
+      description: 'Asks the user a question.',
+      inputSchema: z.object({ question: z.string() }),
+      suspendSchema: z.object({ question: z.string() }),
+      resumeSchema: z.object({ answer: z.string() }),
+      execute: async ({ question }, context) => {
+        const answer = context?.agent?.resumeData?.answer;
+        if (!answer || answer === 'unsure') return await context?.agent?.suspend({ question });
+        return { answer };
+      },
+    });
+    const shared = await createSharedAgent(getMock(), {
+      engine,
+      tools: { askUser },
+      runHooks: recordingHooks('agent', log),
+    });
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      sharedAgent: shared,
+      prompt: 'Ask me for a color.',
+      stopWhen: stepCountIs(3),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_ask', name: 'askUser', arguments: { question: 'color?' } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: ANSWER });
+      },
+    });
+    const suspensions = () => log.filter(entry => entry.hook === 'onSuspend').map(entry => entry.event);
+    const resume = async (answer: string) => {
+      const resumed = await shared.agent.resumeStream({ answer }, { runId: output.runId, toolCallId: 'call_ask' });
+      // Durable streams stay open while the run is suspended.
+      for await (const chunk of resumed.fullStream) if (chunk.type === 'tool-call-suspended') break;
+    };
+
+    await vi.waitFor(() => expect(suspensions()).toHaveLength(1));
+    await resume('unsure');
+    await vi.waitFor(() => expect(suspensions()).toHaveLength(2));
+    await resume('blue');
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));
+
+    expect(suspensions()).toMatchObject([
+      { toolCallId: 'call_ask', toolName: 'askUser', kind: 'suspend' },
+      { toolCallId: 'call_ask', toolName: 'askUser', kind: 'suspend' },
+    ]);
+    expect(suspensions()[1].eventId).not.toBe(suspensions()[0].eventId);
+  });
+
   it('report the title memory generates for a new thread', async () => {
     const log: Logged[] = [];
     const llm = getMock();
