@@ -73,6 +73,44 @@ function appendNote(node: Node, note: string): void {
 
 const formatValue = (value: unknown) => JSON.stringify(value);
 
+/**
+ * How many characters one conversion may repeat: subschemas quoted in descriptions, and nested schemas copied
+ * for references. Without it, a schema is repeated once for each level around it. Ordinary tools stay far below it.
+ */
+const REPEATED_TEXT_LIMIT = 64 * 1024;
+
+/** The approximate JSON length of `value`. `lengths` holds each object's, so nested ones are measured once. */
+function textLength(value: unknown, lengths: Map<object, number>): number {
+  if (value === null || typeof value !== 'object') return String(value).length + 2;
+  let length = lengths.get(value);
+  if (length === undefined) {
+    length = 2;
+    for (const [key, child] of Object.entries(value)) length += key.length + 4 + textLength(child, lengths);
+    lengths.set(value, length);
+  }
+  return length;
+}
+
+/** Writes a subschema into a description. */
+type Quote = (schema: unknown) => string;
+
+/** Quotes subschemas until {@link REPEATED_TEXT_LIMIT} is used up, then says that the schema was left out. */
+function createQuote(root: Node): Quote {
+  const lengths = new Map<object, number>();
+  textLength(root, lengths);
+  let remaining = REPEATED_TEXT_LIMIT;
+  return schema => {
+    if (textLength(schema, lengths) <= remaining) {
+      const text = JSON.stringify(schema);
+      if (text.length <= remaining) {
+        remaining -= text.length;
+        return text;
+      }
+    }
+    return 'a schema omitted here because it is too large';
+  };
+}
+
 function referenceTarget(root: Node, ref: string): Node | undefined {
   if (ref === '#') return root;
   if (!ref.startsWith('#/')) return;
@@ -130,13 +168,25 @@ function pointRefsAtDefinitions(schema: Node): void {
     forEachSubschema(node, collect);
   }
   collect(schema);
+  const lengths = new Map<object, number>();
+  let copied = 0;
+  for (const target of names.keys()) copied += textLength(target, lengths);
+  // Targets nested in each other would each copy the levels below. Past the limit, a copy refers to them instead.
+  const copy = (value: unknown, top = true): unknown => {
+    if (copied <= REPEATED_TEXT_LIMIT) return structuredClone(value);
+    if (Array.isArray(value)) return value.map(item => copy(item, false));
+    if (!isNode(value)) return value;
+    const name = top ? undefined : names.get(value);
+    if (name) return { $ref: `#/${group}/${name}` };
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, copy(child, false)]));
+  };
   const additions: Node = {};
   for (const [target, name] of names) {
     if (target === schema) {
       const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = schema;
-      additions[name] = structuredClone(root);
+      additions[name] = copy(root);
     } else {
-      additions[name] = structuredClone(target);
+      additions[name] = copy(target);
     }
   }
   if (names.size) schema[group] = { ...definitions, ...additions };
@@ -154,21 +204,29 @@ function rootToObject(schema: Node): void {
   if (schema['type'] === undefined && Array.isArray(branches) && branches.length > 0 && branches.every(isNode)) {
     const objects = branches as Node[];
     if (objects.every(branch => branch['type'] === 'object' || isNode(branch['properties']))) {
-      const properties: Record<string, unknown[]> = Object.create(null);
+      // Each property's distinct definitions, by their JSON.
+      const properties: Record<string, Map<string, unknown>> = Object.create(null);
       for (const branch of objects) {
         for (const [key, value] of Object.entries((branch['properties'] as Node) ?? {})) {
-          const defs = (properties[key] ??= []);
-          if (!defs.some(def => JSON.stringify(def) === JSON.stringify(value))) defs.push(value);
+          const defs = (properties[key] ??= new Map());
+          const json = JSON.stringify(value);
+          if (!defs.has(json)) defs.set(json, value);
         }
       }
       const required = objects
         .map(branch => (Array.isArray(branch['required']) ? (branch['required'] as string[]) : []))
-        .reduce((common, list) => common.filter(key => list.includes(key)));
+        .reduce((common, list) => {
+          const names = new Set(list);
+          return common.filter(key => names.has(key));
+        });
       delete schema['anyOf'];
       delete schema['oneOf'];
       schema['type'] = 'object';
       schema['properties'] = Object.fromEntries(
-        Object.entries(properties).map(([key, defs]) => [key, defs.length === 1 ? defs[0] : { anyOf: defs }]),
+        Object.entries(properties).map(([key, defs]) => {
+          const distinct = [...defs.values()];
+          return [key, distinct.length === 1 ? distinct[0] : { anyOf: distinct }];
+        }),
       );
       schema['required'] = required;
     }
@@ -351,15 +409,15 @@ const IGNORED_FORMAT_NOTES: Record<string, string> = {
   'relative-json-pointer': 'A relative JSON Pointer, for example 0/foo or 1#.',
 };
 
-/** Subschemas a note quotes, as the user wrote them. */
+/** Subschemas a note quotes, as the user wrote them. `additionalProperties` is already put into words. */
 type WrittenSubschemas = Partial<Record<'contains' | 'additionalProperties' | 'if' | 'then' | 'else', string>>;
 
 /** "a string" for a schema that only names a type, otherwise the schema itself. */
-function describeValue(schema: unknown): string {
+function describeValue(schema: unknown, quote: Quote): string {
   if (isNode(schema) && typeof schema['type'] === 'string' && Object.keys(schema).length === 1) {
     return /^[aeiou]/.test(schema['type']) ? `an ${schema['type']}` : `a ${schema['type']}`;
   }
-  return `valid against ${JSON.stringify(schema)}`;
+  return `valid against ${quote(schema)}`;
 }
 
 /**
@@ -370,7 +428,7 @@ function describeValue(schema: unknown): string {
  * `relative-json-pointer` formats went from at most 8 valid out of 50 to all valid; record values from 3 to 10 out of
  * 10, and `propertyNames` from 6 to 14 out of 15.
  */
-function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
+function describeLostConstraints(node: Node, written: WrittenSubschemas, quote: Quote): void {
   const notes: string[] = [];
   const formatNote = typeof node['format'] === 'string' ? IGNORED_FORMAT_NOTES[node['format']] : undefined;
   if (formatNote) notes.push(formatNote);
@@ -406,9 +464,9 @@ function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
   }
   for (const [pattern, value] of patterns) {
     if (patterns.length === 1 && properties.length === 0 && node['additionalProperties'] === false) {
-      notes.push(`Every property name must match ${pattern}, and its value must be ${describeValue(value)}.`);
+      notes.push(`Every property name must match ${pattern}, and its value must be ${describeValue(value, quote)}.`);
     } else {
-      notes.push(`For names matching ${pattern}, values must be ${describeValue(value)}.`);
+      notes.push(`For names matching ${pattern}, values must be ${describeValue(value, quote)}.`);
     }
   }
   if (patterns.length > 0 && node['additionalProperties'] === false) notes.push('No other properties.');
@@ -416,7 +474,7 @@ function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
     notes.push(`Every property name must match ${node['propertyNames']['pattern']}.`);
   }
   if (written.additionalProperties !== undefined) {
-    const value = describeValue(JSON.parse(written.additionalProperties));
+    const value = written.additionalProperties;
     notes.push(
       properties.length || patterns.length
         ? `For names outside the declared properties and patterns, values must be ${value}.`
@@ -432,19 +490,21 @@ function describeLostConstraints(node: Node, written: WrittenSubschemas): void {
 }
 
 /** Applies every rule to `node` and its subschemas, children first. */
-function applyRules(node: Node): void {
+function applyRules(node: Node, quote: Quote): void {
   mergeSingleAllOf(node);
   splitMultiType(node);
   // Described as the user wrote them, before their own subschema rules run.
   const written: WrittenSubschemas = {};
   for (const key of ['contains', 'additionalProperties', 'if', 'then', 'else'] as const) {
-    if (isNode(node[key])) written[key] = JSON.stringify(node[key]);
+    if (isNode(node[key])) {
+      written[key] = key === 'additionalProperties' ? describeValue(node[key], quote) : quote(node[key]);
+    }
   }
-  forEachSubschema(node, applyRules);
+  forEachSubschema(node, child => applyRules(child, quote));
   oneOfToAnyOf(node);
   fixItems(node);
   fixEnum(node);
-  describeLostConstraints(node, written);
+  describeLostConstraints(node, written, quote);
   keepNullableDescription(node);
 }
 
@@ -456,7 +516,7 @@ export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
   const result = structuredClone(schema) as Node;
   pointRefsAtDefinitions(result);
   rootToObject(result);
-  applyRules(result);
+  applyRules(result, createQuote(result));
   return result as JSONSchema7;
 }
 
