@@ -84,6 +84,7 @@ async function startSession({
     pubsub: new EventEmitterPubSub(),
     disableMcp: true,
     disableHooks: !hooks,
+    trustWorkspace: hooks,
     disableEnvFile: true,
     disablePlugins: true,
     disableGithubSignals: true,

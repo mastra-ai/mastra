@@ -135,8 +135,10 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
     agents,
     streamOptions,
     firstStreamPauses = 1,
+    storageVersion,
   }: {
     toolCalls: ToolCall[];
+    storageVersion?: 1 | 2;
     /** How many pauses the first response produces before the run suspends. */
     firstStreamPauses?: number;
     /** Replaces the default responses (the calls, then "done"). */
@@ -177,6 +179,7 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
       engine,
       instructions: 'Use the tools.',
       tools,
+      storageVersion,
       ...(agents ? { agents, memory: new MockMemory() } : {}),
       ...(policyFromDefaults ? { defaultOptions: { requireToolApproval } } : {}),
     });
@@ -408,12 +411,13 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
 
   // Suspensions stored before @mastra/core 1.50.0 did not name their tool call. The evented
   // engine hands such a payload to the call that starts next as well; read as that call's own,
-  // it would let `delete_all` skip its approval.
+  // it would let `delete_all` skip its approval. Those runs were stored as version 1.
   it('asks for approval of a call started after resuming a suspension stored without its tool call id', async () => {
     let stripped = 0;
     const { log, askSuspendPayloads, text } = await drive({
       toolCalls: askThenDeleteAll,
       deleteAllRequiresApproval: true,
+      storageVersion: 1,
       beforeFirstResume: async (mastra, runId) => {
         const strip = (value: unknown): boolean => {
           if (!value || typeof value !== 'object') return false;
