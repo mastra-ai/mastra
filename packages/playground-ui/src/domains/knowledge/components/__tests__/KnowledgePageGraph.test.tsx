@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
-import { fitWords } from '../../lib/circleText';
 import { KNOWLEDGE_COUNTED_DOT_SIZE, KNOWLEDGE_DOT_HIT_MARGIN, KNOWLEDGE_DOT_SIZE } from '../../lib/graphShape';
 import type { KnowledgePagePayload } from '../../pageTypes';
 import { KnowledgePageGraph } from '../KnowledgePageGraph';
@@ -160,7 +159,7 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('when a page is selected', () => {
-    it('rings it in its own colour, which every circle sets for knowledge.css', async () => {
+    it('marks it for knowledge.css, and keeps the blue tint on a scope', async () => {
       renderWithProviders(
         <div style={{ width: 800, height: 600 }}>
           <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="refunds" onSelect={() => {}} />
@@ -170,8 +169,9 @@ describe('KnowledgePageGraph', () => {
       const circles = Object.fromEntries(
         nodes.map(node => [node.dataset.pageId, node.querySelector<HTMLElement>('.knowledge-circle')]),
       );
-      expect(circles.org?.style.getPropertyValue('--knowledge-color')).toBe('var(--chart-blue)');
-      expect(circles.refunds?.style.getPropertyValue('--knowledge-color')).toBe('var(--border-strong)');
+      expect(circles.org?.style.background).toBe('var(--info-subtle)');
+      expect(circles.org?.dataset.scope).toBe('true');
+      expect(circles.refunds?.dataset.scope).toBeUndefined();
       expect(circles.refunds?.dataset.selected).toBe('true');
       expect(circles.org?.dataset.selected).toBeUndefined();
     });
@@ -196,12 +196,14 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('scope labels', () => {
-    it('captions scopes as scopes and leaves pages uncaptioned', async () => {
+    it('marks a scope by its blue and icon, not the word Scope, and leaves pages uncaptioned', async () => {
       renderGraph();
       const nodes = await screen.findAllByTestId('knowledge-page-node');
       const captioned = nodes.filter(n => within(n).queryByTestId('knowledge-scope-caption'));
       expect(captioned.map(n => n.dataset.pageId)).toEqual(['org']);
-      expect(captioned.map(n => within(n).getByTestId('knowledge-scope-caption').textContent)).toEqual(['Scope']);
+      expect(captioned.map(n => within(n).getByTestId('knowledge-scope-caption').textContent)).toEqual(['']);
+      expect(within(captioned[0]).getByTestId('knowledge-level-icon-scope')).toBeTruthy();
+      expect(nodes.flatMap(n => within(n).queryAllByTestId('knowledge-page-caption'))).toEqual([]);
     });
 
     it("captions a scope with its declaration's display label", async () => {
@@ -213,11 +215,46 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('the text in a circle', () => {
-    it('never breaks a word in the middle: a word wider than the circle is cut short with an ellipsis', () => {
-      expect(fitWords('Customer-facing escalation', 9)).toBe('Customer\u2026 escalati\u2026');
-      expect(fitWords('books', 10)).toBe('books');
-      expect(fitWords('site:mastra', 6)).toBe('site:mastra');
-      expect(fitWords('Get a custom demo', 8)).toBe('Get a custom demo');
+    it('shows a hover card only when the circle cuts the name short, and then with the whole name', async () => {
+      const user = userEvent.setup();
+      renderGraph({
+        pages: [
+          page('org', null, { name: 'Acme' }),
+          page('long', 'org', { name: 'Internationalisation-and-localisation' }),
+          page('short', 'org', { name: 'FAQ', position: 'b' }),
+        ],
+        selectedPageId: 'org',
+      });
+      const circle = (id: string) => {
+        const found = document.querySelector<HTMLElement>(
+          `[data-testid="knowledge-page-node"][data-page-id="${id}"] .knowledge-circle`,
+        );
+        if (!found) throw new Error(`No circle is drawn for ${id}`);
+        return found;
+      };
+      await user.hover(circle('short'));
+      // Tooltips open after a delay, so wait past it before saying none came.
+      await expect(screen.findByRole('tooltip', undefined, { timeout: 1500 })).rejects.toThrow();
+      await user.hover(circle('long'));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Internationalisation-and-localisation');
+    });
+
+    it('names a circle that fits its name on hover too, once the graph is zoomed out too far to read it', async () => {
+      const user = userEvent.setup();
+      renderGraph({ selectedPageId: 'org' });
+      const zoomOut = screen.getByRole('button', { name: 'Zoom out' });
+      for (let step = 0; step < 4; step += 1) await user.click(zoomOut);
+      const circle = document.querySelector<HTMLElement>('[data-page-id="refunds"] .knowledge-circle');
+      await user.hover(circle ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Refunds');
+    });
+
+    it('names a scope with its address on hover, so two scopes with one name can be told apart', async () => {
+      const user = userEvent.setup();
+      renderGraph({ pages: [page('team', null, { name: 'Team', address: 'team:support' })] });
+      const scope = document.querySelector<HTMLElement>('[data-page-id="team"] .knowledge-circle');
+      await user.hover(scope ?? document.body);
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Team (team:support)');
     });
 
     it('keeps the whole page name in the tooltip, and the circle text to the circle', () => {
@@ -261,14 +298,30 @@ describe('KnowledgePageGraph', () => {
   describe("the focused page's parent", () => {
     const line = (id: string) => document.querySelector(`[data-id="${id}"]`);
 
-    it('is labelled Parent on its circle, with the up icon', async () => {
+    it('keeps its scope icon, and the focused page carries no caption', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       const nodes = await screen.findAllByTestId('knowledge-page-node');
       const parent = nodes.find(n => n.dataset.pageId === 'org');
       if (!parent) throw new Error('parent not drawn');
-      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('Parent');
+      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('');
       const child = nodes.find(n => n.dataset.pageId === 'refunds');
-      expect(child && within(child).getByTestId('knowledge-page-caption').textContent).toBe('Page');
+      expect(child && within(child).queryByTestId('knowledge-page-caption')).toBeNull();
+    });
+
+    it('marks a parent page with the up icon alone, so the word never truncates in a small circle', async () => {
+      renderGraph({
+        pages: [
+          page('org', null, { name: 'Acme' }),
+          page('docs', 'org', { name: 'Docs' }),
+          page('faq', 'docs', { name: 'FAQ' }),
+        ],
+        selectedPageId: 'faq',
+      });
+      const parent = (await screen.findAllByTestId('knowledge-page-node')).find(n => n.dataset.pageId === 'docs');
+      if (!parent) throw new Error('parent not drawn');
+      const caption = within(parent).getByTestId('knowledge-page-caption');
+      expect(within(caption).getByTestId('knowledge-level-icon-ancestor')).toBeTruthy();
+      expect(caption.textContent).toBe('');
     });
 
     it('is joined to the focus by its own solid line, not the dashed child line, and the legend says so', async () => {
@@ -319,14 +372,16 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('legend', () => {
-    it('explains circles, lines and the pin', () => {
-      renderGraph();
-      const legend = screen.getByRole('list', { name: 'Legend' });
-      expect(
-        within(legend)
+    it('explains circles and lines, and the pin only once a pinned page is drawn', () => {
+      const { unmount } = renderGraph();
+      const items = () =>
+        within(screen.getByRole('list', { name: 'Legend' }))
           .getAllByRole('listitem')
-          .map(item => item.textContent),
-      ).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child', 'Pinned']);
+          .map(item => item.textContent);
+      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child']);
+      unmount();
+      renderGraph({ pinnedIds: ['refunds'] });
+      expect(items()).toEqual(['Scope', 'Scope, above its pages', 'Page', 'Parent → child', 'Pinned']);
     });
 
     it('shows again when the window narrows after it was collapsed', () => {
@@ -611,6 +666,60 @@ describe('KnowledgePageGraph', () => {
         expect(wrapper.getAttribute('aria-label')).not.toContain('not shown');
       });
 
+      it('keeps the pointer and keyboard apart, so one leaving never wipes the other', () => {
+        renderGraph({ pages: linked, knownLinks: known, exactLinkCounts: new Map([['ticket', { in: 1, out: 7 }]]) });
+        const wrapper = (id: string) => {
+          const element = dot(id).closest<HTMLElement>('.react-flow__node');
+          if (!element) throw new Error(`${id} node not drawn`);
+          return element;
+        };
+        const label = () => wrapper('ticket').getAttribute('aria-label');
+        // Focused by keyboard, then the pointer passes over another dot and leaves it.
+        fireEvent.focus(wrapper('ticket'));
+        fireEvent.mouseEnter(dot('faq'));
+        fireEvent.mouseLeave(dot('faq'));
+        expect(label()).toContain('(6 not shown)');
+        fireEvent.blur(wrapper('ticket'));
+        // Hovered by pointer, then keyboard focus passes through another dot and leaves it.
+        fireEvent.mouseEnter(dot('ticket'));
+        fireEvent.focus(wrapper('faq'));
+        fireEvent.blur(wrapper('faq'));
+        expect(label()).toContain('(6 not shown)');
+      });
+
+      it('forgets the keyboard page once it is no longer drawn, so a pointer leaving never hovers it', () => {
+        const onHover = vi.fn();
+        const graph = (pages: KnowledgePagePayload[]) => (
+          <div style={{ width: 800, height: 600 }}>
+            <KnowledgePageGraph pages={pages} edges={[]} knownLinks={known} onHover={onHover} onSelect={() => {}} />
+          </div>
+        );
+        const { rerender } = renderWithProviders(graph(linked));
+        const wrapper = dot('ticket').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('ticket node not drawn');
+        fireEvent.focus(wrapper);
+        fireEvent.mouseEnter(dot('faq'));
+        rerender(graph(linked.filter(({ id }) => id !== 'ticket')));
+        fireEvent.mouseLeave(dot('faq'));
+        expect(onHover).toHaveBeenLastCalledWith(null);
+      });
+
+      it('forgets the page under the pointer once it is no longer drawn, so keyboard focus shows again', () => {
+        const onHover = vi.fn();
+        const graph = (pages: KnowledgePagePayload[]) => (
+          <div style={{ width: 800, height: 600 }}>
+            <KnowledgePageGraph pages={pages} edges={[]} knownLinks={known} onHover={onHover} onSelect={() => {}} />
+          </div>
+        );
+        const { rerender } = renderWithProviders(graph(linked));
+        fireEvent.mouseEnter(dot('ticket'));
+        rerender(graph(linked.filter(({ id }) => id !== 'ticket')));
+        const wrapper = dot('faq').closest<HTMLElement>('.react-flow__node');
+        if (!wrapper) throw new Error('faq node not drawn');
+        fireEvent.focus(wrapper);
+        expect(onHover).toHaveBeenLastCalledWith('faq');
+      });
+
       it('draws links fetched for a hover without counting them, so the dots are not laid out again', () => {
         const withFar = [...linked, page('far', 'support', { name: 'Far', key: 'far' })];
         const fetched = [{ kind: 'link' as const, source: 'far', target: 'faq', count: 1 }];
@@ -821,7 +930,7 @@ describe('KnowledgePageGraph', () => {
     it('leaves an ordinary page as it was', async () => {
       renderGraph({ pages: sequences });
       await screen.findAllByTestId('knowledge-page-node');
-      expect(within(node('plain')).getByTestId('knowledge-page-caption').textContent).toBe('Page');
+      expect(within(node('plain')).queryByTestId('knowledge-page-caption')).toBeNull();
       expect(within(node('plain')).queryByTestId('knowledge-sequence-item-count')).toBeNull();
       expect(within(node('plain')).queryByTestId('knowledge-sequence-stack')).toBeNull();
     });

@@ -4,6 +4,7 @@ import { expect, userEvent, within } from 'storybook/test';
 import type { KnowledgeNotePayload, KnowledgePagePayload } from '../pageTypes';
 import type {
   KnowledgeExplorerPageDetail,
+  KnowledgeExplorerPageLinks,
   KnowledgeExplorerQueryState,
   KnowledgeExplorerSource,
   KnowledgeExplorerSequenceInfo,
@@ -391,14 +392,27 @@ function source(state: 'ready' | 'loading' | 'error'): KnowledgeExplorerSource {
           },
         ],
       }),
+    usePageLinks: pageId => {
+      const edges = LINK_EDGES.filter(edge => edge.fromPageId === pageId || edge.toPageId === pageId);
+      const ends = new Set(edges.flatMap(edge => [edge.fromPageId, edge.toPageId]));
+      return ok({ edges, pages: pages.filter(candidate => ends.has(candidate.id)), truncated: false });
+    },
     renderSequence: props => <StorySequence {...props} />,
   };
 }
 
+// Launch plan links out to Roadmap, and Studio in Platform and Gateway link into it, so its drawer draws both
+// link colours. Roadmap is pinned.
+const LINK_EDGES: KnowledgeExplorerPageLinks['edges'] = [
+  { fromPageId: 'launch', toPageId: 'roadmap', kind: 'body', count: 1 },
+  { fromPageId: 'studio', toPageId: 'launch', kind: 'body', count: 1 },
+  { fromPageId: 'gateway', toPageId: 'launch', kind: 'body', count: 2 },
+];
+
 const graph = {
   pages,
   edges: [{ kind: 'link' as const, source: 'launch', target: 'roadmap' }],
-  pinnedIds: [],
+  pinnedIds: ['roadmap'],
   truncated: false,
 };
 

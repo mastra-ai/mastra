@@ -10,9 +10,9 @@ import {
   useStore,
 } from '@xyflow/react';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
-import { fitWords } from '../lib/circleText';
+import { fitWords, wrappedLineCount } from '../lib/circleText';
 import {
   fitAllViewport,
   fitDuration,
@@ -85,26 +85,30 @@ import { IconLayersTwo } from '@/ds/icons/central/IconLayersTwo';
 import { IconPin } from '@/ds/icons/central/IconPin';
 import { GraphCanvas } from '@/ds/primitives/graph-canvas';
 import { GraphZoomControls } from '@/ds/primitives/graph-zoom-controls';
-import { overlaySurfaceStyle, raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
+import { overlaySurfaceStyle, raisedSurfaceStyle, surfaceStateLayerStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 const NO_PANE_INSETS: PaneInsets = { left: 0, right: 0 };
 type PaneStyle = CSSProperties & { '--knowledge-pane-left': string };
 
-// knowledge.css draws the border and the selection ring from this colour.
+// A circle is an interactive Card's surface made round: raised fill, rim and shadow, the state layer on hover,
+// and the same press. knowledge.css moves the rim to --border-focus for the focused page and keyboard focus, and
+// gives a scope its blue outline.
 type CircleStyle = CSSProperties & { '--knowledge-color': string };
-const SCOPE_STYLE: CircleStyle = {
-  '--knowledge-color': 'var(--chart-blue)',
-  background: 'color-mix(in oklab, var(--chart-blue) 16%, var(--card))',
-};
-const PAGE_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-strong)' };
-/** The two copies behind a sequence's circle, up and to the right, each a lighter grey; never the focus blue. */
+const CIRCLE_SURFACE = cn(
+  raisedSurfaceStyle,
+  surfaceStateLayerStyle,
+  'transition-[scale] duration-normal ease-out-custom active:scale-99 motion-reduce:transition-none',
+);
+// A scope keeps the opaque info tint, so its colour coding survives without mixing a see-through blue.
+const SCOPE_STYLE: CircleStyle = { '--knowledge-color': 'var(--chart-blue)', background: 'var(--info-subtle)' };
+const PAGE_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-focus)' };
+// The legend's focused page: the rim knowledge.css gives a selected circle.
+const FOCUSED_SWATCH_STYLE: CSSProperties & { '--surface-rim': string } = { '--surface-rim': 'var(--border-focus)' };
 /** The least zoom an opened timeline card is shown at to bring its line ends on screen; below it rows can't be read. */
 const CARD_MIN_ZOOM = 0.5;
-const SEQUENCE_STACK = [
-  { offset: 22, opacity: 0.35 },
-  { offset: 11, opacity: 0.65 },
-] as const;
+/** The two copies behind a sequence's circle, up and to the right: solid raised circles, never dimmed. */
+const SEQUENCE_STACK = [22, 11] as const;
 /** A farther page drawn as a named circle: the legend's "Page in another branch" dot grown, same solid grey fill, name in the page background colour to read on it. */
 const FAR_FILL = 'var(--muted-foreground)';
 const FAR_STYLE: CircleStyle = { '--knowledge-color': FAR_FILL, background: FAR_FILL };
@@ -113,11 +117,11 @@ const PARENT_EDGE_STYLE = {
   stroke: 'var(--foreground)',
   strokeOpacity: 0.45,
   strokeDasharray: '4 4',
-  strokeWidth: 1.25,
+  strokeWidth: 1,
 };
 // The line from the focused page's parent: solid cyan with a closed head, apart from every child's dashed grey one.
 const UP_EDGE_COLOR = 'var(--chart-cyan)';
-const UP_EDGE_STYLE = { stroke: UP_EDGE_COLOR, strokeWidth: 2.25 };
+const UP_EDGE_STYLE = { stroke: UP_EDGE_COLOR, strokeWidth: 1.5 };
 const UP_ARROW = { type: MarkerType.ArrowClosed, color: UP_EDGE_COLOR, width: 14, height: 14 };
 const MENTION_EDGE_COLOR = 'var(--chart-blue)';
 // An open chevron in the dashed line's muted tone, at the child end: distinct from a mention's filled blue head.
@@ -126,16 +130,16 @@ const PARENT_ARROW = { type: MarkerType.Arrow, color: PARENT_ARROW_COLOR, width:
 // Grants: purple dash-dot from the principal scope to the scope it reaches, so neither colour nor pattern
 // alone tells it apart from a parent or mention line.
 const GRANT_EDGE_COLOR = 'var(--chart-purple)';
-const GRANT_EDGE_STYLE = { stroke: GRANT_EDGE_COLOR, strokeWidth: 1.75, strokeDasharray: '8 3 2 3' };
+const GRANT_EDGE_STYLE = { stroke: GRANT_EDGE_COLOR, strokeWidth: 1.25, strokeDasharray: '8 3 2 3' };
 const GRANT_ARROW = { type: MarkerType.ArrowClosed, color: GRANT_EDGE_COLOR, width: 13, height: 13 };
 // A `none` rule: red, short dashes, a bar at the end instead of a head, so it reads as "stops here", not "reaches".
 const DENIAL_EDGE_COLOR = 'var(--chart-red)';
-const DENIAL_EDGE_STYLE = { stroke: DENIAL_EDGE_COLOR, strokeWidth: 1.75, strokeDasharray: '3 3' };
+const DENIAL_EDGE_STYLE = { stroke: DENIAL_EDGE_COLOR, strokeWidth: 1.25, strokeDasharray: '3 3' };
 // A declared principal with no scope page yet: same size as a scope, dashed outline, nothing to open.
 // Body links: a thin green line with a filled head, so a link written in a page reads apart from a note's
 // mention (blue, weighted by count) and from the dashed parent line.
 const LINK_EDGE_COLOR = 'var(--chart-green)';
-const LINK_EDGE_STYLE = { stroke: LINK_EDGE_COLOR, strokeWidth: 1.25 };
+const LINK_EDGE_STYLE = { stroke: LINK_EDGE_COLOR, strokeWidth: 1 };
 const LINK_ARROW = { type: MarkerType.ArrowClosed, color: LINK_EDGE_COLOR, width: 12, height: 12 };
 // Links of the selected page, by direction: green out of it, orange and dashed into it.
 const IN_EDGE_COLOR = 'var(--chart-orange)';
@@ -159,6 +163,7 @@ const PLACEHOLDER_STYLE = {
   background: 'var(--card)',
   borderColor: 'var(--chart-purple)',
   borderStyle: 'dashed',
+  borderWidth: 1,
 };
 
 /**
@@ -267,11 +272,7 @@ const TOOLTIP_PLACEMENT: Record<TooltipSide, { tip: string; transform: string; o
 function LevelIcon({ level }: { level: GraphLevel }) {
   const Icon = level === 'scope' ? IconLayersTwo : IconArrowWallUp;
   return (
-    <Icon
-      aria-hidden
-      data-testid={`knowledge-level-icon-${level}`}
-      className="mr-1 inline-block size-3 align-text-bottom"
-    />
+    <Icon aria-hidden data-testid={`knowledge-level-icon-${level}`} className="inline-block size-icon-xs shrink-0" />
   );
 }
 
@@ -430,6 +431,9 @@ function DotNode({ data }: { data: PageNodeData }) {
 const COMPACT_CIRCLE_SIZE = 96;
 /** The share of a circle's width its text may use; a circle is narrower toward the top and bottom. */
 const CIRCLE_TEXT_SHARE = 0.74;
+/** The size of a circle's name: the `body-sm` text size, and `caption` in a compact circle. */
+const NAME_PX = 13;
+const COMPACT_NAME_PX = 12;
 
 /** A scope or page: its kind on top, its name below, both inside the circle; far pages draw as dots. */
 function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeData }>) {
@@ -443,8 +447,10 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   const itemCount = sequence && !data.far ? sequenceItemCountLabel(page) : null;
   // A smaller circle gets smaller type and fewer lines, and the text keeps to the width of the circle's middle.
   const compact = size < COMPACT_CIRCLE_SIZE;
-  const fit = Math.max(4, Math.floor((size * CIRCLE_TEXT_SHARE) / (compact ? 6.5 : 7.5)));
+  const fit = (size * CIRCLE_TEXT_SHARE) / (compact ? COMPACT_NAME_PX : NAME_PX);
   const tip = circleTooltip(data, kind);
+  const caption = circleCaption(data, kind);
+  const showCaption = !data.far && (caption || data.level);
   return (
     <div
       data-testid="knowledge-page-node"
@@ -467,24 +473,25 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
       aria-label={tip}
     >
       {sequence
-        ? SEQUENCE_STACK.map(({ offset, opacity }) => (
+        ? SEQUENCE_STACK.map(offset => (
             <span
               key={offset}
               aria-hidden
               data-testid="knowledge-sequence-stack"
-              className="pointer-events-none absolute inset-0 -z-10 rounded-full border-2 bg-card"
-              style={{
-                borderColor: 'var(--border-strong)',
-                opacity,
-                transform: `translate(${offset}px, -${offset}px)`,
-              }}
+              className={cn('pointer-events-none absolute inset-0 -z-10 rounded-full', raisedSurfaceStyle)}
+              style={{ transform: `translate(${offset}px, -${offset}px)` }}
             />
           ))
         : null}
-      <KnowledgeTooltip label={tip}>
+      <CircleTooltip label={circleHoverLabel(data, kind, fit, compact)} name={scopeTitle(page)}>
         <div
-          className={`knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full border-2 text-center [overflow-wrap:normal] shadow-raised ${rest ? 'hover:border-foreground' : ''}`}
+          className={cn(
+            'knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full text-center [overflow-wrap:normal]',
+            CIRCLE_SURFACE,
+            rest && 'hover:border-foreground',
+          )}
           data-selected={selected || undefined}
+          data-scope={page.isScope || undefined}
           data-far={data.far || undefined}
           style={{
             ...(placeholder || rest
@@ -497,10 +504,10 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             paddingInline: size * ((1 - CIRCLE_TEXT_SHARE) / 2),
           }}
         >
-          {data.far ? null : (
+          {showCaption ? (
             <Txt
               as="span"
-              variant="eyebrow"
+              variant="caption"
               tone={page.isScope ? undefined : 'muted'}
               className="pointer-events-none max-w-full"
               style={page.isScope ? { color: 'var(--chart-blue)' } : undefined}
@@ -508,13 +515,13 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             >
               <span className="flex max-w-full items-center justify-center gap-1.5">
                 {data.level ? <LevelIcon level={data.level} /> : null}
-                <span className="truncate">{rest ? 'More' : data.isParent ? 'Parent' : kind}</span>
+                {caption ? <span className="truncate">{caption}</span> : null}
               </span>
             </Txt>
-          )}
+          ) : null}
           <Txt
             as="span"
-            variant={compact ? 'meta' : 'label'}
+            variant={compact ? 'caption' : 'body-sm'}
             tone="ink"
             lines={compact ? 2 : 3}
             className="pointer-events-none max-w-full"
@@ -526,7 +533,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
           {itemCount ? (
             <Txt
               as="span"
-              variant="meta"
+              variant="caption"
               tone="muted"
               wrap="nowrap"
               numeric
@@ -537,7 +544,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
             </Txt>
           ) : null}
         </div>
-      </KnowledgeTooltip>
+      </CircleTooltip>
       {pinned ? <PinBadge size={size} /> : null}
       {data.hiddenLinks && (data.hiddenLinks.in > 0 || data.hiddenLinks.out > 0) ? (
         <KnowledgeTooltip label={linkCountsText(data.hiddenLinks)}>
@@ -578,6 +585,18 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
   );
 }
 
+/**
+ * The word above a circle's name, if any. A plain page's surface already says Page, a scope's blue says Scope,
+ * and a parent page's up icon says Parent: writing them again crowds the name and truncates in a small circle.
+ * A scope's own display label (Organization, Team) says more than its colour, so it stays.
+ */
+function circleCaption(data: PageNodeData, kind: string): string | undefined {
+  if (isRestCircle(data.page)) return 'More';
+  if (data.isParent && !data.page.isScope) return undefined;
+  if (kind === 'Page' || kind === 'Scope') return undefined;
+  return kind;
+}
+
 function circleTooltip(data: PageNodeData, kind: string): string {
   const { page, links, notShown } = data;
   if (isPlaceholder(page)) return `${kind}: ${page.address}. Nothing written to it yet.`;
@@ -608,6 +627,27 @@ function circleName(page: KnowledgePagePayload, kind: string): string {
   }
   const items = page.isScope ? undefined : sequenceItemCountLabel(page);
   return items ? `${kind}: ${page.name}, ${items}` : page.name;
+}
+
+/**
+ * What hovering a circle adds. A placeholder, "More" or group circle says what a click does; a scope adds its
+ * address; a page's circle already shows its kind, name and counts, so it only adds the full name when the circle
+ * cuts it short.
+ */
+function circleHoverLabel(data: PageNodeData, kind: string, fit: number, compact: boolean): string | undefined {
+  const { page } = data;
+  if (isPlaceholder(page) || isRestCircle(page) || isScopeGroup(page)) return circleTooltip(data, kind);
+  const name = scopeTitle(page);
+  // Two scopes can share a name (Team at team:a and team:b); their addresses tell them apart.
+  if (page.isScope && page.address && name !== page.address) return `${name} (${page.address})`;
+  const cut = fitWords(name, fit) !== name || wrappedLineCount(name, fit) > (compact ? 2 : 3);
+  return cut ? name : undefined;
+}
+
+/** Zoomed too far out to read, a circle hovers with its name even when nothing is cut. */
+function CircleTooltip({ label, name, children }: { label?: string; name: string; children: ReactElement }) {
+  const unreadable = useStore(state => state.transform[2] < READABLE_MIN_ZOOM);
+  return <KnowledgeTooltip label={label ?? (unreadable ? name : undefined)}>{children}</KnowledgeTooltip>;
 }
 
 /** What a page node is called for keyboard and screen readers: what its hover card says. */
@@ -759,7 +799,7 @@ type ItemEdgeData = {
 
 // How far from a dot's middle a line stops: the dot's edge plus its ring, so the line meets the dot, not its middle.
 const PORT_REACH = TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING;
-const ITEM_LINE_WIDTH = 2;
+const ITEM_LINE_WIDTH = 1.5;
 
 function ItemEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<ItemEdgeData>>) {
   if (!data) return null;
@@ -881,7 +921,16 @@ function graphBounds(nodes: Array<{ position: { x: number; y: number }; width?: 
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
-const LEGEND_SWATCH = 'knowledge-circle inline-block size-3 shrink-0 rounded-full border-2';
+const LEGEND_SWATCH = cn('knowledge-circle inline-block size-3 shrink-0 rounded-full', raisedSurfaceStyle);
+
+/** One column for every legend mark, so circles, lines and icons of different widths line their labels up. */
+function LegendMark({ children }: { children: ReactNode }) {
+  return (
+    <span aria-hidden className="flex w-4 shrink-0 justify-center">
+      {children}
+    </span>
+  );
+}
 
 /** The line styles the graph draws, which its legend names. */
 type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'dot-parent' | 'parent' | 'up';
@@ -896,9 +945,12 @@ function GraphLegend({
   levels,
   branches,
   sequences,
+  pins,
   collapsible,
 }: {
   collapsible?: boolean;
+  /** A pinned page is drawn with its badge. */
+  pins: boolean;
   /** A timeline or ordered page is drawn, with its stack. */
   sequences: boolean;
   /** The line styles on screen right now; the legend explains those and only those. */
@@ -948,14 +1000,18 @@ function GraphLegend({
         )}
       >
         <li className="flex items-center gap-2">
-          <span className={LEGEND_SWATCH} style={{ ...SCOPE_STYLE }} aria-hidden />
+          <LegendMark>
+            <span className={LEGEND_SWATCH} style={SCOPE_STYLE} data-scope aria-hidden />
+          </LegendMark>
           <Txt as="span" variant="meta" tone="muted">
             Scope
           </Txt>
         </li>
         {levels.includes('scope') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-level-scope">
-            <IconLayersTwo aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+            <LegendMark>
+              <IconLayersTwo aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Scope, above its pages
             </Txt>
@@ -963,27 +1019,30 @@ function GraphLegend({
         ) : null}
         {levels.includes('ancestor') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-level-ancestor">
-            <IconArrowWallUp aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+            <LegendMark>
+              <IconArrowWallUp aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Page above the focus
             </Txt>
           </li>
         ) : null}
         <li className="flex items-center gap-2">
-          <span className={LEGEND_SWATCH} style={{ ...PAGE_STYLE }} aria-hidden />
+          <LegendMark>
+            <span className={LEGEND_SWATCH} aria-hidden />
+          </LegendMark>
           <Txt as="span" variant="meta" tone="muted">
             Page
           </Txt>
         </li>
         {sequences ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-sequence">
-            <span className="relative inline-flex shrink-0" aria-hidden>
-              <span
-                className={cn(LEGEND_SWATCH, 'absolute opacity-50')}
-                style={{ ...PAGE_STYLE, transform: 'translate(3px, -3px)' }}
-              />
-              <span className={cn(LEGEND_SWATCH, 'relative bg-card')} style={{ ...PAGE_STYLE }} />
-            </span>
+            <LegendMark>
+              <span className="relative inline-flex shrink-0" aria-hidden>
+                <span className={cn(LEGEND_SWATCH, 'absolute')} style={{ transform: 'translate(3px, -3px)' }} />
+                <span className={cn(LEGEND_SWATCH, 'relative')} />
+              </span>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Timeline or ordered list: holds items, listed on the Page tab
             </Txt>
@@ -991,7 +1050,9 @@ function GraphLegend({
         ) : null}
         {focused ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-focused">
-            <span className={LEGEND_SWATCH} style={{ ...PAGE_STYLE, borderWidth: 3 }} aria-hidden />
+            <LegendMark>
+              <span className={LEGEND_SWATCH} style={FOCUSED_SWATCH_STYLE} aria-hidden />
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Focused page
             </Txt>
@@ -999,7 +1060,9 @@ function GraphLegend({
         ) : null}
         {dots || linkEnds ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-dot">
-            <span className="inline-block size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden />
+            <LegendMark>
+              <span className="inline-block size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden />
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Page in another branch
             </Txt>
@@ -1007,12 +1070,14 @@ function GraphLegend({
         ) : null}
         {/* One parent group reads generically; several would look identical, so each row names its parent. */}
         {branches.slice(0, LEGEND_BRANCH_CAP).map(branch => (
-          <li key={branch.id} className="flex items-center gap-2 pl-0.5" data-testid="knowledge-legend-branch">
-            <span
-              className="inline-block size-2 shrink-0 rounded-full"
-              style={{ background: branch.color }}
-              aria-hidden
-            />
+          <li key={branch.id} className="flex items-center gap-2" data-testid="knowledge-legend-branch">
+            <LegendMark>
+              <span
+                className="inline-block size-2 shrink-0 rounded-full"
+                style={{ background: branch.color }}
+                aria-hidden
+              />
+            </LegendMark>
             <KnowledgeTooltip label={branch.name}>
               <Txt as="span" variant="meta" tone="muted" truncate className="pointer-events-auto max-w-40">
                 {branches.length > 1
@@ -1025,7 +1090,7 @@ function GraphLegend({
           </li>
         ))}
         {branches.length > LEGEND_BRANCH_CAP ? (
-          <li className="pl-0.5">
+          <li className="pl-6">
             <Txt as="span" variant="meta" tone="muted">
               +{branches.length - LEGEND_BRANCH_CAP} more branches
             </Txt>
@@ -1035,29 +1100,33 @@ function GraphLegend({
           <>
             {drawn.has('out') ? (
               <li className="flex items-center gap-2" data-testid="knowledge-legend-out">
-                <svg width="16" height="8" aria-hidden className="shrink-0">
-                  <line x1="0" y1="4" x2="12" y2="4" stroke={LINK_EDGE_COLOR} strokeWidth="1.5" />
-                  <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
-                </svg>
+                <LegendMark>
+                  <svg width="16" height="8" aria-hidden className="shrink-0">
+                    <line x1="0" y1="4" x2="12" y2="4" stroke={LINK_EDGE_COLOR} strokeWidth="1" />
+                    <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
+                  </svg>
+                </LegendMark>
                 <Txt as="span" variant="meta" tone="muted">
-                  Links out of the selected page
+                  Links out of the focused page
                 </Txt>
               </li>
             ) : null}
             {drawn.has('in') ? (
               <li className="flex items-center gap-2" data-testid="knowledge-legend-in">
-                <svg width="16" height="8" aria-hidden className="shrink-0">
-                  <line
-                    x1="0"
-                    y1="4"
-                    x2="12"
-                    y2="4"
-                    stroke="var(--chart-orange)"
-                    strokeWidth="1.5"
-                    strokeDasharray="3 2"
-                  />
-                  <polygon points="11,1 16,4 11,7" fill="var(--chart-orange)" />
-                </svg>
+                <LegendMark>
+                  <svg width="16" height="8" aria-hidden className="shrink-0">
+                    <line
+                      x1="0"
+                      y1="4"
+                      x2="12"
+                      y2="4"
+                      stroke="var(--chart-orange)"
+                      strokeWidth="1"
+                      strokeDasharray="3 2"
+                    />
+                    <polygon points="11,1 16,4 11,7" fill="var(--chart-orange)" />
+                  </svg>
+                </LegendMark>
                 <Txt as="span" variant="meta" tone="muted">
                   Links into it
                 </Txt>
@@ -1067,9 +1136,11 @@ function GraphLegend({
         ) : null}
         {drawn.has('mention') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-mention">
-            <svg width="12" height="4" aria-hidden className="shrink-0">
-              <line x1="0" y1="2" x2="12" y2="2" stroke={MENTION_EDGE_COLOR} strokeWidth="2" />
-            </svg>
+            <LegendMark>
+              <svg width="12" height="4" aria-hidden className="shrink-0">
+                <line x1="0" y1="2" x2="12" y2="2" stroke={MENTION_EDGE_COLOR} strokeWidth="1.5" />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Mentioned in notes
             </Txt>
@@ -1077,10 +1148,12 @@ function GraphLegend({
         ) : null}
         {drawn.has('link') ? (
           <li className="flex items-center gap-2">
-            <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-link">
-              <line x1="0" y1="4" x2="12" y2="4" {...LINK_EDGE_STYLE} />
-              <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-link">
+                <line x1="0" y1="4" x2="12" y2="4" {...LINK_EDGE_STYLE} />
+                <polygon points="11,1 16,4 11,7" fill={LINK_EDGE_COLOR} />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Linked in page body
             </Txt>
@@ -1088,9 +1161,11 @@ function GraphLegend({
         ) : null}
         {drawn.has('dot-parent') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-dot-parent">
-            <svg width="16" height="4" aria-hidden className="shrink-0">
-              <line x1="0" y1="2" x2="16" y2="2" {...DOT_PARENT_EDGE_STYLE} strokeOpacity={0.5} />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="4" aria-hidden className="shrink-0">
+                <line x1="0" y1="2" x2="16" y2="2" {...DOT_PARENT_EDGE_STYLE} strokeOpacity={0.5} />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Child page (dot)
             </Txt>
@@ -1098,10 +1173,12 @@ function GraphLegend({
         ) : null}
         {drawn.has('up') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-up">
-            <svg width="16" height="8" aria-hidden className="shrink-0">
-              <line x1="0" y1="4" x2="12" y2="4" {...UP_EDGE_STYLE} />
-              <polygon points="9,1 15,4 9,7" fill={UP_EDGE_COLOR} />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="8" aria-hidden className="shrink-0">
+                <line x1="0" y1="4" x2="12" y2="4" {...UP_EDGE_STYLE} />
+                <polygon points="9,1 15,4 9,7" fill={UP_EDGE_COLOR} />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Parent of the focused page
             </Txt>
@@ -1109,17 +1186,19 @@ function GraphLegend({
         ) : null}
         {drawn.has('parent') ? (
           <li className="flex items-center gap-2">
-            <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-parent-arrow">
-              <line x1="0" y1="4" x2="14" y2="4" {...PARENT_EDGE_STYLE} strokeDasharray="3 2" />
-              <polyline
-                points="10,1 14,4 10,7"
-                fill="none"
-                stroke={PARENT_ARROW_COLOR}
-                strokeWidth="1.25"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-parent-arrow">
+                <line x1="0" y1="4" x2="14" y2="4" {...PARENT_EDGE_STYLE} strokeDasharray="3 2" />
+                <polyline
+                  points="10,1 14,4 10,7"
+                  fill="none"
+                  stroke={PARENT_ARROW_COLOR}
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Parent → child
             </Txt>
@@ -1140,10 +1219,12 @@ function GraphLegend({
         ) : null}
         {drawn.has('grant') ? (
           <li className="flex items-center gap-2">
-            <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-grant">
-              <line x1="0" y1="4" x2="12" y2="4" {...GRANT_EDGE_STYLE} strokeDasharray="4 2 1 2" strokeWidth="1.5" />
-              <polygon points="11,1 16,4 11,7" fill={GRANT_EDGE_COLOR} />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-grant">
+                <line x1="0" y1="4" x2="12" y2="4" {...GRANT_EDGE_STYLE} strokeDasharray="4 2 1 2" strokeWidth="1.25" />
+                <polygon points="11,1 16,4 11,7" fill={GRANT_EDGE_COLOR} />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               Grants access (hover for role)
             </Txt>
@@ -1151,26 +1232,29 @@ function GraphLegend({
         ) : null}
         {drawn.has('denial') ? (
           <li className="flex items-center gap-2">
-            <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-denial">
-              <line x1="0" y1="4" x2="14" y2="4" {...DENIAL_EDGE_STYLE} strokeDasharray="2 2" strokeWidth="1.5" />
-              <line x1="14.5" y1="0" x2="14.5" y2="8" stroke={DENIAL_EDGE_COLOR} strokeWidth="2" />
-            </svg>
+            <LegendMark>
+              <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-denial">
+                <line x1="0" y1="4" x2="14" y2="4" {...DENIAL_EDGE_STYLE} strokeDasharray="2 2" strokeWidth="1.25" />
+                <line x1="14.5" y1="0" x2="14.5" y2="8" stroke={DENIAL_EDGE_COLOR} strokeWidth="2" />
+              </svg>
+            </LegendMark>
             <Txt as="span" variant="meta" tone="muted">
               No access (a none rule)
             </Txt>
           </li>
         ) : null}
-        <li className="flex items-center gap-2">
-          <span
-            className="flex size-3 shrink-0 items-center justify-center rounded-full bg-badge-amber-strong text-badge-amber-foreground [&>svg]:size-2"
-            aria-hidden
-          >
-            <IconPin />
-          </span>
-          <Txt as="span" variant="meta" tone="muted">
-            Pinned
-          </Txt>
-        </li>
+        {pins ? (
+          <li className="flex items-center gap-2" data-testid="knowledge-legend-pinned">
+            <LegendMark>
+              <span className="flex size-3 shrink-0 items-center justify-center rounded-full bg-badge-amber-strong text-badge-amber-foreground [&>svg]:size-2">
+                <IconPin />
+              </span>
+            </LegendMark>
+            <Txt as="span" variant="meta" tone="muted">
+              Pinned
+            </Txt>
+          </li>
+        ) : null}
       </ul>
     </div>
   );
@@ -1518,7 +1602,15 @@ function KnowledgePageGraphInner({
     );
   }, [graphPages]);
   // The page under the pointer, if any: its own lines show and the rest of the graph fades.
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The page under the pointer, else the one keyboard focus is on. Each is cleared only by its own events, so
+  // a blur never wipes a pointer hover and a pointer leaving never wipes a focused node's information.
+  const [pointerId, setPointerId] = useState<string | null>(null);
+  const [keyboardId, setKeyboardId] = useState<string | null>(null);
+  // A node that is no longer drawn never sends its mouse leave or blur.
+  const isDrawn = (id: string) => laidOut.nodes.some(node => node.id === id);
+  if (pointerId && !isDrawn(pointerId)) setPointerId(null);
+  if (keyboardId && !isDrawn(keyboardId)) setKeyboardId(null);
+  const hoveredId = pointerId ?? keyboardId;
   useEffect(() => onHover?.(hoveredId), [hoveredId, onHover]);
   // The open card's item whose lines stand out: the row or line under the mouse, else the row last tapped.
   const [pointedItemId, setPointedItemId] = useState<string | null>(null);
@@ -1943,9 +2035,9 @@ function KnowledgePageGraphInner({
           ...(direction === 'in' ? { zIndex: 1 } : {}),
           ...(mention && onMentionSelect ? { className: 'cursor-pointer' } : {}),
           style: direction
-            ? { ...DIRECTION_EDGE_STYLE[direction], strokeWidth: mention ? 2 : 1.5 }
+            ? { ...DIRECTION_EDGE_STYLE[direction], strokeWidth: mention ? 1.5 : 1 }
             : mention
-              ? { stroke: MENTION_EDGE_COLOR, strokeWidth: Math.min(1.5 + (edge.data?.count ?? 1) * 0.5, 4) }
+              ? { stroke: MENTION_EDGE_COLOR, strokeWidth: Math.min(1 + (edge.data?.count ?? 1) * 0.5, 3) }
               : up
                 ? UP_EDGE_STYLE
                 : grant
@@ -2285,23 +2377,28 @@ function KnowledgePageGraphInner({
   // pages whose own props changed.
   const latest = useRef({ activate, onPreview, onMentionSelect, onClearSelection, onOpenItem, laidOut, pagesById });
   latest.current = { activate, onPreview, onMentionSelect, onClearSelection, onOpenItem, laidOut, pagesById };
+  const previewDot = (node: PageFlowNode) => {
+    if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
+  };
   const onNodeMouseEnter = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') return;
-    setHoveredId(node.id);
-    if (latest.current.laidOut.shape.form.get(node.id) === 'dot') latest.current.onPreview?.(node.data.page);
+    setPointerId(node.id);
+    previewDot(node);
   }, []);
-  const onNodeMouseLeave = useCallback(() => setHoveredId(null), []);
-  // A node the keyboard lands on is treated as hovered, so its name and highlight match what a pointer gets.
+  const onNodeMouseLeave = useCallback(() => setPointerId(null), []);
+  // A node the keyboard lands on gets the same name and highlight a pointer gets.
   const focusedNode = (target: EventTarget) => {
     if (!(target instanceof HTMLElement) || !target.matches('.react-flow__node')) return undefined;
     return latest.current.laidOut.nodes.find(node => node.id === target.dataset.id);
   };
   const onNodeFocus = (event: React.FocusEvent) => {
     const node = focusedNode(event.target);
-    if (node) onNodeMouseEnter(event, node);
+    if (!node || node.type === 'itemTag') return;
+    setKeyboardId(node.id);
+    previewDot(node);
   };
   const onNodeBlur = (event: React.FocusEvent) => {
-    if (focusedNode(event.target)) setHoveredId(null);
+    if (focusedNode(event.target)) setKeyboardId(null);
   };
   const onNodeClick = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') {
@@ -2369,6 +2466,7 @@ function KnowledgePageGraphInner({
         collapsible={collapsibleLegend}
         branches={dotBranches}
         levels={drawnLevels}
+        pins={drawnNodes.some(node => node.data.pinned)}
         sequences={drawnNodes.some(
           node => node.data.form === 'full' && !node.data.page.isScope && !!node.data.page.sequence,
         )}
