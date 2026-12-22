@@ -90,6 +90,7 @@ type EmbedderState = {
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
   rejectionCode?: string | null;
+  rejectionStatus?: 400 | 422;
   pauseOn?: string;
   pauseAt?: number;
   beforeEmbed?: (call: number) => Promise<void>;
@@ -145,13 +146,16 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
           message: 'input refused',
           url: 'https://api.voyageai.com/v1/embeddings',
           requestBodyValues: {},
-          statusCode: 400,
+          statusCode: state.rejectionStatus ?? 400,
           data: {
             error: {
               code: state.rejectionCode === undefined ? 'invalid_input' : state.rejectionCode,
               type: 'invalid_request_error',
               param: null,
-              message: state.rejectionCode === null ? 'maximum context length is 8192 tokens' : 'bad request',
+              message:
+                state.rejectionCode === null
+                  ? "Invalid 'input': maximum context length is 8192 tokens."
+                  : 'bad request',
             },
           },
           isRetryable: false,
@@ -230,7 +234,13 @@ describe('Knowledge reembed()', () => {
     beforeEach(() => {
       batches.length = 0;
     });
-    it.each([null, 'unknown'])('isolates but never accepts an unclassified 400 (%s)', async code => {
+    it.each([
+      [400, null],
+      [400, 'unknown'],
+      [422, null],
+      [422, 'unknown'],
+    ] as const)('isolates but never accepts an unclassified %i (%s)', async (status, code) => {
+      state.rejectionStatus = status;
       state.reject = 'A note';
       state.rejectionCode = code;
       const onRejectedInput = vi.fn();
@@ -240,10 +250,13 @@ describe('Knowledge reembed()', () => {
       expect(onRejectedInput).not.toHaveBeenCalled();
       expect(batches.length).toBeLessThanOrEqual(7);
     });
-    it('does not bisect a request-level failure without an input code', async () => {
-      state.pauseAt = 1;
+    it('isolates a missing-code 422 unless the caller requests a pause', async () => {
+      state.pauseOn = 'A note';
       const result = await make(8).reembed({ scope });
-      expect(result.failed).toHaveLength(6);
+      expect(result.failed).toMatchObject([{ kind: 'note' }]);
+      expect(result.embedded.pages).toBe(5);
+      batches.length = 0;
+      expect((await make(8).reembed({ scope, pauseOnError: shouldPause })).paused).toBe(true);
       expect(batches).toHaveLength(1);
     });
     it('refuses oversized single inputs before calling the provider', async () => {
