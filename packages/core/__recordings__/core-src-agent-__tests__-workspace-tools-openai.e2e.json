@@ -4063,7 +4063,7 @@
       }
     },
     {
-      "hash": "9b07ae442608286a",
+      "hash": "a847b95450e8c92d",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -4091,7 +4091,7 @@
               "type": "function_call",
               "call_id": "call_071ebde88a934e78a8b5b55177201e22",
               "name": "mastra_workspace_list_files",
-              "arguments": "{\"dirsOnly\":false,\"exclude\":null,\"extension\":null,\"maxDepth\":4,\"path\":\".\",\"pattern\":null,\"respectGitignore\":true,\"showHidden\":true}"
+              "arguments": "{\"path\":\".\",\"maxDepth\":4,\"showHidden\":true,\"dirsOnly\":false,\"exclude\":null,\"extension\":null,\"pattern\":null,\"respectGitignore\":true}"
             },
             {
               "type": "function_call_output",
@@ -6424,7 +6424,7 @@
       }
     },
     {
-      "hash": "b2e07c90e850f050",
+      "hash": "932de8289442f9e2",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -6452,7 +6452,7 @@
               "type": "function_call",
               "call_id": "call_2a2c7a560a954d65b5305a4a2b735791",
               "name": "mastra_workspace_grep",
-              "arguments": "{\"caseSensitive\":true,\"contextLines\":0,\"includeHidden\":false,\"maxCount\":null,\"path\":\".\",\"pattern\":\"Hello\"}"
+              "arguments": "{\"pattern\":\"Hello\",\"path\":\".\",\"contextLines\":0,\"maxCount\":null,\"caseSensitive\":true,\"includeHidden\":false}"
             },
             {
               "type": "function_call_output",
@@ -14170,7 +14170,7 @@
       }
     },
     {
-      "hash": "cb5aa9656d377055",
+      "hash": "0392ccd87eba1614",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -14198,7 +14198,7 @@
               "type": "function_call",
               "call_id": "call_PdYbSg4RoJT1jlQtOlzu4gHW",
               "name": "mastra_workspace_list_files",
-              "arguments": "{\"dirsOnly\":false,\"exclude\":null,\"extension\":null,\"maxDepth\":10,\"path\":\".\",\"pattern\":null,\"respectGitignore\":true,\"showHidden\":false}"
+              "arguments": "{\"path\":\".\",\"maxDepth\":10,\"showHidden\":false,\"dirsOnly\":false,\"exclude\":null,\"extension\":null,\"pattern\":null,\"respectGitignore\":true}"
             },
             {
               "type": "function_call_output",
@@ -39513,7 +39513,7 @@
       }
     },
     {
-      "hash": "b6b3dad915535781",
+      "hash": "e9ab4e668b355734",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -39541,7 +39541,7 @@
               "type": "function_call",
               "call_id": "call_Z7wzfpXj7DjbL8wwAZofYaQW",
               "name": "mastra_workspace_list_files",
-              "arguments": "{\"maxDepth\":1,\"path\":\".\"}"
+              "arguments": "{\"path\":\".\",\"maxDepth\":1}"
             },
             {
               "type": "function_call_output",
@@ -45147,7 +45147,7 @@
       }
     },
     {
-      "hash": "2f70f4ccabbcb8fc",
+      "hash": "099e84e528ce4580",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -45175,7 +45175,7 @@
               "type": "function_call",
               "call_id": "call_sfa8PTGpVZplFzNRd3x4vdQX",
               "name": "mastra_workspace_list_files",
-              "arguments": "{\"maxDepth\":2,\"path\":\".\"}"
+              "arguments": "{\"path\":\".\",\"maxDepth\":2}"
             },
             {
               "type": "function_call_output",
@@ -53732,7 +53732,7 @@
       }
     },
     {
-      "hash": "b6b3dad915535781",
+      "hash": "e9ab4e668b355734",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -53760,7 +53760,7 @@
               "type": "function_call",
               "call_id": "call_Av4tQcVYGjPOoOFWVhjQr4QN",
               "name": "mastra_workspace_list_files",
-              "arguments": "{\"maxDepth\":1,\"path\":\".\"}"
+              "arguments": "{\"path\":\".\",\"maxDepth\":1}"
             },
             {
               "type": "function_call_output",

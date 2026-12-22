@@ -876,6 +876,13 @@ Subscribes to raw stream chunks for a memory thread. Use this before calling `se
                 'Use true to hide all recognized signals, false to show all, or an array to hide selected types from this subscription, including live, idle-persisted, and replayed signals. Other subscribers and the initiating stream keep their own policies.',
             },
             {
+              name: 'abortSignal',
+              type: 'AbortSignal',
+              isOptional: true,
+              description:
+                'Ends the subscription when aborted. If history is still loading, `subscribeToThread()` rejects with the abort reason. Runs on the thread keep going.',
+            },
+            {
               name: 'withRunStatus',
               type: 'boolean',
               isOptional: true,

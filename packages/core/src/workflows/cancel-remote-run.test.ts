@@ -4,6 +4,7 @@ import { Mastra } from '../mastra';
 import { WorkflowsInMemory } from '../storage/domains/workflows/inmemory';
 import { MockStore } from '../storage/mock';
 import { createWorkflow } from './create';
+import { createRunStorage } from './run-storage';
 import { createStep } from './workflow';
 
 // Regression coverage for https://github.com/mastra-ai/mastra/issues/27805
@@ -14,7 +15,7 @@ describe.each([1, 2] as const)(
   storageVersion => {
     const workflowId = 'cancel-remote-run';
 
-    const buildWorkflow = (hooks: { firstStep?: () => Promise<void>; laterStep?: () => void }) =>
+    const buildWorkflow = (hooks: { firstStep?: () => Promise<void>; retries?: number; laterStep?: () => void }) =>
       createWorkflow({
         id: workflowId,
         inputSchema: z.object({}),
@@ -24,6 +25,7 @@ describe.each([1, 2] as const)(
         .then(
           createStep({
             id: 'first',
+            retries: hooks.retries,
             inputSchema: z.object({}),
             outputSchema: z.object({}),
             execute: async () => {
@@ -44,6 +46,65 @@ describe.each([1, 2] as const)(
           }),
         )
         .commit();
+
+    it.each([
+      { cancel: true, otherStatus: undefined, versioned: true },
+      { cancel: false, otherStatus: undefined, versioned: true },
+      { cancel: true, otherStatus: 'pending', versioned: true },
+      { cancel: false, otherStatus: 'canceled', versioned: true },
+      { cancel: true, otherStatus: 'pending', versioned: false },
+      { cancel: false, otherStatus: 'canceled', versioned: false },
+    ] as const)(
+      'checks the active run before retrying (cancel: $cancel, other status: $otherStatus, versioned lookup: $versioned)',
+      async ({ cancel, otherStatus, versioned }) => {
+        const storage = new MockStore();
+        const store = storage.stores.workflows!;
+        if (!versioned) {
+          // Older adapters look in both stores even when passed a version.
+          const loadStatus = store.loadWorkflowRunStatus.bind(store);
+          store.supportsVersionedRunStatus = () => false;
+          store.loadWorkflowRunStatus = ({ workflowName, runId }) => loadStatus({ workflowName, runId });
+        }
+        const runId = 'retry-after-failure';
+        const other = new Mastra({ workflows: { [workflowId]: buildWorkflow({}) }, storage, logger: false });
+        let attempts = 0;
+        const workflow = buildWorkflow({
+          retries: 1,
+          firstStep: async () => {
+            attempts++;
+            if (attempts > 1) return;
+            if (cancel) {
+              const remoteRun = await other.getWorkflow(workflowId).createRun({ runId });
+              await remoteRun.cancel();
+            }
+            throw new Error('Transient failure');
+          },
+        });
+        new Mastra({ workflows: { [workflowId]: workflow }, storage, logger: false });
+
+        const run = await workflow.createRun({ runId });
+        const key = { workflowName: workflowId, runId };
+        const otherVersion = storageVersion === 1 ? 2 : 1;
+        if (otherStatus) {
+          // The same id can exist in both stores. Seed the other version after the active run opens.
+          const snapshot = await store.loadWorkflowSnapshot({ ...key, storageVersion });
+          await createRunStorage({ ...key, storageVersion: otherVersion, getStore: async () => store }).writeSnapshot({
+            ...snapshot!,
+            status: otherStatus,
+          });
+        }
+        const result = await run.start({ inputData: {} });
+
+        expect(attempts).toBe(cancel ? 1 : 2);
+        expect(result.status).toBe(cancel ? 'canceled' : 'success');
+        expect((await store.loadWorkflowSnapshot({ ...key, storageVersion }))?.status).toBe(result.status);
+        if (otherStatus) {
+          expect((await store.loadWorkflowSnapshot({ ...key, storageVersion: otherVersion }))?.status).toBe(
+            otherStatus,
+          );
+        }
+      },
+    );
 
     it('does not run later steps or overwrite the stored canceled status', async () => {
       const storage = new MockStore();

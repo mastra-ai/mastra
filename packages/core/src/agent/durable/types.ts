@@ -181,6 +181,11 @@ export interface SerializableDurableState {
 export interface SerializableStructuredOutput {
   /** JSON Schema representation of the output schema */
   schema?: JSONSchema7;
+  /**
+   * `schema` as JSON text. Storage such as Postgres `jsonb` reorders object keys, so steps read
+   * the schema from here to send the model the declared order. Absent on runs stored by older versions.
+   */
+  schemaText?: string;
   /** Whether to use JSON prompt injection instead of native response format */
   jsonPromptInjection?: boolean | 'system' | 'inline' | 'auto';
   /** Caller-supplied instructions (see `StructuredOutputOptionsBase.instructions`) */
