@@ -131,9 +131,12 @@ async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ScheduleM
   if (!trigger) return;
 
   const summary = `every ${trigger.interval.label} — ${describeScheduleSource(source)}`;
+  const lifetime = scheduler.persistent
+    ? 'It survives restarts and fires only while this thread is selected.'
+    : 'It ends when Mastra Code exits.';
   const confirm = await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
-    question: `Create schedule ${summary}?\nIt survives restarts and fires only while this thread is selected.`,
+    question: `Create schedule ${summary}?\n${lifetime}`,
     options: [{ label: 'Create' }, { label: 'Cancel' }],
     allowCustomResponse: false,
   });

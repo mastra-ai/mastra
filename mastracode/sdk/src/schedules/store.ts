@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MemoryStorage } from '@mastra/core/storage';
+import { InMemoryDB, InMemorySchedulesStorage } from '@mastra/core/storage';
+import type { Schedule, SchedulesStorage } from '@mastra/core/storage';
 import { z } from 'zod';
 import { nextFireTime, parseInterval, validateInterval } from './interval.js';
 import { resolveScriptCommand } from './run-script.js';
@@ -17,7 +18,8 @@ import type {
 export type ScheduleManager = ThreadScheduler | ActiveThreadScheduler;
 type Target = Pick<ThreadSchedule, 'threadId' | 'resourceId'>;
 type Options = ThreadSchedulerOptions & {
-  memory: MemoryStorage;
+  /** The store's schedules domain, if it has one. */
+  schedules: SchedulesStorage | undefined;
   consentDir: string;
   projectPath: string;
   isSelected: (target: Target) => boolean;
@@ -49,8 +51,37 @@ const record = z
   .refine(value => !!value.prompt !== !!value.file);
 type Saved = z.infer<typeof record>;
 
-/** Only the selected thread has a timer. Its identity also fences work across A → B → A. */
+function supportsPartitions(schedules: SchedulesStorage): boolean {
+  try {
+    schedules.forTenant('mastracode');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The cadence as cron, for readers of the stored row. Fires follow `nextFireTime`. */
+function cronFor(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 60) return `*/${minutes} * * * *`;
+  return minutes === 1440 ? '0 0 * * *' : `0 */${minutes / 60} * * *`;
+}
+
+/**
+ * Runs the selected thread's schedules from the shared schedule storage.
+ *
+ * Each thread's rows live in their own storage partition, which the Mastra
+ * scheduler skips. That scheduler claims every due row in the database, so a
+ * window on one thread would use up another thread's fires. Here only the
+ * selected thread has a timer, and the storage's atomic `updateScheduleNextFire`
+ * lets one window win each fire.
+ *
+ * The target's identity also fences work across A → B → A.
+ */
 export class ActiveThreadScheduler {
+  /** Whether schedules outlive this process. */
+  readonly persistent: boolean;
+  #schedules: SchedulesStorage;
   unsubscribe?: () => void;
   #pending = false;
   setPending(pending: boolean) {
@@ -65,6 +96,8 @@ export class ActiveThreadScheduler {
   #options: Options;
   constructor(options: Options) {
     this.#options = options;
+    this.persistent = !!options.schedules && supportsPartitions(options.schedules);
+    this.#schedules = this.persistent ? options.schedules! : new InMemorySchedulesStorage({ db: new InMemoryDB() });
   }
 
   activate(threadId: string | null, resourceId: string) {
@@ -83,41 +116,23 @@ export class ActiveThreadScheduler {
     return !this.#pending && this.#target === target && this.#options.isSelected(target);
   }
 
-  #records(metadata: Record<string, unknown> | undefined, target: Target) {
-    const values = metadata?.mastraCodeSchedules;
-    if (!Array.isArray(values)) return [];
-    return values.flatMap(value => {
-      const result = record.safeParse(value);
-      if (!result.success) return [];
-      const s = result.data;
-      return s.threadId === target.threadId &&
-        s.resourceId === target.resourceId &&
-        s.projectPath === this.#options.projectPath
-        ? [s]
-        : [];
-    });
+  #partition({ threadId, resourceId }: Target) {
+    const key = JSON.stringify([this.#options.projectPath, resourceId, threadId]);
+    return this.#schedules.forTenant(`mastracode_${createHash('sha256').update(key).digest('hex')}`);
   }
 
-  // LibSQL runs this callback inside a retryable write transaction. Only use
-  // the result of the final attempt, and never run scripts in the callback.
-  async #update(target: Target, change: (records: Saved[]) => boolean) {
-    let changed = false;
-    const thread = await this.#options.memory.updateThreadMetadata({
-      id: target.threadId,
-      resourceId: target.resourceId,
-      update: thread => {
-        changed = false;
-        if (!this.#current(target) || thread.resourceId !== target.resourceId) return;
-        const records = this.#records(thread.metadata, target);
-        const previous = thread.metadata?.mastraCodeSchedules;
-        const other = Array.isArray(previous)
-          ? previous.filter(item => item?.projectPath !== this.#options.projectPath)
-          : [];
-        changed = change(records);
-        if (changed) return { mastraCodeSchedules: [...other, ...records] };
-      },
-    });
-    return !!thread && changed;
+  #parse(row: Schedule | null, { threadId, resourceId }: Target): Saved | undefined {
+    if (!row) return;
+    // Parsing also fixes the key order, which JSON columns don't keep and the grant digest depends on.
+    return record.safeParse({
+      ...row.metadata,
+      id: row.id,
+      status: row.status,
+      nextFireAt: row.nextFireAt,
+      threadId,
+      resourceId,
+      projectPath: this.#options.projectPath,
+    }).data;
   }
 
   #grantPath(target: Target, id: string) {
@@ -161,11 +176,17 @@ export class ActiveThreadScheduler {
       writeFileSync(grant, this.#grantDigest(saved), { flag: 'wx', mode: 0o600 });
     }
     try {
-      const created = await this.#update(active, records => {
-        records.push(saved);
-        return true;
+      const { trigger, prompt, file, extraPrompt, createdBy, createdAt } = saved;
+      await this.#partition(target).createSchedule({
+        id: saved.id,
+        target: { type: 'agent', agentId: 'code-agent', prompt: prompt ?? '', ...target },
+        cron: cronFor(trigger.interval.ms),
+        status: saved.status,
+        nextFireAt: saved.nextFireAt,
+        createdAt,
+        updatedAt: createdAt,
+        metadata: { trigger, prompt, file, extraPrompt, createdBy, createdAt },
       });
-      if (!created) throw new Error('Schedules require the active thread.');
     } catch (error) {
       if (grant) rmSync(grant, { force: true });
       throw error;
@@ -174,9 +195,9 @@ export class ActiveThreadScheduler {
   }
   async #read(target: Target) {
     if (!this.#current(target)) return [];
-    const thread = await this.#options.memory.getThreadById(target);
-    if (!this.#current(target) || thread?.resourceId !== target.resourceId) return [];
-    return this.#records(thread.metadata, target);
+    const rows = await this.#partition(target).listSchedules();
+    if (!this.#current(target)) return [];
+    return rows.flatMap(row => this.#parse(row, target) ?? []).sort((a, b) => a.createdAt - b.createdAt);
   }
   async list(filter: { threadId?: string } = {}): Promise<ThreadSchedule[]> {
     const target = this.#target;
@@ -190,31 +211,47 @@ export class ActiveThreadScheduler {
       };
     });
   }
-  async #edit(id: string, status?: ThreadSchedule['status']) {
+  async #setStatus(id: string, status: ThreadSchedule['status']) {
     const target = this.#target;
-    if (!target) return false;
-    const changed = await this.#update(target, records => {
-      const index = records.findIndex(s => s.id === id);
-      const s = records[index];
-      if (!s) return false;
-      if (!status) records.splice(index, 1);
-      else if (s.status !== status) {
-        s.status = status;
-        s.nextFireAt = nextFireTime(s.trigger.interval.ms, Date.now());
-      }
+    if (!target || !this.#current(target)) return false;
+    const partition = this.#partition(target);
+    const schedule = this.#parse(await partition.getSchedule(id), target);
+    if (!schedule) return false;
+    if (schedule.status === status) return true;
+    try {
+      await partition.updateSchedule(id, {
+        status,
+        ...(status === 'active' ? { nextFireAt: nextFireTime(schedule.trigger.interval.ms, Date.now()) } : {}),
+      });
       return true;
-    });
-    if (changed && !status) rmSync(this.#grantPath(target, id), { force: true });
-    return changed;
+    } catch (error) {
+      // Another window deleted it after the read; an update never brings a row back.
+      if (!(await partition.getSchedule(id))) return false;
+      throw error;
+    }
   }
   pause(id: string) {
-    return this.#edit(id, 'paused');
+    return this.#setStatus(id, 'paused');
   }
   resume(id: string) {
-    return this.#edit(id, 'active');
+    return this.#setStatus(id, 'active');
   }
-  delete(id: string) {
-    return this.#edit(id);
+  async delete(id: string) {
+    const target = this.#target;
+    if (!target || !this.#current(target)) return false;
+    const partition = this.#partition(target);
+    if (!(await partition.getSchedule(id))) return false;
+    await this.#remove(target, id);
+    return true;
+  }
+  /** Remove a deleted thread's schedules, which nothing could reach anymore. */
+  async deleteThread(threadId: string, resourceId: string) {
+    const target = { threadId, resourceId };
+    for (const { id } of await this.#partition(target).listSchedules()) await this.#remove(target, id);
+  }
+  async #remove(target: Target, id: string) {
+    await this.#partition(target).deleteSchedule(id);
+    rmSync(this.#grantPath(target, id), { force: true });
   }
   isFiring(id: string) {
     return this.#busy.has(id);
@@ -245,13 +282,14 @@ export class ActiveThreadScheduler {
     await Promise.all(
       schedules.map(async schedule => {
         if (this.isFiring(schedule.id) || !this.#authorized(schedule)) return;
-        const claimed = await this.#update(target, records => {
-          const current = records.find(s => s.id === schedule.id);
-          if (!current || !due(current) || !this.#authorized(current) || Date.now() - boundary >= LATE_FIRE_GRACE_MS)
-            return false;
-          current.nextFireAt = nextFireTime(current.trigger.interval.ms, boundary);
-          return true;
-        });
+        if (!this.#current(target) || Date.now() - boundary >= LATE_FIRE_GRACE_MS) return;
+        const claimed = await this.#partition(target).updateScheduleNextFire(
+          schedule.id,
+          schedule.nextFireAt,
+          nextFireTime(schedule.trigger.interval.ms, boundary),
+          Date.now(),
+          `${schedule.id}_${boundary}`,
+        );
         if (!claimed) return;
         const result = await this.#fire(target, schedule.id, true);
         if (result.status === 'failed') this.#options.onError?.(result.error, schedule);

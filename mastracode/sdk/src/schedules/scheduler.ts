@@ -94,6 +94,8 @@ export function buildSchedule(
 }
 
 export class ThreadScheduler {
+  /** Whether schedules outlive this process. */
+  readonly persistent: boolean = false;
   #entries = new Map<string, Entry>();
   #options: ThreadSchedulerOptions;
 

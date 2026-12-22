@@ -171,7 +171,8 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
           target,
         );
       }
-      return { content: `Created schedule ${formatSchedule(schedule)}` };
+      const note = scheduler.persistent ? '' : '\nIt ends when Mastra Code exits.';
+      return { content: `Created schedule ${formatSchedule(schedule)}${note}` };
     },
   });
 

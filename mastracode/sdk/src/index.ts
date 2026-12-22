@@ -2466,12 +2466,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
      */
     stopPluginSignalProviders,
     async bindLocalSchedules(session: Session<MastraCodeState>) {
-      const memory = await storage.getStore('memory');
-      if (!memory) return threadScheduler;
       const scheduler = new ActiveThreadScheduler({
         ...schedulerOptions,
         consentDir: path.join(getAppDataDir(), 'schedule-consent'),
-        memory,
+        schedules: await storage.getStore('schedules'),
         projectPath: project.rootPath,
         isSelected: ({ threadId, resourceId }) =>
           session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
@@ -2480,6 +2478,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       const select = () => scheduler.activate(session.thread.getId(), session.identity.getResourceId());
       scheduler.unsubscribe = session.subscribe(event => {
         if (event.type === 'thread_changed' || event.type === 'thread_created') select();
+        if (event.type !== 'thread_deleted') return;
+        if (!session.thread.getId()) select();
+        scheduler
+          .deleteThread(event.threadId, session.identity.getResourceId())
+          .catch(error => console.warn('Could not remove the schedules of a deleted thread:', error));
       });
       select();
       return scheduler;
