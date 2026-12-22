@@ -153,9 +153,7 @@ export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchem
   const copy = structuredClone(schema);
   rootToObject(copy);
   prepareInput(copy, schema, { cache: new Map(), active: new Set(), cycles: 0, remaining: 10_000 });
-  if (!options.strict) {
-    return copy;
-  }
+  if (!options.strict) return copy;
 
   const result = toStrictNode(wrapRootMap(copy), 'root', options) as JSONSchema7;
   if (options.enforceLimits) {
@@ -369,18 +367,32 @@ function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, walk: Nul
   return true;
 }
 
-function toStrictNode(
-  input: JSONSchema7Definition,
-  position: Position,
-  options: OpenAIJSONSchemaOptions,
-): JSONSchema7Definition {
-  if (typeof input === 'boolean') {
-    // `true` (any value) is accepted as a property schema but not as array items or an `anyOf` branch.
-    return input && position !== 'property' ? { ...ANY_VALUE_SCHEMA } : input;
+const OPEN_OBJECT_KEYS = new Set(['type', 'properties', 'required', 'description']);
+
+/** Keep caller-defined closures intact; merge only plain open object intersections. */
+export function prepareGroqObjects(node: JSONSchema7): void {
+  if (node.allOf) {
+    const { allOf, ...parent } = node;
+    const plain = (part: JSONSchema7) => Object.keys(part).every(key => OPEN_OBJECT_KEYS.has(key));
+    if (
+      allOf.length &&
+      plain(parent) &&
+      (!parent.type || parent.type === 'object') &&
+      allOf.every(part => isSchemaObject(part) && part.type === 'object' && plain(part))
+    ) {
+      try {
+        mergeAllOfSubschemas(parent, allOf.filter(isSchemaObject));
+        delete node.allOf;
+        Object.assign(node, parent);
+      } catch {
+        // Conflicting property definitions need the original conjunction.
+      }
+    }
   }
+  forEachSubschema(node, prepareGroqObjects);
+}
 
-  const node = input as JSONSchema7 & Record<string, unknown>;
-
+function mergeIntersection(node: JSONSchema7): void {
   if (Array.isArray(node.allOf)) {
     const branches = node.allOf.filter(isSchemaObject);
     delete node.allOf;
@@ -393,10 +405,25 @@ function toStrictNode(
         delete marked['x-optional'];
       }
     }
-    mergeAllOfSubschemas(node, branches);
+    mergeAllOfSubschemas(node as JSONSchema7 & Record<string, unknown>, branches);
     for (const key of node.required ?? []) optional.delete(key);
-    if (optional.size) node['x-optional'] = [...optional];
+    if (optional.size) Object.assign(node, { 'x-optional': [...optional] });
   }
+}
+
+function toStrictNode(
+  input: JSONSchema7Definition,
+  position: Position,
+  options: OpenAIJSONSchemaOptions,
+): JSONSchema7Definition {
+  if (typeof input === 'boolean') {
+    // `true` (any value) is accepted as a property schema but not as array items or an `anyOf` branch.
+    return input && position !== 'property' ? { ...ANY_VALUE_SCHEMA } : input;
+  }
+
+  const node = input as JSONSchema7 & Record<string, unknown>;
+
+  mergeIntersection(node);
   if (Array.isArray(node.oneOf)) {
     // Strict mode has no `oneOf`; `anyOf` accepts the same values, and validation still checks the original.
     if (!node.anyOf) node.anyOf = node.oneOf;
