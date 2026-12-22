@@ -16,7 +16,7 @@ async function sentDeclaration(createGoogle: typeof createGoogleV6 | typeof crea
         usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
       });
     },
-  } as any);
+  });
   const weather = createTool({
     id: 'weather',
     description: 'Get the weather',
@@ -32,7 +32,7 @@ async function sentDeclaration(createGoogle: typeof createGoogleV6 | typeof crea
     id: 'google-null',
     name: 'google-null',
     instructions: 'Answer briefly.',
-    model: google('gemini-2.5-flash') as any,
+    model: google('gemini-2.5-flash'),
     tools: { weather },
   });
   await agent.generate('Weather?', { autoResumeSuspendedTools: true });
@@ -44,6 +44,21 @@ describe('Gemini tool fields with automatic resume (#33577)', () => {
     [6, createGoogleV6],
     [7, createGoogleV7],
   ] as const) {
+    it(`expresses null in the AI SDK ${sdk} dialect`, async () => {
+      const declaration = await sentDeclaration(createGoogle);
+      const schema = sdk === 7 ? declaration.parametersJsonSchema : declaration.parameters;
+      const { city, unit, suspendedToolCallId, suspendedToolRunId, resumeData } = schema.properties;
+      if (sdk === 7) expect(JSON.stringify(schema)).not.toContain('"nullable":true');
+      for (const field of [city, unit, suspendedToolCallId, suspendedToolRunId, resumeData]) {
+        if (sdk === 6) expect(field.nullable).toBe(true);
+        else
+          expect([field.type, ...(field.anyOf ?? []).map((branch: { type: string }) => branch.type)].flat()).toContain(
+            'null',
+          );
+      }
+      expect(unit.enum ?? unit.anyOf.find((branch: { enum?: string[] }) => branch.enum)?.enum).toEqual(['c', 'f']);
+    });
+
     it(`keeps arrays available for unrestricted fields with AI SDK ${sdk}`, async () => {
       const declaration = await sentDeclaration(createGoogle);
       const { properties } = declaration.parametersJsonSchema ?? declaration.parameters;
