@@ -196,6 +196,14 @@ async function deployment(engine: Engine, env: Record<string, string> = {}) {
     async pendingSignals() {
       return (await store.getStore('memory'))!.listPendingSignals({ threadId: thread.threadId });
     },
+    /** The memory fence row of run `runId`. Retention deletes only a retired one. */
+    async memoryFence(runId: string) {
+      const row = await store.db.one(
+        `SELECT generation, "retiredAt" FROM "${schema}".mastra_memory_run_fences WHERE "runId" = $1`,
+        [runId],
+      );
+      return { generation: Number(row.generation), retired: row.retiredAt !== null };
+    },
     /** What every server reported, in order, with its exit and the end of its stderr: printed when a case fails. */
     diagnostics() {
       const start = Math.min(...servers.flatMap(s => s.events.map(event => event.at)));
@@ -1745,12 +1753,24 @@ describe('a thread runs one turn at a time across servers', () => {
         const { runId } = await owner.next('parked');
         const workflows = (await d.store.getStore('workflows'))!;
         await until(async () => !(await workflows.getRunOwnership({ runId }))?.live, 'the parked turn to settle');
+        const { generation, ownerId } = (await workflows.getRunOwnership({ runId }))!;
 
         other.send({ cmd: 'stream', agent: 'billing', text: 'direct: hello' });
         const direct = await other.next('done', 30_000);
         expect(direct.error).toBeUndefined();
         expect(direct.reply).toBe('B aPaid=false');
         expect(d.events('pay-executed')).toEqual([]);
+        // The approval may never come: what the takeover left behind can be cleaned up, and still refuses a late write
+        // of the execution that asked.
+        expect(await d.memoryFence(runId)).toEqual({ generation: generation + 1, retired: true });
+        await expect(
+          (await d.store.getStore('memory'))!.updateThread({
+            id: d.thread.threadId,
+            title: 'late',
+            metadata: {},
+            fence: { runId, generation, ownerId },
+          }),
+        ).rejects.toMatchObject({ name: 'RunFenceConflictError' });
 
         owner.send({ cmd: 'approve', runId });
         expect(await owner.next('approved')).toMatchObject({ reply: 'A paid' });
@@ -2412,6 +2432,7 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await two.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
       d.release('admit');
       await dropped(door, 'other');
+      expect(await d.memoryFence(runId)).toMatchObject({ retired: true });
       two.send({ cmd: 'approve', runId });
       expect(await two.next('approved')).toMatchObject({ reply: 'A paid' });
       await threadGoesOn({ d, two: one });
