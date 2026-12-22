@@ -83,7 +83,13 @@ import { isMastraTool } from '../tools/toolchecks';
 import type { ToolExecutionContext } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
-import { HAND_BACK_STATE_SYMBOL, PARENT_STATE_SYMBOL, PUBSUB_SYMBOL, WORKFLOW_CANCELLED_SYMBOL } from './constants';
+import {
+  HAND_BACK_STATE_SYMBOL,
+  PARENT_STATE_SYMBOL,
+  PUBSUB_SYMBOL,
+  TERMINAL_WORKFLOW_RUN_STATUSES,
+  WORKFLOW_CANCELLED_SYMBOL,
+} from './constants';
 import { DefaultExecutionEngine } from './default';
 import type { ClassifierStepOutput } from './entry-executors';
 import { withoutAuthToken } from './evented/helpers';
@@ -4553,14 +4559,6 @@ export class Workflow<
     return result;
   }
 }
-
-const TERMINAL_WORKFLOW_RUN_STATUSES = new Set<WorkflowRunStatus>([
-  'success',
-  'failed',
-  'canceled',
-  'tripwire',
-  'bailed',
-]);
 
 // Lets `createRun()` change the lease of a run it returns from its cache, without a public setter.
 let setRunLeaseTtlMs: (run: Run<any, any, any, any, any, any, any>, leaseTtlMs: number) => void;

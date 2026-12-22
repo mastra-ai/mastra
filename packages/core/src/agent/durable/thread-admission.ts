@@ -6,6 +6,7 @@
 import type { MastraMemory } from '../../memory/memory';
 import { RequestContext } from '../../request-context';
 import type { MemoryStorage } from '../../storage/domains/memory/base';
+import { TERMINAL_WORKFLOW_RUN_STATUSES } from '../../workflows/constants';
 import type { WorkflowRunState } from '../../workflows/types';
 import { supportsRunFencing } from './execution-fence';
 
@@ -87,9 +88,9 @@ export function admittedOrLeased<T>(
  * snapshot: the step's failure was saved, the run's end never was. `undefined` for a run that has not ended.
  */
 export function endedRunStatus(snapshot: WorkflowRunState): WorkflowRunState['status'] | undefined {
-  if (snapshot.status !== 'running') return ENDED_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
+  if (snapshot.status !== 'running') {
+    return TERMINAL_WORKFLOW_RUN_STATUSES.has(snapshot.status) ? snapshot.status : undefined;
+  }
   const steps = Object.entries((snapshot.context ?? {}) as Record<string, { status?: string } | undefined>);
   return steps.some(([id, result]) => id !== 'input' && result?.status === 'failed') ? 'failed' : undefined;
 }
-
-const ENDED_RUN_STATUSES = new Set<string>(['success', 'failed', 'canceled', 'tripwire', 'bailed']);

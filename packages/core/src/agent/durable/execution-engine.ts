@@ -1044,9 +1044,13 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     admission: SignalRunAdmissionStore | undefined,
   ): Promise<string | undefined> {
     if (!admission || !thread.resourceId) return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
-    if ((await admission.getThreadById({ threadId: thread.threadId }))?.resourceId !== thread.resourceId)
-      return undefined;
-    const runId = (await admission.getSignalRun({ threadId: thread.threadId })) ?? undefined;
+    const { threadId } = thread;
+    const [stored, signalRunId] = await Promise.all([
+      admission.getThreadById({ threadId }),
+      admission.getSignalRun({ threadId }),
+    ]);
+    if (stored?.resourceId !== thread.resourceId) return undefined;
+    const runId = signalRunId ?? undefined;
     // A bus that reaches no other process reaches only a run this process holds on that bus.
     if (!runId || !pubsub || reachesOtherProcesses(pubsub) || isRunRegisteredOnBus(runId, pubsub)) return runId;
     return agentThreadStreamRuntime.getThreadLeaseOwnerRunId(pubsub, thread);
@@ -1174,25 +1178,32 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         claimed: false,
         recoverable: !unrecoverable.has(holder),
       });
-      if (verdict.kind === 'retire' && (await this.#retireAndAdmit(workflowsStore, holder, verdict, admission))) return;
-      if (verdict.kind === 'recover') {
-        admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
-        const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder, verdict.agentId)).catch(
-          error => {
-            admission.logger?.warn?.('Could not recover the crashed signal run of a thread', {
-              threadId,
-              holder,
-              error,
-            });
-            return true;
-          },
-        );
-        if (!(await untilAborted(recovering, abortSignal))) {
-          unrecoverable.add(holder);
-          continue;
+      switch (verdict.kind) {
+        case 'wait':
+          break;
+        case 'retire':
+          if (await this.#retireAndAdmit(workflowsStore, holder, verdict, admission)) return;
+          // Declined: another run is taking the holder over, or the holder itself continues. Wait for that.
+          break;
+        case 'recover': {
+          admission.logger?.info?.('Recovering the crashed signal run of a thread', { threadId, holder });
+          const recovering = runOutsideCallerContext(() => admission.recoverHolder(holder, verdict.agentId)).catch(
+            error => {
+              admission.logger?.warn?.('Could not recover the crashed signal run of a thread', {
+                threadId,
+                holder,
+                error,
+              });
+              return true;
+            },
+          );
+          if (!(await untilAborted(recovering, abortSignal))) {
+            unrecoverable.add(holder);
+            continue;
+          }
+          break;
         }
       }
-      // A declined retirement waits too: another run is taking the holder over, or the holder itself continues.
       await untilAborted(admission.waitForHolder(holder, verdict.kind === 'wait'), abortSignal);
     }
   }
@@ -1207,8 +1218,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     holder: string,
     { claimed, recoverable }: { claimed: boolean; recoverable: boolean },
   ): Promise<HolderVerdict> {
-    const ownership = await workflowsStore.getRunOwnership({ runId: holder });
-    if (ownership?.live && !claimed) return { kind: 'wait' };
+    // The claim comes first, not together with the snapshot: most holders are live, which needs no snapshot, and one
+    // read beside a claim that was just released can predate the holder's end. Holding the claim, there is none to read.
+    const ownership = claimed ? null : await workflowsStore.getRunOwnership({ runId: holder });
+    if (ownership?.live) return { kind: 'wait' };
     const snapshot = await workflowsStore.loadWorkflowSnapshot({
       workflowName: DurableStepIds.AGENTIC_LOOP,
       runId: holder,
@@ -1267,10 +1280,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       // When the committed consumed set can't be told, every signal the holder took goes to the next run again.
       return (await tryAdmit(admission, { fence: predecessorFence, consumedIds: consumed ?? [] })).acquired;
     } finally {
-      await workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false);
-      // For retention, as when an execution settles: the holder may never run again. Retired, the fence still refuses
-      // the holder's older writes, and an approval that resumes the holder raises a later one.
-      await (store as MemoryStorage).retireRunFence(predecessorFence).catch(() => false);
+      await Promise.all([
+        workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false),
+        // For retention, as when an execution settles: the holder may never run again. Retired, the fence still refuses
+        // the holder's older writes, and an approval that resumes the holder raises a later one.
+        (store as MemoryStorage).retireRunFence(predecessorFence).catch(() => false),
+      ]);
     }
   }
 
