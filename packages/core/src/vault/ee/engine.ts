@@ -7,6 +7,7 @@ import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
 import type { VaultEncryption } from './encryption';
 import { createRedactor } from './redact';
+import { findReferences } from './references';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   VaultSession,
@@ -46,8 +47,8 @@ export class VaultUnavailableError extends Error {
     this.name = 'VaultUnavailableError';
   }
 }
-/** `secrets` is scrubbed from responses. Only `#fetch` sees it; `check()` never returns it. */
-type InternalDecision = VaultDecision & { secrets?: string[] };
+/** `values` fills references and `secrets` is scrubbed from responses. Only `#fetch` sees them; `check()` never returns them. */
+type InternalDecision = VaultDecision & { values?: Record<string, string>; secrets?: string[] };
 const TOOL_SESSION_TTL_MS = 5 * 60_000;
 function requireLicense() {
   if (!isEEEnabled()) throw new Error('Vault requires a Mastra Enterprise License in production');
@@ -196,6 +197,52 @@ function ownerOf(input: {
   if (input.agentId) return { kind: 'agent', id: input.agentId };
   throw new TypeError('A Vault grant needs a userId or agentId owner');
 }
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const MAX_FIELDS = 10;
+const MAX_FIELD_LENGTH = 8192;
+const PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9_]*)\}\}/g;
+
+/** Validates field-secret input without ever echoing a value in an error. */
+function parseFieldValues(credential: {
+  values: Record<string, string>;
+  header?: string;
+  format?: string;
+}): Record<string, string> {
+  const { values, header, format } = credential;
+  if (!values || typeof values !== 'object' || Array.isArray(values))
+    throw new TypeError('Field Vault grants require a values object');
+  const names = Object.keys(values);
+  if (names.length === 0 || names.length > MAX_FIELDS)
+    throw new TypeError(`Field Vault grants need 1 to ${MAX_FIELDS} fields`);
+  for (const name of names) {
+    if (!FIELD_NAME.test(name)) throw new TypeError(`Invalid Vault field name: ${name}`);
+    const v = values[name];
+    if (typeof v !== 'string' || !v || v.length > MAX_FIELD_LENGTH)
+      throw new TypeError(`Vault field ${name} must be a non-empty string up to ${MAX_FIELD_LENGTH} characters`);
+  }
+  if ((header === undefined) !== (format === undefined))
+    throw new TypeError('Field Vault grants need both header and format, or neither');
+  if (format !== undefined) {
+    if (typeof format !== 'string' || typeof header !== 'string' || !header)
+      throw new TypeError('Field Vault grant header and format must be strings');
+    const used = [...format.matchAll(PLACEHOLDER)].map(m => m[1]!);
+    if (used.length === 0) throw new TypeError('Field Vault grant format must use at least one {{field}}');
+    const unknown = used.filter(n => !names.includes(n));
+    if (unknown.length) throw new TypeError(`Field Vault grant format uses unknown fields: ${unknown.join(', ')}`);
+    // Header names and values are checked by Headers; a thrown message never includes the filled value.
+    try {
+      new Headers([[header, fillFormat(format, values)]]);
+    } catch {
+      throw new TypeError('Field Vault grant header is not a valid HTTP header');
+    }
+  }
+  return { ...values };
+}
+
+function fillFormat(format: string, values: Record<string, string>): string {
+  return format.replace(PLACEHOLDER, (_, name: string) => values[name] ?? '');
+}
+
 function publicGrant(row: StorageVaultGrant): VaultGrant {
   const { id, orgId, projectId, environmentId, label, hosts, credential, delegateAgentId, createdAt, revokedAt } = row;
   return {
@@ -410,7 +457,12 @@ export class Vault implements VaultBroker {
             throw new TypeError('Vault grant delegateAgentId must be a non-empty string');
         }
         const id = crypto.randomUUID();
-        let secret = credential.type === 'parent' ? undefined : credential.secret;
+        let secret =
+          credential.type === 'parent'
+            ? undefined
+            : credential.type === 'fields'
+              ? JSON.stringify(parseFieldValues(credential))
+              : credential.secret;
         if (secret !== undefined && typeof secret !== 'string')
           throw new TypeError('Vault grant secret must be a string');
         if (credential.type === 'static' && (typeof credential.secret !== 'string' || !credential.secret))
@@ -449,7 +501,7 @@ export class Vault implements VaultBroker {
             throw new TypeError('Vault grant hosts must be a non-empty array');
           const outside = grantHosts.filter(h => !parent.hosts.some(s => hostCovers(s, h)));
           if (outside.length) throw new Error(`Hosts not allowed by parent grant: ${outside.join(', ')}`);
-        } else if (credential.type === 'static') {
+        } else if (credential.type === 'static' || credential.type === 'fields') {
           if (!Array.isArray(hosts) || hosts.length === 0) throw new TypeError('Static Vault grants require hosts');
           grantHosts = hosts;
         } else {
@@ -498,9 +550,15 @@ export class Vault implements VaultBroker {
           credential:
             credential.type === 'static'
               ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
-              : credential.type === 'source'
-                ? { type: 'source', source: credential.source, params: params ?? {} }
-                : { type: 'parent', grantId: credential.grantId },
+              : credential.type === 'fields'
+                ? {
+                    type: 'fields',
+                    fields: Object.keys(credential.values),
+                    ...(credential.header && { header: credential.header, format: credential.format }),
+                  }
+                : credential.type === 'source'
+                  ? { type: 'source', source: credential.source, params: params ?? {} }
+                  : { type: 'parent', grantId: credential.grantId },
           secretCiphertext: secret === undefined ? undefined : await this.#sealSecret(secret, id),
         };
         const signed = { ...row, ...(await this.#sign('grant', row)) };
@@ -665,7 +723,7 @@ export class Vault implements VaultBroker {
     return mintSessionToken(sessionId, this.#signer, this.#opts.tokenClaim);
   }
   async check(input: Parameters<VaultBroker['check']>[0]): Promise<VaultDecision> {
-    const { secrets: _secrets, ...decision } = await this.#check(input, false);
+    const { values: _values, secrets: _secrets, ...decision } = await this.#check(input, false);
     return decision;
   }
   async #check(
@@ -679,6 +737,7 @@ export class Vault implements VaultBroker {
       forceRefresh?: boolean;
     },
     policyOnly: boolean,
+    withValues = false,
   ): Promise<InternalDecision> {
     if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
     requireLicense();
@@ -770,6 +829,25 @@ export class Vault implements VaultBroker {
       }
       const { header, prefix = '' } = grant.credential;
       return { ok: true, session, grant, headers: { [header]: `${prefix}${secret}` }, secrets: [secret] };
+    }
+
+    if (grant.credential.type === 'fields') {
+      const { header, format } = grant.credential;
+      if (!secret || (!withValues && (!header || !format))) return deny(403, 'no_credential');
+      let values: Record<string, string>;
+      try {
+        values = JSON.parse(await this.#openSecret(secret, grant.id));
+      } catch (err) {
+        return { ...deny(502, 'source_failed'), error: err };
+      }
+      return {
+        ok: true,
+        session,
+        grant,
+        headers: header && format ? { [header]: fillFormat(format, values) } : {},
+        ...(withValues && { values }),
+        secrets: Object.values(values),
+      };
     }
 
     const credential = grant.credential;
@@ -870,9 +948,11 @@ export class Vault implements VaultBroker {
       return Response.json({ error: 'Request body too large' }, { status: 413 });
     }
 
+    let references: ReturnType<typeof findReferences>;
+    let filled: ReturnType<NonNullable<typeof references>['fill']> | undefined;
     const authorize = async (policyOnly: boolean, forceRefresh = false) => {
       try {
-        return await this.#check({ token, request: target, forceRefresh }, policyOnly);
+        return await this.#check({ token, request: target, forceRefresh }, policyOnly, references !== undefined);
       } catch {
         return { ok: false, status: 502, rejection: 'source_failed', sessionId: undefined } as const;
       }
@@ -896,10 +976,25 @@ export class Vault implements VaultBroker {
         throw error;
       }
     }
+    // Tool calls only: proxied sandbox traffic may carry this text literally.
+    if (context) references = findReferences(request, body);
+    if (references && !references.allowedBy(decision.grant)) {
+      const { session, grant } = decision;
+      await audit(403, {
+        sessionId: session.sessionId,
+        orgId: session.orgId,
+        grantId: grant.id,
+        rejection: 'reference_not_allowed',
+      });
+      return Response.json({ error: 'vault: reference_not_allowed' }, { status: 403 });
+    }
     const send = (headers: Record<string, string>, deadline: number) => {
       const out = new Headers(request.headers);
       stripTransportHeaders(out);
       out.delete('host');
+      // `authorization` is stripped as a transport header, but a filled reference there is the approved credential.
+      for (const [k, v] of Object.entries(filled?.headers ?? {}))
+        if (out.has(k) || k === 'authorization') out.set(k, v);
       try {
         for (const [k, v] of Object.entries(headers)) out.set(k, v);
       } catch {
@@ -913,7 +1008,7 @@ export class Vault implements VaultBroker {
         signal: request.signal,
         method: request.method,
         headers: out,
-        body,
+        body: filled ? filled.body : body,
         redirect: 'manual',
       };
       if (!(deadline > Date.now())) return undefined;
@@ -951,6 +1046,15 @@ export class Vault implements VaultBroker {
       }
       decision = latest;
       approved = latest;
+      if (references) {
+        try {
+          if (!latest.values) throw new Error('Missing Vault field values');
+          filled = references.fill(latest.values);
+        } catch {
+          await audit(403, { ...fields, rejection: 'reference_not_allowed' });
+          return Response.json({ error: 'vault: reference_not_allowed' }, { status: 403 });
+        }
+      }
       let response: Response;
       try {
         const sent = send(approved.headers, approved.session.expiresAt.getTime());
@@ -1003,7 +1107,8 @@ export class Vault implements VaultBroker {
     if (upstream.body && decoded) headers.delete('content-encoding');
     // Redaction can change the body's length.
     if (upstream.body) headers.delete('content-length');
-    for (const name of ['set-cookie', ...Object.keys(decision.headers)]) headers.delete(name);
+    for (const name of ['set-cookie', ...Object.keys(decision.headers), ...Object.keys(filled?.headers ?? {})])
+      headers.delete(name);
     const redact = createRedactor((decision as InternalDecision).secrets ?? [], decision.headers);
     for (const [name, value] of [...headers]) {
       const safe = redact.text(value);
