@@ -309,7 +309,8 @@ export async function persistStepUpdate(
       context: stepResults as any,
       activePaths: executionContext.executionPath,
       stepExecutionPath: executionContext.stepExecutionPath,
-      activeStepsPath: executionContext.activeStepsPath,
+      // Copied because the run removes steps from it as they end, and a store may keep this object.
+      activeStepsPath: { ...executionContext.activeStepsPath },
       serializedStepGraph,
       suspendedPaths: executionContext.suspendedPaths,
       waitingPaths: {},
