@@ -230,10 +230,10 @@ Each fire arrives on the thread as a `user`-type signal and shows in the transcr
 
 Things to know:
 
-- **Saved with the thread.** Schedules survive restarts and are deleted with their thread. If your storage adapter doesn't support tenant-scoped schedules, they end when Mastra Code exits, and the confirmation step says so. LibSQL and PostgreSQL support them.
+- **Saved with the thread.** With LibSQL or PostgreSQL storage, schedules survive restarts until you delete them or their thread. Storage adapters without tenant-scoped schedules keep them only until Mastra Code exits, which the confirmation step tells you.
 - **Selected thread only.** A schedule doesn't wake a thread you aren't on. Fires missed while Mastra Code was closed or on another thread aren't replayed.
 - **One delivery per fire.** When several Mastra Code windows have the same thread open, one of them delivers each fire.
-- **Files are approved per device.** A schedule that reads a prompt file or runs a script runs only on the device where it was created. Elsewhere it's listed as disabled; recreate it there to run it.
+- **Files are approved per device.** A schedule that reads a prompt file or runs a script runs only on the device where it was created. Elsewhere it's listed as disabled until you recreate it there.
 - **Clock boundaries.** `5m` fires at :00, :05, :10 and so on, not five minutes after creation, and `1d` fires at local midnight. Hour and day cadences follow wall-clock time across daylight saving changes, like cron. A fire missed while the machine slept, or one whose timer runs more than a minute late, is skipped, and the schedule resumes at the next boundary.
 - **Overlapping fires are skipped.** If a script is still running when the next boundary arrives, that fire doesn't run.
 
