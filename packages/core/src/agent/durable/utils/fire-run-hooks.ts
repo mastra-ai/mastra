@@ -78,6 +78,23 @@ export async function fireDurableRunHooks<K extends RunHookName>(
   }
 }
 
+const RUN_USAGE_KEY = 'mastraRunUsage';
+
+/**
+ * Sets the run's usage on a failure that ends a durable run, so `onError` reports it from whichever process
+ * settles the run. Enumerable by default, so it survives the workflow engine copying the failed step's error.
+ */
+export function withRunUsage<E extends Error>(error: E, usage: RunHookUsage | undefined, enumerable = true): E {
+  if (usage) Object.defineProperty(error, RUN_USAGE_KEY, { value: usage, enumerable, configurable: true });
+  return error;
+}
+
+/** The run's usage a failure carries (see `withRunUsage`). */
+export function runUsageOf(error: unknown): RunHookUsage | undefined {
+  const usage = error && typeof error === 'object' ? (error as Record<string, unknown>)[RUN_USAGE_KEY] : undefined;
+  return usage && typeof usage === 'object' ? runHookUsage(usage as RunHookUsage) : undefined;
+}
+
 /**
  * Reports the last of `steps`, the step the run just finished. A failed step is reported by onError.
  * The event id counts the run's steps, so every engine names a step the same way.
@@ -162,7 +179,10 @@ export async function fireDurableAbortHooks(event: Omit<RunHookEvent, 'eventId'>
   await fireDurableRunHooks('onAbort', { eventId: runHookEventId(event.runId, 'abort'), ...event }, lookup);
 }
 
-/** Reports a run that failed. Every process that reports the failure sends the same event id. */
+/**
+ * Reports a run that failed. Every process that reports the failure sends the same event id. The usage the failure
+ * carries (see `withRunUsage`) wins over `totalUsage`.
+ */
 export async function fireDurableErrorHooks(
   event: Omit<RunHookEvent, 'eventId'>,
   lookup: AgentLookup,
@@ -175,7 +195,7 @@ export async function fireDurableErrorHooks(
       eventId: runHookEventId(event.runId, 'error'),
       ...event,
       error: runHookError(error),
-      totalUsage: runHookUsage(totalUsage),
+      totalUsage: runUsageOf(error) ?? runHookUsage(totalUsage),
     },
     lookup,
   );
