@@ -25,7 +25,11 @@ describe('summarizeProviderErrorForLog', () => {
           responseHeaders: { 'set-cookie': 'private cookie', 'x-request-id': 'req_1' },
         }),
       ),
-    ).toEqual({ summary: 'HTTP 429 insufficient_quota: No credits. Try later. Contact support.', requestId: 'req_1' });
+    ).toEqual({
+      summary: 'HTTP 429 insufficient_quota',
+      reason: 'No credits. Try later. Contact support.',
+      requestId: 'req_1',
+    });
   });
 
   it('uses structured SDK data and limits long explanations without losing context', () => {
@@ -36,22 +40,26 @@ describe('summarizeProviderErrorForLog', () => {
         responseHeaders: { 'x-request-id': 'req_1' },
       }),
     );
-    expect(result).toEqual({ summary: `HTTP 429 quota_error: ${'x'.repeat(999)}…`, requestId: 'req_1' });
+    expect(result).toEqual({ summary: 'HTTP 429 quota_error', reason: `${'x'.repeat(999)}…`, requestId: 'req_1' });
   });
 
   it('uses the SDK message when HTTP details are absent', () => {
-    expect(summarizeProviderErrorForLog(apiError()).summary).toBe('Bad Gateway');
+    expect(summarizeProviderErrorForLog(apiError())).toEqual({
+      summary: 'Model API request failed',
+      reason: 'Bad Gateway',
+    });
   });
 
   it.each(['<html>body-marker\nsecond line</html>', 'body-marker\nsecond line', '{"unknown":"body-marker"}'])(
     'never uses an unrecognized body as an explanation (%s)',
     body => {
-      expect(summarizeProviderErrorForLog(apiError({ statusCode: 502, responseBody: body })).summary).toBe(
-        'HTTP 502: Bad Gateway',
-      );
+      expect(summarizeProviderErrorForLog(apiError({ statusCode: 502, responseBody: body }))).toMatchObject({
+        summary: 'HTTP 502',
+        reason: 'Bad Gateway',
+      });
       expect(
-        summarizeProviderErrorForLog(apiError({ statusCode: 502, responseBody: body, message: body })).summary,
-      ).toBe('HTTP 502: Model API request failed');
+        summarizeProviderErrorForLog(apiError({ statusCode: 502, responseBody: body, message: body })),
+      ).toMatchObject({ summary: 'HTTP 502', reason: 'Model API request failed' });
     },
   );
 });

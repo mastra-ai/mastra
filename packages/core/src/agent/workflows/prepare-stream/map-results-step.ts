@@ -2,7 +2,7 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
 import {
@@ -488,7 +488,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
               const requestedModelId = providerModelId(error) ?? failedModel?.modelId;
               const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
               capabilities.logger.error(
-                providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+                ...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
               );
               capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {

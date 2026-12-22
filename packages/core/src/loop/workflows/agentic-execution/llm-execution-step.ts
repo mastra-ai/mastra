@@ -13,7 +13,7 @@ import { createSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../../../agent/utils';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getErrorFromUnknown } from '../../../error/utils.js';
 import type { MastraModelSettings } from '../../../llm/model/model-settings';
 import { validateModelTimeoutSettings } from '../../../llm/model/model-settings';
@@ -1320,13 +1320,13 @@ function executeStreamWithFallbackModels<T>(
           if (nextModel) {
             const nextModelId = modelLogLabel(nextModel.model);
             logger?.warn(
-              providerErrorLogLine(
+              ...providerErrorLogArgs(
                 `Model ${modelId} failed; falling back to ${nextModelId} (attempt ${attempt + 1}/${order.length})`,
                 err,
               ),
             );
           } else {
-            logger?.error(providerErrorLogLine(`Error executing model ${modelId}`, err));
+            logger?.error(...providerErrorLogArgs(`Error executing model ${modelId}`, err));
           }
           logger?.debug('Upstream LLM API error details', { error: err });
         } else if (nextModel) {
@@ -1711,8 +1711,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         !inputData.processorRetryFeedback &&
         (
           messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
-            | { responseBoundary?: boolean }
-            | undefined
+            { responseBoundary?: boolean } | undefined
         )?.responseBoundary === true;
       if (carriedMessageSealed) {
         currentMessageId = rotateLoopResponseMessageId(currentMessageId);
@@ -2645,8 +2644,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                         // `prepareStep` that reshapes the tool set for this step is
                         // the version the predicate sees.
                         activeTools: readScoped(scopeCtx, STEP_ACTIVE_TOOLS_KEY, 'stepActiveTools') as
-                          | string[]
-                          | undefined,
+                          string[] | undefined,
                         requireToolApproval: resolveRunToolApprovalPolicy(requireToolApproval, requestContext),
                         autoResumeSuspendedTools,
                         // Output processors reach the loop wrapped in a workflow, so the
@@ -2954,7 +2952,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             const providerInfo = activeProvider ? ` from ${singleLineLogText(activeProvider, 100)}` : '';
             const requestedModelId = providerModelId(error) ?? currentStep.model.modelId;
             const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
-            logger?.error(providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
+            logger?.error(...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
             logger?.debug('Upstream LLM API error details', { error, runId });
           } else if (isTerminalAttempt) {
             logger?.error('Error in LLM execution', {
