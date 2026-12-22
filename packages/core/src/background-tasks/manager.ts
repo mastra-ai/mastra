@@ -1011,6 +1011,8 @@ export class BackgroundTaskManager {
     abortSignal?: AbortSignal;
     includeExisting?: boolean;
     allResources?: boolean;
+    /** Called once the live subscription is in place (or failed). Events published before this are not delivered. */
+    onSubscribed?: () => void;
   }): ReadableStream<Record<string, unknown>> {
     const manager = this;
     const pubsub = this.pubsub;
@@ -1023,6 +1025,7 @@ export class BackgroundTaskManager {
       taskId,
       includeExisting = true,
       allResources = false,
+      onSubscribed,
     } = options ?? {};
     const matchesResource = (taskResourceId: string | null | undefined) => {
       if (resourceId !== undefined) return taskResourceId === resourceId;
@@ -1051,6 +1054,11 @@ export class BackgroundTaskManager {
 
     return new ReadableStream({
       async start(controller) {
+        // Tasks whose state a live event replaced while the snapshot read was
+        // pending; their snapshot row may be older, so it must not follow.
+        // Progress output does not replace state, so it is not recorded.
+        const liveTaskIds = new Set<string>();
+        let snapshotPending = includeExisting;
         // 1. Subscribe to live events first (so we don't miss anything between snapshot and subscribe)
         const handler = async (event: Event) => {
           const status = EVENT_STATUS_MAP[event.type];
@@ -1062,6 +1070,7 @@ export class BackgroundTaskManager {
           if (threadId && data.threadId !== threadId) return;
           if (!matchesResource(data.resourceId)) return;
           if (taskId && data.taskId !== taskId) return;
+          if (snapshotPending && event.type !== 'task.output') liveTaskIds.add(data.taskId);
 
           const payload: Record<string, unknown> = {
             taskId: data.taskId,
@@ -1111,7 +1120,14 @@ export class BackgroundTaskManager {
           }
         };
 
-        await pubsub.subscribe(TOPIC_RESULT, handler);
+        // Live events only: tasks that already exist come from the `includeExisting` snapshot. A
+        // retaining transport (Redis Streams) would otherwise replay an earlier run's completion
+        // into this stream and trigger an extra continuation turn.
+        try {
+          await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
+        } finally {
+          onSubscribed?.();
+        }
 
         const close = () => {
           void pubsub.unsubscribe(TOPIC_RESULT, handler);
@@ -1129,56 +1145,58 @@ export class BackgroundTaskManager {
 
         // 2. Emit snapshot of existing in-flight tasks (running + suspended).
         if (!includeExisting) return;
+        const snapshotChunk = (task: BackgroundTask) => {
+          const base = {
+            taskId: task.id,
+            toolName: task.toolName,
+            toolCallId: task.toolCallId,
+            agentId: task.agentId,
+            runId: task.runId,
+            args: task.args,
+          };
+          return task.status === 'suspended'
+            ? {
+                type: 'background-task-suspended',
+                payload: { ...base, suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt },
+              }
+            : { type: 'background-task-running', payload: { ...base, startedAt: task.startedAt } };
+        };
         try {
           const storage = await manager.getStorage();
-          if (taskId) {
-            const task = await storage.getTask(taskId);
-            if (task && task.status === 'running' && matchesResource(task.resourceId)) {
-              controller.enqueue({
-                type: 'background-task-running',
-                payload: {
-                  taskId: task.id,
-                  toolName: task.toolName,
-                  toolCallId: task.toolCallId,
-                  agentId: task.agentId,
-                  runId: task.runId,
-                  startedAt: task.startedAt,
-                  args: task.args,
-                },
-              });
-            }
-          } else {
-            const { tasks: existing } = await storage.listTasks({
-              agentId,
-              runId,
-              threadId,
-              resourceId,
-              status: ['running'],
-            });
+          const existing = taskId
+            ? [await storage.getTask(taskId)].filter(
+                (task): task is BackgroundTask =>
+                  !!task &&
+                  (task.status === 'running' || task.status === 'suspended') &&
+                  (!agentId || task.agentId === agentId) &&
+                  (!runId || task.runId === runId) &&
+                  (!threadId || task.threadId === threadId),
+              )
+            : (
+                await storage.listTasks({
+                  agentId,
+                  runId,
+                  threadId,
+                  resourceId,
+                  status: ['running', 'suspended'],
+                })
+              ).tasks;
 
-            for (const task of existing) {
-              if (abortSignal?.aborted) break;
-              if (!matchesResource(task.resourceId)) continue;
-              try {
-                controller.enqueue({
-                  type: 'background-task-running',
-                  payload: {
-                    taskId: task.id,
-                    toolName: task.toolName,
-                    toolCallId: task.toolCallId,
-                    agentId: task.agentId,
-                    runId: task.runId,
-                    startedAt: task.startedAt,
-                    args: task.args,
-                  },
-                });
-              } catch {
-                break;
-              }
+          for (const task of existing) {
+            if (abortSignal?.aborted) break;
+            if (!matchesResource(task.resourceId)) continue;
+            if (liveTaskIds.has(task.id)) continue;
+            try {
+              controller.enqueue(snapshotChunk(task));
+            } catch {
+              break;
             }
           }
         } catch {
           // Storage not available — continue with live events only
+        } finally {
+          snapshotPending = false;
+          liveTaskIds.clear();
         }
       },
     });

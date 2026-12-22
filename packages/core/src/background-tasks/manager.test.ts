@@ -1237,6 +1237,136 @@ describe('BackgroundTaskManager', () => {
       expect(suspendedChunk.payload.suspendPayload).toEqual({ ask: 'pause' });
     });
 
+    it('includes already-suspended tasks in the existing-task snapshot', async () => {
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'csusp-snap', args: {}, agentId: 'a1', runId: 'r-snap' },
+        ctx(
+          vi.fn(async (_args, opts: any) => {
+            await opts.suspend({ ask: 'later' });
+          }),
+        ),
+      );
+      await tick(200);
+      expect((await manager.getTask(task.id))?.status).toBe('suspended');
+
+      for (const options of [{ runId: 'r-snap' }, { taskId: task.id }]) {
+        const chunks: any[] = [];
+        const abortController = new AbortController();
+        const stream = manager.stream({ ...options, abortSignal: abortController.signal });
+        const consumer = (async () => {
+          for await (const chunk of stream as any) chunks.push(chunk);
+        })();
+        await tick(50);
+        abortController.abort();
+        await consumer;
+
+        expect(chunks).toEqual([
+          expect.objectContaining({
+            type: 'background-task-suspended',
+            payload: expect.objectContaining({ taskId: task.id, suspendPayload: { ask: 'later' } }),
+          }),
+        ]);
+      }
+
+      const mismatchAbort = new AbortController();
+      const mismatch: any[] = [];
+      const mismatchStream = manager.stream({ taskId: task.id, runId: 'other-run', abortSignal: mismatchAbort.signal });
+      const mismatchConsumer = (async () => {
+        for await (const chunk of mismatchStream as any) mismatch.push(chunk);
+      })();
+      await tick(50);
+      mismatchAbort.abort();
+      await mismatchConsumer;
+      expect(mismatch).toEqual([]);
+    });
+
+    it('does not let a snapshot row read before a resume overwrite the live resume', async () => {
+      const resumeGate = Promise.withResolvers<void>();
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'csusp-race', args: {}, agentId: 'a1', runId: 'r-race' },
+        ctx(
+          vi.fn(async (_args, opts: any) => {
+            if (!opts.resumeData) {
+              await opts.suspend({ ask: 'later' });
+              return undefined;
+            }
+            await resumeGate.promise;
+            return 'done';
+          }),
+        ),
+      );
+      await tick(200);
+      expect((await manager.getTask(task.id))?.status).toBe('suspended');
+
+      // The snapshot read returns the pre-resume row, but only after the
+      // resume has committed and its live event has reached the stream.
+      const storage = await manager.getStorage();
+      const original = storage.listTasks.bind(storage);
+      const listSpy = vi.spyOn(storage, 'listTasks').mockImplementationOnce(async filter => {
+        const stale = await original(filter);
+        await manager.resume(task.id, { go: true });
+        await tick(100);
+        return stale;
+      });
+
+      const chunks: any[] = [];
+      const abortController = new AbortController();
+      const stream = manager.stream({ runId: 'r-race', abortSignal: abortController.signal });
+      const consumer = (async () => {
+        for await (const chunk of stream as any) chunks.push(chunk);
+      })();
+      await tick(300);
+      abortController.abort();
+      await consumer;
+      resumeGate.resolve();
+      listSpy.mockRestore();
+
+      expect(chunks.map(c => c.type)).toContain('background-task-resumed');
+      expect(chunks.map(c => c.type)).not.toContain('background-task-suspended');
+    });
+
+    it('still sends the snapshot row for a task that only emitted output during the read', async () => {
+      const finishGate = Promise.withResolvers<void>();
+      const { task } = await manager.enqueue(
+        { toolName: 't', toolCallId: 'cout-race', args: { q: 1 }, agentId: 'a1', runId: 'r-out' },
+        ctx(
+          vi.fn(async () => {
+            await finishGate.promise;
+            return 'done';
+          }),
+        ),
+      );
+      await tick(200);
+      const running = await manager.getTask(task.id);
+      expect(running?.status).toBe('running');
+
+      const storage = await manager.getStorage();
+      const original = storage.listTasks.bind(storage);
+      const listSpy = vi.spyOn(storage, 'listTasks').mockImplementationOnce(async filter => {
+        const rows = await original(filter);
+        await manager.publishLifecycleEvent('task.output', { ...running!, chunk: { type: 'text-delta' } } as any);
+        await tick(100);
+        return rows;
+      });
+
+      const chunks: any[] = [];
+      const abortController = new AbortController();
+      const stream = manager.stream({ runId: 'r-out', abortSignal: abortController.signal });
+      const consumer = (async () => {
+        for await (const chunk of stream as any) chunks.push(chunk);
+      })();
+      await tick(300);
+      abortController.abort();
+      await consumer;
+      finishGate.resolve();
+      listSpy.mockRestore();
+
+      const types = chunks.map(c => c.type);
+      expect(types).toContain('background-task-output');
+      const snapshot = chunks.find(c => c.type === 'background-task-running');
+      expect(snapshot?.payload).toMatchObject({ taskId: task.id, args: { q: 1 } });
+    });
+
     describe('waitForCompletion({ settleOnSuspend }) after resume', () => {
       // The handle resumes a suspended task while a blocker holds the only slot, so the resume is
       // queued and the row keeps its answered suspension until the blocker finishes.
