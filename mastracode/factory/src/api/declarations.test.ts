@@ -3,13 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { isAdminRequest, isReadRequest } from '../access.js';
 import { buildAutomationRunRoutes } from '../routes/automation-runs.js';
 import { BoardRoutes } from '../routes/boards.js';
+import { ConfigRoutes } from '../routes/config.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContractKey } from '../routes/contracts.js';
 import { IntakeRouteRoutes } from '../routes/intake-routes.js';
-import { modelDefaultsRoutes } from '../routes/model-pack-routes.js';
+import { IntakeRoutes } from '../routes/intake.js';
 import { ProjectRoutes } from '../routes/projects.js';
 import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
 import { SkillRoutes } from '../routes/skills.js';
+import { buildSourceControlSessionRoutes } from '../routes/source-control-sessions.js';
 import { buildToolCatalogRoute } from '../routes/tool-catalog.js';
 import { WorkItemRoutes } from '../routes/work-items.js';
 import { operationOf } from './http.js';
@@ -36,8 +38,10 @@ function servedOperations(): FactoryOperation[] {
     ...new SkillRoutes({ auth: {}, controllerId: 'code', controller: {}, overrides: {} } as never).routes(),
     ...new IntakeRouteRoutes({ auth: {}, audit: {}, projects: {}, storage: {}, boards: {} } as never).routes(),
     ...new SandboxEnvRoutes({ auth: {}, projects: {}, sandboxEnvs: {}, writable: true } as never).routes(),
+    ...buildSourceControlSessionRoutes({ auth: {}, sourceControls: [] } as never),
     buildToolCatalogRoute({} as never, { builtins: () => [] }),
-    ...modelDefaultsRoutes({ auth: {} as never }),
+    ...new ConfigRoutes({ auth: {}, controller: {} } as never).routes(),
+    ...new IntakeRoutes({ auth: {} } as never).routes(),
   ];
   return routes.flatMap(route => operationOf(route) ?? []);
 }
@@ -52,7 +56,7 @@ describe('operation declarations', () => {
   const keys = Object.keys(FACTORY_ROUTE_CONTRACTS) as FactoryRouteContractKey[];
 
   it('serves every contract by exactly one operation', () => {
-    expect(keys).toHaveLength(71);
+    expect(keys).toHaveLength(94);
     for (const key of keys) {
       expect(
         operations.filter(operation => operation.key === key),
