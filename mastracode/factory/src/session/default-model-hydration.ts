@@ -9,6 +9,8 @@ import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js
 import type { SourceControlSessionLookup } from './factory-session.js';
 import { threadRunBinding } from './session-threads.js';
 import type { ThreadRunBindings } from './session-threads.js';
+import { markModelUnchosen } from './unchosen-model.js';
+import type { UnchosenModelSession } from './unchosen-model.js';
 
 export interface DefaultModelApplicableSession {
   model: { switch(modelId: string): Promise<unknown> };
@@ -22,6 +24,7 @@ export interface DefaultModelHydrationSession extends DefaultModelApplicableSess
     get(): Record<string, unknown> | undefined;
     set(updates: Record<string, unknown>): Promise<unknown>;
   };
+  subscribe: UnchosenModelSession['subscribe'];
   thread: {
     getId(): string | null | undefined;
     firstUserMessage(args: { threadId: string }): Promise<unknown>;
@@ -105,7 +108,7 @@ export async function hydrateSessionDefaultModel(
     if (!scopedModelId) {
       const currentModelId = session.model.get();
       if (currentModelId && !(await tenantCanUseModel(tenant, currentModelId))) {
-        await session.state.set({ factoryUnchosenModelId: currentModelId });
+        await markModelUnchosen(session, currentModelId);
       }
       return;
     }

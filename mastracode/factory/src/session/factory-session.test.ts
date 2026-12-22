@@ -59,6 +59,7 @@ function createSessionDouble() {
     mode: { resolve: () => ({ defaultModelId: 'openai/gpt-5.5' }) },
     model: { switch: vi.fn(async () => void calls.push('model')) },
     subagents: { model: { set: vi.fn(async () => void calls.push('subagent')) } },
+    subscribe: vi.fn(() => () => {}),
   };
   return { session: session as unknown as FactorySessionHandle, double: session, calls };
 }

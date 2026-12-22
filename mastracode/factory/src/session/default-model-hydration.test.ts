@@ -60,6 +60,7 @@ function createSession(state: Record<string, unknown> = {}, resourceId = 'sessio
       set: vi.fn(async (updates: Record<string, unknown>) => void Object.assign(state, updates)),
     },
     subagents: { model: { set: vi.fn().mockResolvedValue(undefined) } },
+    subscribe: vi.fn(() => () => {}),
     thread: {
       getId: () => 'session-1',
       firstUserMessage: vi.fn().mockResolvedValue(null),
