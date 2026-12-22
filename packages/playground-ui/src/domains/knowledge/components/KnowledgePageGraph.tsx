@@ -275,6 +275,20 @@ function LevelIcon({ level }: { level: GraphLevel }) {
   );
 }
 
+/** A group's count is already in its name; what it needs to say is how to see its members. */
+function dotHint(page: KnowledgePagePayload): string | null {
+  if (isChildPlaceholder(page)) return 'Hover or click to load them';
+  return isScopeGroup(page) ? 'Click to show them' : null;
+}
+
+function dotLabel({ page, path, links, notShown }: PageNodeData): string {
+  const hint = dotHint(page);
+  const children =
+    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : null;
+  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
+  return [page.name, hint ?? path, children, linkText].filter(Boolean).join(', ');
+}
+
 /** A page far from the focus: a small coloured dot that names itself on hover. */
 function DotNode({ data }: { data: PageNodeData }) {
   const { page, size, color, path, ref, links, notShown } = data;
@@ -287,13 +301,9 @@ function DotNode({ data }: { data: PageNodeData }) {
   const tipScale = Math.min(Math.max(1 / zoom, 1), TOOLTIP_MAX_SCALE);
   const standIn = isChildPlaceholder(page);
   const group = isScopeGroup(page);
-  // A group's count is already in its name; what it needs to say is how to see its members.
-  const hint = standIn ? 'Hover or click to load them' : group ? 'Click to show them' : null;
-  const children =
-    !hint && page.childCount ? `${childCountLabel(page)} ${page.childCount === 1 ? 'child' : 'children'}` : null;
+  const hint = dotHint(page);
   const kind = pageKindLabel(page);
-  const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
-  const label = [page.name, hint ?? path, children, linkText].filter(Boolean).join(', ');
+  const label = dotLabel(data);
   // Pick the side that covers the least: not another page or dot, not the highlighted lines, not the legend or Back.
   useLayoutEffect(() => {
     const dot = dotRef.current;
@@ -1617,6 +1627,22 @@ function KnowledgePageGraphInner({
     () =>
       laidOut.nodes.map(node => {
         const center = laidOut.positions.get(node.id) ?? { x: 0, y: 0 };
+        const data: PageNodeData = {
+          ...node.data,
+          selected: node.id === selectedPageId,
+          pinned: pinned.has(node.id),
+          form: laidOut.shape.form.get(node.id) ?? 'full',
+          color: laidOut.colors.get(laidOut.shape.branch.get(node.id) ?? ''),
+          badge: childrenUndrawn.has(node.id) ? childCountLabel(node.data.page) : undefined,
+          path: pagePath(node.data.page, pageById),
+          hiddenLinks: laidOut.shape.form.get(node.id) === 'full' ? hiddenLinks?.get(node.id) : undefined,
+          ref: pageRef(node.data.page, pageById),
+          links: linkCounts.get(node.id),
+          showCount: showCounts,
+          level: laidOut.shape.form.get(node.id) === 'full' ? laidOut.shape.level.get(node.id) : undefined,
+          isParent: node.id === focusParentId,
+          far: laidOut.shape.linked.has(node.id) || undefined,
+        };
         return {
           ...node,
           width: node.data.size,
@@ -1635,22 +1661,9 @@ function KnowledgePageGraphInner({
             },
           ],
           position: { x: center.x - node.data.size / 2, y: center.y - node.data.size / 2 },
-          data: {
-            ...node.data,
-            selected: node.id === selectedPageId,
-            pinned: pinned.has(node.id),
-            form: laidOut.shape.form.get(node.id) ?? 'full',
-            color: laidOut.colors.get(laidOut.shape.branch.get(node.id) ?? ''),
-            badge: childrenUndrawn.has(node.id) ? childCountLabel(node.data.page) : undefined,
-            path: pagePath(node.data.page, pageById),
-            hiddenLinks: laidOut.shape.form.get(node.id) === 'full' ? hiddenLinks?.get(node.id) : undefined,
-            ref: pageRef(node.data.page, pageById),
-            links: linkCounts.get(node.id),
-            showCount: showCounts,
-            level: laidOut.shape.form.get(node.id) === 'full' ? laidOut.shape.level.get(node.id) : undefined,
-            isParent: node.id === focusParentId,
-            far: laidOut.shape.linked.has(node.id) || undefined,
-          },
+          data,
+          // The hover card is pointer-only; the node itself carries what it says for keyboard and screen readers.
+          ariaLabel: data.form === 'dot' ? dotLabel(data) : circleTooltip(data, pageKindLabel(data.page)),
         };
       }),
     [laidOut, selectedPageId, pinned, childrenUndrawn, pageById, hiddenLinks, linkCounts, showCounts, focusParentId],

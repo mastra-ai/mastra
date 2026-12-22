@@ -288,6 +288,18 @@ describe('KnowledgePageGraph', () => {
     });
   });
 
+  describe('for keyboard and screen readers', () => {
+    it('names each focusable node with what its hover card says', async () => {
+      renderGraph({ selectedPageId: 'refunds' });
+      const inner = await screen.findAllByTestId('knowledge-page-node');
+      for (const circle of inner) {
+        const label = circle.getAttribute('aria-label');
+        expect(label).toBeTruthy();
+        expect(circle.closest('.react-flow__node')?.getAttribute('aria-label')).toBe(label);
+      }
+    });
+  });
+
   describe('legend', () => {
     it('explains circles, lines and the pin', () => {
       renderGraph();
