@@ -1048,6 +1048,29 @@ describe('observability reader', () => {
       expect(s.calls).toHaveLength(0);
     });
 
+    // These routes publish a strict 501 schema, so the refusal has to be one of its codes, next to
+    // the route's own code for a store or core that can't run the query.
+    it.each([
+      ['POST /observability/traces/query', QUERY_TRACES, 'TRACE_QUERY_UNSUPPORTED'],
+      ['POST /observability/traces/aggregate', AGGREGATE_TRACES, 'TRACE_AGGREGATE_UNSUPPORTED'],
+      ['POST /observability/spans/aggregate', AGGREGATE_SPANS, 'SPAN_AGGREGATE_UNSUPPORTED'],
+      ['POST /observability/spans/query', QUERY_SPANS, 'SPAN_QUERY_UNSUPPORTED'],
+      ['POST /observability/traces/query/fields', GET_TRACE_QUERY_FIELDS, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
+      ['POST /observability/traces/query/values', GET_TRACE_QUERY_VALUES, 'TRACE_QUERY_DISCOVERY_UNSUPPORTED'],
+      ['POST /observability/threads/query', QUERY_THREADS, 'TRACE_QUERY_UNSUPPORTED'],
+    ] as const)('%s declares the refusal in its 501 schema, next to its own code', async (_name, route, ownCode) => {
+      const declared = (route as ServerRoute<any, any, any>).openapi?.responses?.[501]?.content?.['application/json']
+        ?.schema as z.ZodTypeAny;
+      const s = setup();
+      s.requestContext.set('organizationId', 'acme');
+
+      const error = await refusal(callHandler(route, s));
+
+      expect(error.status).toBe(501);
+      expect(declared.safeParse(await error.getResponse().json()).success).toBe(true);
+      expect(declared.safeParse({ code: ownCode, message: 'unsupported' }).success).toBe(true);
+    });
+
     it('passes an empty organizationId to the reader', async () => {
       const s = setup();
       s.requestContext.set('organizationId', '');

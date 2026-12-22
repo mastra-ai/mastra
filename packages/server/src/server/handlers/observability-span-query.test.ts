@@ -611,7 +611,11 @@ describe('QUERY_SPANS', () => {
       expect(successSchema).not.toContain(`"${field}"`);
     }
     expect(responses['422'].content['application/json'].schema.properties.code.const).toBe('TRACE_QUERY_INVALID');
-    expect(responses['501'].content['application/json'].schema.properties.code.const).toBe('SPAN_QUERY_UNSUPPORTED');
+    expect(
+      responses['501'].content['application/json'].schema.anyOf.map(
+        (option: { properties: { code: { const: string } } }) => option.properties.code.const,
+      ),
+    ).toEqual(['SPAN_QUERY_UNSUPPORTED', 'OBSERVABILITY_READER_UNSUPPORTED']);
     expect(responses['503'].content['application/json'].schema.properties.code.const).toBe(
       'TRACE_QUERY_RESOURCE_LIMIT',
     );

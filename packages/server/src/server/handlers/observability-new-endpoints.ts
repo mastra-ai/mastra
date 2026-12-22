@@ -274,6 +274,14 @@ const traceQueryDiscoveryUnsupportedErrorSchema = z
   })
   .strict();
 
+/** What a query route answers when an observability reader can't apply the request's tenant scope. */
+const observabilityReaderUnsupportedErrorSchema = z
+  .object({
+    code: z.literal('OBSERVABILITY_READER_UNSUPPORTED'),
+    message: z.string(),
+  })
+  .strict();
+
 const traceQueryValidationError: ValidationErrorHook = error => ({
   status: 422,
   body: {
@@ -487,8 +495,13 @@ if (QUERY_TRACES.openapi) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   QUERY_TRACES.openapi.responses[501] = {
-    description: 'The configured observability store does not support trace queries',
-    content: { 'application/json': { schema: traceQueryUnsupportedErrorSchema } },
+    description:
+      "The configured observability store does not support trace queries, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([traceQueryUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   QUERY_TRACES.openapi.responses[504] = {
     description: 'Trace query exceeded the configured database execution timeout',
@@ -634,8 +647,13 @@ if (AGGREGATE_TRACES.openapi) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   AGGREGATE_TRACES.openapi.responses[501] = {
-    description: 'The configured observability store does not support trace aggregation',
-    content: { 'application/json': { schema: traceAggregateUnsupportedErrorSchema } },
+    description:
+      "The configured observability store does not support trace aggregation, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([traceAggregateUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   AGGREGATE_TRACES.openapi.responses[503] = {
     description: 'Trace aggregate query exceeded a bounded execution resource limit',
@@ -783,8 +801,13 @@ if (AGGREGATE_SPANS.openapi) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   AGGREGATE_SPANS.openapi.responses[501] = {
-    description: 'The configured observability store does not support span aggregation',
-    content: { 'application/json': { schema: spanAggregateUnsupportedErrorSchema } },
+    description:
+      "The configured observability store does not support span aggregation, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([spanAggregateUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   AGGREGATE_SPANS.openapi.responses[503] = {
     description: 'Span aggregate query exceeded a bounded execution resource limit',
@@ -939,8 +962,13 @@ if (QUERY_SPANS.openapi) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   QUERY_SPANS.openapi.responses[501] = {
-    description: 'The configured observability store does not support span queries',
-    content: { 'application/json': { schema: spanQueryUnsupportedErrorSchema } },
+    description:
+      "The configured observability store does not support span queries, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([spanQueryUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   QUERY_SPANS.openapi.responses[503] = {
     description: 'Span query exceeded a bounded execution resource limit',
@@ -1114,8 +1142,13 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   route.openapi.responses[501] = {
-    description: 'The installed Core or configured observability store does not support trace-query discovery',
-    content: { 'application/json': { schema: traceQueryDiscoveryUnsupportedErrorSchema } },
+    description:
+      "The installed Core or configured observability store does not support trace-query discovery, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([traceQueryDiscoveryUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   route.openapi.responses[503] = {
     description: 'Trace-query discovery exceeded the configured database resource limit',
@@ -1261,8 +1294,13 @@ if (QUERY_THREADS.openapi) {
     content: { 'application/json': { schema: traceQueryValidationResponseSchema } },
   };
   QUERY_THREADS.openapi.responses[501] = {
-    description: 'The configured observability store does not support thread queries',
-    content: { 'application/json': { schema: traceQueryUnsupportedErrorSchema } },
+    description:
+      "The configured observability store does not support thread queries, or an observability reader can't apply the request's tenant scope",
+    content: {
+      'application/json': {
+        schema: z.union([traceQueryUnsupportedErrorSchema, observabilityReaderUnsupportedErrorSchema]),
+      },
+    },
   };
   QUERY_THREADS.openapi.responses[503] = {
     description: 'Thread query exceeded the database resource limit',
