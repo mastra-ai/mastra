@@ -1932,8 +1932,13 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
       const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
-        this.liveRun(runIdToUse) ??
+        reused ??
         (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
@@ -1955,16 +1960,6 @@ export class EventedWorkflow<
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
         }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -1989,6 +1984,21 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };

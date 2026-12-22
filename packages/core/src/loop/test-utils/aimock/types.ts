@@ -1,5 +1,5 @@
 import type { JournalEntry, LLMock } from '@copilotkit/aimock';
-import type { AgentConfig, ToolsInput } from '../../../agent';
+import type { AgentConfig, RunHooks, ToolsInput } from '../../../agent';
 import type { MessageListInput } from '../../../agent/message-list';
 import type { MastraServerCache } from '../../../cache';
 import type { ServerConfig } from '../../../server/types';
@@ -105,6 +105,8 @@ export interface ScenarioEngineHost {
   getMastra(): any;
   /** Wrap a plain scenario `Agent` for this engine. */
   wrapAgent(agent: any): any;
+  /** Point the shared Mastra's run hooks at a scenario's `mastraRunHooks` for its agent, or at none. */
+  setMastraRunHooks?(hooks: RunHooks | undefined, agentId: string): void;
 }
 
 /** All supported engine variants for parameterised test runs. */
@@ -159,6 +161,10 @@ export interface RunLoopScenarioOptions {
    * Applied to the Agent constructor via `defaultOptions` config.
    */
   defaultOptions?: AgentConfig['defaultOptions'];
+  /** Run hooks on the Agent constructor. */
+  runHooks?: RunHooks;
+  /** Run hooks on the Mastra instance. External engines need `ScenarioEngineHost.setMastraRunHooks`. */
+  mastraRunHooks?: RunHooks;
   /** Per-call tool hooks forwarded to agent.stream(). */
   hooks?: ToolHooks;
   /** Tools available to the loop. Tool ids must match the scripted tool-call names. */
@@ -493,6 +499,9 @@ export interface RunApprovalScenarioOptions extends Pick<
   | 'threadId'
   | 'resourceId'
   | 'defaultOptions'
+  | 'runHooks'
+  | 'mastraRunHooks'
+  | 'model'
 > {
   tracingOptions?: TracingOptions;
   /** Options passed to every `approveToolCall` / `declineToolCall`, such as the resume call's `tracingOptions`. */

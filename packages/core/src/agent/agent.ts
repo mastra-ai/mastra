@@ -305,6 +305,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
+import { fireDurableErrorHooks } from './durable/utils/fire-run-hooks';
 import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
@@ -337,6 +338,7 @@ import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
+import type { RunHooks } from './run-hooks';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { openAgentRunSpan } from './run-span';
 import { SaveQueueManager } from './save-queue';
@@ -461,6 +463,26 @@ interface RehydratedRecoveryState {
  * fresh uuid and lands in the positional residue — an inherent limit of the
  * persisted contract.)
  */
+/** A run's registry state, read before the run's registry entries are cleaned up. */
+type ReportedRun = {
+  entry: Pick<RunRegistryEntry, 'requestContext' | 'completedStepsUsage'> | undefined;
+  memoryInfo: { threadId?: string; resourceId?: string } | undefined;
+};
+
+/**
+ * A recovering run's context and thread, read from its persisted input, for a failure reported
+ * before the run was rebuilt. Its scopes stay out: only the run's checkpoint restores them.
+ */
+function persistedRunReport(workflowInput: DurableAgenticWorkflowInput): ReportedRun {
+  const requestContext: RequestContext = workflowInput.requestContextEntries
+    ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
+    : new RequestContext();
+  restoreRunAgentScopes(requestContext, undefined);
+  const memoryInfo = readRunThread(workflowInput);
+  restoreRunMemoryContext(requestContext, workflowInput, memoryInfo);
+  return { entry: { requestContext }, memoryInfo };
+}
+
 interface RebindModelListResult {
   modelList: RegistryModelListEntry[] | undefined;
   boundById: number;
@@ -1262,6 +1284,7 @@ export class Agent<
   #defaultNetworkOptions: DynamicArgument<NetworkOptions, TRequestContext>;
   #tools: DynamicArgument<TTools, TRequestContext>;
   #hooks?: ToolHooks;
+  #runHooks?: RunHooks;
   #scorers: DynamicArgument<MastraScorers, TRequestContext>;
   #scopes?: AgentScopesConfig<TRequestContext>;
   #agents: DynamicArgument<Record<string, SubAgent<string, TRequestContext>>, TRequestContext>;
@@ -1499,6 +1522,7 @@ export class Agent<
 
     this.#tools = config.tools || ({} as TTools);
     this.#hooks = config.hooks;
+    this.#runHooks = config.runHooks;
     this.#pubsub = config.pubsub;
 
     // Set processors before registering with Mastra, which wires a Mastra
@@ -1810,6 +1834,14 @@ export class Agent<
    */
   __getGoalConfig(): GoalConfig | undefined {
     return this.#goal;
+  }
+
+  /**
+   * Returns the run hooks configured on this agent. Mastra's run hooks are read separately.
+   * @internal
+   */
+  __getRunHooks(): RunHooks | undefined {
+    return this.#runHooks;
   }
 
   /**
@@ -8608,10 +8640,12 @@ export class Agent<
 
   private resolveToolHooks(hooks?: ToolHooks): ToolHooks | undefined {
     const runHooks = definedToolHooks(hooks);
-    if (!this.#hooks) return runHooks;
-    if (!runHooks) return this.#hooks;
+    // Durable wrappers override this getter to read the wrapped agent's hooks.
+    const configuredHooks = this.getConfiguredToolHooks();
+    if (!configuredHooks) return runHooks;
+    if (!runHooks) return configuredHooks;
 
-    return deepMerge(this.#hooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
+    return deepMerge(configuredHooks as Record<string, unknown>, runHooks as Record<string, unknown>) as ToolHooks;
   }
 
   private wrapToolsWithHooks(tools: Record<string, CoreTool>, hooks?: ToolHooks): Record<string, CoreTool> {
@@ -9576,6 +9610,7 @@ export class Agent<
       getModel: this.getModel.bind(this),
       generateMessageId: this.#mastra?.generateId?.bind(this.#mastra) || (() => globalThis.crypto.randomUUID()),
       mastra: this.#mastra,
+      getSnapshotMastra: this.#mastra ? undefined : () => this.#plainEngine().getOrCreateEphemeralMastra(),
       _agentNetworkAppend:
         '_agentNetworkAppend' in this
           ? Boolean((this as unknown as { _agentNetworkAppend: unknown })._agentNetworkAppend)
@@ -13285,7 +13320,8 @@ export class Agent<
       guardrailLogger: () => this.guardrailLogger,
       workflow: () => this.getWorkflow(),
       hooks: {
-        emitError: (runId, error, generation, thread) => this.emitError(runId, error, generation, thread),
+        emitError: (runId, error, generation, thread, runHooks) =>
+          this.emitError(runId, error, generation, thread, runHooks),
         settleExecution: (runId, fence, outcome) => this.settleExecution(runId, fence, outcome),
         deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
       },
@@ -13476,6 +13512,11 @@ export class Agent<
         agentThreadStreamRuntime.closeRunContinuation(streamOutput, this.getPubSub());
       }
       streamCleanup?.();
+      // Read before the run's registry entries go, so its run hooks get the run's context.
+      const reported = {
+        entry: getRunRegistryEntry(runId, this.#mastra),
+        memoryInfo: this.executionRunRegistry.getMemoryInfo(runId),
+      };
       if (this.#durableRuntime.registry.get(runId) === registryEntry) {
         this.#durableRuntime.registry.cleanup(runId);
       }
@@ -13483,13 +13524,18 @@ export class Agent<
         deleteRunRegistryEntry(runId, this.#mastra);
       }
       if (settlement !== 'superseded') {
-        await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+        await this.#reportRecoveryFailure(runId, error, executionFence.generation, reported);
       }
       throw error;
     }
   }
 
-  async #reportRecoveryFailure(runId: string, error: unknown, generation: number | undefined): Promise<boolean> {
+  async #reportRecoveryFailure(
+    runId: string,
+    error: unknown,
+    generation: number | undefined,
+    reported?: ReportedRun,
+  ): Promise<boolean> {
     // Late setup can fail after pubsub teardown; preserve the failure outcome without publishing.
     if (this.#mastra?.__shuttingDown || !this.executionEngine.shouldReportRecoveryFailure(error)) return false;
     const normalizedError = error instanceof Error ? error : new Error(String(error));
@@ -13498,7 +13544,7 @@ export class Agent<
     }
 
     try {
-      await this.emitError(runId, normalizedError, generation);
+      await this.emitError(runId, normalizedError, generation, 'end', 'fire', reported);
       return true;
     } catch (reportingError) {
       this.#mastra
@@ -13860,6 +13906,8 @@ export class Agent<
    * @param generation - Claim generation of the execution reporting the error
    * @param thread - Whether this error ends a produced thread stream; ending it twice would put the end before the
    *   worker's last parts or give followers two error parts
+   * @param runHooks - Whether this error ends the run. `'skip'` reports it only to the caller: its workers still own the
+   *   run and report how it ends
    * @internal
    */
   protected async emitError(
@@ -13867,7 +13915,31 @@ export class Agent<
     error: Error,
     generation?: number,
     thread: 'end' | 'none' = 'end',
+    runHooks: 'fire' | 'skip' = 'fire',
+    /** The run's registry state, when it was read before the run was cleaned up. */
+    reported?: ReportedRun,
   ): Promise<void> {
+    // Before the ERROR event reports the failure to the caller, as on the regular loop.
+    const { entry, memoryInfo } = reported ?? {
+      entry: getRunRegistryEntry(runId, this.#mastra),
+      memoryInfo: this.executionRunRegistry.getMemoryInfo(runId),
+    };
+    const claim = getExecutionClaim(entry?.requestContext, runId);
+    if (runHooks === 'fire') {
+      await fireDurableErrorHooks(
+        {
+          mastra: this.#mastra,
+          agentId: this.id,
+          runId,
+          threadId: memoryInfo?.threadId ?? claim?.threadId,
+          resourceId: memoryInfo?.resourceId ?? claim?.resourceId,
+          requestContext: entry?.requestContext ?? new RequestContext(),
+        },
+        { agent: this, logger: this.logger },
+        error,
+        entry?.completedStepsUsage,
+      );
+    }
     return this.#durableRuntime.publishError(
       runId,
       error,
@@ -14098,7 +14170,7 @@ export class Agent<
       try {
         const settlement = await executionFence?.settle(async () => {});
         if (executionFence && settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, persistedRunReport(workflowInput));
         }
       } finally {
         // The report itself can throw — a logger that fails must not skip the
@@ -14191,7 +14263,11 @@ export class Agent<
       } catch (error) {
         const settlement = await executionFence.settle(async () => {});
         if (settlement !== 'superseded' && this.executionEngine.shouldReportRecoveryFailure(error)) {
-          await this.#reportRecoveryFailure(runId, error, executionFence.generation);
+          // The run isn't registered yet, so its rebuilt entry is the one to report from.
+          await this.#reportRecoveryFailure(runId, error, executionFence.generation, {
+            entry: registryEntry,
+            memoryInfo: { threadId, resourceId },
+          });
         }
         releaseRecovery();
         throw error;
@@ -14253,14 +14329,16 @@ export class Agent<
         this.executionEngine
           .raceFenceLoss(ready, executionFence)
           .then(async () => {
-            const result = await this.executionEngine.restartRun(
-              workflow,
-              executionFence,
-              recoveryPubsub,
-              this.logger,
-              resourceId,
-              requestContext,
-              createObservabilityContext({ currentSpan: recoverAgentSpan }),
+            const result = await this.#durableRuntime.withSuspensionAfterPersist(runId, () =>
+              this.executionEngine.restartRun(
+                workflow,
+                executionFence,
+                recoveryPubsub,
+                this.logger,
+                resourceId,
+                requestContext,
+                createObservabilityContext({ currentSpan: recoverAgentSpan }),
+              ),
             );
             if (finishPublishedBeforeCrash && result?.status === 'success') {
               // The run's result is map-final-output's saved output, passed through
@@ -14510,7 +14588,7 @@ export class Agent<
       if (outcome.owner === 'agent') {
         await this.settleExecution(runId, executionFence, { ...outcome, ran });
       } else if (outcome.error) {
-        await this.emitError(runId, outcome.error, executionFence?.generation).catch(publishError =>
+        await this.emitError(runId, outcome.error, executionFence?.generation, 'end', 'skip').catch(publishError =>
           this.logger.warn(`Failed to publish error event for run ${runId}`, { runId, error: publishError }),
         );
       }
@@ -15330,6 +15408,8 @@ export class Agent<
       }
       releaseResumeMarker = release;
     }
+    const callerContext = options?.requestContext;
+    const callerEntries = callerContext && [...callerContext.entries()];
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(runId, this.getPubSub());
     try {
       // An abort on another server leaves the run canceled in storage.
@@ -15337,10 +15417,29 @@ export class Agent<
       return await this.#resumeRun(runId, resumeData, options, releaseResumeMarker);
     } catch (error) {
       releaseResumeMarker();
+      if (callerContext && callerEntries) this.#restoreCallerContext(runId, callerContext, callerEntries);
       throw error;
     } finally {
       releaseResumeHold();
     }
+  }
+
+  /** Undoes what a rejected resume wrote to the caller's request context, unless a segment of the run uses it (#32663). */
+  #restoreCallerContext(runId: string, context: RequestContext<unknown>, entries: [string, unknown][]): void {
+    const holders = [this.#durableRuntime.registry.get(runId), getRunRegistryEntry(runId, this.#mastra)].filter(
+      entry => entry?.requestContext === context,
+    );
+    if (holders.some(entry => entry?.executionFence)) return;
+    // Only prepared by the rejected resume, so the next one rebuilds it from storage.
+    if (holders.length > 0) {
+      this.#durableRuntime.registry.cleanup(runId);
+      deleteRunRegistryEntry(runId, this.#mastra);
+    }
+    const original = new Map(entries);
+    for (const key of [...context.keys()]) {
+      if (!original.has(key)) context.delete(key);
+    }
+    for (const [key, value] of original) context.set(key, value);
   }
 
   /**

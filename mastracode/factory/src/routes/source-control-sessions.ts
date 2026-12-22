@@ -483,7 +483,8 @@ function projectSessionRoutes(
               existing.projectRepositoryId !== project.project.id ||
               existing.orgId !== orgId ||
               existing.userId !== userId ||
-              existing.branch !== branch
+              existing.branch !== branch ||
+              (body.visibility !== undefined && existing.visibility !== body.visibility)
             ) {
               return c.json({ error: 'Session ID conflict' }, 409);
             }
@@ -523,7 +524,8 @@ function projectSessionRoutes(
             session.projectRepositoryId !== project.project.id ||
             session.orgId !== orgId ||
             session.userId !== userId ||
-            session.branch !== branch)
+            session.branch !== branch ||
+            (body.visibility !== undefined && session.visibility !== body.visibility))
         ) {
           return c.json({ error: 'Session ID conflict' }, 409);
         }

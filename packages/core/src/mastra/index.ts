@@ -9,6 +9,7 @@ import {
   getExecutingInstances,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
+import type { RunHooks } from '../agent/run-hooks';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
 import type { ExecutionEngineDefaults } from '../agent/streams/execution-policy';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
@@ -103,6 +104,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { Vault } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -583,6 +585,11 @@ export interface Config<
   workspace?: AnyWorkspace;
 
   /**
+   * Credential broker for tools (Enterprise). Tools reach it through `ctx.vault`; trusted code through `getVault()`.
+   */
+  vault?: Vault;
+
+  /**
    * Custom model router gateways for accessing LLM providers.
    * Gateways handle provider-specific authentication, URL construction, and model resolution.
    */
@@ -665,6 +672,14 @@ export interface Config<
    * config.
    */
   schedules?: SchedulesConfig<Mastra>;
+
+  /**
+   * Callbacks for the runs of every agent registered on this instance, sub-agents included:
+   * step finish, finish, error, suspend and generated title. They run before an Agent's own
+   * `runHooks`, and each event carries `agentId`. On durable engines they run in whichever
+   * process runs the step, so they keep firing when the run moves to another process.
+   */
+  runHooks?: RunHooks;
 
   /**
    * Platform channels for messaging integrations (Slack, Discord, etc.).
@@ -1189,6 +1204,7 @@ export class Mastra<
   #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
+  #vault?: Vault;
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
   #serverExplicit = false;
@@ -1240,6 +1256,7 @@ export class Mastra<
   #attachedChannelProviders = new WeakSet<ChannelProvider>();
   #schedules?: Schedules;
   #schedulesConfig?: SchedulesConfig<Mastra>;
+  #runHooks?: RunHooks;
   #environment?: string;
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #workers: MastraWorker[] = [];
@@ -1695,6 +1712,15 @@ export class Mastra<
    */
   __getScheduleHooks(): ScheduleHooks<Mastra> | undefined {
     return this.#schedulesConfig;
+  }
+
+  /**
+   * The run hooks passed to `new Mastra()`. They apply to every registered agent's runs.
+   *
+   * @internal
+   */
+  __getRunHooks(): RunHooks | undefined {
+    return this.#runHooks;
   }
 
   /**
@@ -2183,6 +2209,7 @@ export class Mastra<
     this.#schedulerConfig = config?.scheduler;
     this.#notificationDispatchConfig = config?.notifications?.dispatch;
     this.#schedulesConfig = config?.schedules;
+    this.#runHooks = config?.runHooks;
 
     // Now add primitives - order matters for auto-registration
     // Tools and processors should be added before agents and MCP servers that might use them
@@ -2236,6 +2263,8 @@ export class Mastra<
       });
     }
 
+    this.#vault = config?.vault;
+
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID
@@ -2287,15 +2316,6 @@ export class Mastra<
       if (!alreadyRegistered) {
         (this.#gateways as Record<string, MastraModelGatewayInterface>)[key] = gateway;
       }
-    }
-
-    // Add MCP servers and agents last since they might reference other primitives
-    if (config?.mcpServers) {
-      Object.entries(config.mcpServers).forEach(([key, server]) => {
-        if (server != null) {
-          this.addMCPServer(server, key);
-        }
-      });
     }
 
     if (config?.tts) {
@@ -2354,8 +2374,17 @@ export class Mastra<
       }
     }
 
-    // Agents must be added after server config so that channel webhook routes
-    // are appended to (not replaced by) the server config.
+    // MCP servers and agents must be added after server config so that channel
+    // webhook routes are appended to (not replaced by) the server config. MCP
+    // servers register the agents they expose.
+    if (config?.mcpServers) {
+      Object.entries(config.mcpServers).forEach(([key, server]) => {
+        if (server != null) {
+          this.addMCPServer(server, key);
+        }
+      });
+    }
+
     if (config?.agents) {
       Object.entries(config.agents).forEach(([key, agent]) => {
         if (agent != null) {
@@ -4101,6 +4130,11 @@ export class Mastra<
    */
   public getWorkspace(): Workspace | undefined {
     return this.#workspace;
+  }
+
+  /** Gets the configured Vault broker, if any. Grant management belongs here, not in tool code. */
+  public getVault(): Vault | undefined {
+    return this.#vault;
   }
 
   /**

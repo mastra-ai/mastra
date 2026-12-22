@@ -89,6 +89,8 @@ type EmbedderState = {
   calls: number;
   /** Texts containing this word fail permanently (a 400, like an input the provider refuses). */
   reject?: string;
+  rejectionCode?: string | null;
+  rejectionStatus?: 400 | 422;
   pauseOn?: string;
   pauseAt?: number;
   beforeEmbed?: (call: number) => Promise<void>;
@@ -144,7 +146,18 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
           message: 'input refused',
           url: 'https://api.voyageai.com/v1/embeddings',
           requestBodyValues: {},
-          statusCode: 400,
+          statusCode: state.rejectionStatus ?? 400,
+          data: {
+            error: {
+              code: state.rejectionCode === undefined ? 'invalid_input' : state.rejectionCode,
+              type: 'invalid_request_error',
+              param: null,
+              message:
+                state.rejectionCode === null
+                  ? "Invalid 'input': maximum context length is 8192 tokens."
+                  : 'bad request',
+            },
+          },
           isRetryable: false,
         });
       }
@@ -196,6 +209,263 @@ describe('Knowledge reembed()', () => {
     return (await store.listPages({ read: 'all', scopeId: s!.id })).pages;
   };
 
+  describe('mixed embedding batches', () => {
+    const scope = 'org:acme';
+    const batches: string[][] = [];
+    const make = (limit = 3, bytes = 1000, tokens = 8192) => {
+      const model = embedder(state);
+      return new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        vector,
+        embedder: {
+          ...model,
+          maxEmbeddingsPerCall: limit,
+          [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: bytes,
+          [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]: tokens,
+          doEmbed(options) {
+            batches.push(options.values);
+            return model.doEmbed(options);
+          },
+        },
+        embedderOptions: { maxRetries: 0 },
+      });
+    };
+    beforeEach(() => {
+      batches.length = 0;
+    });
+    it.each([
+      [400, null],
+      [400, 'unknown'],
+      [422, null],
+      [422, 'unknown'],
+    ] as const)('isolates but never accepts an unclassified %i (%s)', async (status, code) => {
+      state.rejectionStatus = status;
+      state.reject = 'A note';
+      state.rejectionCode = code;
+      const onRejectedInput = vi.fn();
+      const result = await make(8).reembed({ scope, onRejectedInput });
+      expect(result.failed).toMatchObject([{ kind: 'note' }]);
+      expect(result.embedded.pages).toBe(5);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(batches.length).toBeLessThanOrEqual(7);
+    });
+    it('isolates a missing-code 422 unless the caller requests a pause', async () => {
+      state.pauseOn = 'A note';
+      const result = await make(8).reembed({ scope });
+      expect(result.failed).toMatchObject([{ kind: 'note' }]);
+      expect(result.embedded.pages).toBe(5);
+      batches.length = 0;
+      expect((await make(8).reembed({ scope, pauseOnError: shouldPause })).paused).toBe(true);
+      expect(batches).toHaveLength(1);
+    });
+    it('refuses oversized single inputs before calling the provider', async () => {
+      const result = await make(8, 1000, 1).reembed({ scope });
+      expect(batches).toHaveLength(0);
+      expect(result.failed).toHaveLength(6);
+    });
+    it('packs mixed sources within the count and UTF-8 budgets', async () => {
+      await plain.addNote({ scope, path: 'p1', text: 'é'.repeat(15) });
+      const result = await make(3, 48).reembed({ scope, pauseOnError: shouldPause });
+      expect(result.embedded).toMatchObject({ pages: 5, notes: 2 });
+      expect(batches.some(b => b.length > 1 && b.some(x => x.startsWith('A note')))).toBe(true);
+      expect(batches.flat()).toHaveLength(7);
+      for (const b of batches) {
+        expect(b.length).toBeLessThanOrEqual(3);
+        expect(Buffer.byteLength(b.join(''))).toBeLessThanOrEqual(48);
+      }
+    });
+    it('resumes a mixed request after restart without replaying a saved batch', async () => {
+      state.pauseAt = 2;
+      const first = await make().reembed({ scope, pauseOnError: shouldPause });
+      expect(first.paused).toBe(true);
+      expect(batches.map(b => b.length)).toEqual([3, 3]);
+      expect(vector.ids()).toHaveLength(3);
+      await make().reembed({ scope, cursor: first.nextCursor, pauseOnError: shouldPause });
+      expect(batches.slice(2)).toEqual([batches[1]]);
+      expect(vector.ids()).toHaveLength(6);
+    });
+    it('isolates one refused input without blocking other sources', async () => {
+      state.reject = 'A note';
+      const result = await make(8).reembed({ scope, pauseOnError: shouldPause });
+      expect(batches[0]).toHaveLength(6);
+      expect(result.failed).toMatchObject([{ kind: 'note' }]);
+      expect(vector.ids()).toHaveLength(5);
+    });
+    it('never splits a refusal when an older caller requests a pause', async () => {
+      state.reject = 'A note';
+      expect((await make(8).reembed({ scope, pauseOnError: () => true })).paused).toBe(true);
+      expect(batches.map(b => b.length)).toEqual([6]);
+      expect(vector.ids()).toEqual([]);
+    });
+    it('checks edited and deleted sources after the provider returns', async () => {
+      const [a, b] = await pageIds(scope);
+      state.beforeEmbed = async () => {
+        state.beforeEmbed = undefined;
+        await plain.upsertPage({ scope, path: a!.key, name: 'Changed', body: 'Changed' });
+        const store = (await storage.getStore('knowledge'))!;
+        await store.deletePage({ id: b!.id, expectedVersion: b!.version, deletedBy: 'host' });
+      };
+      await make(8).reembed({ scope });
+      expect(batches[0]).toHaveLength(6);
+      expect(vector.sources()).not.toContain(`page:${a!.id}`);
+      expect(vector.sources()).not.toContain(`page:${b!.id}`);
+    });
+    it.each(['empty tail', 'partial', 'all'])(
+      'checks the current dimension before replaying a cursor: %s',
+      async saved => {
+        const { nextCursor } = await make().reembed({ limit: 2 });
+        expect(nextCursor).toBeDefined();
+        const tail = await make().reembed({ cursor: nextCursor, limit: saved === 'partial' ? 2 : 4 });
+        expect(tail.nextCursor).toBeDefined();
+        const cursor = saved === 'empty tail' ? tail.nextCursor : nextCursor;
+        const prior = vector.ids();
+        batches.length = 0;
+        state.dimension = 8;
+        await expect(make().reembed({ cursor })).rejects.toThrow(/from the start/);
+        expect(batches).toEqual([['dimension']]);
+        expect(vector.ids()).toEqual(prior);
+        const manifest = await new KnowledgeSemanticIndex(
+          vector,
+          embedder(state),
+          async () => (await storage.getStore('knowledge'))!,
+        ).manifest();
+        expect((await manifest.state())?.state).toMatchObject({ dimension: 4, ready: false });
+        expect((await make().reembed()).failed).toEqual([]);
+        expect((await manifest.state())?.state).toMatchObject({ dimension: 8, ready: true });
+        expect(vector.ids()).toHaveLength(7);
+        expect(
+          [...vector.indexes.values()].flatMap(index => [...index.rows.values()]).every(row => row.length === 8),
+        ).toBe(true);
+      },
+    );
+    it('probes once on same-dimension cursor replay without repeating saved inputs', async () => {
+      const first = await make().reembed({ limit: 2 });
+      batches.length = 0;
+      await make().reembed({ cursor: first.nextCursor, limit: 4 });
+      expect(batches.flat()).not.toContain('dimension');
+      batches.length = 0;
+      state.rateLimited = 10;
+      const paused = await make().reembed({ cursor: first.nextCursor });
+      expect(paused.rateLimited).toBe(true);
+      expect(paused.nextCursor).toBeDefined();
+      state.rateLimited = 0;
+      batches.length = 0;
+      expect((await make().reembed({ cursor: paused.nextCursor })).failed).toEqual([]);
+      expect(batches).toEqual([['dimension']]);
+    });
+    it('does not reuse an incomplete generation after the model dimension changes', async () => {
+      await make().reembed({ limit: 2 });
+      state.dimension = 8;
+      const result = await make().reembed();
+      expect(result.failed).toEqual([]);
+      expect([...vector.indexes.values()].filter(index => index.rows.size).map(index => index.dimension)).toEqual([8]);
+      expect(vector.ids()).toHaveLength(7);
+    });
+    it('resumes an incomplete generation even without a pause callback', async () => {
+      await make().reembed({ limit: 2 });
+      const saved = batches.flat();
+      expect(saved.length).toBeGreaterThan(0);
+      await make().reembed({ limit: 2 });
+      expect(batches.flat().filter(text => text !== 'dimension')).toEqual(saved);
+    });
+    it('replays a lost checkpoint without billing saved inputs in an incomplete generation', async () => {
+      const options = { limit: 2, pauseOnError: shouldPause };
+      await make().reembed(options);
+      const saved = batches.flat();
+      expect(saved.length).toBeGreaterThan(0);
+      await make().reembed(options);
+      expect(batches.flat().filter(text => text !== 'dimension')).toEqual(saved);
+    });
+    it('does not accept a stale rejection after an edit publishes a new revision', async () => {
+      await seedLongPage();
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      state.beforeEmbed = async () => {
+        if (!batches.at(-1)?.some(text => text.includes('Section 4.'))) return;
+        state.beforeEmbed = undefined;
+        await make().upsertPage({ scope: 'org:busy', path: 'long', name: 'Edited', body: 'Current' });
+      };
+      const result = await make(2, 100000).reembed({ scope: 'org:busy', onRejectedInput });
+      expect(result.failed).toMatchObject([{ kind: 'page', error: expect.stringMatching(/Source changed/) }]);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(vector.ids()).toHaveLength(1);
+    });
+    it('preserves cancellation and throttling while deleting a rejected prefix', async () => {
+      await seedLongPage();
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      const abort = new DOMException('Cancelled', 'AbortError');
+      const remove = vi.spyOn(vector, 'deleteVectors').mockRejectedValueOnce(abort);
+      const options = { scope: 'org:busy', onRejectedInput };
+      await expect(make(2, 100000).reembed(options)).rejects.toBe(abort);
+      remove.mockRejectedValueOnce(Object.assign(new Error('Slow down'), { statusCode: 429 }));
+      const paused = await make(2, 100000).reembed(options);
+      expect(paused).toMatchObject({ rateLimited: true, nextCursor: expect.any(String), failed: [] });
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect((await make(2, 100000).reembed({ ...options, cursor: paused.nextCursor })).failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledOnce();
+    });
+    it('continues after rejected prefix deletion fails and drains the debt on retry', async () => {
+      await seedLongPage();
+      const [page] = await pageIds('org:busy');
+      await plain.upsertPage({ scope: 'org:busy', path: 'next', name: 'Next', body: 'Later' });
+      state.reject = 'Section 4.';
+      const onRejectedInput = vi.fn();
+      // A verifying adapter can retry deletion from durable debt during the next scan.
+      Object.assign(vector, {
+        hasKnowledgeVectors: async ({ ids }: DeleteVectorsParams) => ids!.some(id => vector.ids().includes(id)),
+      });
+      const remove = vi.spyOn(vector, 'deleteVectors').mockRejectedValueOnce(new Error('Deletion unavailable'));
+      const result = await make(2, 100000).reembed({ onRejectedInput });
+      expect(result.failed).toEqual([{ kind: 'page', id: page!.id, error: 'Deletion unavailable' }]);
+      expect(result.embedded.pages).toBe(7);
+      expect(onRejectedInput).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalled();
+      expect((await make(2, 100000).reembed({ onRejectedInput })).failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledOnce();
+      expect(vector.sources().some(id => id.startsWith(`page:${page!.id}`))).toBe(false);
+    });
+    it('removes already published chunks before accepting a later rejection', async () => {
+      await seedLongPage();
+      const [page] = await pageIds('org:busy');
+      state.reject = 'Section 4.';
+      const observed: string[][] = [];
+      const result = await make(2, 100000).reembed({
+        onRejectedInput: () => {
+          observed.push(vector.sources());
+        },
+      });
+      expect(batches.filter(b => b.some(v => v.includes('Long'))).length).toBeGreaterThan(1);
+      expect(result.failed).toEqual([]);
+      expect(observed).toHaveLength(1);
+      for (const rows of [...observed, vector.sources()]) {
+        expect(rows.filter(id => id.startsWith(`page:${page!.id}`))).toEqual([]);
+      }
+    });
+    it('keeps isolated provider rejections keyword-only when explicitly handled', async () => {
+      state.reject = 'A note';
+      const onRejectedInput = vi.fn();
+      const result = await make(8).reembed({ onRejectedInput, pauseOnError: shouldPause });
+      expect(result.failed).toEqual([]);
+      expect(onRejectedInput).toHaveBeenCalledWith(expect.objectContaining({ kind: 'note' }));
+      expect(vector.ids()).toHaveLength(6);
+    });
+    it('batches one reconciled page and resumes from its published chunk prefix', async () => {
+      await seedLongPage();
+      const [page] = await pageIds('org:busy');
+      const input = {
+        source: { kind: 'page' as const, id: page!.id },
+        isCurrent: async () => true,
+        pauseOnError: shouldPause,
+      };
+      state.pauseAt = 2;
+      expect(await make(2, 100000).reconcileSearchSource(input)).toMatchObject({ paused: true, storedChunks: 2 });
+      expect((await make(2, 100000).reconcileSearchSource(input)).status).toBe('indexed');
+      expect(batches[2]).toEqual(batches[1]);
+    });
+  });
+
   it('embeds pages and notes written before an embedder was configured, without changing them', async () => {
     const before = await pageIds('org:acme');
     expect(vector.sources()).toEqual([]);
@@ -225,7 +495,7 @@ describe('Knowledge reembed()', () => {
     expect(seen.slice(0, 3)).toEqual([2, 2, 2]);
     expect(seen.slice(3).every(n => n === 0)).toBe(true);
     expect(vector.sources().filter(id => id.startsWith('page:'))).toHaveLength(6);
-    expect(state.calls).toBe(7);
+    expect(state.calls).toBe(8); // Seven content requests and one final scope-only dimension check.
   });
 
   it('is idempotent: running it again rewrites the same vector ids', async () => {
@@ -940,8 +1210,8 @@ describe('Knowledge reembed()', () => {
     });
 
     it('respects SDK byte limits and stops serial item calls at a selected error', async () => {
-      // Exactly 6 bytes, then a refused batch, an oversized singleton and four short values limited by count.
-      const valuesInOrder = ['éé', 'é', 'a', 'abcdefg', 'w', 'x', 'y', 'z'];
+      // Exactly 60 bytes, then a refused batch, an oversized singleton and four short values limited by count.
+      const valuesInOrder = ['é'.repeat(20), 'é'.repeat(10), 'a', 'a'.repeat(61), 'w', 'x', 'y', 'z'];
       await seedSequence(valuesInOrder.length, n => valuesInOrder[valuesInOrder.length - 1 - n]!);
       const calls: string[][] = [];
       let refused = false;
@@ -951,7 +1221,7 @@ describe('Knowledge reembed()', () => {
         modelId: 'byte-limit',
         maxEmbeddingsPerCall: 3,
         supportsParallelCalls: true,
-        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 6,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 60,
         async doEmbed({ values }: { values: string[] }) {
           if (valuesInOrder.includes(values[0]!)) {
             calls.push(values);
@@ -973,7 +1243,7 @@ describe('Knowledge reembed()', () => {
       const options = { pauseOnError: shouldPause };
       const paused = await client.reembed(options);
       expect(paused.paused).toBe(true);
-      expect(calls).toEqual([['éé', 'é'], ['a']]);
+      expect(calls).toEqual([['é'.repeat(20), 'é'.repeat(10)], ['a']]);
       const manifest = await new KnowledgeSemanticIndex(
         vector,
         model,
@@ -985,7 +1255,7 @@ describe('Knowledge reembed()', () => {
       expect(resumed.failed).toEqual([]);
       expect(resumed.embedded.items).toBe(6);
       expect((await manifest.state())?.state.ready).toBe(true);
-      expect(calls.slice(2)).toEqual([['a'], ['abcdefg'], ['w', 'x', 'y'], ['z']]);
+      expect(calls.slice(2)).toEqual([['a'], ['a'.repeat(61)], ['w', 'x', 'y'], ['z']]);
     });
 
     it('stops SDK retries on a retryable selected error during embedMany', async () => {

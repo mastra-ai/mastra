@@ -55,6 +55,30 @@ export function copyState<T>(value: T, copies = new Map<unknown, unknown>()): T 
 }
 
 /**
+ * Whether `value` still equals `copy`, which `copyState` took earlier. Values `copyState` doesn't
+ * copy (Dates, Maps, class instances) may have been changed in place, so they never count as equal.
+ */
+export function equalsStateCopy(copy: unknown, value: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof value === 'function') return false;
+  if (typeof value !== 'object' || value === null) return copy === value;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return (
+      Array.isArray(copy) &&
+      copy.length === value.length &&
+      value.every((item, i) => equalsStateCopy(copy[i], item, seen))
+    );
+  }
+  if (!isPlainObject(value) || !isPlainObject(copy)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === Object.keys(copy).length &&
+    keys.every(key => Object.hasOwn(copy, key) && equalsStateCopy(copy[key], value[key], seen))
+  );
+}
+
+/**
  * The state a nested run hands back to its parent's step: the nested run's changes since `base`,
  * applied to the parent's current state `target`, so changes the parent's other steps made
  * meanwhile are kept.

@@ -909,7 +909,7 @@ export class BackgroundTaskManager {
 
   /**
    * Returns a promise that resolves when the next task from the given set
-   * reaches a terminal state.
+   * reaches a terminal state, or a state `settlesOn` accepts.
    */
   async waitForNextTask(
     taskIds: string[],
@@ -918,13 +918,15 @@ export class BackgroundTaskManager {
       onProgress?: (elapsedMs: number) => void;
       progressIntervalMs?: number;
       abortSignal?: AbortSignal;
+      settlesOn?: (task: BackgroundTask) => boolean;
     },
   ): Promise<BackgroundTask> {
     const storage = await this.getStorage();
+    const settled = (task: BackgroundTask) => isTerminalStatus(task.status) || options?.settlesOn?.(task) === true;
 
     for (const id of taskIds) {
       const task = await storage.getTask(id);
-      if (task && isTerminalStatus(task.status)) {
+      if (task && settled(task)) {
         return task;
       }
     }
@@ -968,7 +970,7 @@ export class BackgroundTaskManager {
       pollInterval = setInterval(async () => {
         for (const id of taskIds) {
           const task = await storage.getTask(id);
-          if (task && isTerminalStatus(task.status)) {
+          if (task && settled(task)) {
             cleanup();
             resolve(task);
             return;

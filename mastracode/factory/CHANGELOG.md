@@ -1,5 +1,62 @@
 # @mastra/factory
 
+## 0.36.0-alpha.10
+
+### Patch Changes
+
+- Fixed Factory database reads getting slower as run history grows. Starting a run no longer loads every past run of the project, and looking up a card's runs or a queued start now uses an index. The indexes are added automatically the next time Factory starts. ([#34202](https://github.com/mastra-ai/mastra/pull/34202))
+
+- Fixed deleting a Factory work item getting slower as automation history grows. Finding and removing the item's past decisions now uses an index, which is added automatically the next time Factory starts. ([#34218](https://github.com/mastra-ai/mastra/pull/34218))
+
+- Fixed the error shown when a session started by the Factory has no usable credential because model routing sends it to personal credentials. It told people to connect a provider, which couldn't help. It now says to switch model routing to Factory. ([#34236](https://github.com/mastra-ai/mastra/pull/34236))
+
+- Fixed the error a Factory chat shows when nobody has set a model. A web or Slack chat with no default model and no usable provider named a built-in model the user never picked, such as `openai/gpt-6.3-astra`. It now says that no model is set and points to Settings → Models. ([#34125](https://github.com/mastra-ai/mastra/pull/34125))
+
+- Fixed Factory cards keeping the old title after their Linear issue was renamed. Cards you retitled yourself keep your title. ([#34205](https://github.com/mastra-ai/mastra/pull/34205))
+
+  One exception applies to cards created before this release: if you retitled one but kept its issue key at the start, such as `ENG-42: My title`, the first sync replaces your title with the Linear one.
+
+- Fixed new Factory projects losing the self-review phase of a board supplied by your app, which could make the whole board disappear. New projects now keep the board as your app defines it. ([#34230](https://github.com/mastra-ai/mastra/pull/34230))
+
+  Older projects that turned self-review off no longer end up with a board that can't load when the phase is removed. A board that is already broken this way can be repaired by saving a valid definition over its current revision.
+
+- Fixed retried session creation ignoring a different `visibility`. Creating a session with an existing `sessionId` and a `visibility` that doesn't match the session now returns 409 instead of the existing session. Retries that leave `visibility` out still return the session. ([#34184](https://github.com/mastra-ai/mastra/pull/34184))
+- Updated dependencies [[`0f06e84`](https://github.com/mastra-ai/mastra/commit/0f06e842854f46569941537aa2f87e5c973f3eb0), [`823093f`](https://github.com/mastra-ai/mastra/commit/823093f2f4ad3d96b4582e0eb26281e281d580af), [`236d3f9`](https://github.com/mastra-ai/mastra/commit/236d3f9829301774615d73a201b8bf29400b020f), [`5a82aae`](https://github.com/mastra-ai/mastra/commit/5a82aae7807eb40f0181dfad8819dee354fef2d6), [`2b07e29`](https://github.com/mastra-ai/mastra/commit/2b07e290531a34d7877bd0c13ed88db1b1d94b86), [`9b4bb7d`](https://github.com/mastra-ai/mastra/commit/9b4bb7dc795cd4c59891448348b13bf51977c060), [`d98a50b`](https://github.com/mastra-ai/mastra/commit/d98a50b2dce824e493670a088481b4d5e53dae66), [`8491de6`](https://github.com/mastra-ai/mastra/commit/8491de67e6cbc3ccb4a9a99e7b9c620520d95416), [`339a939`](https://github.com/mastra-ai/mastra/commit/339a939d3144f845884ffa20ef6626c5b7411b5a), [`8df87e8`](https://github.com/mastra-ai/mastra/commit/8df87e8441295f77c50628d4119a82e80aa88a45), [`f29fe03`](https://github.com/mastra-ai/mastra/commit/f29fe03f8157046c0c4c77b8cdf941c00c4e3d57), [`8df5af9`](https://github.com/mastra-ai/mastra/commit/8df5af9a67c1d9db52770b4b28268f30b791753b), [`c54c8c9`](https://github.com/mastra-ai/mastra/commit/c54c8c952523801e954374ec7fe5ab62079806f0), [`fdd1d2d`](https://github.com/mastra-ai/mastra/commit/fdd1d2d6716538dd7b185ab1eaae85d19f2b5254), [`c86aad2`](https://github.com/mastra-ai/mastra/commit/c86aad2c0be3d3d71802099f7f237f41c4fabf2e), [`2772dc2`](https://github.com/mastra-ai/mastra/commit/2772dc2de133adcde3febf3ebc4992a5f6f24c99), [`157425a`](https://github.com/mastra-ai/mastra/commit/157425a4cb4fd3247bcf4ae52441fd591b762879), [`d7ce95a`](https://github.com/mastra-ai/mastra/commit/d7ce95a763e560ad10639d827c43534f58d752d9), [`051bd55`](https://github.com/mastra-ai/mastra/commit/051bd5523c46330fa93a1319654f5b0d78c6321f), [`53d1439`](https://github.com/mastra-ai/mastra/commit/53d14394c85401f176af4ef2502bf5abf98a8f97), [`997586a`](https://github.com/mastra-ai/mastra/commit/997586a7126e7f3edcb86e2564a2bb10ebd23d55), [`ea93c63`](https://github.com/mastra-ai/mastra/commit/ea93c6399f56f17a0481447b40c2463cb6f55d44), [`da9c22b`](https://github.com/mastra-ai/mastra/commit/da9c22bd974d7ac1fd245645220f0497a97f9ab0), [`19bd709`](https://github.com/mastra-ai/mastra/commit/19bd709f9ec24f09c21ceeb0d2de01e196d62e69), [`520b73e`](https://github.com/mastra-ai/mastra/commit/520b73ee6b774d1ab53c35a06767e9d2285ce3a6), [`4f59d91`](https://github.com/mastra-ai/mastra/commit/4f59d9121de1b7ef1536eb1f5f85150c999739a9), [`c803749`](https://github.com/mastra-ai/mastra/commit/c803749d7577628dd1f48549bcd7eac2f8d7eb55), [`827c228`](https://github.com/mastra-ai/mastra/commit/827c2282eca1a3afd4a7850862ab7306ab094b33), [`f12dc21`](https://github.com/mastra-ai/mastra/commit/f12dc218b26384f46b640fcf8eb64f71848e26c3), [`c985913`](https://github.com/mastra-ai/mastra/commit/c98591370bce09f0821a00eb9b5974886e5b819e), [`e9aac71`](https://github.com/mastra-ai/mastra/commit/e9aac71b17a276b0ba3538737fe42530470eca75), [`ba3f866`](https://github.com/mastra-ai/mastra/commit/ba3f866abb53494830d089f90ffce09c1683e9b9), [`f988fd9`](https://github.com/mastra-ai/mastra/commit/f988fd993994420aa8bfe8f093da499534766817), [`cdd5ef7`](https://github.com/mastra-ai/mastra/commit/cdd5ef7faae0dffe75d7b9a3d9e350f6031c5b4e), [`c90fd85`](https://github.com/mastra-ai/mastra/commit/c90fd85293f40599ba78af037a6871a5cad96c2d), [`b861414`](https://github.com/mastra-ai/mastra/commit/b861414164c32cbd7bc1b06b833a4b9fbef568cc), [`7bd1fce`](https://github.com/mastra-ai/mastra/commit/7bd1fceff42ae97372a2c0bfed66cda638ac8d44), [`d98a50b`](https://github.com/mastra-ai/mastra/commit/d98a50b2dce824e493670a088481b4d5e53dae66), [`41cbad8`](https://github.com/mastra-ai/mastra/commit/41cbad871952c5723584a10c123e04413ea51117), [`8f15199`](https://github.com/mastra-ai/mastra/commit/8f151992b787796a660394d1ffaea7cb157d5479), [`f453c7e`](https://github.com/mastra-ai/mastra/commit/f453c7e02ca800ecd9b79efc369672f199afd987), [`e42c3a9`](https://github.com/mastra-ai/mastra/commit/e42c3a9fb180f72ccfd755bcf272ff1f238b5b7d), [`fbcc359`](https://github.com/mastra-ai/mastra/commit/fbcc359e993033a3f1580f8283feab642768ed9f), [`5298ca1`](https://github.com/mastra-ai/mastra/commit/5298ca15bef345fe401000f29d28bd916ba77aa6), [`14b9e08`](https://github.com/mastra-ai/mastra/commit/14b9e08a9b74cc84fd90e8aeec156690070744e1), [`aaf0582`](https://github.com/mastra-ai/mastra/commit/aaf0582482c3ae2e9f9d474082f348d4340f3fb7), [`f1a4cb1`](https://github.com/mastra-ai/mastra/commit/f1a4cb14edbd8336f458227e130496410308fdf4)]:
+  - @mastra/core@1.92.0-alpha.10
+  - @mastra/code-sdk@1.25.0-alpha.10
+  - @mastra/mcp@2.13.3-alpha.4
+  - @mastra/server@1.92.0-alpha.10
+  - @mastra/connect@1.7.2-alpha.1
+  - @mastra/auth-workos@1.9.0-alpha.0
+
+## 0.36.0-alpha.9
+
+### Patch Changes
+
+- Fixed Factory card runs and side sessions starting on a built-in model nobody chose. When no default model is set and no usable provider is connected, the run now stops before it starts and says what to change in **Settings → Models**. Before, it tried the built-in model, retried, and failed with a missing credential error for a provider you may never have set up. ([#34101](https://github.com/mastra-ai/mastra/pull/34101))
+
+  This also covers cards the Factory started before model routing was switched to personal models: they now say to switch the routing instead of naming an unfamiliar model.
+
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284), [`2429bb9`](https://github.com/mastra-ai/mastra/commit/2429bb9935ba6c097065aee8ef4e6ba3d37d4388)]:
+  - @mastra/core@1.92.0-alpha.9
+  - @mastra/platform-workspace@2.2.1-alpha.1
+  - @mastra/code-sdk@1.25.0-alpha.9
+  - @mastra/mcp@2.13.3-alpha.3
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/server@1.92.0-alpha.9
+
+## 0.36.0-alpha.8
+
+### Patch Changes
+
+- Fixed Factory UI polling session state every second forever while the live stream was down. Polling now backs off (1s, 2s, 4s … up to 30s) until the stream reconnects, which cuts battery and network use on mobile. ([#34041](https://github.com/mastra-ai/mastra/pull/34041))
+- Updated dependencies [[`93186c7`](https://github.com/mastra-ai/mastra/commit/93186c79ed2bd08121ae3b597158da1455cb5f16), [`62686bf`](https://github.com/mastra-ai/mastra/commit/62686bfe5d039137f5e3f9306a2d19b16e446730), [`01d1ba5`](https://github.com/mastra-ai/mastra/commit/01d1ba5215eff3bfb6e46f8be9c67c04871ea99d), [`9e629f3`](https://github.com/mastra-ai/mastra/commit/9e629f3bb48fffad98bcdfa81c9267ccda866adb)]:
+  - @mastra/core@1.92.0-alpha.8
+  - @mastra/auth-workos@1.9.0-alpha.0
+  - @mastra/code-sdk@1.25.0-alpha.8
+  - @mastra/mcp@2.13.3-alpha.2
+  - @mastra/server@1.92.0-alpha.8
+
 ## 0.36.0-alpha.7
 
 ### Minor Changes

@@ -2467,6 +2467,15 @@ export class AgentChannels {
   }
 
   /**
+   * Logs a channel render that was dropped instead of posted.
+   *
+   * @internal
+   */
+  logDroppedRender(message: string, fields: ChannelLogContext): void {
+    this.log('warn', message, fields);
+  }
+
+  /**
    * Reconstruct a {@link ChatChannelRenderContext} for a Mastra thread that is
    * backed by a channel, without an inbound platform event.
    *
@@ -2531,13 +2540,22 @@ export class AgentChannels {
     const externalThreadId = thread.metadata?.channel_externalThreadId;
     if (typeof platform !== 'string' || platform.length === 0) return null;
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
-    if (!this.adapters[platform]) return null;
+    if (!this.adapters[platform]) {
+      this.log('warn', 'Cannot render to channel thread: platform adapter is not configured here', {
+        platform,
+        threadId,
+      });
+      return null;
+    }
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
     if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
-    if (!chat) return null;
+    if (!chat) {
+      this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });
+      return null;
+    }
 
     const chatThread = chat.thread(externalThreadId);
     const sender = parseLastSender(thread.metadata?.[LAST_SENDER_KEY]);
@@ -3298,13 +3316,15 @@ function parseLastSender(value: unknown): LastSender | undefined {
 
 /**
  * Folder for saved attachments. A composite filesystem only accepts paths
- * under one of its mounts, so the folder goes in the first writable mount.
+ * under one of its mounts, so the folder goes in the first writable mount. A
+ * "/" mount is used only when no other mount is writable.
  */
 function attachmentDirFor(fs: WorkspaceFilesystem): string | undefined {
   if (!(fs instanceof CompositeFilesystem)) return ATTACHMENT_DIR;
-  // A "/" mount is skipped: CompositeFilesystem only routes the exact path "/" to it.
-  const mount = fs.mountPaths.find(path => path !== '/' && !fs.mounts.get(path)?.readOnly);
-  return mount === undefined ? undefined : `${mount}/${ATTACHMENT_DIR}`;
+  const writable = fs.mountPaths.filter(path => !fs.mounts.get(path)?.readOnly);
+  const mount = writable.find(path => path !== '/') ?? writable[0];
+  if (mount === undefined) return undefined;
+  return mount === '/' ? `/${ATTACHMENT_DIR}` : `${mount}/${ATTACHMENT_DIR}`;
 }
 
 /** Total size of the files under `dir` (0 when the folder doesn't exist yet). */

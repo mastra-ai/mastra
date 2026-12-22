@@ -149,7 +149,11 @@ describe('PersonalModelPacks', () => {
   it('names the model sessions start on when there are no packs', async () => {
     renderPacks({ modelPacks: [], defaultModelPackId: null }, 'openai/gpt-5');
 
-    expect(await screen.findByText(/New sessions start on GPT-5, with no fallbacks/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /New sessions start on GPT-5, the default for the connected OpenAI provider, with no fallbacks/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it('asks for a pack when no start model is available', async () => {
