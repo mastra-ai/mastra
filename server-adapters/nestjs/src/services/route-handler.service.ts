@@ -27,6 +27,8 @@ export interface RouteHandlerParams {
   queryParams: Record<string, unknown>;
   /** Request body (for POST/PUT/PATCH) */
   body: unknown;
+  /** True when the request had no body and `body` is a `{}` placeholder */
+  bodyOmitted?: boolean;
   /** Request context (user, session, etc.) */
   requestContext: RequestContext;
   /** Abort signal for request cancellation */
@@ -250,7 +252,7 @@ export class RouteHandlerService {
         validatedBody = await this.parseBody(route, params.body);
       } catch (error) {
         if (isZodError(error)) {
-          throw this.createValidationError(route, error, 'body');
+          throw this.createValidationError(route, error, 'body', params.bodyOmitted ? undefined : params.body);
         }
         throw error;
       }
@@ -366,12 +368,13 @@ export class RouteHandlerService {
     route: ServerRoute,
     error: ZodErrorLike,
     context: ValidationErrorContext,
+    input?: unknown,
   ): ValidationError {
     const hook = route.onValidationError ?? this.mastra.getServer()?.onValidationError;
 
     if (hook) {
       try {
-        const result = hook(error as any, context);
+        const result = hook(error as any, context, input);
         if (result) {
           return new ValidationError(
             `Invalid ${VALIDATION_CONTEXT_LABELS[context]}`,
