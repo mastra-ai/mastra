@@ -34,35 +34,7 @@
     "tinfoil/inkling-2-small"
   ],
   "reasoning": {
-    "regolo/gemma4-31b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "regolo/qwen3.5-122b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "tinfoil/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "tinfoil/deepseek-v4-1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "tinfoil/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "tinfoil/inkling-2-small": [
+    "greenpt/deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -72,12 +44,6 @@
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "greenpt/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "greenpt/kimi-k3.1-pro": [
@@ -90,6 +56,40 @@
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "regolo/gemma4-31b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "regolo/qwen3.5-122b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "tinfoil/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "tinfoil/deepseek-v4-1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "tinfoil/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "tinfoil/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

@@ -27,19 +27,19 @@
     "start:ui": "node --env-file-if-exists=.env scripts/next.ts start"
   },
   "dependencies": {
-    "@ag-ui/client": "1.0.5",
-    "@ag-ui/core": "1.0.5",
+    "@ag-ui/client": "1.0.2",
+    "@ag-ui/core": "1.0.2",
     "@ag-ui/mastra": "2.0.2",
-    "@copilotkit/react-core": "1.90.1",
-    "@copilotkit/react-ui": "1.90.1",
-    "@copilotkit/runtime": "1.90.1",
+    "@copilotkit/react-core": "1.83.0",
+    "@copilotkit/react-ui": "1.83.0",
+    "@copilotkit/runtime": "1.83.0",
     "@mastra/client-js": "latest",
     "@mastra/core": "latest",
     "@mastra/libsql": "latest",
     "@mastra/memory": "latest",
     "@mastra/observability": "latest",
     "echarts": "6.1.0",
-    "next": "16.4.5",
+    "next": "16.5.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "rxjs": "7.8.1",
@@ -57,25 +57,12 @@
     "vitest": "4.1.12"
   },
   "overrides": {
+    "@ag-ui/langgraph": "0.0.47",
     "@ai-sdk/provider-utils@2": "4.0.66",
     "@ai-sdk/provider-utils@3": "4.0.66",
-    "@copilotkit/channels-core": {
-      "zod": "$zod"
-    },
-    "@copilotkit/channels-intelligence": {
-      "zod": "$zod"
-    },
-    "@copilotkit/channels-slack": {
-      "zod": "$zod"
-    },
-    "@copilotkit/channels-teams": {
-      "zod": "$zod"
-    },
-    "@copilotkit/runtime": {
-      "zod": "$zod"
-    },
+    "@copilotkit/mcp-apps-renderer": "1.93.0",
     "@graphql-tools/utils@<12.0.1": "12.0.3",
-    "@hono/node-server": "2.1.6",
+    "@hono/node-server": "2.1.13",
     "@segment/analytics-node": {
       "jose": "6.2.12"
     },
@@ -87,10 +74,10 @@
     "qs@<6.16.2": "6.16.2",
     "raw-body": "4.0.0",
     "readdir-glob": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.14"
     },
     "serve-handler": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.14"
     },
     "tinypool@<2.1.2": "2.1.2",
     "undici@<7.30.5": "7.30.5",

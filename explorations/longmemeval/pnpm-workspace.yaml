@@ -13,5 +13,3 @@ allowBuilds:
 overrides:
   # AI SDK 6 still declares Undici 6, which leaves three Aikido findings.
   '@ai-sdk/provider-utils@4.0.69>undici': 7.30.5
-  # imvectordb@0.0.6 pins openai@^4.5.0; 7.x keeps the embeddings API
-  'imvectordb@0.0.6>openai': ^7.47.0

@@ -458,6 +458,43 @@ describe('hydrateFactorySession', () => {
     }
   });
 
+  it.each([
+    [
+      'a card the Factory owns, on personal models',
+      'user',
+      'factory-project:project-1',
+      'Switch model routing to Hybrid or Factory',
+    ],
+    ['a person on personal models', 'user', 'user-1', 'Choose a personal default model'],
+    ['a Factory on organization models', 'factory', 'factory-project:project-1', 'add an organization key'],
+  ] as const)(
+    'refuses the built-in model when nobody chose one and no provider is connected: %s',
+    async (_who, modelScope, ownerUserId, advice) => {
+      const seeded = await createFactoryStorageForTests();
+      registerTenantCredentialResolver(seeded.credentials);
+      try {
+        // The other scope's key is not this session's to use.
+        await seeded.credentials.setCredential(
+          modelScope === 'user' ? { orgId: 'org-1' } : { orgId: 'org-1', userId: 'user-1' },
+          'anthropic',
+          { type: 'api_key', key: 'other-scope' },
+        );
+        const { session, double } = createSessionDouble();
+
+        const error = await hydrateFactorySession(session, { orgId: 'org-1', modelScope, ownerUserId }).catch(
+          (caught: unknown) => caught,
+        );
+
+        expect(error).toMatchObject({ code: 'run_model_missing', message: expect.stringContaining(advice) });
+        expect((error as Error).message).not.toContain('openai/');
+        expect(double.model.switch).not.toHaveBeenCalled();
+        expect(double.subagents.model.set).not.toHaveBeenCalled();
+      } finally {
+        resetTenantCredentialResolverForTests();
+      }
+    },
+  );
+
   it('keeps going but reports no selected model when the default model is unknown', async () => {
     const { session, double } = createSessionDouble();
     double.model.switch.mockRejectedValueOnce(new Error('unknown model'));

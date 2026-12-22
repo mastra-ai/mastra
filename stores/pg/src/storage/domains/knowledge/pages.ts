@@ -474,6 +474,14 @@ function parseJson<T>(value: unknown): T {
   return (typeof value === 'string' ? JSON.parse(value) : value) as T;
 }
 
+function pageMatches(
+  alias: 'p' | 'np',
+  params: Params,
+  properties: NonNullable<SearchKnowledgePagesInput['properties']>,
+) {
+  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(properties))}::jsonb) f WHERE (${alias}."pageRecord"::jsonb -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
+}
+
 function toPage(row: Row): KnowledgePage {
   return {
     ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
@@ -1461,14 +1469,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    properties?: SearchKnowledgePagesInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput> {
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
     const where = [`p."scopeId" = r."id"`, `NOT p."isScope"`, `p."deletedAt" IS NULL`];
+    if (input.properties) where.push(pageMatches('p', params, input.properties));
     if (input.namePrefix)
       where.push(`starts_with(p."canonicalName", ${params.add(core.canonicalKnowledgeName(input.namePrefix))})`);
     if (input.cursor) {
@@ -2865,8 +2877,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
+    if (input.scopeIds?.length === 0) return [];
     const words = knowledgeSearchWords(input.query);
-    if (!words.length) return [];
+    if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
 
     // Builds the readable page and note sources, once to count word frequencies and once to rank.
@@ -2875,6 +2890,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const filter = new ReadFilter(input.read, params, this.#pages);
       const patterns = words.map(word => params.add(knowledgeSearchRegex(word)));
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
+      if (input.properties) where.push(pageMatches('p', params, input.properties));
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = patterns.map(
         pattern =>
@@ -2891,6 +2907,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
       const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
+      if (input.properties) extra.push(pageMatches('np', params, input.properties));
       if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = words.map(word => `${foldedColumn('n."text"')} ~ ${params.add(knowledgeSearchRegex(word))}`);
       return { params, has, from: `${this.#visibleNotes(filter)} AND ${extra.join(' AND ')}` };
@@ -2900,6 +2917,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const counts = (has: string[]) =>
       ['COUNT(*)::int AS total', ...has.map((h, i) => `COUNT(*) FILTER (WHERE ${h})::int AS df${i}`)].join(', ');
     const pageStats = pageSource();
+    if (!words.length) {
+      const rows = await this.#rows(
+        this.#client,
+        `SELECT p.* FROM ${pageStats.from} ORDER BY p."name", p."id" LIMIT ${limit}`,
+        pageStats.params.values,
+      );
+      return rows.map(row => ({ type: 'page', page: toPage(row) }));
+    }
     const noteStats = noteSource();
     const [pageCount] = await this.#rows(
       this.#client,
