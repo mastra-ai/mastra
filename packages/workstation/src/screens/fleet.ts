@@ -729,6 +729,9 @@ export class FleetView extends Screen {
           message: { contents: values.task! },
         });
         close();
+        // A read of the agent still out from before the send can't have the new thread: ask again.
+        this.#pending.get(agent.id)?.abort.abort();
+        this.#pending.delete(agent.id);
         this.#notice = `Sent to ${agent.name} in thread ${threadId}.`;
         this.#revision++;
         this.changed();
