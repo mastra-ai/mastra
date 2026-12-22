@@ -1,7 +1,7 @@
+import { newestFirst } from '@mastra/core/llm/model-order';
 import { useDeferredValue, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import {
-  byNewest,
   featuredEntries,
   groupByLab,
   isModelAlias,
@@ -17,6 +17,7 @@ import { modelPickerStyles } from './model-picker-styles';
 import type {
   ModelPickerAddProvider,
   ModelPickerFeatured,
+  ModelPickerModel,
   ModelPickerProvider,
   ModelPickerValue,
 } from './model-picker-types';
@@ -48,7 +49,7 @@ const isSameModel = (a: ModelPickerValue | undefined, provider: string, model: s
 // "Opus 4.6" finds claude-opus-4-6: ids and queries compare as plain words.
 const searchWords = (text: string) => text.toLowerCase().replace(/[-_./:~]/g, ' ');
 
-/** Entries whose lab or id hold every word of the query, an exact id first, then newest first. */
+/** Entries whose lab or id hold every word of the query, an exact id first, then in the order given. */
 function searchEntries(entries: ModelPickerEntry[], query: string, providerId: string) {
   const phrase = searchWords(query).split(' ').filter(Boolean);
   const exact = phrase.join(' ');
@@ -60,7 +61,7 @@ function searchEntries(entries: ModelPickerEntry[], query: string, providerId: s
     const text = searchWords(`${labName(entry.lab)} ${entry.lab} ${entry.model.id}`);
     return phrase.every(word => text.includes(word));
   });
-  return matches.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)) || byNewest(a, b));
+  return matches.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)));
 }
 
 /** The labs' featured models on top, and everything else under them. */
@@ -140,10 +141,14 @@ export function ModelPickerPanel({
   const deferredQuery = useDeferredValue(query);
   const provider = providers.find(entry => entry.id === providerId);
 
-  // `~…-latest` aliases stay out of the list unless one is already saved.
-  const entries: ModelPickerEntry[] = (provider?.models ?? [])
-    .filter(model => !isModelAlias(model.id) || isSameModel(value, providerId, model.id))
-    .map(model => ({ model, lab: modelLab(providerId, model.id) }));
+  // `~…-latest` aliases and deprecated models stay out of the list unless one is already saved.
+  const isListed = ({ id, deprecated }: ModelPickerModel) =>
+    isSameModel(value, providerId, id) ||
+    (!isModelAlias(id) && (!deprecated || isSameModel(defaultModel, providerId, id)));
+  const entries: ModelPickerEntry[] = newestFirst((provider?.models ?? []).filter(isListed)).map(model => ({
+    model,
+    lab: modelLab(providerId, model.id),
+  }));
   const custom = deferredQuery === query && query ? customModel?.(query.trim()) : undefined;
   const pick = (entry: ModelPickerEntry) => onSelect({ provider: providerId, model: entry.model.id });
   const row = (entry: ModelPickerEntry) => (

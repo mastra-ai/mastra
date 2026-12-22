@@ -106,10 +106,18 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
 
   let modelOutput: MastraModelOutput<OUTPUT> | undefined;
   const serializeStreamState = (pendingSuspension?: { usage?: LanguageModelUsage }) => {
-    return modelOutput?.serializeState(pendingSuspension);
+    const state = modelOutput?.serializeState(pendingSuspension);
+    return state && { ...state, initialUntaggedSystemMessages: streamState.initialUntaggedSystemMessages };
   };
   const deserializeStreamState = (state: any) => {
     modelOutput?.deserializeState(state);
+  };
+  const initialStreamState = findSuspendedStreamState(resumeContext?.snapshot)?.streamState;
+  const streamState: LoopRun<Tools, OUTPUT>['streamState'] = {
+    serialize: serializeStreamState,
+    deserialize: deserializeStreamState,
+    initialUntaggedSystemMessages:
+      initialStreamState?.initialUntaggedSystemMessages as LoopRun['streamState']['initialUntaggedSystemMessages'],
   };
 
   // Use the passed-in processorStates map if available, otherwise create a new one.
@@ -136,16 +144,12 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
     requireToolApproval,
     returnScorerData,
     toolCallConcurrency,
-    streamState: {
-      serialize: serializeStreamState,
-      deserialize: deserializeStreamState,
-    },
+    streamState,
     processorStates,
     ...rest,
     tracingScope,
   };
 
-  const initialStreamState = findSuspendedStreamState(resumeContext?.snapshot)?.streamState;
   let finalizeRun: (() => Promise<void>) | undefined;
   const baseStream = workflowLoopStream(workflowLoopProps, {
     register: cleanup => {

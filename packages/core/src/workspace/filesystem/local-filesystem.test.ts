@@ -483,6 +483,63 @@ describe('LocalFilesystem', () => {
 
       await expect(localFs.moveFile('source.txt', 'dest.txt', { overwrite: false })).rejects.toThrow(FileExistsError);
     });
+
+    describe('directories with overwrite: false', () => {
+      const options = { recursive: true, overwrite: false };
+      const read = (file: string) => localFs.readFile(file, { encoding: 'utf-8' });
+
+      it('should move to a new location', async () => {
+        await localFs.writeFile('src/nested/a.txt', 'A');
+
+        await localFs.moveFile('src', 'dest', options);
+
+        expect(await localFs.exists('src')).toBe(false);
+        expect(await read('dest/nested/a.txt')).toBe('A');
+      });
+
+      it('should keep both directories when dest exists', async () => {
+        await localFs.writeFile('src/a.txt', 'NEW');
+        await localFs.writeFile('src/b.txt', 'B');
+        await localFs.writeFile('dest/a.txt', 'OLD');
+
+        await expect(localFs.moveFile('src', 'dest', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('src/a.txt')).toBe('NEW');
+        expect(await read('src/b.txt')).toBe('B');
+        expect(await read('dest/a.txt')).toBe('OLD');
+        expect(await localFs.exists('dest/b.txt')).toBe(false);
+      });
+
+      it('should keep a directory moved onto itself', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'src', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('src/a.txt')).toBe('A');
+      });
+
+      it('should keep a directory moved into its own parent', async () => {
+        await localFs.writeFile('box/src/src/a.txt', 'A');
+
+        await expect(localFs.moveFile('box/src', 'box', options)).rejects.toThrow(FileExistsError);
+
+        expect(await read('box/src/src/a.txt')).toBe('A');
+      });
+
+      it('should keep a directory moved inside itself', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'src/child', options)).rejects.toThrow();
+
+        expect(await read('src/a.txt')).toBe('A');
+      });
+
+      it('should still require recursive', async () => {
+        await localFs.writeFile('src/a.txt', 'A');
+
+        await expect(localFs.moveFile('src', 'dest', { overwrite: false })).rejects.toThrow(IsDirectoryError);
+      });
+    });
   });
 
   // ===========================================================================

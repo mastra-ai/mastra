@@ -1,10 +1,13 @@
 {
   "name": "mastra-docs",
-  "version": "0.0.100",
+  "version": "0.0.101",
   "private": true,
   "repository": "https://github.com/mastra-ai/mastra",
   "homepage": "https://mastra.ai",
   "bugs": "https://github.com/mastra-ai/mastra",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "docusaurus": "docusaurus",
     "generate:gateway-api": "tsx scripts/gateway-api/generate.ts",

@@ -139,33 +139,33 @@ The script prints `Storage works`. If it throws, check the `url` and, for a remo
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description:
-      'Database URL. Use `:memory:` for in-memory database, `file:filename.db` for a file database, or a libSQL connection string (e.g., `libsql://your-database.turso.io`) for remote storage.',
-    isOptional: false,
-  },
-  {
-    name: 'authToken',
-    type: 'string',
-    description: 'Authentication token for remote libSQL databases.',
-    isOptional: true,
-  },
-  {
-    name: 'syncUrl',
-    type: 'string',
-    description:
-      'URL of the remote primary database to sync from, enabling an embedded replica. Requires a local `file:` url.',
-    isOptional: true,
-  },
-  {
-    name: 'syncInterval',
-    type: 'number',
-    description: 'Interval in seconds for automatic sync with the remote primary. Only applies when `syncUrl` is set.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description:
+        'Database URL. Use `:memory:` for in-memory database, `file:filename.db` for a file database, or a libSQL connection string (e.g., `libsql://your-database.turso.io`) for remote storage.',
+      isOptional: false,
+    },
+    {
+      name: 'authToken',
+      type: 'string',
+      description: 'Authentication token for remote libSQL databases.',
+      isOptional: true,
+    },
+    {
+      name: 'syncUrl',
+      type: 'string',
+      description:
+        'URL of the remote primary database to sync from, enabling an embedded replica. Requires a local `file:` url.',
+      isOptional: true,
+    },
+    {
+      name: 'syncInterval',
+      type: 'number',
+      description: 'Interval in seconds for automatic sync with the remote primary. Only applies when `syncUrl` is set.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Managed tables

@@ -120,7 +120,7 @@ export async function executeSleep(engine: DefaultExecutionEngine, params: Execu
                 // TODO: this function shouldn't have suspend probably?
                 suspend: async (_suspendPayload: any): Promise<any> => {},
                 bail: (() => {}) as () => InnerOutput,
-                abort: () => {
+                abort: (): InnerOutput => {
                   abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                 },
                 [PUBSUB_SYMBOL]: pubsub,
@@ -277,7 +277,7 @@ export async function executeSleepUntil(
                   // TODO: this function shouldn't have suspend probably?
                   suspend: async (_suspendPayload: any): Promise<any> => {},
                   bail: (() => {}) as () => InnerOutput,
-                  abort: () => {
+                  abort: (): InnerOutput => {
                     abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
                   },
                   [PUBSUB_SYMBOL]: pubsub,

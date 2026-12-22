@@ -262,7 +262,7 @@ describe('EditorAgentNamespace.update', () => {
     const registered = mastra.getAgentById('durable-agent');
     expect(registered).toBe(created);
     expect(registered.hasResumableStreams()).toBe(true);
-    await expect(registered.recover('stored-run')).rejects.toThrow('createDurableAgent');
+    await expect(registered.recover('stored-run')).rejects.toThrow('durable.executionEngine');
 
     const versionOne = (await agentsStore.listVersions({ agentId: 'durable-agent' })).versions.find(
       version => version.versionNumber === 1,
@@ -294,8 +294,10 @@ describe('EditorAgentNamespace.update', () => {
         expect(agent).toBe(mastra.getAgentById('legacy-durable-agent'));
         expect(agent?.hasResumableStreams()).toBe(durable !== false);
         expect(agent?.durable).toEqual(durable);
-        await expect(agent!.recover('existing-checkpoint')).rejects.toThrow('createDurableAgent');
-        const migrationWarnings = warn.mock.calls.filter(([message]) => message.includes('createDurableAgent'));
+        await expect(agent!.recover('existing-checkpoint')).rejects.toThrow('durable.executionEngine');
+        const migrationWarnings = warn.mock.calls.filter(([message]) =>
+          message.includes('ignores durable execution options'),
+        );
         expect(migrationWarnings).toHaveLength(ignoredKeys.length > 0 ? 1 : 0);
         if (typeof durable === 'object' && ignoredKeys.length > 0) {
           const message = migrationWarnings[0]?.[0];

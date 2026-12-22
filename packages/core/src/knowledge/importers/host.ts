@@ -430,6 +430,9 @@ const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }
   fallbackParent: { kind: 'nonEmpty' },
   path: { kind: 'segments' },
   key: { kind: 'string' },
+  schema: { kind: 'nonEmpty' },
+  type: { kind: 'nonEmpty' },
+  properties: { kind: 'jsonObject' },
   sequence: { kind: 'sequence' },
 };
 

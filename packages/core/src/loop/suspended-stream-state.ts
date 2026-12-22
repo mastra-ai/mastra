@@ -7,8 +7,12 @@ import type { DehydratedMessageListState } from '../agent/message-list/memory-me
 import type { SerializedMessageListState } from '../agent/message-list/state';
 import type { IMastraLogger } from '../logger';
 import type { MastraMemory } from '../memory/memory';
+import type { LanguageModelUsage } from '../stream/types';
 
-type StreamState = { messageList?: SerializedMessageListState | DehydratedMessageListState } & Record<string, unknown>;
+type StreamState = {
+  messageList?: SerializedMessageListState | DehydratedMessageListState;
+  usageCount?: LanguageModelUsage;
+} & Record<string, unknown>;
 
 /**
  * The `__streamState` a resumed run restores from: the one stashed by the

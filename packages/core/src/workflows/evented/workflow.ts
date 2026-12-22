@@ -89,6 +89,7 @@ import type {
   StepMetadata,
   CreateWorkflowParams,
   InferSchemaOutput,
+  InferWorkflowInput,
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
@@ -109,8 +110,10 @@ import { EventedExecutionEngine } from './execution-engine';
 import {
   isTripwireChunk,
   createTripWireFromChunk,
+  endCanceledRunSpan,
   getTextDeltaFromChunk,
   markUndispatched,
+  startWorkflowRunSpan,
   withoutAuthToken,
 } from './helpers';
 import type { TripwireChunk } from './helpers';
@@ -134,11 +137,34 @@ export function cloneWorkflow<
     EventedEngineType
   >[],
   TPrevSchema = TInput,
+  TStartInput = TInput,
 >(
-  workflow: Workflow<EventedEngineType, TSteps, string, TState, TInput, TOutput, TPrevSchema>,
+  workflow: Workflow<
+    EventedEngineType,
+    TSteps,
+    string,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  >,
   opts: { id: TWorkflowId },
-): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> {
-  const wf: Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema> = new Workflow({
+): Workflow<EventedEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, any, TStartInput> {
+  const wf: Workflow<
+    EventedEngineType,
+    TSteps,
+    TWorkflowId,
+    TState,
+    TInput,
+    TOutput,
+    TPrevSchema,
+    unknown,
+    any,
+    TStartInput
+  > = new Workflow({
     id: opts.id,
     inputSchema: workflow.inputSchema,
     outputSchema: workflow.outputSchema,
@@ -1787,7 +1813,8 @@ export function createWorkflow<
     InferPublicSchema<TInputSchema>,
     InferPublicSchema<TOutputSchema>,
     InferPublicSchema<TInputSchema>,
-    TStorageVersion
+    TStorageVersion,
+    InferWorkflowInput<TInputSchema>
   >({
     ...(params as any),
     executionEngine,
@@ -1803,7 +1830,19 @@ export class EventedWorkflow<
   TOutput = unknown,
   TPrevSchema = TInput,
   TStorageVersion extends 1 | 2 = any,
-> extends Workflow<TEngineType, TSteps, TWorkflowId, TState, TInput, TOutput, TPrevSchema, unknown, TStorageVersion> {
+  TStartInput = TInput,
+> extends Workflow<
+  TEngineType,
+  TSteps,
+  TWorkflowId,
+  TState,
+  TInput,
+  TOutput,
+  TPrevSchema,
+  unknown,
+  TStorageVersion,
+  TStartInput
+> {
   constructor(params: WorkflowConfig<TWorkflowId, TState, TInput, TOutput, TSteps, unknown, TStorageVersion>) {
     super(params);
     this.engineType = 'evented';
@@ -1818,7 +1857,7 @@ export class EventedWorkflow<
     runId?: string;
     resourceId?: string;
     disableScorers?: boolean;
-  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion>> {
+  }): Promise<Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>> {
     // Taken before the first await: concurrent parent runs share this workflow instance, so a
     // later execute() would otherwise swap in its own input and state.
     const nestedRun = this.takeNestedRun();
@@ -1893,9 +1932,14 @@ export class EventedWorkflow<
 
       // Read again after the storage await: a held instance may have been evicted meanwhile.
       const hooks = this.runCacheHooks(runIdToUse, () => run);
-      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion> =
-        this.liveRun(runIdToUse) ??
-        new EventedRun({
+      const reused = this.liveRun(runIdToUse);
+      // A cached run takes the resourceId passed here, as a rebuilt one does.
+      if (reused && options?.resourceId !== undefined) {
+        (reused as { resourceId?: string }).resourceId = options.resourceId;
+      }
+      const run: Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput> =
+        reused ??
+        (new EventedRun({
           workflowId: this.id,
           runId: runIdToUse,
           parentWorkflow: stored?.parentWorkflow,
@@ -1915,17 +1959,7 @@ export class EventedWorkflow<
           workflowEngineType: this.engineType,
           tracingPolicy: this.options?.tracingPolicy,
           storageVersion,
-        });
-
-      const wasCached = this.runs.get(runIdToUse) === run;
-      this.cacheRun(run);
-
-      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
-      if (stored) {
-        run.workflowRunStatus = stored.status;
-      }
-      // A reopen does not execute, so no later settle would evict a run stored as suspended.
-      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
+        }) as unknown as Run<TEngineType, TSteps, TState, TInput, TOutput, unknown, TStorageVersion, TStartInput>);
 
       if (!existsInStorage && shouldPersistSnapshot) {
         const initialSnapshot: WorkflowRunState = {
@@ -1950,6 +1984,21 @@ export class EventedWorkflow<
           options?.resourceId,
         );
       }
+
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
+      // Publish the handle only once its initial write succeeds. A failed open must not
+      // leave a pending run or a persistence override behind for the next caller.
+      const wasCached = this.runs.get(runIdToUse) === run;
+      this.cacheRun(run);
+
+      // Sync status from storage to in-memory run (fixes status tracking across workflow instances)
+      if (stored) {
+        run.workflowRunStatus = stored.status;
+      }
+      // A reopen does not execute, so no later settle would evict a run stored as suspended.
+      if (stored?.status === 'suspended' && !wasCached) hooks.registration.evict();
 
       return run;
     };
@@ -2137,15 +2186,11 @@ export class EventedRun<
     // carry the non-serializable AISpan. Create the WORKFLOW_RUN span here and
     // hold it on Mastra keyed by runId; the event processor nests each step's
     // spans under it (see `WorkflowEventProcessor.resolveRunTracingContext`).
-    const workflowSpan = getOrCreateSpan({
-      type: SpanType.WORKFLOW_RUN,
-      outcome: null,
-      name: `workflow run: '${this.workflowId}'`,
-      entityType: EntityType.WORKFLOW_RUN,
-      entityId: this.workflowId,
-      entityName: this.workflowId,
+    const workflowSpan = startWorkflowRunSpan({
+      workflowId: this.workflowId,
+      runId: this.runId,
+      resourceId: this.resourceId,
       input: inputDataToUse,
-      metadata: { resourceId: this.resourceId, runId: this.runId },
       tracingPolicy: this.tracingPolicy,
       tracingContext,
       requestContext,
@@ -2341,6 +2386,7 @@ export class EventedRun<
 
     // Dispatch-only callers do not own execution spans; the worker may run in
     // another process, so no local span or tracing registry entry is created here.
+    // The worker that takes the start opens the run span (see `processWorkflowStart`).
     // execute() still waits for the worker's finish event in the background so the
     // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
     let markDispatched!: () => void;
@@ -3046,6 +3092,7 @@ export class EventedRun<
           resumePath,
           forEachIndex: params.forEachIndex ?? snapshotResumeLabel?.foreachIndex,
         },
+        runTracingContext: resumeTracingContext,
         pubsub: resumePubsub,
         requestContext,
         actor: params.actor,
@@ -3164,18 +3211,7 @@ export class EventedRun<
     await this.runStorage.updateHeader({ status: 'canceled' });
     this.markCanceled();
 
-    // End the whole span tree now: a step that ignores abortSignal keeps running, so the
-    // execution engine may never unwind and no span in the tree would otherwise be ended.
-    const span = this.workflowRunSpan;
-    // Older observability implementations may only support end({ endTree: true }).
-    const endTree = span?.endTree ?? span?.end;
-    endTree?.call(span, {
-      endTree: true,
-      outcome: 'abort',
-      stopReason: 'caller_cancelled',
-      stopReasonContext: null,
-      attributes: { status: 'canceled' },
-    });
+    endCanceledRunSpan(this.workflowRunSpan);
 
     await this.cancelSuspendedNestedRuns();
   }

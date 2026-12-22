@@ -72,194 +72,194 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'enabled',
-    type: 'boolean',
-    defaultValue: 'false',
-    description:
-      'Whether the background task manager is available. The manager only initializes when this is true and a storage backend is configured. This is a feature-availability switch — it does not opt any tool into background dispatch. Tools must opt in at the tool or agent layer (see the Background tasks guide).',
-  },
-  {
-    name: 'globalConcurrency',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Maximum number of background tasks running concurrently across all agents.',
-  },
-  {
-    name: 'perAgentConcurrency',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '5',
-    description: 'Maximum number of background tasks running concurrently for a single agent.',
-  },
-  {
-    name: 'perOwnerConcurrency',
-    type: 'Record<string, number>',
-    isOptional: true,
-    description:
-      "Per-owner overrides of `perAgentConcurrency`, keyed by the task's `agentId`. Non-agent owners use a namespaced key such as `'mcp-server:ops'`. Overridden owners still count toward `globalConcurrency`, so raise `globalConcurrency` if an override is larger than it.",
-  },
-  {
-    name: 'backpressure',
-    type: "'queue' | 'reject' | 'fallback-sync'",
-    isOptional: true,
-    defaultValue: "'queue'",
-    description:
-      "Behavior when a concurrency limit is reached. 'queue' waits for a slot, 'reject' throws on enqueue, 'fallback-sync' runs the tool synchronously in the agentic loop instead.",
-  },
-  {
-    name: 'defaultTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '300000',
-    description:
-      'Default per-task timeout in milliseconds. `0` means no timeout. Can be overridden per-tool or per-call.',
-  },
-  {
-    name: 'defaultRetries',
-    type: 'RetryConfig',
-    isOptional: true,
-    description: 'Default retry policy applied to tasks that fail.',
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'maxRetries',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '0',
-            description: 'Maximum retry attempts before the task is marked failed.',
-          },
-          {
-            name: 'retryDelayMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '1000',
-            description: 'Delay between retries in milliseconds.',
-          },
-          {
-            name: 'backoffMultiplier',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '2',
-            description: 'Multiplier applied to retryDelayMs on each subsequent attempt.',
-          },
-          {
-            name: 'maxRetryDelayMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '30000',
-            description: 'Upper bound on the retry delay regardless of backoff.',
-          },
-          {
-            name: 'retryableErrors',
-            type: '(error: Error) => boolean',
-            isOptional: true,
-            description: 'Predicate that decides whether a given error should be retried. Default: retry all errors.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'cleanup',
-    type: 'CleanupConfig',
-    isOptional: true,
-    description:
-      'Controls how long task records are kept and how often the cleanup process runs. Cleanup only runs when this option is set, including deletion of tasks whose `expiresAt` has passed.',
-    properties: [
-      {
-        parameters: [
-          {
-            name: 'completedTtlMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '3600000',
-            description:
-              'How long to keep completed task records, in milliseconds. Default: 1 hour. Does not apply to tasks that set their own `expiresAt`; cleanup deletes those once `expiresAt` passes.',
-          },
-          {
-            name: 'failedTtlMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '86400000',
-            description:
-              'How long to keep failed, cancelled, and timed-out task records, in milliseconds. Default: 24 hours. Does not apply to tasks that set their own `expiresAt`.',
-          },
-          {
-            name: 'cleanupIntervalMs',
-            type: 'number',
-            isOptional: true,
-            defaultValue: '60000',
-            description: 'How often the cleanup process runs, in milliseconds. Default: 1 minute.',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'recoverStaleTasksOnStart',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      "Whether the manager recovers abandoned `running` and `pending` tasks on startup. A `running` task is only recovered once its owner's execution lease has expired, so this is safe when several managers share storage. When enabled, the manager scans again once the earliest live lease it found expires, and checks every `leaseDurationMs` for `running` and `pinToWorker` tasks whose worker stopped renewing their lease. See [Execution ownership and recovery](/docs/harness/background-tasks#execution-ownership-and-recovery).",
-  },
-  {
-    name: 'leaseDurationMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '30000',
-    description:
-      'Duration of the execution lease a manager holds on each task it runs, in milliseconds. The owner renews the lease every `leaseDurationMs / 3`. While the lease is live, no other manager recovers the task. Once it expires, the owner is treated as dead. Must be at least `3000`; the manager throws at construction for lower values.',
-  },
-  {
-    name: 'waitTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    description:
-      'How long the agentic loop waits for a background task to complete before moving on. If a task has not finished within this time, the loop proceeds without setting isContinued. Default: undefined (do not wait). Can be overridden per-agent or per-tool.',
-  },
-  {
-    name: 'untilIdleMaxIdleMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '300000',
-    description:
-      'Default idle timeout, in milliseconds, for `agent.stream(..., { untilIdle: true })` calls that do not set `maxIdleMs`. The stream closes when background tasks are still running but no event has arrived for this long. Set it above your longest expected background task so its completion still triggers a continuation turn. A per-call `untilIdle: { maxIdleMs }` takes precedence. Default: 5 minutes.',
-  },
-  {
-    name: 'notifyAgentOnFinish',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Whether a finished deferred task sends the agent a `background-task` signal when no `untilIdle` stream is open for its thread. Set to `false` when your app sends its own completion signal, for example from `onTaskComplete`.',
-  },
-  {
-    name: 'wokenRunsEndAfterTurn',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Temporary opt-in. When `true`, a run that a signal starts on an idle thread ends after its own turn instead of waiting for the background tasks it dispatched, which report back through the `background-task` signal. A signal's own `ifIdle.streamOptions.untilIdle` takes precedence. In the next major release this becomes the only behavior and the option is removed; pass `untilIdle: true` in `ifIdle.streamOptions` to keep a woken run open.",
-  },
-  {
-    name: 'onTaskComplete',
-    type: '(task: BackgroundTask) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Global callback invoked when any background task completes successfully. Fires in addition to per-tool and per-agent callbacks.',
-  },
-  {
-    name: 'onTaskFailed',
-    type: '(task: BackgroundTask) => void | Promise<void>',
-    isOptional: true,
-    description:
-      'Global callback invoked when any background task fails. Fires in addition to per-tool and per-agent callbacks.',
-  },
-]}
+    {
+      name: 'enabled',
+      type: 'boolean',
+      defaultValue: 'false',
+      description:
+        'Whether the background task manager is available. The manager only initializes when this is true and a storage backend is configured. This is a feature-availability switch — it does not opt any tool into background dispatch. Tools must opt in at the tool or agent layer (see the Background tasks guide).',
+    },
+    {
+      name: 'globalConcurrency',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Maximum number of background tasks running concurrently across all agents.',
+    },
+    {
+      name: 'perAgentConcurrency',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '5',
+      description: 'Maximum number of background tasks running concurrently for a single agent.',
+    },
+    {
+      name: 'perOwnerConcurrency',
+      type: 'Record<string, number>',
+      isOptional: true,
+      description:
+        "Per-owner overrides of `perAgentConcurrency`, keyed by the task's `agentId`. Non-agent owners use a namespaced key such as `'mcp-server:ops'`. Overridden owners still count toward `globalConcurrency`, so raise `globalConcurrency` if an override is larger than it.",
+    },
+    {
+      name: 'backpressure',
+      type: "'queue' | 'reject' | 'fallback-sync'",
+      isOptional: true,
+      defaultValue: "'queue'",
+      description:
+        "Behavior when a concurrency limit is reached. 'queue' waits for a slot, 'reject' throws on enqueue, 'fallback-sync' runs the tool synchronously in the agentic loop instead.",
+    },
+    {
+      name: 'defaultTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '300000',
+      description:
+        'Default per-task timeout in milliseconds. `0` means no timeout. Can be overridden per-tool or per-call.',
+    },
+    {
+      name: 'defaultRetries',
+      type: 'RetryConfig',
+      isOptional: true,
+      description: 'Default retry policy applied to tasks that fail.',
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'maxRetries',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '0',
+              description: 'Maximum retry attempts before the task is marked failed.',
+            },
+            {
+              name: 'retryDelayMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '1000',
+              description: 'Delay between retries in milliseconds.',
+            },
+            {
+              name: 'backoffMultiplier',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '2',
+              description: 'Multiplier applied to retryDelayMs on each subsequent attempt.',
+            },
+            {
+              name: 'maxRetryDelayMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '30000',
+              description: 'Upper bound on the retry delay regardless of backoff.',
+            },
+            {
+              name: 'retryableErrors',
+              type: '(error: Error) => boolean',
+              isOptional: true,
+              description: 'Predicate that decides whether a given error should be retried. Default: retry all errors.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'cleanup',
+      type: 'CleanupConfig',
+      isOptional: true,
+      description:
+        'Controls how long task records are kept and how often the cleanup process runs. Cleanup only runs when this option is set, including deletion of tasks whose `expiresAt` has passed.',
+      properties: [
+        {
+          parameters: [
+            {
+              name: 'completedTtlMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '3600000',
+              description:
+                'How long to keep completed task records, in milliseconds. Default: 1 hour. Does not apply to tasks that set their own `expiresAt`; cleanup deletes those once `expiresAt` passes.',
+            },
+            {
+              name: 'failedTtlMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '86400000',
+              description:
+                'How long to keep failed, cancelled, and timed-out task records, in milliseconds. Default: 24 hours. Does not apply to tasks that set their own `expiresAt`.',
+            },
+            {
+              name: 'cleanupIntervalMs',
+              type: 'number',
+              isOptional: true,
+              defaultValue: '60000',
+              description: 'How often the cleanup process runs, in milliseconds. Default: 1 minute.',
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'recoverStaleTasksOnStart',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        "Whether the manager recovers abandoned `running` and `pending` tasks on startup. A `running` task is only recovered once its owner's execution lease has expired, so this is safe when several managers share storage. When enabled, the manager scans again once the earliest live lease it found expires, and checks every `leaseDurationMs` for `running` and `pinToWorker` tasks whose worker stopped renewing their lease. See [Execution ownership and recovery](/docs/harness/background-tasks#execution-ownership-and-recovery).",
+    },
+    {
+      name: 'leaseDurationMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '30000',
+      description:
+        'Duration of the execution lease a manager holds on each task it runs, in milliseconds. The owner renews the lease every `leaseDurationMs / 3`. While the lease is live, no other manager recovers the task. Once it expires, the owner is treated as dead. Must be at least `3000`; the manager throws at construction for lower values.',
+    },
+    {
+      name: 'waitTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      description:
+        'How long the agentic loop waits for a background task to complete before moving on. If a task has not finished within this time, the loop proceeds without setting isContinued. Default: undefined (do not wait). Can be overridden per-agent or per-tool.',
+    },
+    {
+      name: 'untilIdleMaxIdleMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '300000',
+      description:
+        'Default idle timeout, in milliseconds, for `agent.stream(..., { untilIdle: true })` calls that do not set `maxIdleMs`. The stream closes when background tasks are still running but no event has arrived for this long. Set it above your longest expected background task so its completion still triggers a continuation turn. A per-call `untilIdle: { maxIdleMs }` takes precedence. Default: 5 minutes.',
+    },
+    {
+      name: 'notifyAgentOnFinish',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Whether a finished deferred task sends the agent a `background-task` signal when no `untilIdle` stream is open for its thread. Set to `false` when your app sends its own completion signal, for example from `onTaskComplete`.',
+    },
+    {
+      name: 'wokenRunsEndAfterTurn',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Temporary opt-in. When `true`, a run that a signal starts on an idle thread ends after its own turn instead of waiting for the background tasks it dispatched, which report back through the `background-task` signal. A signal's own `ifIdle.streamOptions.untilIdle` takes precedence. In the next major release this becomes the only behavior and the option is removed; pass `untilIdle: true` in `ifIdle.streamOptions` to keep a woken run open.",
+    },
+    {
+      name: 'onTaskComplete',
+      type: '(task: BackgroundTask) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Global callback invoked when any background task completes successfully. Fires in addition to per-tool and per-agent callbacks.',
+    },
+    {
+      name: 'onTaskFailed',
+      type: '(task: BackgroundTask) => void | Promise<void>',
+      isOptional: true,
+      description:
+        'Global callback invoked when any background task fails. Fires in addition to per-tool and per-agent callbacks.',
+    },
+  ]}
 />
 
 ### deployer

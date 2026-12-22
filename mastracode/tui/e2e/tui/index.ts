@@ -70,6 +70,7 @@ import { customPackRenameActiveScenario } from './custom-pack-rename-active.js';
 import { customProviderDeleteScenario } from './custom-provider-delete.js';
 import { customProviderEditShareImportScenario } from './custom-provider-edit-share-import.js';
 import { customProviderEndpointChecksScenario } from './custom-provider-endpoint-checks.js';
+import { customProviderHtmlErrorScenario } from './custom-provider-html-error.js';
 import { customProviderManagementScenario } from './custom-provider-management.js';
 import { customProviderModalValidationScenario } from './custom-provider-modal-validation.js';
 import { customProviderModelSelectorScenario } from './custom-provider-model-selector.js';
@@ -132,6 +133,7 @@ import { mcpSkippedValidationScenario } from './mcp-skipped-validation.js';
 import { missingEmbedderHeadlessScenario, missingEmbedderTuiScenario } from './missing-embedder.js';
 import { modalAndShellScenario } from './modal-and-shell.js';
 import { modeSwitchAppliesPackModelScenario } from './mode-switch-applies-pack-model.js';
+import { modelPickerOrderScenario } from './model-picker-order.js';
 import { modelSearchScenario } from './model-search.js';
 import { modelSelectionApiKeyPromptScenario } from './model-selection-api-key-prompt.js';
 import { modelSelectionCancelEnvScenario } from './model-selection-cancel-env.js';
@@ -340,6 +342,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'connect-command': connectCommandScenario,
   'commit-attribution-prompt': commitAttributionPromptScenario,
   'codex-fast-model-picker': codexFastModelPickerScenario,
+  'model-picker-order': modelPickerOrderScenario,
   'custom-config-dir': customConfigDirScenario,
   'custom-pack-import-overwrite': customPackImportOverwriteScenario,
   'custom-pack-import-rename': customPackImportRenameScenario,
@@ -347,6 +350,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'custom-provider-delete': customProviderDeleteScenario,
   'custom-provider-edit-share-import': customProviderEditShareImportScenario,
   'custom-provider-endpoint-checks': customProviderEndpointChecksScenario,
+  'custom-provider-html-error': customProviderHtmlErrorScenario,
   'custom-provider-management': customProviderManagementScenario,
   'custom-provider-modal-validation': customProviderModalValidationScenario,
   'custom-provider-model-selector': customProviderModelSelectorScenario,

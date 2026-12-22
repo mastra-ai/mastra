@@ -220,6 +220,13 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    */
   resolveThreadId?: ChannelConfig['resolveThreadId'];
 
+  /**
+   * Pick the agent that runs each Slack thread after it is mapped to a Mastra
+   * thread. Same signature as {@link ChannelConfig.dispatchAgent}. Agents only;
+   * agent controllers ignore it.
+   */
+  dispatchAgent?: ChannelConfig['dispatchAgent'];
+
   // ---------------------------------------------------------------------------
   // Slack-specific
   // ---------------------------------------------------------------------------

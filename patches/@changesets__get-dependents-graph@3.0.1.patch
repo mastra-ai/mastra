@@ -1,0 +1,13 @@
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 1c55e1a3bb462949b113c344658b02d06bc4c544..3ea60c6fabb5c6357acc41b946c886bfc7962aad 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -30,7 +30,7 @@ const isProtocolRange = (range) => range.includes(":");
+ const getValidRange = (potentialRange) => {
+ 	if (isProtocolRange(potentialRange)) return null;
+ 	try {
+-		return new Range(potentialRange);
++		return new Range(potentialRange, { includePrerelease: true });
+ 	} catch {
+ 		return null;
+ 	}

@@ -25,26 +25,26 @@ await run.cancel()
 
 <PropertiesTable
   content={[
-  {
-    name: 'No parameters',
-    type: 'void',
-    description: 'This method takes no parameters',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'No parameters',
+      type: 'void',
+      description: 'This method takes no parameters',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<void>',
-    description:
-      'A promise that resolves once cancellation is requested and, if storage is configured, the status update to canceled has been attempted. It does not wait for running steps to stop. Calling cancel() on a run that already finished leaves its status unchanged, except with the Inngest engine. Rejects if storage fails while canceling suspended nested workflow runs.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<void>',
+      description:
+        'A promise that resolves once cancellation is requested and, if storage is configured, the status update to canceled has been attempted. It does not wait for running steps to stop. Calling cancel() on a run that already finished leaves its status unchanged, except with the Inngest engine. Rejects if storage fails while canceling suspended nested workflow runs.',
+    },
+  ]}
 />
 
 ## How cancellation works

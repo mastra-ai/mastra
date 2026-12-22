@@ -1,19 +1,13 @@
 import * as p from '@clack/prompts';
 import color from 'picocolors';
 import { getPublicPackages } from '../pkg/getPublicPackages.js';
-import type { VersionBumps, PreSelectedPackages, BumpType } from '../types.js';
+import type { PreSelectedPackages } from '../types.js';
 
 function getAvailablePackagesForBump(packages: string[], major: string[] = [], minor: string[] = []): string[] {
   return packages.filter(pkg => !major.includes(pkg) && !minor.includes(pkg));
 }
 
-async function promptForVersionBumps({
-  preSelectedPackages,
-  onCancel,
-}: {
-  preSelectedPackages: PreSelectedPackages;
-  onCancel: (message?: string) => never;
-}): Promise<PreSelectedPackages> {
+export async function promptForVersionBumps(preSelectedPackages: PreSelectedPackages): Promise<PreSelectedPackages> {
   const allPackages = await getPublicPackages();
 
   const changedPackages = Array.from(
@@ -81,62 +75,11 @@ async function promptForVersionBumps({
     },
     {
       onCancel: () => {
-        return void onCancel('Version selection cancelled.');
+        p.cancel('Version selection cancelled.');
+        process.exit(0);
       },
     },
   );
 
   return result as PreSelectedPackages;
-}
-
-function processBumpSelections(bumpSelections: PreSelectedPackages, versionBumps: VersionBumps): VersionBumps {
-  const bumpTypes = ['major', 'minor', 'patch'] as const;
-
-  bumpTypes.forEach(bumpType => {
-    const packages = bumpSelections[bumpType];
-    if (Array.isArray(packages)) {
-      packages.forEach(pkg => {
-        versionBumps[pkg] = bumpType as BumpType;
-      });
-    }
-  });
-
-  return versionBumps;
-}
-
-export async function getVersionBumps(
-  {
-    major,
-    minor,
-    patch,
-  }: {
-    major: string[];
-    minor: string[];
-    patch: string[];
-  },
-  onCancel: (message?: string) => never,
-  skipPrompt: boolean,
-): Promise<VersionBumps> {
-  let versionBumps: VersionBumps = {};
-
-  const publicPackages = await getPublicPackages();
-  const packagesByName = new Set(publicPackages.map(pkg => pkg.packageJson.name));
-
-  const preSelectedPackages: PreSelectedPackages = {
-    major: major.filter(pkg => packagesByName.has(pkg)),
-    minor: minor.filter(pkg => packagesByName.has(pkg)),
-    patch: patch.filter(pkg => packagesByName.has(pkg)),
-  };
-
-  if (skipPrompt) {
-    versionBumps = processBumpSelections(preSelectedPackages, versionBumps);
-  } else {
-    const bumpSelections = await promptForVersionBumps({ preSelectedPackages, onCancel });
-
-    if (bumpSelections) {
-      versionBumps = processBumpSelections(bumpSelections, versionBumps);
-    }
-  }
-
-  return versionBumps;
 }

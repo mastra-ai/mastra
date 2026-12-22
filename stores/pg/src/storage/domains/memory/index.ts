@@ -1357,11 +1357,20 @@ export class MemoryPG extends MemoryStorage {
     const tableName = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
     const selectColumns = `id, content, role, type, "createdAt", "createdAtZ", thread_id AS "threadId", "resourceId"`;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
     const targetIds = include.map(inc => inc.id).filter(Boolean);
     if (targetIds.length === 0) return null;
 
+    // No include asks for surrounding messages: read the named rows by id in one query. (#33098)
+    if (include.every(inc => !inc.withPreviousMessages && !inc.withNextMessages)) {
+      const rows = await this.#db.readClient.manyOrNone(
+        `SELECT ${selectColumns} FROM ${tableName} WHERE id = ANY($1::text[])${resourceId ? ` AND "resourceId" = $2` : ''} ORDER BY "createdAt" ASC, id ASC`,
+        resourceId ? [targetIds, resourceId] : [targetIds],
+      );
+      return rows.length === 0 ? null : rows;
+    }
+
+    // Phase 1: Batch-fetch metadata for all target messages in a single query.
+    // This eliminates the correlated subselects that previously ran per-subquery.
     const idPlaceholders = targetIds.map((_, i) => '$' + (i + 1)).join(', ');
     const targetResourceCondition = resourceId ? ` AND "resourceId" = $${targetIds.length + 1}` : '';
     // Found by message id, so without a resource a queued row named here is returned as stored.

@@ -75,23 +75,23 @@ Returns: `Promise<{ acquired: boolean; owner?: string }>`
 
 <PropertiesTable
   content={[
-  {
-    name: 'key',
-    type: 'string',
-    description: 'The lease key, such as a thread key.',
-  },
-  {
-    name: 'owner',
-    type: 'string',
-    description:
-      'Identifier for the owner, such as a `runId`. The same owner can call `acquireLease` idempotently to renew or release.',
-  },
-  {
-    name: 'ttlMs',
-    type: 'number',
-    description: 'Time-to-live in milliseconds for the lease.',
-  },
-]}
+    {
+      name: 'key',
+      type: 'string',
+      description: 'The lease key, such as a thread key.',
+    },
+    {
+      name: 'owner',
+      type: 'string',
+      description:
+        'Identifier for the owner, such as a `runId`. The same owner can call `acquireLease` idempotently to renew or release.',
+    },
+    {
+      name: 'ttlMs',
+      type: 'number',
+      description: 'Time-to-live in milliseconds for the lease.',
+    },
+  ]}
 />
 
 #### `getLeaseOwner(key)`

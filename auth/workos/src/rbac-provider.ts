@@ -88,7 +88,7 @@ export class MastraRBACWorkos implements IRBACProvider<WorkOSUser> {
       );
     }
 
-    this.workos = new WorkOS(apiKey, { clientId });
+    this.workos = new WorkOS(apiKey, { ...options.clientOptions, clientId });
     this.options = options;
 
     // Initialize LRU cache with configurable size and TTL

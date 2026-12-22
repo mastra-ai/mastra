@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps } from 'react';
 import { useAskUserContext } from './ask-user-context';
 import {
   AskUserCustomAnswer,
@@ -19,7 +19,6 @@ export interface AskUserProps extends Omit<ComponentProps<typeof AskUserContaine
   isAnswered?: boolean;
   isSubmitting?: boolean;
   onSubmit: (answer: AskUserAnswer) => void;
-  footer?: ReactNode;
 }
 
 function getValidOptions(options: AskUserPayload['options']): AskUserOption[] {
@@ -63,11 +62,11 @@ function AskUserAnswerControls({ options }: { options: AskUserOption[] }) {
   );
 }
 
-interface AskUserCardContentProps extends Pick<AskUserProps, 'result' | 'isAnswered' | 'isSubmitting' | 'footer'> {
+interface AskUserCardContentProps extends Pick<AskUserProps, 'result' | 'isAnswered' | 'isSubmitting'> {
   options: AskUserOption[];
 }
 
-function AskUserCardContent({ result, isAnswered, isSubmitting, options, footer }: AskUserCardContentProps) {
+function AskUserCardContent({ result, isAnswered, isSubmitting, options }: AskUserCardContentProps) {
   if (result) return <AskUserOutput result={result} />;
   if (isAnswered) return <Badge variant="success">Answered</Badge>;
 
@@ -75,7 +74,6 @@ function AskUserCardContent({ result, isAnswered, isSubmitting, options, footer 
     <>
       <AskUserAnswerControls options={options} />
       {isSubmitting ? <AskUserPending className="mt-3 block" /> : null}
-      {footer}
     </>
   );
 }
@@ -86,7 +84,6 @@ export function AskUser({
   isAnswered = false,
   isSubmitting = false,
   onSubmit,
-  footer,
   ...props
 }: AskUserProps) {
   const options = getValidOptions(payload.options);
@@ -105,13 +102,7 @@ export function AskUser({
     >
       <AskUserBody>
         <AskUserQuestion>{payload.question}</AskUserQuestion>
-        <AskUserCardContent
-          result={result}
-          isAnswered={isAnswered}
-          isSubmitting={isSubmitting}
-          options={options}
-          footer={footer}
-        />
+        <AskUserCardContent result={result} isAnswered={isAnswered} isSubmitting={isSubmitting} options={options} />
       </AskUserBody>
     </AskUserRoot>
   );

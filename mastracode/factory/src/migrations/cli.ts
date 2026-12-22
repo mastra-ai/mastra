@@ -91,7 +91,7 @@ function summary(report: MigrationRunReport): string[] {
       .join(', ');
     const parts = [`  ${entry.id}  ${entry.status}`, counts && `(${counts})`, entry.note && `- ${entry.note}`];
     lines.push(parts.filter(Boolean).join(' '));
-    if (entry.estimate) lines.push(`    about ${entry.estimate.rows} ${entry.estimate.unit} left to change`);
+    if (entry.estimate) lines.push(`    about ${entry.estimate.rows} left to change`);
     for (const missing of entry.missing ?? []) {
       lines.push(
         `    needs ${missing.collection}: ${missing.reason}${missing.createdBy ? ` (created by ${missing.createdBy})` : ''}`,

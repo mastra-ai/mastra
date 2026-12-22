@@ -412,6 +412,7 @@ export async function evaluateGoal(deps: {
             ),
           )
         : undefined;
+      const workingMemory = deps.memory?.getMergedThreadConfig().workingMemory;
       scorer = createGoalScorer({
         mastra,
         judgeModel,
@@ -436,6 +437,12 @@ export async function evaluateGoal(deps: {
                   },
                 },
                 ...(deps.resourceId ? { resource: deps.resourceId } : {}),
+                // The agent's memory tools (`recall`, working memory updates) can use up
+                // the judge's step budget before it decides, so keep only its own history.
+                options: {
+                  observationalMemory: false,
+                  ...(workingMemory?.enabled ? { workingMemory: { ...workingMemory, agentManaged: false } } : {}),
+                },
               },
             }
           : {}),

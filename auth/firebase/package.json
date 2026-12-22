@@ -1,6 +1,6 @@
 {
   "name": "@mastra/auth-firebase",
-  "version": "1.1.6",
+  "version": "1.2.0-alpha.0",
   "description": "Mastra Firebase Auth integration",
   "type": "module",
   "main": "dist/index.js",
@@ -27,7 +27,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "firebase-admin": "^14.5.0"
+    "firebase-admin": "^14.7.0"
   },
   "devDependencies": {
     "@internal/auth": "workspace:*",
@@ -54,6 +54,6 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.12.0"
   }
 }

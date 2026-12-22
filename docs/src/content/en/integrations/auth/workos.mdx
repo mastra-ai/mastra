@@ -92,6 +92,28 @@ export const mastra = new Mastra({
 })
 ```
 
+#### Request timeouts and retries
+
+Use `clientOptions` to configure the WorkOS SDK client that Mastra creates. For example, you can shorten the request timeout and disable SDK retries when your application manages retries separately:
+
+```typescript {8-11} title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraAuthWorkos } from '@mastra/auth-workos'
+
+export const mastra = new Mastra({
+  server: {
+    auth: new MastraAuthWorkos({
+      clientOptions: {
+        timeout: 5_000,
+        maxRetries: 0,
+      },
+    }),
+  },
+})
+```
+
+The `clientOptions` option is also available on `MastraRBACWorkos` and `MastraFGAWorkos`. Configure credentials with the top-level `apiKey` and `clientId` options or their corresponding environment variables.
+
 ### Configuration
 
 #### Default authorization

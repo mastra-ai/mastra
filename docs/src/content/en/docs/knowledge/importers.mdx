@@ -112,6 +112,32 @@ export class HelpDeskImporter extends KnowledgeImporter({
 - **Use `ctx.fetch` and watch `ctx.signal`.** The signal fires when the run is canceled or reaches its time limit. `ctx.fetch` always uses that signal. If you pass your own `signal`, for example `AbortSignal.timeout()`, it's combined with the run's: either one aborts the fetch, so a run that's canceled or out of time never leaves a fetch running. `ctx.fetch` doesn't retry, so handle rate limits and server errors yourself, for example by waiting for the source's `Retry-After` header before trying again.
 - **Throw `KnowledgeImporterSourceError` with the HTTP status** when the source fails. The run ends with a fixed error code, such as `source_auth_failed` for 401 or 403 and `source_rate_limited` for 429, and your error text stays in your own logs.
 
+## Declare a reviewed property schema
+
+Add `propertySchemas` to the importer definition. Use a local key such as `tickets`. For the `help-desk` importer, `tickets` resolves to `help-desk/tickets`. The `incident` type has the qualified identity `help-desk/tickets:incident`. Use `incident` as the local type when writing an item. A standalone `tickets` schema is a different definition.
+
+```ts
+const propertySchemas = {
+  tickets: {
+    strict: true,
+    revision: 'review-1',
+    types: {
+      incident: {
+        propertiesSchema: {
+          type: 'object' as const,
+          properties: { severity: { type: 'string' as const } },
+          required: ['severity'],
+        },
+      },
+    },
+  },
+}
+```
+
+`strict` defaults to `false`. Flexible schemas validate known fields and allow extra metadata. Strict schemas require a declared type with its own properties schema and reject extra fields. A writer can't override strictness.
+
+On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe. Changing a pinned definition, removing its revision, or pinning an existing unversioned definition in place rejects the entire registration. Use a new name or migrate explicitly. Restarting doesn't upgrade stored definitions.
+
 ## Place items in a tree
 
 Set `parent` to another item's `sourceId` to nest pages. You can send a child before its parent. Until the parent is imported, the child waits directly under the target. After the parent is written, Knowledge moves waiting children under it in bounded batches, in the same run or a later one.

@@ -1,9 +1,10 @@
 import stripAnsi from 'strip-ansi';
 import { describe, expect, it, vi } from 'vitest';
 
-const { headerOptionsMock, updateStatusLineMock } = vi.hoisted(() => ({
+const { headerOptionsMock, updateStatusLineMock, keycapTheme } = vi.hoisted(() => ({
   headerOptionsMock: vi.fn(),
   updateStatusLineMock: vi.fn(),
+  keycapTheme: { current: 'dark' },
 }));
 
 vi.mock('node:child_process', () => ({
@@ -50,7 +51,8 @@ vi.mock('../components/banner.js', () => ({
 }));
 
 vi.mock('../components/surface.js', () => ({
-  keyHint: (key: string, description: string) => `[${key}] ${description}`,
+  keyHint: (key: string, description: string) =>
+    keycapTheme.current === 'dark' ? `[${key}] ${description}` : `<${key}> ${description}`,
 }));
 
 vi.mock('../components/task-progress.js', () => ({
@@ -71,6 +73,7 @@ vi.mock('../model-packs/apply.js', () => ({
 
 import { buildLayout, subscribeToAgentController } from '../setup.js';
 import { updateStatusLine } from '../status-line.js';
+import { applyThemeMode } from '../theme.js';
 
 function textOf(child: unknown) {
   const c = child as { text?: string; render?: (width: number) => string[] };
@@ -200,6 +203,19 @@ describe('buildLayout startup header', () => {
     expect(hints.render(10)).toEqual([]);
   });
 
+  it('repaints startup hints in the current theme after a theme change', () => {
+    const { state, uiChildren } = createState();
+
+    buildLayout(state, vi.fn());
+    keycapTheme.current = 'light';
+
+    try {
+      expect(textOf(uiChildren[3])).toBe('  <shift+tab> cycle modes · </help> info & shortcuts');
+    } finally {
+      keycapTheme.current = 'dark';
+    }
+  });
+
   it('lays the status line out again when the footer renders at a new width', () => {
     const { state } = createState();
     buildLayout(state, vi.fn());
@@ -210,6 +226,23 @@ describe('buildLayout startup header', () => {
     state.footer.render(50);
 
     expect(updateStatusLineMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('lays the status line out again after a theme change', () => {
+    const { state } = createState();
+    buildLayout(state, vi.fn());
+    state.footer.render(80);
+    updateStatusLineMock.mockClear();
+
+    try {
+      applyThemeMode('light');
+      state.footer.render(80);
+      state.footer.render(80);
+    } finally {
+      applyThemeMode('dark');
+    }
+
+    expect(updateStatusLineMock).toHaveBeenCalledTimes(1);
   });
 
   it('serializes controller event handling so abort cleanup cannot interleave with stream updates', async () => {

@@ -93,6 +93,14 @@ type CompletedToolResult = {
 
 const STAMP_ATTEMPTS = 3;
 
+/** The phase the card was in at `at`, by its stage history; undefined when the history doesn't say. */
+function phaseAt(item: Card, at: Date): string | undefined {
+  const time = at.getTime();
+  return item.stageHistory?.findLast(
+    entry => Date.parse(entry.enteredAt) <= time && (entry.exitedAt === undefined || Date.parse(entry.exitedAt) > time),
+  )?.stage;
+}
+
 /** When the card's current visit to `stage` began, if it is in `stage` alone. */
 function openEntry(item: Card, stage: string): string | undefined {
   if (item.stages.length !== 1 || item.stages[0] !== stage) return undefined;
@@ -1033,6 +1041,11 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         }
       }
     }
+    // Roles can share a session thread, so a binding reads the results other roles' runs left there.
+    // A result made while a role's phase worked the card is that role's binding's to act on, even
+    // once the card moved on (a done card's final reconcile reads every binding's thread).
+    const made = phaseAt(item, toolResult.messageCreatedAt) ?? item.stages[0]!;
+    if (definition?.phases[made]?.kind === 'working' && !roleWorksPhase(definition, made, binding.role)) return;
     const rule = resolveBoardToolRule(boards, board, toolResult.toolName);
     if (!rule) return;
     const ingressId = JSON.stringify([
@@ -1047,6 +1060,21 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       ingressId,
     );
     if (prior) return;
+    // One call is acted on once: a binding sharing the thread may already have acted on it, as the
+    // final reconcile of a done card reads every binding's thread.
+    const sharing = (
+      await this.options.storage.listRunBindings(binding.orgId, binding.factoryProjectId, item.id)
+    ).filter(other => other.id !== binding.id && other.threadId === binding.threadId);
+    for (const other of sharing) {
+      const theirs = JSON.stringify([other.id, other.threadId, toolResult.assistantMessageId, toolResult.toolCallId]);
+      const recorded = await this.options.storage.getTransitionResultByIngress(
+        binding.orgId,
+        binding.factoryProjectId,
+        theirs,
+      );
+      // A binding that read the call and decided nothing leaves it to this one.
+      if (Array.isArray(recorded?.decisions) && recorded.decisions.length > 0) return;
+    }
     const context: FactoryToolResultRuleContext = {
       tenant: { orgId: binding.orgId, projectId: binding.factoryProjectId },
       actor: { type: 'agent', bindingId: binding.id, role: binding.role },
@@ -1104,6 +1132,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       factoryProjectId: binding.factoryProjectId,
       workItemId: item.id,
       ingress: { identity: ingressId },
+      // Bindings sharing the thread read the same call: only one of them acts on it.
+      claim: JSON.stringify(['toolCall', binding.threadId, toolResult.assistantMessageId, toolResult.toolCallId]),
       expectedRevision: item.revision,
       actor: { ...context.actor },
       outcome,

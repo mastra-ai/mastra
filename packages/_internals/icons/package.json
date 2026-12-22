@@ -1,6 +1,6 @@
 {
   "name": "@internal/icons",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Icon names and colors stored by Mastra hosts, shared by servers and the design system without React",
   "private": true,
   "type": "module",

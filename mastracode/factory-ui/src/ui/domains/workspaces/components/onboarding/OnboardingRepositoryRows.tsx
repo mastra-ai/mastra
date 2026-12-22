@@ -9,7 +9,7 @@ import type { SourceControlRepository } from '../../services/github';
 import type { SourceControlHost } from '../../services/sourceControlHosts';
 
 const EMPTY_REPOSITORIES = {
-  github: 'No repositories are shared with the Mastra GitHub App yet. Use Manage access to add some.',
+  github: "No repositories are shared with Factory's GitHub app yet. Add some from Manage.",
   gitlab: 'No GitLab projects found.',
 } as const;
 

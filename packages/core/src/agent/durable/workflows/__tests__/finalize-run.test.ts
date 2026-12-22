@@ -485,6 +485,111 @@ describe('runDurableFinishSideEffects', () => {
     expect(flushMessages).not.toHaveBeenCalled();
   });
 
+  describe('when the final output processor fails', () => {
+    async function finishWithFailingProcessor({
+      structuredOutput,
+      trailingCompletionCheck,
+    }: {
+      structuredOutput?: boolean;
+      trailingCompletionCheck?: boolean;
+    }) {
+      let flushed: MessageList | undefined;
+      const flushMessages = vi.fn(async (list: MessageList) => {
+        flushed = list;
+      });
+      globalRunRegistry.set('run-1', {
+        isPlaceholder: false,
+        outputProcessors: [
+          {
+            id: 'guard',
+            processOutputResult: async () => {
+              throw new Error('guard backend down');
+            },
+          },
+        ],
+        saveQueueManager: { flushMessages },
+        memory: { createThread: vi.fn() },
+      } as unknown as RunRegistryEntry);
+
+      const answer = JSON.stringify({ name: 'Alice', age: 30 });
+      const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
+      list.add({ role: 'user', content: 'who is it?' }, 'user');
+      list.add(
+        {
+          id: 'reply',
+          role: 'assistant',
+          createdAt: new Date(),
+          content: {
+            format: 2,
+            parts: [
+              { type: 'step-start' },
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'lookup', args: {}, result: 'found' },
+              },
+              { type: 'step-start' },
+              { type: 'text', text: answer },
+            ],
+          },
+        } as any,
+        'response',
+      );
+      if (trailingCompletionCheck) {
+        list.add(
+          {
+            id: 'check',
+            role: 'assistant',
+            createdAt: new Date(),
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'completion feedback' }],
+              metadata: { completionResult: { passed: true } },
+            },
+          } as any,
+          'response',
+        );
+      }
+
+      await expect(
+        runDurableFinishSideEffects({
+          runId: 'run-1',
+          initData: {
+            ...makeInitData({ threadId: 'thread-1', resourceId: 'resource-1', threadExists: true }),
+            ...(structuredOutput
+              ? {
+                  options: {
+                    structuredOutput: {
+                      schema: { type: 'object', properties: { name: { type: 'string' }, age: { type: 'number' } } },
+                    },
+                  },
+                }
+              : {}),
+          } as unknown as DurableAgenticWorkflowInput,
+          messageListState: list.serialize(),
+          outputResult: { text: answer, finishReason: 'stop' } as any,
+        }),
+      ).rejects.toThrow();
+      expect(flushMessages).toHaveBeenCalledTimes(1);
+      return flushed!.get.response.db();
+    }
+
+    it('drops the rejected answer, not a trailing completion-check message', async () => {
+      const saved = await finishWithFailingProcessor({ trailingCompletionCheck: true });
+      const reply = saved.find(m => m.id === 'reply')!;
+      expect(reply.content.parts.map(p => p.type)).toEqual(['step-start', 'tool-invocation', 'step-start']);
+      expect(saved.find(m => m.id === 'check')?.content.parts).toEqual([
+        expect.objectContaining({ type: 'text', text: 'completion feedback' }),
+      ]);
+    });
+
+    it('drops the rejected structured output with the answer', async () => {
+      const saved = await finishWithFailingProcessor({ structuredOutput: true });
+      const reply = saved.find(m => m.id === 'reply')!;
+      expect(reply.content.parts.some(p => p.type === 'tool-invocation')).toBe(true);
+      expect(reply.content.metadata?.structuredOutput).toBeUndefined();
+    });
+  });
+
   it('restores MastraMemory for output processors when the snapshot dropped it (#26147)', async () => {
     let seen: any;
     globalRunRegistry.set('run-1', {

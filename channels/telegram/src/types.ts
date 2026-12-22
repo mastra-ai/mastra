@@ -203,6 +203,8 @@ export interface TelegramProviderConfigBase {
   chatOptions?: ChannelConfig['chatOptions'];
   /** Resolve the memory `resourceId` before a channel thread is created. See `ChannelConfig.resolveResourceId`. */
   resolveResourceId?: ChannelConfig['resolveResourceId'];
+  /** Pick the agent that runs each channel thread. See `ChannelConfig.dispatchAgent`. */
+  dispatchAgent?: ChannelConfig['dispatchAgent'];
   /**
    * Resolve `waitUntil` from the request's Hono `Context` (serverless runtimes
    * whose `waitUntil` derives from the request). See `ChannelConfig.resolveWaitUntil`.

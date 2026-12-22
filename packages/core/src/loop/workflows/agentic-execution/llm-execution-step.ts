@@ -85,6 +85,7 @@ import {
   BACKGROUND_TASK_MANAGER_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
   EAGER_TOOL_EXECUTION_KEY,
+  FAILED_STEP_USAGE_KEY,
   GENERATE_ID_KEY,
   INITIAL_SIGNAL_ECHOES_KEY,
   MEMORY_CONFIG_KEY,
@@ -113,6 +114,7 @@ import { buildMemoryHeaders, mergeLlmCallHeaders } from '../../shared/merge-llm-
 import { describeNonSuccessFinishReason } from '../../shared/non-success-finish-reason';
 import { persistUnavailableAttachments } from '../../shared/persist-unavailable-attachments';
 import { recordTerminalErrorMessage } from '../../shared/record-terminal-error-message';
+import { remapReusedToolCallIds } from '../../shared/remap-reused-tool-call-ids';
 import { snapshotSignalOutcome } from '../../shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../shared/steps/process-chunk-core';
@@ -1396,20 +1398,18 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
   workspace,
   outputWriter,
   mastra,
+  snapshotMastra,
   tracingScope,
   rotateResponseMessageId: rotateLoopResponseMessageId,
   eagerCoordinator,
   eagerToolCallStep,
   runAbortSignal,
+  streamState,
 }: OuterLLMRun<TOOLS, OUTPUT> & {
   toolCallForeachOptions?: ToolCallForeachOptions;
   eagerCoordinator?: EagerToolExecutionCoordinator;
   eagerToolCallStep?: { execute: (context: any) => Promise<unknown> };
 }) {
-  // Captured on the first step execution rather than here: a resumed run
-  // restores its saved message list (including processor-added untagged system
-  // messages, #24844) after this closure is built.
-  let initialUntaggedSystemMessages: ReturnType<MessageList['getSystemMessages']> | undefined;
   const configuredToolCallConcurrency = resolveConfiguredToolCallConcurrency(toolCallConcurrency);
 
   let currentIteration = 0;
@@ -1453,7 +1453,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       currentIteration++;
       // Resolve run-scoped state from either the Mastra-managed RunScope or
       // the legacy `_internal` bag (back-compat for tests).
-      const scopeCtx: RunScopeContext = { mastra, runId, _internal };
+      const scopeCtx: RunScopeContext = { mastra: mastra ?? snapshotMastra, runId, _internal };
 
       // Input queued while this request has produced only reasoning cancels the request
       // (not the run), and the step returns so the loop asks again with that input.
@@ -1856,8 +1856,11 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         }
         // Reset the mutable untagged bucket before each step execution. Tagged
         // processor-owned buckets remain on messageList and are assembled later.
-        initialUntaggedSystemMessages ??= messageList.getSystemMessages();
-        messageList.replaceAllSystemMessages(initialUntaggedSystemMessages);
+        // Captured here rather than when the step is built, so it includes what
+        // processInput added (#24844). A resumed run gets it from the suspended
+        // state: its restored list also holds the suspended step's own messages.
+        streamState.initialUntaggedSystemMessages ??= messageList.getSystemMessages();
+        messageList.replaceAllSystemMessages(streamState.initialUntaggedSystemMessages);
 
         // Per-model modelSettings shallow-merge on top of call-time modelSettings,
         // resolved once here so that input processors see (and can override) the
@@ -2517,9 +2520,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Capture the provider boundary before processors can hold its finish chunk
         // or replace the logical result with a guardrail. A rejected buffered reply
         // does not retroactively reject the completed physical request.
-        const providerStream =
-          modelSpanTracker?.wrapInferenceStream?.(modelResult as ReadableStream<ChunkType<OUTPUT>>) ??
-          (modelResult as ReadableStream<ChunkType<OUTPUT>>);
+        const modelStream = remapReusedToolCallIds(
+          modelResult as ReadableStream<ChunkType<OUTPUT>>,
+          messageList,
+          toolName => currentStep.tools?.[toolName] || findProviderToolByName(currentStep.tools, toolName),
+        );
+        const providerStream = modelSpanTracker?.wrapInferenceStream?.(modelStream) ?? modelStream;
         const outputStream = new MastraModelOutput<OUTPUT>({
           model: {
             modelId: currentStep.model.modelId,
@@ -3502,6 +3508,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         });
 
         safeEnqueue(controller, errorChunk);
+        tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
         await options?.onError?.({ error: deferredError });
         runState.setState({ deferredErrorChunk: undefined });
       }
@@ -3634,6 +3641,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             // For now, we just capture the tripwire
           } else {
             logger?.error('Error in processOutputStep processors:', error);
+            // The model call finished, so the run's onError counts the tokens it reported.
+            tracingScope?.set(FAILED_STEP_USAGE_KEY, outputStream._getImmediateUsage());
             throw error;
           }
         }

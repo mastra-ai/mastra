@@ -20,6 +20,7 @@ import type { Agent } from '../agent';
 import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
@@ -71,7 +72,13 @@ export interface DurableRunRuntimeOptions {
 export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown; ran?: boolean };
 
 export interface DurableRunHooks {
-  emitError(runId: string, error: Error, generation?: number, thread?: 'end' | 'none'): Promise<void>;
+  emitError(
+    runId: string,
+    error: Error,
+    generation?: number,
+    thread?: 'end' | 'none',
+    runHooks?: 'fire' | 'skip',
+  ): Promise<void>;
   settleExecution(runId: string, fence: ExecutionFence | undefined, outcome: DurableRunOutcome): Promise<void>;
   deleteRunSnapshots(runId: string): Promise<void>;
 }
@@ -672,7 +679,7 @@ export class DurableRunRuntime {
       type: AgentStreamEventTypes.ERROR,
       runId,
       data: {
-        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        error: errorEventFieldsOf(error),
         ...(delivery ? { delivery } : {}),
       },
     };
@@ -814,7 +821,8 @@ export class DurableRunRuntime {
     if (!fence.deadlineError) return false;
     if (!entry.deadlineErrorRedelivered) {
       entry.deadlineErrorRedelivered = true;
-      await this.#hooks.emitError(fence.runId, fence.deadlineError, fence.generation);
+      // Settlement already reported the deadline; this only delivers it to a subscriber that wasn't ready then.
+      await this.#hooks.emitError(fence.runId, fence.deadlineError, fence.generation, undefined, 'skip');
     }
     return true;
   }

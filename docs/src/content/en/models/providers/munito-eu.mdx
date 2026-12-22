@@ -7,7 +7,7 @@ description: "Browse Munito AI (EU) model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/munito-eu.svg" alt="Munito AI (EU) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Munito AI (EU)
 
-Access 4 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
+Access 12 Munito AI (EU) models through Mastra's model router. Authentication is handled automatically using the `MUNITO_API_KEY` environment variable.
 
 Learn more in the [Munito AI (EU) documentation](https://docs.munito.ai/regions).
 
@@ -46,7 +46,67 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "munito-eu/aleph-alpha/kolibri-1",
+    "model": "munito-eu/allenai/molmo3-4b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 12800,
+    "maxOutput": 11520,
+    "inputCost": 0.28,
+    "outputCost": 0.83
+  },
+  {
+    "model": "munito-eu/deepseek-ai/deepseek-v4.1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
+    "model": "munito-eu/deepseek-ai/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.25,
+    "outputCost": 1
+  },
+  {
+    "model": "munito-eu/google/gemma-4-12b",
+    "imageInput": false,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 32768,
+    "maxOutput": 29491,
+    "inputCost": 0.11,
+    "outputCost": 0.33
+  },
+  {
+    "model": "munito-eu/munito/deepseek-v4.1-flash-1017-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.3,
+    "outputCost": 1
+  },
+  {
+    "model": "munito-eu/qwen/qwen4-35b-a3b",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -54,12 +114,12 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 943718,
-    "inputCost": 0.16,
-    "outputCost": 0.56
+    "inputCost": 0.066,
+    "outputCost": 0.4
   },
   {
-    "model": "munito-eu/deepseek-ai/deepseek-v4-flash",
-    "imageInput": false,
+    "model": "munito-eu/thinkingmachines/inkling-2-mini",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -67,31 +127,19 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 943718,
     "inputCost": 0.11,
-    "outputCost": 0.28
+    "outputCost": 0.44
   },
   {
-    "model": "munito-eu/qwen/qwen3.8-27b",
+    "model": "munito-eu/xiaofengalg/mechvl-4b-rl",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 235929,
-    "inputCost": 0.2,
-    "outputCost": 2.7
-  },
-  {
-    "model": "munito-eu/zai-org/glm-5.3-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 943718,
-    "inputCost": 0.15,
-    "outputCost": 0.5
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 14745,
+    "inputCost": 0.28,
+    "outputCost": 0.83
   }
 ]}
 />

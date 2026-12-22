@@ -7,7 +7,7 @@ description: "Browse Kitani model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kitani.svg" alt="Kitani logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kitani
 
-Access 9 Kitani models through Mastra's model router. Authentication is handled automatically using the `KITANI_API_KEY` environment variable.
+Access 4 Kitani models through Mastra's model router. Authentication is handled automatically using the `KITANI_API_KEY` environment variable.
 
 Learn more in the [Kitani documentation](https://kitani.ai/docs).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "kitani/deepseek/deepseek-v4-pro-0813"
+  model: "kitani/google/gemma-4-12b-it"
 });
 
 // Generate a response
@@ -45,42 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "kitani/deepseek/deepseek-v4-pro-0813",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 1.2,
-    "outputCost": 3.8
-  },
-  {
-    "model": "kitani/deepseek/deepseek-v4.1-flash-1017",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 0.25,
-    "outputCost": 1.1
-  },
-  {
-    "model": "kitani/deepseek/deepseek-v4.1-flash-1017-thinking",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 384000,
-    "inputCost": 0.25,
-    "outputCost": 1.1
-  },
   {
     "model": "kitani/google/gemma-4-12b-it",
     "imageInput": false,
@@ -128,30 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 4096,
     "inputCost": 0.09027,
     "outputCost": 0.10863
-  },
-  {
-    "model": "kitani/z-ai/glm-5.3",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 1.3,
-    "outputCost": 4.25
-  },
-  {
-    "model": "kitani/z-ai/glm-5.3-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.15,
-    "outputCost": 0.5
   }
 ]}
 />
@@ -171,7 +111,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.kitani.ai/v1",
-    id: "kitani/deepseek/deepseek-v4-pro-0813",
+    id: "kitani/google/gemma-4-12b-it",
     apiKey: process.env.KITANI_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -192,8 +132,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "kitani/z-ai/glm-5.3-flash"
-      : "kitani/deepseek/deepseek-v4-pro-0813";
+      ? "kitani/mistralai/mistral-nemo-instruct-2407"
+      : "kitani/google/gemma-4-12b-it";
   }
 });
 ```

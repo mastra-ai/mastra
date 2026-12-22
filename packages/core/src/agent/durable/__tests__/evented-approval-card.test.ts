@@ -1,0 +1,262 @@
+/**
+ * COR-1795: on an evented run that two workers share, the Slack approval card sometimes never posts.
+ * The run pauses for approval, but the thread shows nothing to click.
+ *
+ * Two Mastra instances share storage, a server cache and a pubsub that delivers each event as JSON, as
+ * one reaching other processes does. Both have the agent's channel configured against one chat thread.
+ * A starts the run and reads its stream. With `handOff`, A stops taking steps during its model step, so
+ * B runs the tool step that asks for approval.
+ */
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { InMemoryServerCache } from '../../../cache';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../../../channels/output-processor';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage/mock';
+import type { ChunkType } from '../../../stream/types';
+import { createTool } from '../../../tools';
+import { Agent } from '../../agent';
+
+const PLATFORM = 'demo';
+const THREAD_ID = 'channel-thread';
+const RESOURCE_ID = 'channel-user';
+const EXTERNAL_THREAD_ID = `${PLATFORM}:C0001:1700000000.000100`;
+
+class JsonEventEmitterPubSub extends EventEmitterPubSub {
+  override publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
+/** One chat thread both processes post to, as a Slack thread is. */
+function chatPlatform() {
+  const posts: Array<{ host: string; content: unknown; id: string; edits?: string }> = [];
+  const adapterFor = (host: string) =>
+    ({
+      name: PLATFORM,
+      postMessage: vi.fn(async (_threadId: string, content: unknown) => {
+        const id = `m${posts.length + 1}`;
+        posts.push({ host, content, id });
+        return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
+      }),
+      editMessage: async (_threadId: string, id: string, content: unknown) => {
+        posts.push({ host, content, id, edits: id });
+        return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
+      },
+      deleteMessage: async () => {},
+      addReaction: async () => {},
+      removeReaction: async () => {},
+      handleWebhook: async () => new Response('ok'),
+      initialize: async () => {},
+      fetchMessages: async () => [],
+      encodeThreadId: (...parts: string[]) => parts.join(':'),
+      decodeThreadId: (id: string) => id.split(':'),
+      channelIdFromThreadId: (id: string) => id.split(':').slice(0, 2).join(':'),
+      renderFormatted: (t: string) => t,
+      fetchThread: async () => null,
+      startTyping: async () => {},
+      parseMessage: (raw: unknown) => raw,
+      userName: 'Bot',
+    }) as any;
+  const cards = () => posts.filter(post => JSON.stringify(post.content).includes('tool_approve:'));
+  return { posts, adapterFor, cards };
+}
+
+function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls') {
+  return {
+    stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+      { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'id-0', modelId: 'mock-model-id', timestamp: new Date(0) },
+      ...parts,
+      { type: 'finish', finishReason, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+    ]),
+    rawCall: { rawPrompt: null, rawSettings: {} },
+  };
+}
+
+type Gate = { entered: () => void; started: Promise<void>; release: () => void; released: Promise<void> };
+function gate(): Gate {
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => (entered = resolve));
+  const released = new Promise<void>(resolve => (release = resolve));
+  return { entered, started, release, released };
+}
+
+const cleanup: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+async function untilChatReady(agent: Agent) {
+  const channels = agent.getChannels() as unknown as { chat?: unknown } | null;
+  await vi.waitFor(() => expect(channels?.chat).toBeTruthy(), { timeout: 5_000 });
+}
+
+/**
+ * Runs a channel-backed agent whose tool needs approval until the run parks on it.
+ * @param handOff - A stops taking steps during its model step, so B runs the tool step
+ * @param liveRender - The run starts with the render context an inbound platform event stashes
+ */
+async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveRender: boolean }) {
+  const storage = new InMemoryStore();
+  const pubsub = new JsonEventEmitterPubSub();
+  const cache = new InMemoryServerCache();
+  const platform = chatPlatform();
+  const g = gate();
+  let modelCalls = 0;
+  const deployedOn: string[] = [];
+  const model = new MockLanguageModelV2({
+    doStream: async () => {
+      modelCalls++;
+      if (modelCalls === 1) {
+        g.entered();
+        if (handOff) await g.released;
+        return modelStream(
+          [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'deploy', input: '{}' }],
+          'tool-calls',
+        );
+      }
+      return modelStream(
+        [
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: 'All done.' },
+          { type: 'text-end', id: 't' },
+        ],
+        'stop',
+      );
+    },
+  }) as unknown as LanguageModelV2;
+
+  const instance = (host: string) => {
+    const agent = new Agent({
+      id: 'approval-agent',
+      name: 'Approval Agent',
+      instructions: 'Deploy when asked.',
+      model,
+      memory: new MockMemory({ storage }),
+      tools: {
+        deploy: createTool({
+          id: 'deploy',
+          description: 'Deploys.',
+          inputSchema: z.object({}),
+          requireApproval: true,
+          execute: async () => {
+            deployedOn.push(host);
+            return { deployed: host };
+          },
+        }),
+      },
+      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming: false } } },
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({ agents: { 'approval-agent': agent }, storage, pubsub, cache, logger: false });
+    cleanup.push(() => mastra.shutdown());
+    return { mastra, agent };
+  };
+
+  const a = instance('A');
+  const b = instance('B');
+  await untilChatReady(a.agent);
+  await untilChatReady(b.agent);
+  const memoryStore = (await storage.getStore('memory'))!;
+  await memoryStore.saveThread({
+    thread: {
+      id: THREAD_ID,
+      resourceId: RESOURCE_ID,
+      title: 'a channel conversation',
+      metadata: {
+        channel_platform: PLATFORM,
+        channel_externalThreadId: EXTERNAL_THREAD_ID,
+        channel_externalChannelId: 'demo:C0001',
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  });
+
+  await a.mastra.startWorkers();
+  if (handOff) await b.mastra.startWorkers();
+
+  const requestContext = new RequestContext();
+  if (liveRender) {
+    const channels = a.agent.getChannels() as any;
+    requestContext.set(
+      CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+      channels._buildRenderContext(channels.chat.thread(EXTERNAL_THREAD_ID), PLATFORM),
+    );
+  }
+
+  const output = await a.mastra.getAgent('approval-agent').stream('Deploy it.', {
+    memory: { thread: THREAD_ID, resource: RESOURCE_ID },
+    requireToolApproval: true,
+    maxSteps: 3,
+    requestContext,
+  });
+  const chunks: ChunkType<any>[] = [];
+  void (async () => {
+    for await (const chunk of output.fullStream) chunks.push(chunk);
+  })();
+
+  if (handOff) {
+    await g.started;
+    const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+    const stopped = a.mastra.stopWorkers({ drainTimeout: 10_000 });
+    await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+    g.release();
+    await stopped;
+  }
+  await vi.waitFor(() => expect(chunks.some(chunk => chunk.type === 'tool-call-approval')).toBe(true), {
+    timeout: 15_000,
+  });
+  /** Clicks a card button on A, the process the platform's webhooks reach. */
+  const click = (action: 'tool_approve' | 'tool_deny') => {
+    const channels = a.agent.getChannels() as any;
+    return channels.sdk.processAction({
+      actionId: `${action}:call-1`,
+      adapter: channels.adapters[PLATFORM],
+      messageId: platform.cards()[0]!.id,
+      threadId: EXTERNAL_THREAD_ID,
+      thread: { id: EXTERNAL_THREAD_ID, channelId: 'demo:C0001', isDM: false },
+      user: { userId: 'U1', userName: 'alice', fullName: 'alice', isBot: false, isMe: false },
+      raw: {},
+    });
+  };
+  return { platform, click, deployedOn };
+}
+
+describe('an evented run that asks for approval posts one approval card', () => {
+  for (const liveRender of [true, false]) {
+    const started = liveRender ? 'from a platform event' : 'with no platform event';
+    it(`when one process runs every step, started ${started}`, async () => {
+      const { platform } = await runUntilParked({ handOff: false, liveRender });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      expect(platform.cards()[0]!.host).toBe('A');
+    }, 30_000);
+
+    it(`when another process runs the tool step, started ${started}`, async () => {
+      const { platform } = await runUntilParked({ handOff: true, liveRender });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+    }, 30_000);
+  }
+
+  for (const action of ['tool_approve', 'tool_deny'] as const) {
+    it(`answering the card another process posted with ${action} resumes the run and replies in the thread`, async () => {
+      const { platform, click, deployedOn } = await runUntilParked({ handOff: true, liveRender: true });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      expect(deployedOn).toHaveLength(0);
+      await click(action);
+      await vi.waitFor(
+        () => expect(platform.posts.some(post => JSON.stringify(post.content).includes('All done.'))).toBe(true),
+        { timeout: 15_000 },
+      );
+      expect(platform.cards()).toHaveLength(1);
+      expect(deployedOn).toHaveLength(action === 'tool_approve' ? 1 : 0);
+    }, 30_000);
+  }
+});

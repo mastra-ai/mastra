@@ -110,6 +110,8 @@ const knowledge = new Knowledge({
 
 ## Write pages
 
+Use `knowledge_page` with `schema`, `type` and `properties` to create a structured page. For example, a ticket can carry `properties: { count: 2 }`. Read the page with `knowledge_read` before replacing its properties. Pass the returned `version` as `expectedVersion`. A body edit that omits `properties` preserves the current values.
+
 With the write tools, an agent can:
 
 - Create and edit pages, and move, merge or delete them.

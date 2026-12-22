@@ -62,30 +62,30 @@ new SensitiveDataFilter(options?: SensitiveDataFilterOptions)
 
 <PropertiesTable
   content={[
-  {
-    name: 'sensitiveFields',
-    type: 'string[]',
-    description:
-      'Complete list of field names to redact. Matching is case-insensitive and ignores separators. Replaces the default list when provided.',
-    isOptional: true,
-    defaultValue:
-      "['password', 'token', 'secret', 'apikey', 'secretkey', 'accesskey', 'auth', 'authorization', 'bearer', 'bearertoken', 'jwt', 'credential', 'clientsecret', 'privatekey', 'refresh', 'ssn']",
-  },
-  {
-    name: 'redactionToken',
-    type: 'string',
-    description: 'Replacement value used for full redaction and short values under partial redaction.',
-    isOptional: true,
-    defaultValue: "'[REDACTED]'",
-  },
-  {
-    name: 'redactionStyle',
-    type: "'full' | 'partial' | 'indexed'",
-    description: 'Controls how matched values are redacted.',
-    isOptional: true,
-    defaultValue: "'full'",
-  },
-]}
+    {
+      name: 'sensitiveFields',
+      type: 'string[]',
+      description:
+        'Complete list of field names to redact. Matching is case-insensitive and ignores separators. Replaces the default list when provided.',
+      isOptional: true,
+      defaultValue:
+        "['password', 'token', 'secret', 'apikey', 'secretkey', 'accesskey', 'auth', 'authorization', 'bearer', 'bearertoken', 'jwt', 'credential', 'clientsecret', 'privatekey', 'refresh', 'ssn']",
+    },
+    {
+      name: 'redactionToken',
+      type: 'string',
+      description: 'Replacement value used for full redaction and short values under partial redaction.',
+      isOptional: true,
+      defaultValue: "'[REDACTED]'",
+    },
+    {
+      name: 'redactionStyle',
+      type: "'full' | 'partial' | 'indexed'",
+      description: 'Controls how matched values are redacted.',
+      isOptional: true,
+      defaultValue: "'full'",
+    },
+  ]}
 />
 
 ```typescript
@@ -214,12 +214,12 @@ export function redactSpan(span: AnySpan): AnySpan {
 
 <PropertiesTable
   content={[
-  {
-    name: 'span',
-    type: 'AnySpan',
-    description: 'Span whose attributes, metadata, input, output, error information, and request context are filtered.',
-  },
-]}
+    {
+      name: 'span',
+      type: 'AnySpan',
+      description: 'Span whose attributes, metadata, input, output, error information, and request context are filtered.',
+    },
+  ]}
 />
 
 Returns: `AnySpan`
@@ -240,11 +240,11 @@ Returns: `Promise<void>`
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Processor identifier.',
-    defaultValue: "'sensitive-data-filter'",
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Processor identifier.',
+      defaultValue: "'sensitive-data-filter'",
+    },
+  ]}
 />

@@ -74,6 +74,32 @@ describe('extractMessageEmbeddingText', () => {
     expect(extractMessageEmbeddingText(msg)).toBe('first second');
   });
 
+  it('embeds a message that only has a structured tool result (#33674)', () => {
+    const msg = message({ role: 'assistant' });
+    msg.content.parts = [
+      {
+        type: 'tool-invocation',
+        toolInvocation: {
+          state: 'result',
+          toolCallId: 'c1',
+          toolName: 'weather',
+          args: {},
+          result: { city: 'Paris', tempC: 21 },
+        },
+      },
+    ] as any;
+    expect(extractMessageEmbeddingText(msg)).toBe('weather: {"city":"Paris","tempC":21}');
+  });
+
+  it('keeps text-only embedding for messages that have text and tool results', () => {
+    const msg = message({ role: 'assistant', text: 'It is sunny' });
+    msg.content.parts.push({
+      type: 'tool-invocation',
+      toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'weather', args: {}, result: { tempC: 21 } },
+    } as any);
+    expect(extractMessageEmbeddingText(msg)).toBe('It is sunny');
+  });
+
   it('prefers content.content when it has text', () => {
     const msg = message({ text: 'from parts' });
     msg.content.content = 'from content';
@@ -96,8 +122,13 @@ describe('chunkMessageText', () => {
 });
 
 describe('resolveMaxChunkChars', () => {
-  it('uses the explicit option first', () => {
-    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(2000);
+  it('caps an explicit maxChunkChars at the embedder input limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 2000, embedder: { maxInputTokens: 512 } })).toBe(1536);
+  });
+
+  it('keeps an explicit maxChunkChars below the embedder limit or without a declared limit', () => {
+    expect(resolveMaxChunkChars({ maxChunkChars: 1000, embedder: { maxInputTokens: 512 } })).toBe(1000);
+    expect(resolveMaxChunkChars({ maxChunkChars: 32768 })).toBe(32768);
   });
 
   it('converts the embedder token window with headroom when no option is set', () => {

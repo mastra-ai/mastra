@@ -40,47 +40,47 @@ const updated2 = await dataset.update({
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'New display name.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'New description.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: 'Updated metadata.',
-  },
-  {
-    name: 'inputSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: true,
-    description: 'Standard JSON Schema for item inputs.',
-  },
-  {
-    name: 'groundTruthSchema',
-    type: 'StandardJSONSchemaV1',
-    isOptional: true,
-    description: 'Standard JSON Schema for item ground truths.',
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'New display name.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'New description.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: 'Updated metadata.',
+    },
+    {
+      name: 'inputSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: true,
+      description: 'Standard JSON Schema for item inputs.',
+    },
+    {
+      name: 'groundTruthSchema',
+      type: 'StandardJSONSchemaV1',
+      isOptional: true,
+      description: 'Standard JSON Schema for item ground truths.',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<DatasetRecord>',
-    description: 'The updated dataset record. See dataset.getDetails() for the full shape.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<DatasetRecord>',
+      description: 'The updated dataset record. See dataset.getDetails() for the full shape.',
+    },
+  ]}
 />

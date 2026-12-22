@@ -60,132 +60,132 @@ export const claudeCodeAgent = new AcpAgent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the subagent.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Display name used during agent delegation. Defaults to `id`.',
-    isOptional: true,
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Description shown to the model when it can delegate to this subagent.',
-  },
-  {
-    name: 'command',
-    type: 'string',
-    description: 'ACP agent executable to spawn.',
-  },
-  {
-    name: 'args',
-    type: 'string[]',
-    description: 'Arguments passed to the ACP agent executable.',
-    isOptional: true,
-    defaultValue: '[]',
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables to merge with the current process environment when spawning the ACP process.',
-    isOptional: true,
-  },
-  {
-    name: 'cwd',
-    type: 'string',
-    description:
-      'Working directory for the ACP process and ACP session. Also used as the default local filesystem base path.',
-    isOptional: true,
-    defaultValue: 'process.cwd()',
-  },
-  {
-    name: 'session',
-    type: 'Partial<NewSessionRequest>',
-    description: 'ACP session creation options. Defaults to `cwd` or `process.cwd()` and an empty MCP server list.',
-    isOptional: true,
-  },
-  {
-    name: 'initialize',
-    type: 'Partial<InitializeRequest>',
-    description:
-      'ACP initialization options. Defaults to Mastra client information, the current ACP protocol version, and read/write filesystem capabilities.',
-    isOptional: true,
-  },
-  {
-    name: 'authMethodId',
-    type: 'string',
-    description: 'ACP authentication method ID to invoke after initialization and before session creation.',
-    isOptional: true,
-  },
-  {
-    name: 'persistSession',
-    type: 'boolean',
-    description:
-      'Whether to keep the ACP process and session alive after each prompt. Set to `false` to stop the process after each prompt completes.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'onPermissionRequest',
-    type: '(request: RequestPermissionRequest) => Promise<RequestPermissionResponse>',
-    description:
-      'Callback invoked when the ACP agent requests permission. Defaults to selecting the first permission option, or cancelling when no option is available.',
-    isOptional: true,
-  },
-  {
-    name: 'createClient',
-    type: '(defaultClient: Client) => Client',
-    description:
-      'Customize the ACP client used to answer agent requests. Receives the default client so it can be wrapped or extended, for example with `extMethod` and `extNotification` handlers. See [Extension methods](/reference/acp/create-acp-tool#extension-methods).',
-    isOptional: true,
-  },
-  {
-    name: 'workspace',
-    type: 'Workspace',
-    description:
-      'Workspace used for ACP file read and write requests. Defaults to a `Workspace` backed by `LocalFilesystem` at `cwd` or `process.cwd()`.',
-    isOptional: true,
-  },
-  {
-    name: 'model',
-    type: 'ModelId',
-    description:
-      "Model ID to select after ACP session creation. Uses the agent's `model` config option when advertised, otherwise the ACP `session/set_model` method.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the subagent.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Display name used during agent delegation. Defaults to `id`.',
+      isOptional: true,
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Description shown to the model when it can delegate to this subagent.',
+    },
+    {
+      name: 'command',
+      type: 'string',
+      description: 'ACP agent executable to spawn.',
+    },
+    {
+      name: 'args',
+      type: 'string[]',
+      description: 'Arguments passed to the ACP agent executable.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables to merge with the current process environment when spawning the ACP process.',
+      isOptional: true,
+    },
+    {
+      name: 'cwd',
+      type: 'string',
+      description:
+        'Working directory for the ACP process and ACP session. Also used as the default local filesystem base path.',
+      isOptional: true,
+      defaultValue: 'process.cwd()',
+    },
+    {
+      name: 'session',
+      type: 'Partial<NewSessionRequest>',
+      description: 'ACP session creation options. Defaults to `cwd` or `process.cwd()` and an empty MCP server list.',
+      isOptional: true,
+    },
+    {
+      name: 'initialize',
+      type: 'Partial<InitializeRequest>',
+      description:
+        'ACP initialization options. Defaults to Mastra client information, the current ACP protocol version, and read/write filesystem capabilities.',
+      isOptional: true,
+    },
+    {
+      name: 'authMethodId',
+      type: 'string',
+      description: 'ACP authentication method ID to invoke after initialization and before session creation.',
+      isOptional: true,
+    },
+    {
+      name: 'persistSession',
+      type: 'boolean',
+      description:
+        'Whether to keep the ACP process and session alive after each prompt. Set to `false` to stop the process after each prompt completes.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'onPermissionRequest',
+      type: '(request: RequestPermissionRequest) => Promise<RequestPermissionResponse>',
+      description:
+        'Callback invoked when the ACP agent requests permission. Defaults to selecting the first permission option, or cancelling when no option is available.',
+      isOptional: true,
+    },
+    {
+      name: 'createClient',
+      type: '(defaultClient: Client) => Client',
+      description:
+        'Customize the ACP client used to answer agent requests. Receives the default client so it can be wrapped or extended, for example with `extMethod` and `extNotification` handlers. See [Extension methods](/reference/acp/create-acp-tool#extension-methods).',
+      isOptional: true,
+    },
+    {
+      name: 'workspace',
+      type: 'Workspace',
+      description:
+        'Workspace used for ACP file read and write requests. Defaults to a `Workspace` backed by `LocalFilesystem` at `cwd` or `process.cwd()`.',
+      isOptional: true,
+    },
+    {
+      name: 'model',
+      type: 'ModelId',
+      description:
+        "Model ID to select after ACP session creation. Uses the agent's `model` config option when advertised, otherwise the ACP `session/set_model` method.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'TId',
-    description: 'Readonly subagent identifier from the constructor options.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Readonly display name for this subagent.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Readonly description shown when the parent agent can delegate to this subagent.',
-  },
-  {
-    name: 'connection',
-    type: 'ACPConnection',
-    description:
-      'Readonly ACP connection used to start the agent process, create sessions, send prompts, stream updates, and manage models.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'TId',
+      description: 'Readonly subagent identifier from the constructor options.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Readonly display name for this subagent.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Readonly description shown when the parent agent can delegate to this subagent.',
+    },
+    {
+      name: 'connection',
+      type: 'ACPConnection',
+      description:
+        'Readonly ACP connection used to start the agent process, create sessions, send prompts, stream updates, and manage models.',
+    },
+  ]}
 />
 
 ## Methods

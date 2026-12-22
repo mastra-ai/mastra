@@ -69,7 +69,10 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   /** Per-project queue-health threshold config. */
   queueHealth: QueueHealthStorage;
   /** The board engine every stage move goes through. Stage moves 503 when absent. */
-  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove' | 'describe'>;
+  boardEngine?: Pick<
+    FactoryBoardEngine,
+    'requestMove' | 'cardDeleted' | 'submitMove' | 'describe' | 'boardRuns' | 'runRetried'
+  >;
   /** Tells the project's open boards how a move answered `202` ended. */
   announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   /** Coordinator that binds a Factory run before dispatching its kickoff. */
@@ -152,6 +155,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         audit,
         boards: this.#boards,
         runSlots: this.deps.runSlots,
+        boardEngine: this.deps.boardEngine,
       }).operations(),
       // ── Flow metrics aggregated over the project's work items ───────────────
       defineOperation('metricsGet', {
