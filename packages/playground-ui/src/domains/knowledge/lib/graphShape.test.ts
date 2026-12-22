@@ -645,6 +645,11 @@ describe('loading a level keeps the graph still', () => {
     Array.from({ length: count }, (_, index) =>
       page(`t${String(index).padStart(3, '0')}`, 'resource', { isScope: true, address: `thread:${index}` }),
     );
+  // Scopes of as many types as there are scopes, so none of them group.
+  const mixedScopes = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      page(`s${index}`, 'resource', { isScope: true, address: `kind${index}:${index}` }),
+    );
   const plain = (count: number) =>
     Array.from({ length: count }, (_, index) => page(`p${String(index).padStart(3, '0')}`, 'resource'));
 
@@ -669,6 +674,11 @@ describe('loading a level keeps the graph still', () => {
     ['six pages', plain(6)],
     ['pages and thread scopes mixed', [...plain(2), ...threads(5)]],
     ['children already cached before the level opens', plain(5), plain(5).slice(0, 2)],
+    ['nine pages', plain(9)],
+    ['twenty pages', plain(20)],
+    ['sixty pages', plain(60)],
+    ['two scopes of different types', mixedScopes(2)],
+    ['five scopes of different types', mixedScopes(5)],
   ];
 
   it.each(cases)('stands in one dot for %s and leaves every other page where it was', (_, children, cached) => {
