@@ -1596,7 +1596,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
         const thread: StorageThreadType = {
           ...row,
-          metadata: typeof row.metadata === 'string' ? safelyParseJSON(row.metadata) : row.metadata,
+          // Cloned so an `update` that edits metadata in place can't change the filter below.
+          metadata: typeof row.metadata === 'string' ? safelyParseJSON(row.metadata) : structuredClone(row.metadata),
         };
         const metadata = update(thread);
         if (!metadata) return thread;

@@ -172,6 +172,23 @@ describe('MemoryStorageMongoDB.updateThread metadata', () => {
     expect((await memory.getThreadById({ threadId: 'thread-nested' }))?.metadata).toEqual({ seeded: true, mastra });
   });
 
+  it('saves the change when the updateThreadMetadata callback edits nested metadata in place', async () => {
+    await seed('thread-in-place');
+    await memory.updateThreadMetadata({ id: 'thread-in-place', update: () => ({ mastra: { a: 1 } }) });
+    await memory.updateThreadMetadata({
+      id: 'thread-in-place',
+      update: thread => {
+        (thread.metadata!.mastra as Record<string, unknown>).b = 2;
+        return thread.metadata;
+      },
+    });
+
+    expect((await memory.getThreadById({ threadId: 'thread-in-place' }))?.metadata).toEqual({
+      seeded: true,
+      mastra: { a: 1, b: 2 },
+    });
+  });
+
   it('updateThreadMetadata returns null for a missing thread or another resource, and skips the write when update returns undefined', async () => {
     await seed('thread-noop');
     const update = vi.fn(() => ({ changed: true }));
