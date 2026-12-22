@@ -1,5 +1,13 @@
 # @mastra/vercel
 
+## 1.6.6-alpha.1
+
+### Patch Changes
+
+- Fixed `handle.wait()` hanging after a timeout or `handle.kill()` when a child process (for example `sleep 30 | cat`) still held stdout/stderr open. `wait()` now returns within about a second of the kill with the output collected so far. ([#34100](https://github.com/mastra-ai/mastra/pull/34100))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
 ## 1.6.6-alpha.0
 
 ### Patch Changes

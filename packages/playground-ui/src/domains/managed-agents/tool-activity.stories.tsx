@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
+import { effectsReady } from '../../../.storybook/tests/effects-ready';
 import { AgentChatFeaturesProvider } from '@/domains/agents/chat/features';
 import type { AgentChatFeatures, ToolActivityOptions } from '@/domains/agents/chat/features';
 import { ChatRunningContext } from '@/domains/chat/context/chat-context';
@@ -261,7 +262,7 @@ function ToolActivityReplay({
 }
 
 const meta = {
-  title: 'Managed Agents/Tool activity',
+  title: 'Managed Agents/Tool Activity',
   component: ToolActivityReplay,
   parameters: {
     layout: 'padded',
@@ -353,6 +354,7 @@ export const RollingLine: Story = {
     const canvas = within(canvasElement);
     // The second call folds the run into one line after a beat.
     const folds = { timeout: 3000 };
+    await effectsReady();
     await userEvent.keyboard('{ArrowRight}{ArrowRight}');
     await canvas.findByRole('group', { name: /^Reading docs\/refund-policy\.md/ }, folds);
     await userEvent.keyboard('{ArrowRight}');
@@ -417,7 +419,7 @@ export const WaitingOnApproval: Story = {
   },
 };
 
-/** The finished reply: one line for the calls, opening onto their rows, then the answer with one copy. */
+/** The finished reply: one line for the calls, opening onto their rows, then the answer. */
 export const Done: Story = {
   args: { startAt: 'done' },
   play: async ({ canvasElement }) => {
@@ -426,6 +428,6 @@ export const Done: Story = {
     await expect(within(line).getByText('1 failed')).toBeVisible();
     await userEvent.click(within(line).getAllByRole('button')[0] ?? line);
     await expect(within(line).getByRole('group', { name: 'Signal: Knowledge scopes' })).toBeVisible();
-    await expect(canvas.getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+    await expect(canvas.getByText(ANSWER)).toBeVisible();
   },
 };

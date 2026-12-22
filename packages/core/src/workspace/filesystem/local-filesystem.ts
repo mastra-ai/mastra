@@ -675,6 +675,16 @@ export class LocalFilesystem extends MastraFilesystem {
     }
   }
 
+  private async pathExists(absolutePath: string): Promise<boolean> {
+    try {
+      await fs.lstat(absolutePath);
+      return true;
+    } catch (error: unknown) {
+      if (isEnoentError(error)) return false;
+      throw error;
+    }
+  }
+
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     this.logger.debug('Moving file', { src, dest, overwrite: options?.overwrite });
     await this.ensureReady();
@@ -687,12 +697,19 @@ export class LocalFilesystem extends MastraFilesystem {
     try {
       await fs.mkdir(nodePath.dirname(destPath), { recursive: true });
 
-      // When overwrite: false, use copy+delete to avoid TOCTOU race condition.
-      // copyFile uses COPYFILE_EXCL which atomically checks and writes.
       if (options?.overwrite === false) {
-        await this.copyFile(src, dest, { ...options, overwrite: false });
-        await fs.rm(srcPath, { recursive: true, force: true });
-        return;
+        if ((await fs.stat(srcPath)).isDirectory()) {
+          if (!options.recursive) throw new IsDirectoryError(src);
+          // A recursive copy skips files that already exist, so copy+delete would
+          // lose them. Require a free destination and rename instead.
+          if (await this.pathExists(destPath)) throw new FileExistsError(dest);
+        } else {
+          // Use copy+delete to avoid TOCTOU race condition.
+          // copyFile uses COPYFILE_EXCL which atomically checks and writes.
+          await this.copyFile(src, dest, options);
+          await fs.rm(srcPath, { force: true });
+          return;
+        }
       }
 
       try {
@@ -707,7 +724,7 @@ export class LocalFilesystem extends MastraFilesystem {
         await fs.rm(srcPath, { recursive: true, force: true });
       }
     } catch (error: unknown) {
-      if (error instanceof FileExistsError) throw error;
+      if (error instanceof IsDirectoryError || error instanceof FileExistsError) throw error;
       if (isEnoentError(error)) {
         throw new FileNotFoundError(src);
       }
