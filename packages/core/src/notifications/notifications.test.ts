@@ -1288,7 +1288,12 @@ describe('notification inbox', () => {
       });
     }
 
-    const result = await dispatchDueNotifications({ mastra, storage, now });
+    // Two instances dispatch the same tick over one storage; only one may summarize it.
+    const [result] = await Promise.all(
+      [mastra, { getAgentById: async () => ({ sendSignal }) }].map(instance =>
+        dispatchDueNotifications({ mastra: instance, storage, now }),
+      ),
+    );
 
     expect(result.failed).toEqual([]);
     expect(result.delivered).toMatchObject([
@@ -1372,6 +1377,117 @@ describe('notification inbox', () => {
     expect(stored?.summarySignalId).toBeUndefined();
     expect(stored?.deliveryAttempts ?? 0).toBe(0);
     await expect(storage.listDueNotifications({ now })).resolves.toMatchObject([{ id: 'n1' }]);
+  });
+
+  describe('when another dispatch claims the summary meanwhile', () => {
+    const now = new Date('2026-05-30T12:00:00Z');
+    const later = new Date('2026-05-30T13:00:00Z');
+    const setup = async (ids: string[], schedule: { summaryAt: Date; deliverAt?: Date }) => {
+      const storage = new InMemoryNotificationsStorage();
+      for (const id of ids) {
+        await storage.createNotification({
+          id,
+          agentId: 'agent-1',
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          source: 'github',
+          kind: 'mention',
+          summary: id,
+          ...schedule,
+        });
+      }
+      const claim = (id: string) => storage.claimNotificationSummary({ threadId: 'thread-1', id, now: later });
+      const summaryAt = async (id: string) => (await storage.getNotification({ threadId: 'thread-1', id }))?.summaryAt;
+      return { storage, claim, summaryAt };
+    };
+
+    it.each(['blocked', 'failed'])('does not reopen it after a %s individual delivery', async outcome => {
+      const { storage, claim, summaryAt } = await setup(['n1'], { summaryAt: later, deliverAt: now });
+      const sendSignal = vi.fn(signal => ({
+        accepted: claim('n1').then(() => {
+          if (outcome === 'failed') throw new Error('send failed');
+          return { action: 'blocked', reason: 'thread-blocked', runId: 'other-run' };
+        }),
+        signal,
+      }));
+
+      await dispatchDueNotifications({ mastra: { getAgentById: async () => ({ sendSignal }) } as any, storage, now });
+
+      expect(sendSignal).toHaveBeenCalledTimes(1);
+      await expect(summaryAt('n1')).resolves.toBeUndefined();
+    });
+
+    it('does not reopen it when the batch fails before claiming', async () => {
+      const { storage, claim, summaryAt } = await setup(['n1'], { summaryAt: now });
+      let lookups = 0;
+      const getAgentById = async () => {
+        // The first lookup reads the thread state; the second belongs to the summary.
+        if (++lookups === 1) return {};
+        await claim('n1');
+        throw new Error('agent lookup failed');
+      };
+
+      const result = await dispatchDueNotifications({ mastra: { getAgentById } as any, storage, now });
+
+      expect(result.failed).toHaveLength(1);
+      await expect(summaryAt('n1')).resolves.toBeUndefined();
+    });
+
+    it('releases only its own claims when claiming fails partway', async () => {
+      const { storage, claim, summaryAt } = await setup(['n1', 'n2'], { summaryAt: now });
+      const original = storage.claimNotificationSummary.bind(storage);
+      let own: string | undefined;
+      vi.spyOn(storage, 'claimNotificationSummary').mockImplementation(async input => {
+        if (input.now === later) return original(input);
+        if (!own) {
+          own = input.id;
+          return original(input);
+        }
+        await claim(input.id);
+        throw new Error('claim failed');
+      });
+      const sendSignal = vi.fn();
+
+      const result = await dispatchDueNotifications({
+        mastra: { getAgentById: async () => ({ sendSignal }) } as any,
+        storage,
+        now,
+      });
+
+      expect(sendSignal).not.toHaveBeenCalled();
+      expect(result.failed).toHaveLength(2);
+      await expect(summaryAt(own!)).resolves.toEqual(now);
+      await expect(summaryAt(own === 'n1' ? 'n2' : 'n1')).resolves.toBeUndefined();
+    });
+
+    it('does not reopen a released record when releasing a blocked summary fails partway', async () => {
+      const { storage, claim, summaryAt } = await setup(['n1', 'n2'], { summaryAt: now });
+      const update = storage.updateNotification.bind(storage);
+      let released: string | undefined;
+      let failedOnce = false;
+      vi.spyOn(storage, 'updateNotification').mockImplementation(async input => {
+        if (!released) {
+          released = input.id;
+          return update(input);
+        }
+        if (!failedOnce) {
+          failedOnce = true;
+          await expect(claim(released)).resolves.toBe(true);
+          throw new Error('release failed');
+        }
+        return update(input);
+      });
+      const sendSignal = vi.fn(signal => ({
+        accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+        signal,
+      }));
+
+      await dispatchDueNotifications({ mastra: { getAgentById: async () => ({ sendSignal }) } as any, storage, now });
+
+      expect(failedOnce).toBe(true);
+      await expect(summaryAt(released!)).resolves.toBeUndefined();
+      await expect(summaryAt(released === 'n1' ? 'n2' : 'n1')).resolves.toEqual(now);
+    });
   });
 
   it('keeps the persist behavior for all-low-priority summaries and passes only the policy request context', async () => {
