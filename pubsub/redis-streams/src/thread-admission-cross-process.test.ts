@@ -2176,6 +2176,32 @@ describe('a thread runs one turn at a time across servers', () => {
       180_000,
     );
 
+    it('reads the parts of a read-only turn as they come, and a message it sends meanwhile starts its own turn', async () => {
+      const d = await start(engine);
+      // Every step runs on the reader's server, so none of the read-only turn's parts are the watcher's own.
+      const [reader, watcher] = await Promise.all([d.server('reader'), d.server('watcher', { NO_WORKERS: '1' })]);
+      watcher.send({ cmd: 'subscribe' });
+      await until(() => watcher.all('sub')[0], 'the watcher to subscribe');
+      reader.send({ cmd: 'read', text: 'live: tell me' });
+      const { runId } = await reader.next('started');
+      const done = reader.next('done');
+      await until(() => textOf(watcher, runId).length > 0, 'the first part', 15_000);
+      watcher.send({ cmd: 'history' });
+      expect(await watcher.next('history')).toMatchObject({ activeRunId: null });
+      const own = watcher.next('done');
+      watcher.send({ cmd: 'signal', text: 'name: my name is Arthur' });
+      expect(await watcher.next('signal')).toMatchObject({ accepted: { action: 'wake' } });
+      const { runId: ownRunId, reply } = await own;
+      expect(reply).toBe('noted');
+      expect(reader.all('done')).toEqual([]);
+      d.release('live');
+      expect(await done).toMatchObject({ reply: 'one two' });
+      // A client reads one run at a time: the turn started meanwhile follows the one it was reading.
+      await until(() => textOf(watcher, ownRunId).length > 0, 'the own turn');
+      expect(textOf(watcher, runId)).toEqual(['one', ' two']);
+      expect(textOf(watcher, ownRunId)).toEqual(['noted']);
+    }, 180_000);
+
     // The user stops the reply that runs, whichever server is asked; the turn waiting behind it then runs.
     it.each([
       ['where the reply runs', 'owner'],

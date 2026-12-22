@@ -9757,10 +9757,18 @@ export class AgentThreadStreamRuntime {
       wake();
     };
 
+    /** Streams of read-only runs elsewhere, read as they come although those runs don't hold the thread. */
+    const besideStreamIds = new Set<string>();
+    /** Streams of local runs queued since, opened then so that no part is dropped. */
+    const heldStreams = new Map<string, ReadableStream<unknown>>();
     const enqueueRun = (record: AgentThreadRunRecord<any>) => {
       if (done || seenStreamIds.has(record.streamId)) return;
       seenStreamIds.add(record.streamId);
       pendingRuns.push(record);
+      // A run here drops the parts nobody reads, and this one may wait behind a read-only run.
+      if (besideStreamIds.size > 0 && record.createSubscriberStream) {
+        heldStreams.set(record.streamId, record.createSubscriberStream());
+      }
       wake();
     };
 
@@ -9826,7 +9834,10 @@ export class AgentThreadStreamRuntime {
     /** Ended streams, and per open or parked remote stream which tool calls a reader shows; both bounded. */
     const remoteStreams = new RemoteStreamFilters();
     /** Record that `streamId` ended (completed, aborted, failed, discarded) or that a tripwire part closed it. */
-    const endStream = (streamId: string) => remoteStreams.end(streamId);
+    const endStream = (streamId: string) => {
+      besideStreamIds.delete(streamId);
+      remoteStreams.end(streamId);
+    };
     // Replayed runs whose origin no longer holds the thread lease (the run is
     // terminal or its process died). Their parts are buffered instead of being
     // yielded live: a retained backend replays every run's chunks to a fresh
@@ -9867,6 +9878,29 @@ export class AgentThreadStreamRuntime {
         stored: remoteStoredRegisteredRunIds.has(runId),
         agentId: remoteAgentIdsByRegisteredRunId.get(runId),
       });
+    /**
+     * Read a live read-only run elsewhere while no run holds the thread. A run is read to its end before the next, so
+     * beside another run it stays buffered until that one ends. It never becomes the thread's active run.
+     */
+    const readBesideThread = async (record: AgentThreadRunRecord<any>): Promise<boolean> => {
+      const { runId, streamId } = record;
+      const agentId = remoteAgentIdsByRegisteredRunId.get(runId);
+      if (
+        agentId === undefined ||
+        state.activeThreadRunIds.has(key) ||
+        !threadOfKey(key) ||
+        !generationsByStreamId.has(streamId) ||
+        remoteStoredRegisteredRunIds.has(runId) ||
+        !(await this.#admitsRunsOf(agentId, agent, admissionLookup)) ||
+        (await this.#readRunClaimInTime({ agent, runId })) !== 'live'
+      ) {
+        return false;
+      }
+      besideStreamIds.add(streamId);
+      deferredRunsByStreamId.delete(streamId);
+      enqueueRun(record);
+      return true;
+    };
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
       if (!local && state.registeredStreamIds.get(streamId)) return false;
       // A run parked here without a lease leaves the lease free, but keeps this thread until the run that took the
@@ -10328,7 +10362,7 @@ export class AgentThreadStreamRuntime {
         if (live) {
           deferredRunsByStreamId.delete(data.streamId);
           enqueueRun(record);
-        } else {
+        } else if (localRecord || !(await readBesideThread(record))) {
           // Replayed run from a retained backend with no live owner: buffer it
           // until its terminal event proves it completed cleanly.
           deferredRunsByStreamId.set(data.streamId, record);
@@ -10354,8 +10388,9 @@ export class AgentThreadStreamRuntime {
         noteGeneration(data.runId, data.streamId, data.generation, false);
         if (
           deferredRunsByStreamId.has(data.streamId) ||
-          state.activeThreadRunIds.get(key) !== data.runId ||
-          state.activeThreadStreamIds.get(key) !== data.streamId
+          (!besideStreamIds.has(data.streamId) &&
+            (state.activeThreadRunIds.get(key) !== data.runId ||
+              state.activeThreadStreamIds.get(key) !== data.streamId))
         ) {
           // A run deferred because its lease read failed or timed out turns out to be live: stream it now
           // instead of buffering every part until its terminal event. The deferral is per subscriber, so
@@ -10365,6 +10400,8 @@ export class AgentThreadStreamRuntime {
           if (live && deferredRecord) {
             deferredRunsByStreamId.delete(data.streamId);
             enqueueRun(deferredRecord);
+          } else if (deferredRecord) {
+            await readBesideThread(deferredRecord);
           }
         }
         let remoteRun = remoteRuns.get(data.streamId);
@@ -11052,7 +11089,9 @@ export class AgentThreadStreamRuntime {
             // Local registered runs expose createSubscriberStream, while remote runs are
             // already per-subscription streams. Do not silently skip locked streams here:
             // a locked fallback stream means a caller is sharing a non-multicast stream.
-            const subscriberStream = run.createSubscriberStream?.() ?? run.output.fullStream;
+            const subscriberStream =
+              heldStreams.get(run.streamId) ?? run.createSubscriberStream?.() ?? run.output.fullStream;
+            heldStreams.delete(run.streamId);
             const reader = subscriberStream.getReader();
             currentReader = reader as ReadableStreamDefaultReader<any>;
             activeReaderRunId = run.runId;
