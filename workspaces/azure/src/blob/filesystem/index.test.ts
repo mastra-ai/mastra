@@ -619,11 +619,17 @@ describe('AzureBlobFilesystem SDK Operations', () => {
   describe('moveFile()', () => {
     it('refuses to move a file onto itself', async () => {
       vi.spyOn(fs, 'copyFile').mockResolvedValue();
-      vi.spyOn(fs, 'exists').mockResolvedValue(true);
-      vi.spyOn(fs, 'isDirectory').mockResolvedValue(false);
+      mockBlobClient.exists.mockResolvedValueOnce(true);
 
       await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileExistsError' });
       expect(mockBlobClient.delete).not.toHaveBeenCalled();
+    });
+
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      vi.spyOn(fs, 'exists').mockResolvedValue(true);
+      mockBlobClient.exists.mockResolvedValueOnce(false);
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
     });
 
     it('deletes only the source key when other keys share its prefix', async () => {

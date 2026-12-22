@@ -511,7 +511,7 @@ export class GCSFilesystem extends MastraFilesystem {
 
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     if (this.toKey(src) === this.toKey(dest)) {
-      throw (await this.exists(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
+      throw (await this.isFile(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
     }
 
     await this.copyFile(src, dest, options);

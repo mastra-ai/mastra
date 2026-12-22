@@ -366,7 +366,7 @@ export class FilesSDKFilesystem extends MastraFilesystem {
     await this.ensureReady();
     this.assertWritable('moveFile');
     if (toKey(src) === toKey(dest)) {
-      throw (await this.exists(src)) ? new FileExistsError(dest) : new FileNotFoundError(src);
+      throw (await this.isFile(toKey(src))) ? new FileExistsError(dest) : new FileNotFoundError(src);
     }
 
     await this.copyFile(src, dest, options);

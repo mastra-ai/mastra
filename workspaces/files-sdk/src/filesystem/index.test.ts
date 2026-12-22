@@ -411,6 +411,13 @@ describe('FilesSDKFilesystem', () => {
       await expect(fs.moveFile('/a.txt', 'a.txt')).rejects.toMatchObject({ name: 'FileNotFoundError' });
     });
 
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      const { fs, mockFiles } = createFs();
+      mockFiles.list.mockResolvedValue({ items: [createMockStoredFile('a/keep.txt', 'KEEP')], cursor: undefined });
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
     it('deletes only the source key when other keys share its prefix', async () => {
       const { fs, mockFiles } = createFs();
       mockFiles.list.mockResolvedValue({ items: [createMockStoredFile('a/keep.txt', 'KEEP')], cursor: undefined });

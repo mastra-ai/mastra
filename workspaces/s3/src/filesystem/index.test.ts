@@ -1213,6 +1213,13 @@ describe('S3Filesystem SDK Operations', () => {
       expect(DeleteObjectCommand).not.toHaveBeenCalled();
     });
 
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockSend.mockRejectedValueOnce({ name: 'NotFound' }); // HeadObject: no file at this path
+      mockSend.mockResolvedValue({ Contents: [{ Key: 'a/keep.txt' }] });
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
     it('deletes only the source key when other keys share its prefix', async () => {
       const { DeleteObjectCommand, DeleteObjectsCommand } = await import('@aws-sdk/client-s3');
       vi.mocked(DeleteObjectCommand).mockClear();

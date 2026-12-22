@@ -766,6 +766,13 @@ describe('GCSFilesystem SDK Operations', () => {
       expect(mockFile.delete).not.toHaveBeenCalled();
     });
 
+    it('throws FileNotFoundError when only keys under the path exist', async () => {
+      mockFile.exists.mockResolvedValue([false]);
+      mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
+
+      await expect(fs.moveFile('/a', 'a')).rejects.toMatchObject({ name: 'FileNotFoundError' });
+    });
+
     it('deletes only the source key when other keys share its prefix', async () => {
       mockBucket.getFiles.mockResolvedValue([[{ name: 'a/keep.txt' }]]);
 
