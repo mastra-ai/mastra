@@ -299,6 +299,11 @@ function isErrorToolResult(value: unknown): boolean {
   return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
 }
 
+const processedInputSchemaCache = new WeakMap<
+  object,
+  Map<string, { schemaToUse: StandardSchemaWithJSON; json: ReturnType<typeof standardSchemaToJSONSchema> }>
+>();
+
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
   private options: ToolOptions;
@@ -1221,6 +1226,7 @@ export class CoreToolBuilder extends MastraBase {
     const toolStrict = 'strict' in this.originalTool ? this.originalTool.strict : undefined;
     const optsOutOfStrictSchemas = toolStrict === false;
     let sendsNonStrictToOpenAI = false;
+    let compatKey = 'none';
 
     if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
@@ -1246,6 +1252,7 @@ export class CoreToolBuilder extends MastraBase {
         (new OpenAISchemaCompatLayer(modelInfo).shouldApply() ||
           new OpenAIReasoningSchemaCompatLayer(modelInfo).shouldApply());
       const openAIOptions = { strict: !sendsNonStrictToOpenAI };
+      compatKey = JSON.stringify([modelInfo, openAIOptions.strict]);
 
       schemaCompatLayers.push(
         new OpenAIReasoningSchemaCompatLayer(modelInfo, openAIOptions),
@@ -1285,20 +1292,30 @@ export class CoreToolBuilder extends MastraBase {
 
     if (originalSchema) {
       if (isStandardSchemaWithJSON(originalSchema)) {
-        // Find the first applicable compatibility layer
-        const applicableLayer = schemaCompatLayers.find(layer => layer.shouldApply());
-
-        let schemaToUse: StandardSchemaWithJSON;
-        if (applicableLayer) {
-          schemaToUse = applicableLayer.processToCompatSchema(originalSchema as any);
-        } else {
-          schemaToUse = toStandardSchema(originalSchema);
+        // Converting a schema to model-facing JSON Schema is expensive and the result only depends on the
+        // schema and the compat inputs, so reuse it across builds. Each build gets its own copy of the JSON.
+        let cacheForSchema = processedInputSchemaCache.get(originalSchema);
+        if (!cacheForSchema) {
+          cacheForSchema = new Map();
+          processedInputSchemaCache.set(originalSchema, cacheForSchema);
         }
+        let cached = cacheForSchema.get(compatKey);
+        if (!cached) {
+          // Find the first applicable compatibility layer
+          const applicableLayer = schemaCompatLayers.find(layer => layer.shouldApply());
+          const compatSchema: StandardSchemaWithJSON = applicableLayer
+            ? applicableLayer.processToCompatSchema(originalSchema as any)
+            : toStandardSchema(originalSchema);
+          cached = {
+            schemaToUse: compatSchema,
+            json: standardSchemaToJSONSchema(compatSchema, { io: 'input' }),
+          };
+          cacheForSchema.set(compatKey, cached);
+        }
+        const schemaToUse = cached.schemaToUse;
 
         processedInputSchema = jsonSchema(
-          standardSchemaToJSONSchema(schemaToUse, {
-            io: 'input',
-          }),
+          structuredClone(cached.json),
           {
             // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
             validate: ((value: unknown) => {
