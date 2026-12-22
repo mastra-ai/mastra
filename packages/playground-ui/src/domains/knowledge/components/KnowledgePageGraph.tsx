@@ -895,7 +895,6 @@ function graphBounds(nodes: Array<{ position: { x: number; y: number }; width?: 
 
 const LEGEND_SWATCH = cn('knowledge-circle inline-block size-3 shrink-0 rounded-full', raisedSurfaceStyle);
 
-/** The line styles the graph draws, which its legend names. */
 /** One column for every legend mark, so circles, lines and icons of different widths line their labels up. */
 function LegendMark({ children }: { children: ReactNode }) {
   return (
@@ -905,6 +904,7 @@ function LegendMark({ children }: { children: ReactNode }) {
   );
 }
 
+/** The line styles the graph draws, which its legend names. */
 type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'dot-parent' | 'parent' | 'up';
 
 /** What the circles, lines and badge mean. */
