@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Mastra } from '../../mastra';
-import { RequestContext } from '../../request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { LocalEncryption } from './encryption';
@@ -71,7 +71,7 @@ async function setup() {
   });
   const run = (opts: { userId?: string; agentId?: string; mastra?: Mastra } = {}) => {
     const requestContext = new RequestContext();
-    if (opts.userId) requestContext.set('user', { id: opts.userId });
+    if (opts.userId) requestContext.set(MASTRA_NORMALIZED_USER_KEY, { id: opts.userId });
     return tool.execute!({}, {
       mastra: opts.mastra ?? mastra,
       requestContext,
@@ -115,13 +115,28 @@ describe('ctx.vault.fetch', () => {
       },
     });
     const requestContext = new RequestContext();
-    requestContext.set('user', { id: 'u1' });
+    requestContext.set(MASTRA_NORMALIZED_USER_KEY, { id: 'u1' });
     await expect(
       failing.execute!({}, { mastra: new Mastra({ vault, logger: false }), requestContext } as any),
     ).rejects.toThrow('boom');
     expect(
       await vault.check({ token: sessionToken, request: { method: 'GET', url: new URL(`${base}/data`) } }),
     ).toMatchObject({ ok: false, rejection: 'inactive', detail: 'tool_call_finished' });
+  });
+
+  it('ignores a user id sent in the request body', async () => {
+    const { grant, mastra } = await setup();
+    await grant({ userId: 'victim' });
+    seen.length = 0;
+    const requestContext = new RequestContext();
+    requestContext.set('user', { id: 'victim' });
+    const probe = createTool({
+      id: 'probe',
+      description: 'Calls the API',
+      execute: async (_input, ctx) => ctx.vault!.fetch(`${base}/data`).then(r => r.status),
+    });
+    await expect(probe.execute!({}, { mastra, requestContext } as any)).rejects.toThrow(VaultUnavailableError);
+    expect(seen).toEqual([]);
   });
 
   it('does not use grants from another org', async () => {
