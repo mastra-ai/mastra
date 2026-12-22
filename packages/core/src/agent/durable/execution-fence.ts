@@ -1090,7 +1090,7 @@ export class ExecutionFence implements RunFenceScope {
     return activeFenceByRunId.get(runId);
   }
 
-  /** The runs {@link getLocalActive} answers for now. */
+  /** The runs this process executes at this moment. */
   static localRunIds(): ReadonlySet<string> {
     return new Set(activeFenceByRunId.keys());
   }

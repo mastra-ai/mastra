@@ -32,14 +32,17 @@ export function readConsumedSignalIds(state: unknown): string[] {
 }
 
 /**
- * Ids of the signals the run was started with. They reach the transcript as input, not through a drain. `saved`, the
- * state `messageList` was restored from, also names the input an input processor dropped or replaced, whose role is no
- * longer known; an id that was no signal matches no stored row.
+ * Ids of the signals the run started with, including those an input processor removed. Without them the stored
+ * original would be added back to the prompt. An id that was no signal matches no stored row.
  */
 export function inputSignalIds(messageList: MessageList, saved: SerializedMessageListState): string[] {
-  const kept = new Set(saved.messages.map(message => message.id));
   const signals = messageList.get.input.db().filter(message => message.role === 'signal');
-  return [...signals.map(message => message.id), ...saved.newUserMessagesPersisted.filter(id => !kept.has(id))];
+  const signalIds = signals.map(message => message.id);
+
+  const savedIds = new Set(saved.messages.map(message => message.id));
+  const removedIds = saved.newUserMessagesPersisted.filter(id => !savedIds.has(id));
+
+  return [...signalIds, ...removedIds];
 }
 
 type DurableRunInput = Partial<
