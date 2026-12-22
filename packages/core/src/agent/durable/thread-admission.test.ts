@@ -17,8 +17,9 @@ import { closeStoredSignalRun } from './stored-signal-drain';
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
   const storage = new InMemoryStore();
-  // Derived from an in-memory store, but not one: an in-memory store never admits as a shared one, whatever it says.
-  const memory: InMemoryMemory = Object.create(new InMemoryMemory({ db: new InMemoryDB() }));
+  // Hides that it is in memory: an in-memory store never admits as a shared one, whatever it says.
+  const memory = new InMemoryMemory({ db: new InMemoryDB() });
+  Object.defineProperty(memory, '__inMemoryDb', { value: undefined });
   Object.defineProperty(memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memory.tryAdmitSignalRun = async () => {
     throw new Error('admission itself is not exercised here');

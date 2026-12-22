@@ -26,8 +26,9 @@ import type { ThreadTurnOptions } from './thread-turn';
 /** Storage that looks shared between processes, as a Postgres one does. */
 function sharedStorage() {
   const storage = new InMemoryStore();
-  // A derived object is not registered as in-memory. A real in-memory store is never treated as shared.
-  const memoryStore: InMemoryMemory = Object.create(new InMemoryMemory({ db: new InMemoryDB() }));
+  // Hides that it is in memory. A real in-memory store is never treated as shared.
+  const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
+  Object.defineProperty(memoryStore, '__inMemoryDb', { value: undefined });
   Object.defineProperty(memoryStore, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memoryStore.tryAdmitSignalRun = async () => {
     throw new Error('these tests only look the store up');
@@ -111,13 +112,26 @@ describe('threadAdmissionStore', () => {
     expect(await lookUpStore(engine, new MockMemory({ storage }))).toBeUndefined();
   });
 
-  it('looks the store up again after a failure', async () => {
+  it('keeps the thread lease for in-memory stores that come from another copy of the package', async () => {
+    vi.resetModules();
+    const otherCopy = await import('../../storage/mock');
+    const storage = new otherCopy.InMemoryStore() as unknown as InMemoryStore;
+    expect(storage).not.toBeInstanceOf(InMemoryStore);
+
+    const { engine } = createEngine(storage);
+    expect(await lookUpStore(engine, new MockMemory({ storage }))).toBeUndefined();
+  });
+
+  it('reads the store once for simultaneous callers, and again after a failure', async () => {
     const shared = sharedStorage();
     const memory = new MockMemory({ storage: shared.storage });
     const { engine } = createEngine(new InMemoryStore());
-    vi.spyOn(shared.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+    const getStore = vi.spyOn(shared.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
 
-    await expect(lookUpStore(engine, memory)).rejects.toThrow('storage unavailable');
+    const failed = Promise.all([lookUpStore(engine, memory), lookUpStore(engine, memory)]);
+    await expect(failed).rejects.toThrow('storage unavailable');
+    expect(getStore).toHaveBeenCalledTimes(1);
+
     expect(await lookUpStore(engine, memory)).toBe(shared.memoryStore);
   });
 
