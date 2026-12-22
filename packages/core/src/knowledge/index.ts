@@ -656,7 +656,7 @@ export class Knowledge extends MastraBase {
     if (full && (!cursor || cursor === probeCursor)) {
       cursor = undefined;
       try {
-        await index.preflight(manifest);
+        await index.preflight(manifest, current?.state.ready === false);
       } catch (error) {
         const reason = pauseReason(error);
         if (!reason) throw error;

@@ -137,7 +137,7 @@ export async function reembedKnowledge(
   // starting the page over: a page with more notes than one quota window would never finish.
   let item: Progress = resumeItem ?? { body: false, ns: 0 };
 
-  const batch = await index.documentBatch();
+  const batch = await index.documentBatch(!!options.onRejectedInput);
   // The walk may already be reading a later page when a request stops. Restore
   // the exact source and listing position of the first unsent input.
   const enqueue = async (source: KnowledgePage | KnowledgeNote) => {

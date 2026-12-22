@@ -45,16 +45,17 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
-function isInputRejection(error: unknown) {
-  if (error instanceof EmbeddingPaused) return false;
+function inputFailure(error: unknown) {
+  if (error instanceof EmbeddingPaused) return;
   const e = (error as { lastError?: unknown } | undefined)?.lastError ?? error;
   const status = (e as { statusCode?: number } | undefined)?.statusCode;
   const code = (e as { data?: { error?: { code?: unknown } } } | undefined)?.data?.error?.code;
-  return (
-    (status === 400 || status === 422) &&
-    notRetryable(e) &&
-    (code === 'invalid_input' || code === 'context_length_exceeded')
-  );
+  if (!notRetryable(e)) return;
+  if ((status === 400 || status === 422) && (code === 'invalid_input' || code === 'context_length_exceeded'))
+    return 'rejected';
+  // A 400 can identify a bad request rather than a bad input. Isolate it,
+  // but never accept it as a keyword-only source without an explicit code.
+  if (status === 400) return 'isolate';
 }
 
 function pageInput(page: KnowledgePage) {
@@ -222,10 +223,10 @@ export class KnowledgeSemanticIndex {
   // Model IDs do not determine dimensions: providers also accept output-size options.
   // Probe once before the first batch, without sending any Knowledge content.
   private probedDimension?: number;
-  async preflight(manifest: SemanticManifest) {
-    if (manifest.vector.knowledgeIndexOptions) {
+  async preflight(manifest: SemanticManifest, restarting = false) {
+    if (manifest.vector.knowledgeIndexOptions || restarting) {
       const probe = await this.#retryEmbedding(() => this.#embed('dimension'));
-      manifest.vector.knowledgeIndexOptions(probe.length);
+      manifest.vector.knowledgeIndexOptions?.(probe.length);
       this.probedDimension = probe.length;
     }
   }
@@ -269,7 +270,7 @@ export class KnowledgeSemanticIndex {
   }
 
   /** Publish each completed prefix before sending more inputs, including during bisection. */
-  async documentBatch() {
+  async documentBatch(acceptRejected = false) {
     const limits = await this.batchLimits();
     // A worker can lose its listing cursor after publication. Only reuse an
     // unfinished full scan, never a deliberate rebuild of an active index.
@@ -286,6 +287,15 @@ export class KnowledgeSemanticIndex {
     let pending: Entry[] = [];
     let bytes = 0,
       tokens = 0;
+    const fail = async (doc: Document, cause: unknown, rejected: boolean) => {
+      doc.failed = true;
+      if (rejected && acceptRejected) {
+        const { source, digest } = doc.revision;
+        const owner = await this.manifest();
+        await owner.discardRejected(doc.revision, async () => (await this.sourceInput(source))?.digest === digest);
+      }
+      doc.done({ cause, offset: doc.offset, rejected });
+    };
     const send = async (entries: Entry[]): Promise<void> => {
       const batch = entries.filter(({ doc }) => !doc.failed);
       if (!batch.length) return;
@@ -300,18 +310,19 @@ export class KnowledgeSemanticIndex {
               ),
         );
       } catch (error) {
-        const rejected = isInputRejection(error);
+        const failure = inputFailure(error);
+        if (failure === 'isolate' && batch.length > 1) {
+          for (const entry of batch) await send([entry]);
+          return;
+        }
+        const rejected = failure === 'rejected';
         if (rejected && batch.length > 1) {
           const mid = Math.floor(batch.length / 2);
           await send(batch.slice(0, mid));
           await send(batch.slice(mid));
           return;
         }
-        for (const { doc } of batch)
-          if (!doc.failed) {
-            doc.failed = true;
-            doc.done({ cause: error, offset: doc.offset, rejected });
-          }
+        for (const { doc } of batch) if (!doc.failed) await fail(doc, error, rejected);
         return;
       }
       for (let i = 0; i < batch.length;) {
@@ -348,7 +359,7 @@ export class KnowledgeSemanticIndex {
         : input!.allChunks
             .slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS)
             .map(chunk => [input!.head, chunk].filter(Boolean).join('\n'));
-      if (manifest && started && !started.ready && this.pauseOnError) {
+      if (manifest && started && !started.ready) {
         const { batch } = await manifest.active(revision.source, started.indexName);
         from =
           batch?.digest === revision.digest && (!this.probedDimension || started.dimension === this.probedDimension)
@@ -369,8 +380,7 @@ export class KnowledgeSemanticIndex {
           await flush();
         if (doc.failed) break;
         if (length > limits.bytes || cost > limits.tokens) {
-          doc.failed = true;
-          done({ cause: new Error('Embedding input exceeds the model limit'), offset: doc.offset, rejected: true });
+          await fail(doc, new Error('Embedding input exceeds the model limit'), true);
           break;
         }
         pending.push({ doc, text });
