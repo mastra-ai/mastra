@@ -1268,6 +1268,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       return (await tryAdmit(admission, { fence: predecessorFence, consumedIds: consumed ?? [] })).acquired;
     } finally {
       await workflowsStore.releaseRunOwnership(predecessorFence).catch(() => false);
+      // For retention, as when an execution settles: the holder may never run again. Retired, the fence still refuses
+      // the holder's older writes, and an approval that resumes the holder raises a later one.
+      await (store as MemoryStorage).retireRunFence(predecessorFence).catch(() => false);
     }
   }
 
