@@ -32,4 +32,9 @@ describe('KnowledgePageCard', () => {
 
     expect(screen.getByText('1000+ children')).toBeTruthy();
   });
+
+  it('leaves out a path that only repeats the name', () => {
+    renderWithProviders(<KnowledgePageCard name="Linear" kind="Page" path="Linear" />);
+    expect(screen.getAllByText('Linear')).toHaveLength(1);
+  });
 });

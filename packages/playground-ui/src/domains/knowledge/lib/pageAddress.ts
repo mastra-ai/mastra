@@ -63,7 +63,9 @@ export function pagePath(page: KnowledgePagePayload, byId: ReadonlyMap<string, K
   const seen = new Set<string>();
   for (let up = page.parentId ? byId.get(page.parentId) : undefined; up && !seen.has(up.id);) {
     seen.add(up.id);
-    names.unshift(scopeTitle(up));
+    const name = scopeTitle(up);
+    // An importer's root page shares its scope's name (Linear › Linear); say it once.
+    if (names[0] !== name) names.unshift(name);
     up = up.parentId ? byId.get(up.parentId) : undefined;
   }
   return names.join(' › ');

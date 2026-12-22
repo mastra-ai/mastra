@@ -32,7 +32,7 @@ export function KnowledgePageCard({ name, kind, path, childCount, links, notShow
         <Txt as="span" variant="label" tone="ink">
           {name}
         </Txt>
-        {path ? (
+        {path && path !== name ? (
           <Txt as="span" variant="caption" tone="muted" truncate>
             {path}
           </Txt>

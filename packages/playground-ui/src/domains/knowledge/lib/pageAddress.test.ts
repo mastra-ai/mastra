@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { KnowledgePagePayload } from '../pageTypes';
-import { scopeSource, scopeTitle } from './pageAddress';
+import { pagePath, scopeSource, scopeTitle } from './pageAddress';
 import { ConfluenceIcon, LinearIcon, NotionIcon, ZendeskIcon } from '@/ds/icons';
 
 function scope(address: string, name = address): KnowledgePagePayload {
@@ -106,5 +106,22 @@ describe('scopeSource', () => {
 
   it('does not treat inherited object keys as sources', () => {
     expect(scopeSource(scope('constructor:a:b'))).toBeUndefined();
+  });
+});
+
+describe('pagePath with an importer root', () => {
+  it('names a scope and the root page that shares its name once', () => {
+    const scope = {
+      id: 's',
+      parentId: null,
+      isScope: true,
+      name: 'linear:lin_1',
+      address: 'linear:lin_1',
+      displayLabel: 'Linear',
+    } as KnowledgePagePayload;
+    const root = { id: 'r', parentId: 's', isScope: false, name: 'Linear', key: 'linear' } as KnowledgePagePayload;
+    const leaf = { id: 'l', parentId: 'r', isScope: false, name: 'Plan', key: 'plan' } as KnowledgePagePayload;
+    const byId = new Map([scope, root, leaf].map(page => [page.id, page]));
+    expect(pagePath(leaf, byId)).toBe('Linear');
   });
 });
