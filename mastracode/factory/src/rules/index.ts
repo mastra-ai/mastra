@@ -6,6 +6,7 @@ export {
   FACTORY_LINEAR_EVENTS,
   FACTORY_PLATFORM_ALERT_EVENTS,
   FACTORY_RULE_SOURCES,
+  FACTORY_SECURITY_ADVISORY_EVENTS,
   FACTORY_VANTA_EVENTS,
   factoryRuleSourceForWorkItem,
 } from '@internal/factory-contract';
@@ -47,6 +48,8 @@ export type {
   FactoryTransitionResultAccepted,
   FactoryTransitionResultRejected,
   FactoryUpsertLinkedWorkItemDecision,
+  FactorySecurityAdvisoryEventName,
+  FactorySecurityAdvisoryRuleContext,
   FactoryVantaEventName,
   FactoryVantaRuleContext,
 } from '@internal/factory-contract';

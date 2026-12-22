@@ -534,7 +534,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
    * the last attempt or a failure no attempt can fix, none, leaving the card needing attention with
    * the failure's label as the reason. Told again, it answers as it did the first time. A failure
    * that isn't the card's current run's changes nothing and gets no answer; one of a run a person
-   * stopped gets no retry.
+   * stopped gets no retry. A host's run that had already reported how its phase ended is settled by
+   * that outcome: running the phase again would only repeat finished work.
    */
   async runFailed(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined> {
     const { startAgain } = failure;
@@ -544,6 +545,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       // isn't the card's run's.
       kickoff = await this.#hostedKickoff({ ...seat, id: startAgain.bindingId }, failure.attempt);
       if (!kickoff) return undefined;
+      if (await this.#reportedOutcome(seat, startAgain.bindingId)) {
+        await this.runEnded({ ...seat, id: startAgain.bindingId, startAgain: { attempt: failure.attempt } }, this);
+        return { retry: false };
+      }
     }
     const pending = {
       runFailed: seat,
@@ -555,6 +560,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const verdict = pending.answer?.verdict;
     if (kickoff && verdict && 'retryAt' in verdict) await this.#startAgain(kickoff, failure.attempt, verdict.retryAt);
     return verdict;
+  }
+
+  /** Whether the run on `bindingId` reported an outcome that ends the phase its card is in. */
+  async #reportedOutcome(seat: FactoryCardSeat, bindingId: string): Promise<boolean> {
+    const item = await this.#context.workItems.get({ orgId: seat.orgId, id: seat.workItemId });
+    if (!item) return false;
+    const board = (await toBoardSource(this.#context.boards).load(seat)).get(boardForWorkItem(item));
+    const outcome = board && pendingPhaseOutcome(board, item, bindingId);
+    return !!outcome && (outcome.exitTool !== undefined || !outcomeStays(board, item, outcome));
   }
 
   /**

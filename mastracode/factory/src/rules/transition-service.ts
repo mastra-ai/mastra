@@ -35,7 +35,7 @@ import type { AuditActorProfileInput, AuditActorType } from '../storage/domains/
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import { isAgentActor, REVISION_CONFLICT_REASON } from '../storage/domains/work-items/base.js';
-import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage, TransitionFamily } from '../storage/domains/work-items/base.js';
 import { isRunBearingDecision } from './run-bearing.js';
 import {
   MAX_FACTORY_RULE_CAUSAL_DEPTH,
@@ -370,6 +370,29 @@ async function withRuleTimeout<T>(operation: Promise<T>, timeoutMs: number): Pro
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** How the project's boards read a card's parent and children while its move commits. */
+function cardFamily(boards: BoardRegistry, request: FactoryTransitionRequest): TransitionFamily {
+  const inPhase = (card: Card) => {
+    const board = boards.get(boardForWorkItem(card));
+    const stage = card.stages.length === 1 ? card.stages[0] : undefined;
+    return board && stage !== undefined ? { board, stage } : undefined;
+  };
+  return {
+    finishes: boards.get(request.toBoard ?? request.board)?.isTerminal(request.stage) === true,
+    isFinished: card => {
+      const at = inPhase(card);
+      return at?.board.isTerminal(at.stage) === true;
+    },
+    resumeOnChild: card => {
+      const at = inPhase(card);
+      const phase = at?.board.phases[at.stage];
+      return at && phase?.kind === 'resting' && phase.resumeOnChild !== undefined
+        ? { board: at.board.id, from: at.stage, stage: phase.resumeOnChild }
+        : undefined;
+    },
+  };
 }
 
 export class FactoryTransitionService {
@@ -927,6 +950,7 @@ export class FactoryTransitionService {
       ingress: { identity: request.ingress.identity, transitionId },
       causalChain: [...(request.causalChain ?? [])],
       evaluation,
+      ...(boards && evaluation.outcome === 'accepted' ? { family: cardFamily(boards, request) } : {}),
     });
     if (committed.status === 'missing') {
       return rejection(transitionId, request.workItemId, 'invalid_transition', 'Work item not found.');

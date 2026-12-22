@@ -2,6 +2,7 @@ import type { ConnectClient } from '@mastra/connect';
 
 import type { GithubDependabotAlert } from '../../dependabot/sync.js';
 import type { GithubRepositoryPermission } from '../../github/integration.js';
+import type { GithubSecurityAdvisory, SecurityAdvisoryState } from '../../security-advisory/sync.js';
 import type {
   GithubCall,
   GithubCheckRunCreate,
@@ -404,6 +405,21 @@ export class LegacyGithubTransport implements GithubTransport {
       `${repositoryPath(call, 'dependabot/alerts')}?${query}`,
     );
     return result.alerts;
+  }
+
+  async listSecurityAdvisories(call: GithubCall, state: SecurityAdvisoryState): Promise<GithubSecurityAdvisory[]> {
+    const advisories: GithubSecurityAdvisory[] = [];
+    let after: string | null = null;
+    do {
+      const query = new URLSearchParams({ state, per_page: '100', ...(after && { after }) });
+      const page: { advisories: GithubSecurityAdvisory[]; next_cursor: string | null } = await this.#request(
+        'GET',
+        `${repositoryPath(call, 'security-advisories')}?${query}`,
+      );
+      advisories.push(...page.advisories);
+      after = page.next_cursor;
+    } while (after);
+    return advisories;
   }
 
   #request<T>(

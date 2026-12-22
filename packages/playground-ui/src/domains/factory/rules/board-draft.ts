@@ -61,7 +61,8 @@ function sortedJson(value: unknown): string {
 /**
  * The replace body that saves a draft over `board`. A replace keeps the stored icon it is not sent, matching
  * phases by key, so only a cleared one goes out as `null`. An icon never set stays out: a server from before
- * icons refuses the key.
+ * icons refuses the key. A `resumeOnChild` the edits left without its move or its working phase is dropped, as the
+ * server refuses it.
  */
 export function draftBody({ name, description, icon, phases }: BoardDraft, board: DraftedBoard) {
   const storedIcons = new Map(board.phases.map(phase => [phase.key, phase.icon]));
@@ -69,8 +70,13 @@ export function draftBody({ name, description, icon, phases }: BoardDraft, board
     name,
     description,
     ...iconField(icon, board.icon),
-    phases: phases.map(({ icon: phaseIcon, ...phase }) => ({
+    phases: phases.map(({ icon: phaseIcon, resumeOnChild, ...phase }) => ({
       ...phase,
+      ...(resumeOnChild &&
+      nextPhasesOf(phase, phases).includes(resumeOnChild) &&
+      phases.some(other => other.key === resumeOnChild && other.kind === 'working')
+        ? { resumeOnChild }
+        : {}),
       ...iconField(phaseIcon, storedIcons.get(phase.key)),
     })),
   };

@@ -43,6 +43,9 @@ import {
 import { requirePerson } from './scope.js';
 import type { FactoryToolScope } from './scope.js';
 
+/** Finished children count too, so an agent that keeps splitting a card into children comes to a stop. */
+export const MAX_AGENT_CHILDREN = 25;
+
 export interface FactoryWorkItemToolDependencies {
   workItems: WorkItemsStorage;
   /** A fixed registry, or the per-project boards. */
@@ -73,6 +76,7 @@ function briefItem(item: Card) {
     number: workItemNumber(item),
     title: truncate(item.title, MAX_TEXT),
     stage: workItemStage(item),
+    parentWorkItemId: item.parentWorkItemId,
     url:
       factoryWorkItemUrl({
         factoryProjectId: item.factoryProjectId,
@@ -155,6 +159,26 @@ export function createFactoryWorkItemTools(
       reason,
     });
   /**
+   * The card this run works, when its phase is one a finished child brings the card back to: a card
+   * filed there is that card's child even if the agent didn't say so, or the parent waits forever.
+   */
+  const waitingParent = async (boards: BoardRegistry): Promise<Card | undefined> => {
+    const binding = await deps.workItems.findRunBindingBySession({
+      factoryProjectId: scope.factoryProjectId,
+      threadId: scope.threadId,
+      resourceId: scope.resourceId,
+      sessionId: scope.runSessionId ?? scope.sessionId,
+    });
+    if (binding?.status !== 'active' || binding.orgId !== scope.orgId) return undefined;
+    const item = await deps.workItems.getForProject(scope.orgId, scope.factoryProjectId, binding.workItemId);
+    if (item?.stages.length !== 1) return undefined;
+    const phases = boards.get(boardForWorkItem(item))?.phases ?? {};
+    const resumes = Object.values(phases).some(
+      phase => phase.kind === 'resting' && phase.resumeOnChild === item.stages[0],
+    );
+    return resumes ? item : undefined;
+  };
+  /**
    * Approving or retrying a run starts it from this session, so this session follows its card as a
    * move does: the run's report and anything it waits on reach this session, which can pass them on.
    * Only approval acts as the person; a retry keeps the run's original approver. The run has
@@ -206,12 +230,21 @@ export function createFactoryWorkItemTools(
             .describe(
               'The board the person picked, by its id (e.g. "work") or its displayed name; files it in that board\'s first phase.',
             ),
+          parentWorkItem: workItemRefSchema
+            .optional()
+            .describe(
+              'The item this one is part of (id or #number); a parent waiting on its children resumes when it finishes.',
+            ),
         })
         .strict(),
-      execute: async ({ title, description, repository, board: boardRef }) => {
+      execute: async ({ title, description, repository, board: boardRef, parentWorkItem }) => {
         if (repository) await requireRepository(repository);
         const boards = await toBoardSource(deps.boards).load(project);
-        const board = boardRef === undefined ? undefined : resolveBoardRef(boards, boardRef);
+        const waiting = await waitingParent(boards);
+        const parent = parentWorkItem === undefined ? waiting : await requireItem(parentWorkItem);
+        // A waiting card's child belongs beside it: on another board, only a person could move it back.
+        const besideParent = waiting && parent?.id === waiting.id ? boardForWorkItem(waiting) : undefined;
+        const board = boardRef === undefined ? besideParent : resolveBoardRef(boards, boardRef);
         const created = await createFactoryWorkItem({
           workItems: deps.workItems,
           boards,
@@ -225,6 +258,7 @@ export function createFactoryWorkItemTools(
             title,
             description,
             ...(board ? { board } : {}),
+            ...(parent ? { parentWorkItemId: parent.id, maxChildren: MAX_AGENT_CHILDREN } : {}),
             ...(repository ? { metadata: { repository } } : {}),
           },
         });
@@ -423,7 +457,7 @@ export function createFactoryWorkItemTools(
           ...(title !== undefined ? { title } : {}),
           ...(description !== undefined ? { description: description || null } : {}),
           ...(repository ? { metadata: { repository } } : {}),
-          ...(parentWorkItemId !== undefined ? { parentWorkItemId } : {}),
+          ...(parentWorkItemId !== undefined ? { parentWorkItemId, maxChildren: MAX_AGENT_CHILDREN } : {}),
         };
         let updated: Awaited<ReturnType<WorkItemsStorage['update']>>;
         try {

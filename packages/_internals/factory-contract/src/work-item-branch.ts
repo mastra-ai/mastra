@@ -14,6 +14,7 @@ export type WorkItemBranchSource =
   | 'jira-issue'
   | 'incidentio-follow-up'
   | 'github-dependabot-alert'
+  | 'github-security-advisory'
   | 'vanta-vulnerability'
   | 'detail-finding'
   | 'platform-alert'
@@ -42,6 +43,7 @@ export function workItemBranchSource(externalSource: ExternalWorkItemSource | nu
   if (externalSource.integrationId === 'mastra-alerts') return 'platform-alert';
   if (externalSource.integrationId !== 'github') return 'manual';
   if (externalSource.type === 'dependabot-alert') return 'github-dependabot-alert';
+  if (externalSource.type === 'security-advisory') return 'github-security-advisory';
   return externalSource.type === 'pull-request' ? 'github-pr' : 'github-issue';
 }
 

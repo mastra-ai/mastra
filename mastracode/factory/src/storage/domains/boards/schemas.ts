@@ -44,6 +44,7 @@ export const FACTORY_BOARD_PHASES_SCHEMA: CollectionSchema = {
     next_phases: { type: 'json', nullable: true },
     auto_start: { type: 'boolean', default: false },
     auto_start_when: { type: 'json', nullable: true },
+    resume_on_child: { type: 'text', nullable: true },
     exit_tool: { type: 'json', nullable: true },
     // Restricted tools a working phase grants, e.g. ["source_control_create_change_request"].
     tools: { type: 'json', nullable: true },

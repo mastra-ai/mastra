@@ -1,5 +1,6 @@
 import type { GithubDependabotAlert } from '../../dependabot/sync.js';
 import type { GithubRepositoryPermission } from '../../github/integration.js';
+import type { GithubSecurityAdvisory, SecurityAdvisoryState } from '../../security-advisory/sync.js';
 
 /**
  * The GitHub shapes Platform GitHub works in: the camelCase shapes of the
@@ -199,4 +200,6 @@ export interface GithubTransport {
   createCheckRun(call: GithubCall, body: GithubCheckRunCreate): Promise<{ id: number; htmlUrl: string }>;
   getCollaboratorPermission(call: GithubCall, username: string): Promise<GithubRepositoryPermission>;
   listDependabotAlerts(call: GithubCall, state: 'open' | 'closed'): Promise<GithubDependabotAlert[]>;
+  /** Every advisory in the state, across all of GitHub's pages. */
+  listSecurityAdvisories(call: GithubCall, state: SecurityAdvisoryState): Promise<GithubSecurityAdvisory[]>;
 }

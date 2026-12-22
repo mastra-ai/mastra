@@ -77,6 +77,8 @@ export const storedPhaseInputSchema = z
     nextPhases: z.array(z.string()).nullish(),
     autoStart: z.boolean().optional(),
     autoStartWhen: cardRuleGroupSchema.nullish(),
+    /** On a resting phase, the working phase a card goes back to when one of its child cards finishes. */
+    resumeOnChild: z.string().nullish(),
     exitTool: storedExitToolSchema.nullish(),
     tools: phaseToolsSchema.nullish(),
     outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
@@ -168,6 +170,8 @@ export const boardCatalogResponseSchema = z.object({
           autoStart: z.boolean().optional(),
           /** Cards the phase starts on its own for; absent means every card. */
           autoStartWhen: cardRuleGroupSchema.optional(),
+          /** On a resting phase, the working phase a card goes back to when one of its child cards finishes. */
+          resumeOnChild: z.string().optional(),
           exitTool: z
             .object({
               id: z.string(),

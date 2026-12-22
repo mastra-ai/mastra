@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { draftBody, draftChanged, draftOf, withKind } from './board-draft';
+import { draftBody, draftChanged, draftOf, removePhase, withKind, withNextPhases } from './board-draft';
 import type { StoredPhaseInfo } from './board-draft';
 
 const rocket = { name: 'rocket', hue: 356 };
@@ -43,6 +43,26 @@ describe('a board draft', () => {
     const resting = withKind(working, 'resting', draft.phases);
 
     expect(draftChanged({ ...draft, phases: [draft.phases[0], resting] }, board)).toBe(false);
+  });
+
+  it('keeps the phase a card resumes in until an edit takes away its move, the phase or its kind', () => {
+    const waiting: StoredPhaseInfo = {
+      key: 'waiting',
+      name: 'Waiting',
+      kind: 'resting',
+      nextPhases: ['plan', 'done'],
+      resumeOnChild: 'plan',
+    };
+    const plan: StoredPhaseInfo = { key: 'plan', name: 'Plan', kind: 'working', nextPhases: ['waiting'] };
+    const done: StoredPhaseInfo = { key: 'done', name: 'Done', kind: 'terminal' };
+    const phases = [waiting, plan, done];
+    const board = boardWith(phases);
+    const saved = (edited: StoredPhaseInfo[]) => draftBody({ ...draftOf(board), phases: edited }, board).phases[0];
+
+    expect(saved(phases)).toHaveProperty('resumeOnChild', 'plan');
+    expect(saved([withNextPhases(waiting, ['done']), plan, done])).not.toHaveProperty('resumeOnChild');
+    expect(saved(removePhase(phases, 'plan'))).not.toHaveProperty('resumeOnChild');
+    expect(saved([waiting, withKind(plan, 'resting', phases), done])).not.toHaveProperty('resumeOnChild');
   });
 
   it('saves set icons and leaves never-set ones out, on the board and on each phase', () => {

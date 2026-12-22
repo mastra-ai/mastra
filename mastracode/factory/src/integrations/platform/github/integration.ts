@@ -88,6 +88,7 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
+import type { GithubSecurityAdvisory, SecurityAdvisoryState } from '../../security-advisory/sync.js';
 import type { PlatformConnectProviderRegistration } from '../connect/routes.js';
 import { PlatformConnectIntegration } from '../foundation/index.js';
 import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '../foundation/index.js';
@@ -1463,6 +1464,17 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     splitRepository(input.repository);
     const github = await this.#github(installationConnection(input.installationId), input.repository);
     return github.listDependabotAlerts({ repository: input.repository }, input.state);
+  }
+
+  /** Lists every security advisory a repository has in one state, undisclosed ones included. */
+  async listSecurityAdvisories(input: {
+    installationId: number;
+    repository: string;
+    state: SecurityAdvisoryState;
+  }): Promise<GithubSecurityAdvisory[]> {
+    splitRepository(input.repository);
+    const github = await this.#github(installationConnection(input.installationId), input.repository);
+    return github.listSecurityAdvisories({ repository: input.repository }, input.state);
   }
 
   /**

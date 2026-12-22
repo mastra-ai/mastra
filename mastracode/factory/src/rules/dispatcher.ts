@@ -3103,6 +3103,13 @@ export class FactoryDecisionDispatcher {
       record.factoryProjectId,
       `decision:${record.idempotencyKey}`,
     );
+    if (
+      !replay &&
+      decision.onlyFrom !== undefined &&
+      (boardForWorkItem(item) !== decision.board || item.stages.length !== 1 || item.stages[0] !== decision.onlyFrom)
+    ) {
+      return;
+    }
     if (!replay) assertFactoryDecisionTarget(decision, await this.#boards.load(record), item.board ?? undefined);
     // A refusal already recorded for this decision (the engine refused the tool-result move that
     // queued it, say) stands: the engine is not asked again under another cause.

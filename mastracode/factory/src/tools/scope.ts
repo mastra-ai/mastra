@@ -30,6 +30,8 @@ export interface FactoryToolScope {
   /** The memory resource the session runs under. */
   resourceId: string;
   threadId: string;
+  /** The session a host's card runs are bound under, when it isn't `sessionId`. */
+  runSessionId?: string;
   /** `worker` sessions are bound to a work item run; only `user` sessions manage the Factory. */
   kind: 'user' | 'worker';
   /** True only for turns a signed-in person started over HTTP (see {@link FACTORY_INTERACTIVE_KEY}). */

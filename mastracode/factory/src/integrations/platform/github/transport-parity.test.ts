@@ -445,6 +445,8 @@ describe('GitHub transport parity', () => {
           'userConnection',
           // Several GitHub calls (REST then GraphQL) behind one legacy route; connect-transport.test.ts covers it.
           'resolveReviewThread',
+          // Paged differently on each side; the test below covers it.
+          'listSecurityAdvisories',
         ].includes(name),
     );
     expect(new Set(OPERATIONS.map(operation => operation.name))).toEqual(new Set(contract));
@@ -471,4 +473,35 @@ describe('GitHub transport parity', () => {
       }
     },
   );
+
+  it('reads every page of security advisories through both transports', async () => {
+    const { legacy, connect, platform, github } = await transports();
+    const advisory = (id: string) => ({ ghsa_id: id, summary: id, state: 'triage' });
+    const cursors: Array<string | null> = [];
+    platform.route = (method, path) => {
+      if (method !== 'GET' || path !== `${LEGACY}/security-advisories`) return undefined;
+      const after = platform.requests.at(-1)!.query.get('after');
+      cursors.push(after);
+      return {
+        status: 200,
+        body: after
+          ? { advisories: [advisory('GHSA-2')], next_cursor: null }
+          : { advisories: [advisory('GHSA-1')], next_cursor: 'next==' },
+      };
+    };
+    github.route = request => {
+      if (request.path !== `${GITHUB}/security-advisories`) return undefined;
+      if (request.query.get('after') === 'next==') return { status: 200, body: [advisory('GHSA-2')] };
+      return {
+        status: 200,
+        body: [advisory('GHSA-1')],
+        headers: { link: `<${github.baseUrl}${request.path}?after=next%3D%3D>; rel="next"` },
+      };
+    };
+
+    const expected = [advisory('GHSA-1'), advisory('GHSA-2')];
+    expect(await legacy.listSecurityAdvisories(call, 'triage')).toEqual(expected);
+    expect(await connect.listSecurityAdvisories(call, 'triage')).toEqual(expected);
+    expect(cursors).toEqual([null, 'next==']);
+  });
 });

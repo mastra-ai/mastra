@@ -382,6 +382,31 @@ describe('factory_inspect_work_item', () => {
     ]);
   });
 
+  it('shows what each phase reported, with the details left to the card itself', async () => {
+    const record = {
+      outcome: 'disproved',
+      label: 'Disproved',
+      to: 'rejected',
+      reason: 'The owner check held.',
+      at: '2026-10-02T00:00:00.000Z',
+      context: 'work',
+      sentBack: false,
+      details: 'Ran both controls.',
+    };
+    const reported = item({ id: 'child', parentWorkItemId: TARGET, metadata: { outcomeRecords: { test: record } } });
+    const { run } = setup({
+      items: [{ ...target, metadata: { ...target.metadata, outcomeRecords: { plan: record } } }, reported],
+    });
+    const result = await run<{ reports: unknown[]; children: unknown[] }>('factory_inspect_work_item', {
+      workItem: TARGET,
+    });
+    const summary = { outcome: 'disproved', label: 'Disproved', reason: record.reason, at: record.at };
+    expect(result.reports).toEqual([{ phase: 'plan', ...summary, details: record.details }]);
+    expect(result.children).toEqual([
+      expect.objectContaining({ id: 'child', reports: [{ phase: 'test', ...summary }] }),
+    ]);
+  });
+
   it('lists the sessions following the item and marks the caller', async () => {
     const { run } = setup({
       items: [target],

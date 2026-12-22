@@ -88,7 +88,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
   it('reads back every field of a board, with phases in the order they were written', async () => {
     const { boards, scope } = await setup();
     const input = board('release', { description: 'Ships releases.', icon: { name: 'rocket', hue: 44 } });
-    input.phases = [input.phases[0]!, input.phases[2]!, { ...input.phases[1]!, icon: { name: 'hammer', hue: 256 } }];
+    input.phases = [
+      { ...input.phases[0]!, resumeOnChild: 'build' },
+      input.phases[2]!,
+      { ...input.phases[1]!, icon: { name: 'hammer', hue: 256 } },
+    ];
 
     const created = await boards.create(scope, input, 'user-1');
 
@@ -102,6 +106,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       updatedBy: 'user-1',
     });
     expect(created.phases.map(phase => phase.key)).toEqual(['intake', 'done', 'build']);
+    expect(created.phases[0]).toMatchObject({ resumeOnChild: 'build' });
     expect(created.phases[2]).toEqual({
       key: 'build',
       position: 2,

@@ -16,6 +16,7 @@ export interface FakeGithubRequest {
 export interface FakeGithubReply {
   status: number;
   body?: unknown;
+  headers?: Record<string, string>;
 }
 
 /**
@@ -58,7 +59,7 @@ export class FakeGithub {
     };
     this.requests.push(request);
     const reply = this.route(request) ?? { status: 404, body: { message: 'Not Found' } };
-    res.writeHead(reply.status, { 'content-type': 'application/json' });
+    res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers });
     res.end(reply.body === undefined ? undefined : JSON.stringify(reply.body));
   }
 }

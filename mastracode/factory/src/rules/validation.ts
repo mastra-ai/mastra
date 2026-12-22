@@ -60,6 +60,7 @@ const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'jira-issue',
   'incidentio-follow-up',
   'github-dependabot-alert',
+  'github-security-advisory',
   'vanta-vulnerability',
   'detail-finding',
   'platform-alert',
@@ -344,7 +345,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
     case 'transition': {
       assertExactKeys(
         value,
-        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'afterRun', 'event'],
+        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'afterRun', 'onlyFrom', 'event'],
         'Factory transition decision',
       );
       if (value.reenter !== undefined && typeof value.reenter !== 'boolean') {
@@ -376,6 +377,9 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         ...(message ? { message } : {}),
         ...(value.reenter === true ? { reenter: true } : {}),
         ...(value.afterRun === true ? { afterRun: true } : {}),
+        ...(value.onlyFrom !== undefined
+          ? { onlyFrom: boardIdentifier(value.onlyFrom, 'Factory transition onlyFrom') }
+          : {}),
         ...(value.event !== undefined ? { event: boardEvent(value.event, 'Factory transition') } : {}),
       };
     }

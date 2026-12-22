@@ -1103,6 +1103,70 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(woken).toHaveLength(1);
     });
 
+    it("settles a host's failed run by the outcome it had already reported, instead of running the phase again", async () => {
+      const { storage, engine, item, binding, dispatcher, started, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'agent:binding',
+        patch: {
+          metadata: {
+            authorTrusted: true,
+            [PHASE_OUTCOME_METADATA_KEY]: {
+              phase: 'planning',
+              outcome: 'advance',
+              to: 'execute',
+              reason: 'Plan approved.',
+              source: 'reported',
+              at: new Date().toISOString(),
+              bindingId: binding.id,
+              exitTool: 'submit_plan',
+              toolCallId: 'call-1',
+            },
+          },
+        },
+      });
+
+      await expect(failed(1)).resolves.toEqual({ retry: false });
+
+      expect((await storage.get({ orgId: ORG, id: item.id }))?.stages).toEqual(['execute']);
+      expect(started).toEqual([{ attempt: 1, resume: false }]);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+      expect(woken).toEqual([]);
+      await expect(engine.describe({ workItemId: item.id })).resolves.not.toMatchObject({ state: 'needs_attention' });
+    });
+
+    it("runs a host's failed phase again when the outcome on the card is another session's", async () => {
+      const { storage, item, dispatcher, woken, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'agent:binding',
+        patch: {
+          metadata: {
+            authorTrusted: true,
+            [PHASE_OUTCOME_METADATA_KEY]: {
+              phase: 'planning',
+              outcome: 'advance',
+              to: 'execute',
+              reason: 'Plan approved.',
+              source: 'reported',
+              at: new Date().toISOString(),
+              bindingId: 'another-binding',
+              exitTool: 'submit_plan',
+              toolCallId: 'call-1',
+            },
+          },
+        },
+      });
+
+      await expect(failed(1)).resolves.toHaveProperty('retryAt');
+      expect((await storage.get({ orgId: ORG, id: item.id }))?.stages).toEqual(['planning']);
+      expect(woken).toHaveLength(1);
+    });
+
     it("starts a host's failed run once however often its failure is told", async () => {
       const { dispatcher, woken, kickoff, failed } = await hosted();
       await dispatcher.runOnce(new Date());

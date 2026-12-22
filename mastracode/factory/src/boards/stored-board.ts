@@ -176,6 +176,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       runner,
       autoStart: phase.autoStart ? true : undefined,
       autoStartWhen: phase.autoStartWhen ?? undefined,
+      resumeOnChild: phase.resumeOnChild ?? undefined,
       exitTool,
       tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
@@ -325,6 +326,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     icon: phase.icon ? { ...phase.icon } : undefined,
     kind: phase.kind,
     nextPhases: [...phase.nextPhases],
+    resumeOnChild: phase.kind === 'resting' ? phase.resumeOnChild : undefined,
     ...(phase.kind === 'working'
       ? {
           runner: withoutUndefined({

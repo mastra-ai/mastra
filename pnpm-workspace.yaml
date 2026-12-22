@@ -357,6 +357,7 @@ trustPolicyExclude:
   - '@vercel/cli-exec@2.0.2'
   - '@vercel/cli-config@0.6.1'
 overrides:
+  hono: 4.13.27
   # Dependabot #3570 / GHSA-48c2-rrv3-qjmp (yaml >=1.0.0 <1.10.3, deep-nesting stack overflow). openapi-to-postmanv2
   # (docs, via docusaurus-plugin-openapi-docs) pins yaml 1.10.2 exactly, even in its latest 6.4.5; 1.10.3 is the same-major fix.
   'yaml@>=1.0.0 <1.10.3': 1.10.3
@@ -367,7 +368,7 @@ overrides:
   # sockjs still requires ^0.7.4, so a lockfile refresh alone cannot reach the fix.
   'websocket-driver@<0.8.3': 0.8.3
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
-  hono@<4.13.18: 4.13.18
+  hono@<4.13.27: 4.13.27
   # The Lance adapter supplies vectors; its optional embedding providers are unused here.
   '@lancedb/lancedb>@huggingface/transformers': '-'
   '@lancedb/lancedb>openai': '-'

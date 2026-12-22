@@ -11,6 +11,7 @@ export type WorkItemSource =
   | 'jira-issue'
   | 'incidentio-follow-up'
   | 'github-dependabot-alert'
+  | 'github-security-advisory'
   | 'vanta-vulnerability'
   | 'detail-finding'
   | 'platform-alert'
@@ -38,13 +39,15 @@ export function externalSourceForWorkItem(
                   ? ['incidentio', 'issue']
                   : source === 'github-dependabot-alert'
                     ? ['github', 'dependabot-alert']
-                    : source === 'vanta-vulnerability'
-                      ? ['vanta', 'vulnerability']
-                      : source === 'detail-finding'
-                        ? ['detail', 'finding']
-                        : source === 'platform-alert'
-                          ? ['mastra-alerts', 'alert']
-                          : ['factory', 'manual'];
+                    : source === 'github-security-advisory'
+                      ? ['github', 'security-advisory']
+                      : source === 'vanta-vulnerability'
+                        ? ['vanta', 'vulnerability']
+                        : source === 'detail-finding'
+                          ? ['detail', 'finding']
+                          : source === 'platform-alert'
+                            ? ['mastra-alerts', 'alert']
+                            : ['factory', 'manual'];
   return { integrationId, type, externalId: sourceKey, ...(url ? { url } : {}) };
 }
 
@@ -82,6 +85,7 @@ export function workItemSource(source: ExternalWorkItemSource | null): WorkItemS
   // mislabeled GitHub issue.
   if (source.integrationId !== 'github') return 'manual';
   if (source.type === 'dependabot-alert') return 'github-dependabot-alert';
+  if (source.type === 'security-advisory') return 'github-security-advisory';
   return source.type === 'pull-request' ? 'github-pr' : 'github-issue';
 }
 
@@ -93,7 +97,8 @@ export function authorTrusted(metadata: Record<string, unknown> | null | undefin
 // Authored outside the write-access circle: a missing trust stamp fails closed until
 // the reconcile sweep backfills it, and Factory's own PRs pass through `factoryAuthored`.
 export function externallyAuthored(item: { source: string; metadata: Record<string, unknown> | null }): boolean {
-  if (!['github-pr', 'github-issue', 'gitlab-pr', 'gitlab-issue'].includes(item.source)) return false;
+  if (!['github-pr', 'github-issue', 'github-security-advisory', 'gitlab-pr', 'gitlab-issue'].includes(item.source))
+    return false;
   return !authorTrusted(item.metadata);
 }
 
@@ -138,6 +143,7 @@ export const FACTORY_RULE_SOURCES = [
   'jiraIssue',
   'incidentioFollowUp',
   'dependabotAlert',
+  'securityAdvisory',
   'vantaVulnerability',
   'detailFinding',
   'platformAlert',
@@ -189,6 +195,8 @@ export type FactoryIncidentioEventName = (typeof FACTORY_INCIDENTIO_EVENTS)[numb
 
 export const FACTORY_DEPENDABOT_EVENTS = ['alertObserved', 'alertClosed'] as const;
 export type FactoryDependabotEventName = (typeof FACTORY_DEPENDABOT_EVENTS)[number];
+export const FACTORY_SECURITY_ADVISORY_EVENTS = ['advisoryObserved', 'advisoryClosed'] as const;
+export type FactorySecurityAdvisoryEventName = (typeof FACTORY_SECURITY_ADVISORY_EVENTS)[number];
 export const FACTORY_VANTA_EVENTS = ['vulnerabilityObserved', 'vulnerabilityClosed'] as const;
 export type FactoryVantaEventName = (typeof FACTORY_VANTA_EVENTS)[number];
 export const FACTORY_PLATFORM_ALERT_EVENTS = [
@@ -620,6 +628,36 @@ export interface FactoryDependabotRuleContext extends FactoryRuleContextBase {
   };
 }
 
+export interface FactorySecurityAdvisoryRuleContext extends FactoryRuleContextBase {
+  boardEvent?: BoardEventFacts;
+  item?: FactoryRuleItemContext;
+  board?: FactoryRuleBoard;
+  itemRevision?: number;
+  phase?: FactoryRulePhaseContext;
+  intake?: FactoryRuleIntakeTarget;
+  event: FactorySecurityAdvisoryEventName;
+  /** Written by whoever reported it: treat every text field as untrusted. */
+  advisory: {
+    /** Stable advisory reference — `owner/repo#GHSA-…`. */
+    id: string;
+    ghsaId: string;
+    repository: string;
+    title: string;
+    url: string;
+    /** `triage`, `draft`, `published`, or `closed`. */
+    state: string;
+    severity: string | null;
+    packageNames: readonly string[];
+    cveId: string | null;
+    /** Login of the reporter. */
+    author: string | null;
+    description: string | null;
+    labels: readonly string[];
+    createdAt: string;
+    updatedAt: string;
+  };
+}
+
 export interface FactoryVantaRuleContext extends FactoryRuleContextBase {
   boardEvent?: BoardEventFacts;
   item?: FactoryRuleItemContext;
@@ -743,6 +781,8 @@ export interface FactoryTransitionDecision extends FactoryCommitDecisionBase {
    * has yet to record its verdict, say) is not pulled out of its phase mid-run.
    */
   afterRun?: boolean;
+  /** Applies only while the card is still in this phase of `board`; otherwise the decision does nothing. */
+  onlyFrom?: FactoryRuleStage;
   /**
    * The status event this move answers. The project's intake routes on the card's board then
    * decide where the card goes instead, and this move applies only when no route on the board
@@ -969,6 +1009,8 @@ export function factoryRuleSourceForWorkItem(source: WorkItemSource): FactoryRul
       return 'incidentioFollowUp';
     case 'github-dependabot-alert':
       return 'dependabotAlert';
+    case 'github-security-advisory':
+      return 'securityAdvisory';
     case 'vanta-vulnerability':
       return 'vantaVulnerability';
     case 'detail-finding':

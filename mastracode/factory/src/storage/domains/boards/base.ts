@@ -81,6 +81,8 @@ export interface StoredPhaseInput {
   nextPhases?: string[] | null;
   autoStart?: boolean;
   autoStartWhen?: RuleGroup | null;
+  /** On a resting phase, the working phase a card goes back to when one of its child cards finishes. */
+  resumeOnChild?: string | null;
   exitTool?: StoredPhaseExitTool | null;
   /**
    * On a working phase, the restricted tools its sessions may call. A row stored before reviews
@@ -120,6 +122,8 @@ export interface StoredPhaseRecord {
   nextPhases: string[] | null;
   autoStart: boolean;
   autoStartWhen: RuleGroup | null;
+  /** Absent when the phase does not wait on child cards. */
+  resumeOnChild?: string;
   exitTool: StoredPhaseExitTool | null;
   /** The restricted tools the phase grants; absent when it grants none. */
   tools?: string[];
@@ -386,6 +390,7 @@ interface PhaseRow extends Record<string, unknown> {
   next_phases: string[] | null;
   auto_start: boolean;
   auto_start_when: RuleGroup | null;
+  resume_on_child: string | null;
   exit_tool: StoredPhaseExitTool | null;
   tools: string[] | null;
   outcomes?: StoredPhaseOutcome[] | null;
@@ -563,6 +568,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
     nextPhases: row.next_phases,
     autoStart: row.auto_start,
     autoStartWhen: currentRuleGroup(row.auto_start_when),
+    ...(row.resume_on_child ? { resumeOnChild: row.resume_on_child } : {}),
     exitTool: row.exit_tool?.autoApproveWhen
       ? { ...row.exit_tool, autoApproveWhen: currentRuleGroup(row.exit_tool.autoApproveWhen) }
       : row.exit_tool,
@@ -1744,6 +1750,7 @@ async function insertPhases(ops: FactoryStorageOps, scope: StoredBoardScope, inp
       next_phases: phase.nextPhases ?? null,
       auto_start: phase.autoStart ?? false,
       auto_start_when: phase.autoStartWhen ?? null,
+      resume_on_child: phase.resumeOnChild ?? null,
       exit_tool: phase.exitTool ?? null,
       tools: phase.tools?.length ? phase.tools : null,
       outcomes: phase.outcomes?.length ? phase.outcomes : null,

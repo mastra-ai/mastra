@@ -57,6 +57,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                 ...(phase.icon ? { icon: { ...phase.icon } } : {}),
                 kind: phase.kind,
                 nextPhases: [...phase.nextPhases],
+                ...(phase.kind === 'resting' && phase.resumeOnChild ? { resumeOnChild: phase.resumeOnChild } : {}),
                 ...(phase.kind === 'working'
                   ? {
                       role: phase.runner.context,

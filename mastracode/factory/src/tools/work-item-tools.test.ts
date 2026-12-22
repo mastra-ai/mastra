@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
-import { createBoardRegistry } from '../boards/index.js';
+import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { boardRegistryOf } from '../boards/registry.js';
 import { compileStoredBoard } from '../boards/stored-board.js';
@@ -17,7 +17,7 @@ import { FACTORY_TOOLS_WITHOUT_APPROVAL } from './permissions.js';
 import { createFactoryReadTools } from './read-tools.js';
 import { workItemReportRecipients } from './reports.js';
 import type { FactoryToolScope } from './scope.js';
-import { createFactoryWorkItemTools } from './work-item-tools.js';
+import { MAX_AGENT_CHILDREN, createFactoryWorkItemTools } from './work-item-tools.js';
 
 const scope: FactoryToolScope = {
   orgId: 'org-1',
@@ -41,8 +41,10 @@ async function setup({
   interactive = true,
   withoutRules = false,
   boards = createBoardRegistry(),
+  runSessionId,
 }: {
   boards?: BoardRegistry;
+  runSessionId?: string;
   interactive?: boolean;
   /** Starts the project with no intake rules, not even the default ones. */
   withoutRules?: boolean;
@@ -86,7 +88,7 @@ async function setup({
   };
   const auditRecorder = { record: vi.fn(async () => null) };
   const tools = createFactoryWorkItemTools(
-    { ...scope, interactive, ...(actorProfile ? { actorProfile } : {}) },
+    { ...scope, interactive, runSessionId, ...(actorProfile ? { actorProfile } : {}) },
     {
       workItems: seed.workItems,
       boards,
@@ -136,6 +138,98 @@ function failedDecision(overrides: Partial<FactoryDeferredDecisionRecord> = {}):
 }
 
 describe('factory_create_work_item', () => {
+  it('files a card under its parent, and refuses a parent that is not in the project', async () => {
+    const { run, workItems } = await setup({ withoutRules: true });
+    const input = { title: 'Goal', description: 'x', board: 'work' };
+    const parent = await run<{ id: string }>('factory_create_work_item', input);
+    const child = await run<{ id: string }>('factory_create_work_item', { ...input, parentWorkItem: parent.id });
+    expect(await workItems.getForProject('org-1', 'project-1', child.id)).toMatchObject({
+      parentWorkItemId: parent.id,
+    });
+    await expect(
+      run('factory_create_work_item', { ...input, parentWorkItem: '99999999-2222-4333-8444-555555555555' }),
+    ).rejects.toThrow(/No work item .* was found/);
+  });
+
+  const research = boardRegistryOf([
+    defineBoard({
+      id: 'research',
+      name: 'Research',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['plan', 'test'] },
+        plan: { name: 'Plan', kind: 'working', nextPhases: ['waiting', 'done'] },
+        waiting: { name: 'Waiting', kind: 'resting', nextPhases: ['plan', 'done'], resumeOnChild: 'plan' },
+        test: { name: 'Test', kind: 'working', nextPhases: ['done'] },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    }),
+  ]);
+
+  it.each([
+    ['plan', true],
+    ['test', false],
+  ])('links a card filed by a run on a card in %s to that card: %s', async (stage, linked) => {
+    const { run, workItems } = await setup({ withoutRules: true, boards: research, runSessionId: 'agent-1' });
+    const { item } = await workItems.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: 'project-1',
+      workItem: { input: { board: 'research', title: 'Goal', stages: [stage], sessions: {}, metadata: {} } },
+      role: 'work',
+      session: { sessionId: 'agent-1', branch: 'factory/goal', threadId: scope.threadId },
+      resourceId: scope.resourceId,
+      kickoffKey: 'kickoff-goal',
+      kickoffMessage: 'Plan this.',
+    });
+
+    const child = await run<{ id: string; parentWorkItemId: string | null }>('factory_create_work_item', {
+      title: 'Idea',
+      description: 'x',
+      board: 'research',
+    });
+
+    const parentWorkItemId = linked ? item.id : null;
+    expect(child).toMatchObject({ parentWorkItemId });
+    expect(await workItems.getForProject('org-1', 'project-1', child.id)).toMatchObject({ parentWorkItemId });
+
+    // Naming no board files it beside that card, whether or not the agent names the parent.
+    for (const named of [{}, { parentWorkItem: item.id }]) {
+      const filed = run<{ id: string }>('factory_create_work_item', { title: 'Next idea', description: 'x', ...named });
+      if (linked) {
+        expect(await workItems.getForProject('org-1', 'project-1', (await filed).id)).toMatchObject({
+          board: 'research',
+          stages: ['inbox'],
+          parentWorkItemId,
+        });
+      } else {
+        await expect(filed).rejects.toThrow(/board/);
+      }
+    }
+  });
+
+  it('stops an agent at the child limit, whether it files the card there or links it later', async () => {
+    const { run, workItems } = await setup({ withoutRules: true });
+    const input = { title: 'Goal', description: 'x', board: 'work' };
+    const parent = await run<{ id: string }>('factory_create_work_item', input);
+    const child = { ...input, parentWorkItem: parent.id };
+    for (let i = 1; i < MAX_AGENT_CHILDREN; i++) await run('factory_create_work_item', child);
+
+    // Two at once for the last place: one gets it.
+    const last = await Promise.allSettled([
+      run('factory_create_work_item', child),
+      run('factory_create_work_item', child),
+    ]);
+    expect(last.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+
+    const loose = await run<{ id: string }>('factory_create_work_item', input);
+    await expect(run('factory_update_work_item', { workItem: loose.id, parentWorkItem: parent.id })).rejects.toThrow(
+      /at most 25/,
+    );
+    const items = await workItems.list({ orgId: 'org-1', factoryProjectId: 'project-1' });
+    expect(items.filter(item => item.parentWorkItemId === parent.id)).toHaveLength(MAX_AGENT_CHILDREN);
+  });
+
   it('files on the board the person names when no intake rule takes the item', async () => {
     const { run, workItems } = await setup({ withoutRules: true });
     await expect(run('factory_create_work_item', { title: 'Odd one', description: 'x' })).rejects.toThrow(

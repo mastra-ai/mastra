@@ -3,6 +3,7 @@ import { Octokit } from '@octokit/rest';
 import type { GithubDependabotAlert } from '../../dependabot/sync.js';
 import type { GithubRepositoryPermission } from '../../github/integration.js';
 import { resolveReviewThreadOfComment } from '../../github/review-threads.js';
+import type { GithubSecurityAdvisory, SecurityAdvisoryState } from '../../security-advisory/sync.js';
 import { platformErrorStatus } from '../platform-connect.js';
 import {
   isPullRequestIssue,
@@ -573,6 +574,30 @@ export class ConnectGithubTransport implements GithubTransport {
         direction: 'desc',
       }),
     );
+  }
+
+  async listSecurityAdvisories(call: GithubCall, state: SecurityAdvisoryState): Promise<GithubSecurityAdvisory[]> {
+    const advisories: GithubSecurityAdvisory[] = [];
+    let after: string | null = null;
+    do {
+      const cursor: string | null = after;
+      // GitHub ignores `page` here; the next cursor is only in the Link header.
+      const page: { data: unknown; headers: { link?: string } } = await this.#read(
+        call,
+        'listSecurityAdvisories',
+        octokit =>
+          octokit.request('GET /repos/{owner}/{repo}/security-advisories', {
+            ...repo(call),
+            state,
+            per_page: 100,
+            ...(cursor && { after: cursor }),
+          }),
+      );
+      advisories.push(...(page.data as GithubSecurityAdvisory[]));
+      const next = /<([^>]+)>;\s*rel="next"/.exec(page.headers.link ?? '')?.[1];
+      after = next ? new URL(next).searchParams.get('after') : null;
+    } while (after);
+    return advisories;
   }
 
   // —— The acting user ——

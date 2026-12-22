@@ -227,9 +227,15 @@ type NonWorkingPhaseFields = {
 
 /** A phase as a board declares it. */
 export type BoardPhaseDefinition<PhaseId extends string, Icon extends StoredIcon = IconAppearance> =
-  | (BoardPhaseBase<PhaseId, Icon> & NonWorkingPhaseFields & { readonly kind: 'resting' })
-  | (BoardPhaseBase<PhaseId, Icon> & WorkingPhaseFields & { readonly kind: 'working' })
-  | (BoardPhaseBase<PhaseId, Icon> & NonWorkingPhaseFields & { readonly kind: 'terminal' });
+  | (BoardPhaseBase<PhaseId, Icon> &
+      NonWorkingPhaseFields & {
+        readonly kind: 'resting';
+        /** The working phase a card waiting here goes back to when one of its child cards finishes. */
+        readonly resumeOnChild?: PhaseId;
+      })
+  | (BoardPhaseBase<PhaseId, Icon> & WorkingPhaseFields & { readonly kind: 'working'; readonly resumeOnChild?: never })
+  | (BoardPhaseBase<PhaseId, Icon> &
+      NonWorkingPhaseFields & { readonly kind: 'terminal'; readonly resumeOnChild?: never });
 
 type ResolvedPhaseBase<PhaseId extends string, Icon extends StoredIcon> = {
   readonly name: string;
@@ -249,7 +255,7 @@ type ResolvedPhaseBase<PhaseId extends string, Icon extends StoredIcon> = {
  * only the new structure leaves `defineBoard()`, and a resolved phase can be declared again.
  */
 export type BoardPhase<PhaseId extends string, Icon extends StoredIcon = StoredIcon> =
-  | (ResolvedPhaseBase<PhaseId, Icon> & { readonly kind: 'resting' })
+  | (ResolvedPhaseBase<PhaseId, Icon> & { readonly kind: 'resting'; readonly resumeOnChild?: PhaseId })
   | (ResolvedPhaseBase<PhaseId, Icon> & {
       readonly kind: 'working';
       readonly runner: Readonly<BoardPhaseRunner & { agentId: string; context: string }>;
@@ -603,6 +609,9 @@ function validatePhaseSemantics(phaseId: string, phase: BoardPhaseDefinition<str
   if (!PHASE_KINDS.has(phase.kind as string)) {
     throw new BoardDefinitionError(`Phase "${phaseId}" must declare kind 'resting', 'working', or 'terminal'.`);
   }
+  if (phase.kind !== 'resting' && (phase as { resumeOnChild?: unknown }).resumeOnChild !== undefined) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" is ${phase.kind} and cannot declare resumeOnChild.`);
+  }
   if (phase.kind === 'working') return;
   if ((phase as { role?: unknown }).role !== undefined) {
     throw new BoardDefinitionError(`Phase "${phaseId}" is ${phase.kind} and cannot declare a role.`);
@@ -872,6 +881,15 @@ function buildBoard<
       if (declaredExit && nextPhases.length === 0) {
         throw new BoardDefinitionError(`${label} exit tool needs a next phase to move the card to.`);
       }
+      const resumeOnChild = phase.kind === 'resting' ? phase.resumeOnChild : undefined;
+      if (
+        resumeOnChild !== undefined &&
+        (!nextPhases.includes(resumeOnChild) || config.phases[resumeOnChild as PhaseId]?.kind !== 'working')
+      ) {
+        throw new BoardDefinitionError(
+          `${label} resumeOnChild "${String(resumeOnChild)}" must be a working phase in its nextPhases.`,
+        );
+      }
       const outcomes = resolveOutcomes(phaseId, phase, nextPhases);
       let exitTool: ResolvedExitTool;
       if (declaredExit) {
@@ -909,6 +927,7 @@ function buildBoard<
           ...(runner ? { runner, role: runner.context } : {}),
           ...(working?.autoStart ? { autoStart: true } : {}),
           ...(autoStartWhen ? { autoStartWhen } : {}),
+          ...(resumeOnChild !== undefined ? { resumeOnChild } : {}),
           ...(exitTool ? { exitTool } : {}),
           ...(tools ? { tools } : {}),
           ...(outcomes ? { outcomes } : {}),

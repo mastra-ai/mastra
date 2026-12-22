@@ -14,6 +14,7 @@ export type CardSource =
   | 'github-issue'
   | 'github-pr'
   | 'github-dependabot-alert'
+  | 'github-security-advisory'
   | 'gitlab-issue'
   | 'gitlab-pr'
   | 'linear-issue'
@@ -42,6 +43,12 @@ export const CARD_SOURCES: Record<CardSource, CardSourcePresentation> = {
   },
   'github-dependabot-alert': {
     label: 'Dependabot alert',
+    linkLabel: 'Open in GitHub',
+    Icon: GithubIcon,
+    iconClassName: 'text-foreground',
+  },
+  'github-security-advisory': {
+    label: 'Security advisory',
     linkLabel: 'Open in GitHub',
     Icon: GithubIcon,
     iconClassName: 'text-foreground',
@@ -116,6 +123,7 @@ export function cardSourceOf(external: { integrationId: string; type: string } |
       return 'detail-finding';
     case 'github':
       if (external.type === 'dependabot-alert') return 'github-dependabot-alert';
+      if (external.type === 'security-advisory') return 'github-security-advisory';
       return external.type === 'pull-request' ? 'github-pr' : 'github-issue';
     default:
       return 'manual';

@@ -26,6 +26,7 @@ const NOT_PHASES: readonly [file: string, line: string, why: string][] = [
   ['storage/domains/work-items/metrics.ts', "includes('canceled')", 'a metrics outcome'],
   ['tools/reports.ts', "['done', 'failed']", 'run report statuses'],
   ['integrations/linear/graphql.ts', "ACTIVE_ISSUE_STATE_TYPES = ['triage', 'backlog'", 'Linear workflow state types'],
+  ['integrations/security-advisory/sync.ts', "SECURITY_ADVISORY_STATES = ['triage'", 'GitHub security advisory states'],
   ['integrations/github/routes.ts', "GithubIntegration['intake']", 'the intake API of the integration'],
 ];
 

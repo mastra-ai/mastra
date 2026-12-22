@@ -10,6 +10,7 @@ import {
   pullRequestSources,
 } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
+import { storedOutcomeRecords } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { IntegrationTools } from '../integrations/base.js';
@@ -190,6 +191,20 @@ function summarizeItem(item: Card, bindings: FactoryRunBindingRecord[]) {
   };
 }
 
+/** The latest outcome each phase of the card reported, oldest first. */
+function phaseReports(item: Card) {
+  return Object.entries(storedOutcomeRecords(item.metadata))
+    .sort(([, a], [, b]) => Date.parse(a.at) - Date.parse(b.at))
+    .map(([phase, { outcome, label, reason, at, details }]) => ({
+      phase,
+      outcome,
+      label,
+      reason,
+      at,
+      ...(details === undefined ? {} : { details }),
+    }));
+}
+
 function summarizeDecision(decision: FactoryDeferredDecisionRecord, overtaken = false) {
   const type = typeof decision.decision.type === 'string' ? decision.decision.type : 'decision';
   const role = typeof decision.decision.role === 'string' ? decision.decision.role : null;
@@ -327,7 +342,7 @@ export function createFactoryReadTools(scope: FactoryToolScope, deps: FactoryRea
     factory_inspect_work_item: createTool({
       id: 'factory_inspect_work_item',
       description:
-        'Everything the Factory knows about one work item: its description, the stages its board lets it move to next, stage history, sessions by role (with whether each is mid-run and when its thread last moved), decisions with errors, recent audit events, labels, linked items and the sessions following it. Use it to explain why an item is where it is, and to pick the stage key factory_transition_work_item takes.',
+        'Everything the Factory knows about one work item: its description, the stages its board lets it move to next, stage history, what each phase reported, sessions by role (with whether each is mid-run and when its thread last moved), decisions with errors, recent audit events, labels, linked items (with what each child reported) and the sessions following it. Use it to explain why an item is where it is, and to pick the stage key factory_transition_work_item takes.',
       inputSchema: z.object({ workItem: workItemRefSchema }).strict(),
       execute: async ({ workItem }) => {
         const item = await findWorkItem(deps.workItems, scope, workItem);
@@ -386,6 +401,7 @@ export function createFactoryReadTools(scope: FactoryToolScope, deps: FactoryRea
           },
           moves: boardMoves(boards.get(boardForWorkItem(item)), item),
           labels,
+          reports: phaseReports(item),
           stageHistory: item.stageHistory.slice(-MAX_LIST).map(entry => ({
             stage: entry.stage,
             enteredAt: entry.enteredAt,
@@ -404,7 +420,14 @@ export function createFactoryReadTools(scope: FactoryToolScope, deps: FactoryRea
               occurredAt: iso(event.occurredAt),
             })),
           parent: parent ? summarizeItem(parent, bindings) : null,
-          children: children.slice(0, MAX_LIST).map(child => summarizeItem(child, bindings)),
+          children: children.slice(0, MAX_LIST).map(child => ({
+            ...summarizeItem(child, bindings),
+            // Inspecting the child itself shows the details.
+            reports: phaseReports(child).map(({ details: _details, reason, ...report }) => ({
+              ...report,
+              reason: truncate(reason, MAX_TEXT),
+            })),
+          })),
           subscribers: subscribers.slice(0, MAX_LIST).map(subscription => ({
             sessionId: subscription.sessionId,
             reason: subscription.reason,

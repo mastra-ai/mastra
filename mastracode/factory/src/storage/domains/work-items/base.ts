@@ -108,6 +108,7 @@ function isWorkItemSource(value: unknown): value is WorkItemSource {
     value === 'jira-issue' ||
     value === 'incidentio-follow-up' ||
     value === 'github-dependabot-alert' ||
+    value === 'github-security-advisory' ||
     value === 'vanta-vulnerability' ||
     value === 'detail-finding' ||
     value === 'platform-alert' ||
@@ -450,6 +451,15 @@ export interface FactoryDispatchFailureInput extends FactoryLeaseIdentity {
   advanceDeliveryGeneration?: boolean;
 }
 
+/** What a move needs to know of the card's parent and children, read by the project's boards. */
+export interface TransitionFamily {
+  /** The move enters a terminal phase. */
+  finishes: boolean;
+  isFinished: (card: Card) => boolean;
+  /** Where a card goes when a child finishes; undefined unless its phase waits on children. */
+  resumeOnChild: (card: Card) => { board: string; from: string; stage: string } | undefined;
+}
+
 export interface CommitFactoryTransitionInput {
   orgId: string;
   factoryProjectId: string;
@@ -475,6 +485,8 @@ export interface CommitFactoryTransitionInput {
   accept?: boolean;
   /** Card metadata to merge in the same revision-checked update, when the card changes phase. */
   metadata?: Record<string, unknown>;
+  /** Resumes a parent waiting on its children in the same transaction as the move. */
+  family?: TransitionFamily;
 }
 
 export type CommitFactoryTransitionResult =
@@ -578,6 +590,8 @@ export interface CreateWorkItemInput {
   board?: string;
   externalSource?: ExternalWorkItemSource | null;
   parentWorkItemId?: string | null;
+  /** Refuses the parent when it already has this many other children. Agents get a limit; people and source syncs don't. */
+  maxChildren?: number;
   title: string;
   description?: string | null;
   stages?: WorkItemStage[];
@@ -588,6 +602,8 @@ export interface CreateWorkItemInput {
 export interface UpdateWorkItemInput {
   board?: string;
   parentWorkItemId?: string | null;
+  /** Refuses the parent when it already has this many other children. Agents get a limit; people and source syncs don't. */
+  maxChildren?: number;
   title?: string;
   description?: string | null;
   stages?: WorkItemStage[];
@@ -866,12 +882,19 @@ export function validateParentRelation(
   projectItems: Card[],
   itemId: string | undefined,
   parentWorkItemId: string | null,
+  maxChildren = Infinity,
 ): void {
   if (parentWorkItemId === null) return;
   const byId = new Map(projectItems.map(item => [item.id, item]));
   const parent = byId.get(parentWorkItemId);
   if (!parent) throw new WorkItemRelationError('Related work item not found in this project.');
   if (itemId === parentWorkItemId) throw new WorkItemRelationError('A work item cannot relate to itself.');
+  const siblings = projectItems.filter(item => item.parentWorkItemId === parentWorkItemId && item.id !== itemId);
+  if (siblings.length >= maxChildren) {
+    throw new WorkItemRelationError(
+      `This parent already has ${siblings.length} child items, and agents can add at most ${maxChildren}.`,
+    );
+  }
 
   const visited = new Set<string>();
   let cursor: Card | undefined = parent;
@@ -2449,8 +2472,12 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           return { status: 'replayed', item: row ? toRow(row) : null, result: prior.result as Record<string, unknown> };
         }
 
+        // Locked before the child's finish time is read, so a parent entering its waiting phase at
+        // the same moment either is seen waiting here or sees this child finished.
+        const parent = input.family?.finishes ? await this.#lockParent(ops, input) : null;
         const now = new Date();
         let item: Card | null = null;
+        let moved = false;
         let movedBoard = false;
         let code: string | null = null;
         let reason: string | null = null;
@@ -2498,6 +2525,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
                   })
                 : null;
             }
+            moved = true;
             return patchColumns({
               ...(arm ? { autonomyArmedAt: now } : {}),
               ...(disarm ? { autonomyArmedAt: null } : {}),
@@ -2562,17 +2590,38 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             created_at: now,
           });
           if (outcome === 'accepted' && input.evaluation.outcome === 'accepted') {
-            for (const [index, decision] of input.evaluation.decisions.entries()) {
+            const queue = [
+              ...input.evaluation.decisions.map(decision => ({
+                workItemId: item!.id,
+                decision,
+                causalChain: input.causalChain,
+              })),
+              // A child's result is new work for the parent, not a rule reacting to itself.
+              ...(moved && input.family
+                ? (await this.#resumesOnChild(ops, input.family, item, parent)).map(({ card, to }) => ({
+                    workItemId: card.id,
+                    decision: {
+                      type: 'transition',
+                      idempotencyKey: `child-finished:${input.ingress.transitionId}:${card.id}`,
+                      board: to.board,
+                      stage: to.stage,
+                      onlyFrom: to.from,
+                    } as Record<string, unknown>,
+                    causalChain: [],
+                  }))
+                : []),
+            ];
+            for (const [index, { workItemId, decision, causalChain }] of queue.entries()) {
               // Consent pre-approves only the runs this same commit queues.
               const approvedBy = decision.type === 'invokeSkill' ? (input.consentedBy ?? null) : null;
               await ops.insertOne<GovernanceDbRow>('factory_deferred_decisions', {
                 org_id: input.orgId,
                 factory_project_id: input.factoryProjectId,
                 evaluation_id: evaluation.id,
-                work_item_id: item.id,
+                work_item_id: workItemId,
                 source_key: decisionSourceKey(decision),
                 idempotency_key: String(decision.idempotencyKey),
-                causal_chain: input.causalChain,
+                causal_chain: causalChain,
                 actor: null,
                 decision,
                 status: 'pending',
@@ -4336,7 +4385,12 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     const stages = input.stages ?? [LEGACY_REST_PHASE];
     if (input.parentWorkItemId != null) {
       await this.#copyLegacyParent(ops, orgId, input.parentWorkItemId);
-      validateParentRelation(await this.#listWithOps(ops, orgId, factoryProjectId), undefined, input.parentWorkItemId);
+      validateParentRelation(
+        await this.#listWithOps(ops, orgId, factoryProjectId),
+        undefined,
+        input.parentWorkItemId,
+        input.maxChildren,
+      );
     }
     const row = await this.#cards(ops, { transaction: true }).insertOne({
       org_id: orgId,
@@ -4386,6 +4440,47 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       });
       return row ? toWorkItem(row) : null;
     });
+  }
+
+  /** Locks the parent of the card being moved, without changing it. Always taken before the card's own lock. */
+  async #lockParent(
+    ops: FactoryStorageOps,
+    {
+      orgId,
+      factoryProjectId,
+      workItemId,
+    }: Pick<CommitFactoryTransitionInput, 'orgId' | 'factoryProjectId' | 'workItemId'>,
+  ): Promise<Card | null> {
+    const cards = this.#cards(ops, { transaction: true });
+    const scope = { org_id: orgId, factory_project_id: factoryProjectId };
+    const child = await cards.findOne({ id: workItemId, ...scope });
+    if (!child?.parent_work_item_id) return null;
+    let parent: Card | null = null;
+    await cards.updateAtomic({ id: child.parent_work_item_id, ...scope }, row => {
+      parent = toRow(row);
+      return null;
+    });
+    return parent;
+  }
+
+  /** The cards a move sends back to work: a waiting parent, or the card itself when a child finished while it was busy. */
+  async #resumesOnChild(ops: FactoryStorageOps, family: TransitionFamily, item: Card, parent: Card | null) {
+    const parentTo = parent ? family.resumeOnChild(parent) : undefined;
+    if (parent && parentTo) return [{ card: parent, to: parentTo }];
+    const to = family.resumeOnChild(item);
+    if (!to) return [];
+    const since = item.stageHistory.filter(entry => entry.stage === to.stage).at(-1)?.enteredAt;
+    if (since === undefined) return [];
+    const children = await this.#cards(ops, { transaction: true }).findMany({
+      org_id: item.orgId,
+      factory_project_id: item.factoryProjectId,
+      parent_work_item_id: item.id,
+    });
+    const finishedSince = children.map(toRow).some(child => {
+      const enteredAt = child.stageHistory.at(-1)?.enteredAt;
+      return family.isFinished(child) && enteredAt !== undefined && Date.parse(enteredAt) >= Date.parse(since);
+    });
+    return finishedSince ? [{ card: item, to }] : [];
   }
 
   async #lockActiveBinding(ops: FactoryStorageOps, item: Card, bindingId: string) {
@@ -4452,6 +4547,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             await this.#listWithOps(ops, orgId, current.factory_project_id),
             current.id,
             patch.parentWorkItemId,
+            patch.maxChildren,
           );
         }
         return applyUpdate({ current, userId, input: patch });
