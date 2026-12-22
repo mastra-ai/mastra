@@ -57,10 +57,38 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 
 A durable agent can record in its memory storage which run has a thread, instead of taking a lease. A new run then waits for the current one, on any server, and reads its messages before it answers.
 
-Mastra does this when all of these are true:
+The thread is in the agent's memory storage, and the claim that tells whether its run is still alive is in the `storage` on `Mastra`, so every server must share both. A `Memory` without its own `storage` uses the one on `Mastra`, which means a single `PostgresStore` is enough:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { PostgresStore } from '@mastra/pg'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+
+const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You help customers with their orders.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory(),
+  durable: { executionEngine: 'default' },
+})
+
+export const mastra = new Mastra({
+  agents: { assistant },
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+})
+```
+
+Mastra coordinates a thread through storage when all of these are true:
 
 - The agent is registered with Mastra and runs on the `'default'` or `'evented'` execution engine. Inngest agents aren't included.
-- Mastra's workflows storage supports [run fencing](/docs/harness/durable-agents#run-ownership). When servers share the memory store, they must share the workflows storage too. Without `storage` on Mastra, workflows stay in memory and the agent takes a lease.
+- The `storage` on `Mastra` supports [run fencing](/docs/harness/durable-agents#run-ownership) for workflows. Without `storage` there, claims stay in the server's memory, and an agent with a shared memory store takes a lease.
 - The agent has its own `memory`, a `Memory` instance or a function that returns one, on a store from the following table.
 - The call has a `threadId` and a `resourceId`.
 
