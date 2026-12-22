@@ -288,6 +288,21 @@ describe('Knowledge reembed()', () => {
       await make().reembed(options);
       expect(batches.flat()).toEqual(saved);
     });
+    it('removes already published chunks before accepting a later rejection', async () => {
+      await seedLongPage();
+      const [page] = await pageIds('org:busy');
+      state.reject = 'Section 4.';
+      const observed: string[][] = [];
+      const result = await make(2, 100000).reembed({
+        onRejectedInput: () => { observed.push(vector.sources()); },
+      });
+      expect(batches.filter(b => b.some(v => v.includes('Long'))).length).toBeGreaterThan(1);
+      expect(result.failed).toEqual([]);
+      expect(observed).toHaveLength(1);
+      for (const rows of [...observed, vector.sources()]) {
+        expect(rows.filter(id => id.startsWith(`page:${page!.id}`))).toEqual([]);
+      }
+    });
     it('keeps isolated provider rejections keyword-only when explicitly handled', async () => {
       state.reject = 'A note';
       const onRejectedInput = vi.fn();
