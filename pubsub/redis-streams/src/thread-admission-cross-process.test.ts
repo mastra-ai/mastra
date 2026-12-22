@@ -2561,7 +2561,8 @@ describe('a thread runs one turn at a time across servers', () => {
       expect(await two.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
       d.release('admit');
       await dropped(door, 'other');
-      expect(await d.memoryFence(runId)).toMatchObject({ retired: true });
+      // The follow-up is reported dropped before its server has cleaned up behind it.
+      await until(async () => (await d.memoryFence(runId)).retired, 'the fence to be retired', 5_000);
       two.send({ cmd: 'approve', runId });
       expect(await two.next('approved')).toMatchObject({ reply: 'A paid' });
       await threadGoesOn({ d, two: one });
