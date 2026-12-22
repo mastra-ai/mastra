@@ -2214,6 +2214,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const modelStream = remapReusedToolCallIds(
               modelResult as unknown as NodeReadableStream<ChunkType>,
               messageList,
+              resolveToolDef,
             );
             const providerStream =
               listensForSignals && !cachedResponse

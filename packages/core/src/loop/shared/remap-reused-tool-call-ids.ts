@@ -2,6 +2,7 @@ import { TransformStream } from 'node:stream/web';
 import type { ReadableStream } from 'node:stream/web';
 import type { MessageList } from '../../agent/message-list';
 import type { ChunkType } from '../../stream/types';
+import { inferProviderExecuted } from '../../tools/provider-tool-utils';
 
 /**
  * Give a client-executed tool call a fresh `toolCallId` when the model reuses one that the
@@ -12,10 +13,13 @@ import type { ChunkType } from '../../stream/types';
  * the message list, storage and the next prompt.
  *
  * Provider-executed calls keep their id: their results can arrive in a later step under it.
+ * A stream can leave the `providerExecuted` flag out, so `resolveTool` lets the tool
+ * definition decide, as the rest of the step does.
  */
 export function remapReusedToolCallIds<OUTPUT = undefined>(
   stream: ReadableStream<ChunkType<OUTPUT>>,
   messageList: MessageList,
+  resolveTool: (toolName: string) => unknown,
 ): ReadableStream<ChunkType<OUTPUT>> {
   type T = ChunkType<OUTPUT>;
   let usedIds: Set<string> | undefined;
@@ -38,11 +42,21 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
   // Provider id -> id given to the latest call in this step, for any result that follows it.
   const lastIds = new Map<string, string>();
 
+  const isProviderExecuted = (payload: { toolName: string; providerExecuted?: boolean }) =>
+    inferProviderExecuted(payload.providerExecuted, resolveTool(payload.toolName)) === true;
+
   const withId = <C extends T & { payload: { toolCallId: string } }>(chunk: C, toolCallId: string): C =>
     toolCallId === chunk.payload.toolCallId ? chunk : { ...chunk, payload: { ...chunk.payload, toolCallId } };
 
   const assignId = (providerId: string) => {
-    const id = getUsedIds().has(providerId) ? `${providerId}_${globalThis.crypto.randomUUID()}` : providerId;
+    const used = getUsedIds();
+    let id = providerId;
+    // A short suffix keeps ids such as `call_0` within the 40 characters OpenAI accepts on replay.
+    // The counter guarantees progress when the random part repeats (tests stub randomUUID).
+    for (let n = 0; used.has(id); n++) {
+      id = `${providerId}_${globalThis.crypto.randomUUID().slice(0, 8)}${n ? `_${n}` : ''}`;
+    }
+    used.add(id);
     lastIds.set(providerId, id);
     return id;
   };
@@ -52,8 +66,8 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
       transform(chunk, controller) {
         switch (chunk.type) {
           case 'tool-call-input-streaming-start': {
-            const { toolCallId, providerExecuted } = chunk.payload;
-            if (providerExecuted) break;
+            if (isProviderExecuted(chunk.payload)) break;
+            const { toolCallId } = chunk.payload;
             const id = openCalls.get(toolCallId) ?? assignId(toolCallId);
             openCalls.set(toolCallId, id);
             controller.enqueue(withId(chunk, id));
@@ -69,8 +83,8 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
             break;
           }
           case 'tool-call': {
-            const { toolCallId, providerExecuted } = chunk.payload;
-            if (providerExecuted) break;
+            if (isProviderExecuted(chunk.payload)) break;
+            const { toolCallId } = chunk.payload;
             const id = openCalls.get(toolCallId) ?? assignId(toolCallId);
             openCalls.delete(toolCallId);
             getUsedIds().add(toolCallId);
@@ -79,6 +93,7 @@ export function remapReusedToolCallIds<OUTPUT = undefined>(
           }
           case 'tool-result':
           case 'tool-error': {
+            if (chunk.type === 'tool-result' && isProviderExecuted(chunk.payload)) break;
             const id = lastIds.get(chunk.payload.toolCallId);
             if (id) {
               controller.enqueue(withId(chunk, id));

@@ -2518,7 +2518,11 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Capture the provider boundary before processors can hold its finish chunk
         // or replace the logical result with a guardrail. A rejected buffered reply
         // does not retroactively reject the completed physical request.
-        const modelStream = remapReusedToolCallIds(modelResult as ReadableStream<ChunkType<OUTPUT>>, messageList);
+        const modelStream = remapReusedToolCallIds(
+          modelResult as ReadableStream<ChunkType<OUTPUT>>,
+          messageList,
+          toolName => currentStep.tools?.[toolName] || findProviderToolByName(currentStep.tools, toolName),
+        );
         const providerStream = modelSpanTracker?.wrapInferenceStream?.(modelStream) ?? modelStream;
         const outputStream = new MastraModelOutput<OUTPUT>({
           model: {

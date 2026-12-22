@@ -67,6 +67,8 @@ describeForAllEngines('AIMock loop scenario: tool-call id reused across steps of
       expect(pairs).toHaveLength(2);
       expect(pairs[0]!.id).toBe('call_0');
       expect(pairs[1]!.id).not.toBe('call_0');
+      // OpenAI Chat Completions rejects tool-call ids longer than 40 characters on replay.
+      expect(pairs[1]!.id).toMatch(/^call_0_[0-9a-f]{8}$/);
       expect(pairs[0]!.result).toContain('result-a');
       expect(pairs[1]!.result).toContain('result-b');
 
