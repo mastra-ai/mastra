@@ -67,6 +67,7 @@ import {
   requestAcknowledgedAbort,
   RUN_DEADLINE_KEY,
   normalizeResumeGenerateArgs,
+  validateAgentRequestContext,
   validateModelTimeoutSettings,
   DurableStepIds,
 } from '@mastra/core/agent/durable';
@@ -1624,6 +1625,13 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     async stream(messages, streamOptions): Promise<InngestAgentStreamResult<TOutput>> {
       // Reserved request-context keys win over `memory` options, as in core.
       streamOptions = applyReservedMemoryContextKeys(streamOptions);
+      // `defaultOptions` may rely on the schema, so validate before anything reads them.
+      await validateAgentRequestContext({
+        schema: agent.requestContextSchema,
+        requestContext: streamOptions?.requestContext,
+        agentId: agent.id,
+        agentName: agent.name,
+      });
       // Delegate to the idle-loop wrapper when `untilIdle` is set.
       if (streamOptions?.untilIdle) {
         const { untilIdle, ...rest } = streamOptions;

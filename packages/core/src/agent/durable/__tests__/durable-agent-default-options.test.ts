@@ -23,8 +23,8 @@ function createMockModel() {
   return {
     provider: 'test',
     modelId: 'test-model',
-    specificationVersion: 'v1',
-    supportsStructuredOutputs: true,
+    specificationVersion: 'v2',
+    supportedUrls: {},
     doGenerate: vi.fn(),
     doStream: vi.fn(),
   };

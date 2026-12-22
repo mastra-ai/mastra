@@ -1345,7 +1345,7 @@ describeForAllEngines(
       },
     );
 
-    // Technical: `resumeGenerate()` on a plain agent runs the resumed tool without registering the run with the thread
+    // Technical: `resumeGenerate()` on a plain agent ran the resumed tool without registering the run with the thread
     // runtime, so the record parked by the first turn still looked parked. With auto-resume on, a follow-up sent while
     // the resumed tool ran released that record and started a turn beside the tool. (#30190)
     (engine === 'normal' ? it : it.skip)(
@@ -1433,8 +1433,8 @@ describeForAllEngines(
       },
     );
 
-    // Technical: `resumeGenerate()` on a plain agent doesn't register its result with the thread runtime, whose record
-    // still shows the first suspension and its options. A run that parked again therefore looked answerable, and a
+    // Technical: `resumeGenerate()` on a plain agent didn't register its result with the thread runtime, whose record
+    // still showed the first suspension and its options. A run that parked again therefore looked answerable, and a
     // follow-up that arrived after the resumed run's last model request started a turn once the resume's hold ended,
     // where before #30190 it stayed queued. (#30190)
     it.skipIf(engine !== 'normal').each([

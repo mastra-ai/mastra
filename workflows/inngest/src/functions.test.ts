@@ -15,7 +15,7 @@ function createAgent(id: string) {
     model: {
       provider: 'test',
       modelId: 'test-model',
-      specificationVersion: 'v1',
+      specificationVersion: 'v2',
       supportsStructuredOutputs: true,
       doGenerate: vi.fn(),
       doStream: vi.fn(),

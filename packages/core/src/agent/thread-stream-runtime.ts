@@ -617,11 +617,6 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   /** Resumes of this parked run that are still setting up; queued input is theirs, see {@link AgentThreadStreamRuntime.holdParkedRunForResume}. */
   resumeHolds?: number;
   /**
-   * A resume this record doesn't follow ran the run and left it parked again, so the record's suspension and options
-   * may be stale: queued input never releases it. A resume that registers replaces the record. (#30190)
-   */
-  resumedUntracked?: boolean;
-  /**
    * Another process holds queued work behind this run (`queued-input-waiting`). Kept until the run is released, so a
    * notice that arrives while a resume holds the run still counts once the hold ends. (#30190, #32093)
    */
@@ -5180,7 +5175,6 @@ export class AgentThreadStreamRuntime {
       !record.registeredElsewhere &&
       // A resume setting up runs the tool again on this run; queued input is its next model input.
       !record.resumeHolds &&
-      !record.resumedUntracked &&
       !this.#isApprovalSuspendedRun(state, record.runId) &&
       // Shutdown hands parked runs back as they are; it starts no new turns.
       !state.shutdownStreams.has(record.streamId) &&
@@ -5308,21 +5302,19 @@ export class AgentThreadStreamRuntime {
    * Holds a parked run for a resume that is setting up, so input queued meanwhile stays the resumed run's next model
    * input, as it was before parked runs were released for queued input, instead of starting a turn beside the resumed
    * tool. The returned function ends the hold; if the run is still parked then, for example because the resume
-   * failed, queued input starts the next turn, unless `startQueuedTurn` is false: a caller whose resume this record
-   * doesn't follow, and that left the run parked again, marks the record so queued input keeps waiting. (#30190)
+   * failed, queued input starts the next turn. (#30190)
    */
-  holdParkedRunForResume(runId: string, pubsub?: PubSub): (options?: { startQueuedTurn?: boolean }) => void {
+  holdParkedRunForResume(runId: string, pubsub?: PubSub): () => void {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
     if (!record) return () => {};
     record.resumeHolds = (record.resumeHolds ?? 0) + 1;
     let held = true;
-    return ({ startQueuedTurn = true } = {}) => {
+    return () => {
       if (!held) return;
       held = false;
       record.resumeHolds = (record.resumeHolds ?? 1) - 1;
-      if (!startQueuedTurn) record.resumedUntracked = true;
-      if (record.resumeHolds > 0 || !startQueuedTurn) return;
+      if (record.resumeHolds > 0) return;
       const key = this.#threadKey(record.resourceId, record.threadId);
       void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
         this.#logParkedRunReleaseFailure(record, error),
