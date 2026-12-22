@@ -318,7 +318,7 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     renderGraph();
     for (const drawn of itemLines()) {
       const main = found(drawn.querySelector<SVGPathElement>('path.react-flow__edge-path'), 'line');
-      expect(Number.parseFloat(main.style.strokeWidth)).toBe(2);
+      expect(Number.parseFloat(main.style.strokeWidth)).toBe(1.5);
       // Only the line itself is drawn: no second, wider path near either dot.
       expect(drawn.querySelectorAll('path:not(.react-flow__edge-interaction)').length).toBe(1);
     }

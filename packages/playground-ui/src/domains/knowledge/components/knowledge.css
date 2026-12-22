@@ -4,11 +4,6 @@
   transition: border-color var(--duration-fast) var(--ease-out-custom);
 }
 
-.react-flow__node:focus-visible .knowledge-circle {
-  outline: 2px solid var(--knowledge-color);
-  outline-offset: 5px;
-}
-
 /* A dot has no rim colour of its own to ring with, so it takes the ink. */
 .react-flow__node:focus-visible [data-testid='knowledge-page-dot'] {
   border-radius: 9999px;
@@ -16,14 +11,15 @@
   outline-offset: 3px;
 }
 
-/* The focused page: a heavier border, so it reads as the centre of the graph. A page's grey rim turns ink;
-   a scope keeps its blue, which is what tells it from a page. */
-.knowledge-circle[data-selected='true'] {
-  border-width: 4px;
+/* The focused page moves the rim to --border-focus, as a Card marks the current one; a keyboard-focused page
+   does the same. A scope keeps a 1px blue outline, which is what tells it from a page. */
+.knowledge-circle[data-selected],
+.react-flow__node:focus-visible .knowledge-circle {
+  --surface-rim: var(--border-focus);
 }
 
-.knowledge-circle[data-selected='true']:not([data-scope]) {
-  border-color: var(--foreground);
+.knowledge-circle[data-scope] {
+  outline: 1px solid var(--chart-blue);
 }
 
 /* A refocus: pages in both views glide and resize to their new place, new ones fade in, and ones that

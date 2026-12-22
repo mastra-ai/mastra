@@ -160,7 +160,7 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('when a page is selected', () => {
-    it('rings it in its own colour, which every circle sets for knowledge.css', async () => {
+    it('marks it for knowledge.css, and keeps the blue tint on a scope', async () => {
       renderWithProviders(
         <div style={{ width: 800, height: 600 }}>
           <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="refunds" onSelect={() => {}} />
@@ -170,8 +170,9 @@ describe('KnowledgePageGraph', () => {
       const circles = Object.fromEntries(
         nodes.map(node => [node.dataset.pageId, node.querySelector<HTMLElement>('.knowledge-circle')]),
       );
-      expect(circles.org?.style.getPropertyValue('--knowledge-color')).toBe('var(--chart-blue)');
-      expect(circles.refunds?.style.getPropertyValue('--knowledge-color')).toBe('var(--border-strong)');
+      expect(circles.org?.style.background).toBe('var(--info-subtle)');
+      expect(circles.org?.dataset.scope).toBe('true');
+      expect(circles.refunds?.dataset.scope).toBeUndefined();
       expect(circles.refunds?.dataset.selected).toBe('true');
       expect(circles.org?.dataset.selected).toBeUndefined();
     });
@@ -196,12 +197,14 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('scope labels', () => {
-    it('captions scopes as scopes and leaves pages uncaptioned', async () => {
+    it('marks a scope by its blue and icon, not the word Scope, and leaves pages uncaptioned', async () => {
       renderGraph();
       const nodes = await screen.findAllByTestId('knowledge-page-node');
       const captioned = nodes.filter(n => within(n).queryByTestId('knowledge-scope-caption'));
       expect(captioned.map(n => n.dataset.pageId)).toEqual(['org']);
-      expect(captioned.map(n => within(n).getByTestId('knowledge-scope-caption').textContent)).toEqual(['Scope']);
+      expect(captioned.map(n => within(n).getByTestId('knowledge-scope-caption').textContent)).toEqual(['']);
+      expect(within(captioned[0]).getByTestId('knowledge-level-icon-scope')).toBeTruthy();
+      expect(nodes.flatMap(n => within(n).queryAllByTestId('knowledge-page-caption'))).toEqual([]);
     });
 
     it("captions a scope with its declaration's display label", async () => {
@@ -261,12 +264,12 @@ describe('KnowledgePageGraph', () => {
   describe("the focused page's parent", () => {
     const line = (id: string) => document.querySelector(`[data-id="${id}"]`);
 
-    it('keeps its kind on its circle, and the focused page carries no caption', async () => {
+    it('keeps its scope icon, and the focused page carries no caption', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       const nodes = await screen.findAllByTestId('knowledge-page-node');
       const parent = nodes.find(n => n.dataset.pageId === 'org');
       if (!parent) throw new Error('parent not drawn');
-      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('Scope');
+      expect(within(parent).getByTestId('knowledge-scope-caption').textContent).toBe('');
       const child = nodes.find(n => n.dataset.pageId === 'refunds');
       expect(child && within(child).queryByTestId('knowledge-page-caption')).toBeNull();
     });
