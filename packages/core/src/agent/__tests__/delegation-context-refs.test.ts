@@ -2,7 +2,13 @@ import type { LanguageModelV2Prompt } from '@internal/ai-sdk-v5/provider';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent';
-import { createDelegationRefRegistry, resolveDelegationRefs } from '../delegation-refs';
+import {
+  createDelegationRefRegistry,
+  formatDelegationRefTrailer,
+  PENDING_SUB_AGENT_TOOL_CALLS_PREFIX,
+  resolveDelegationRefs,
+  restoreDelegationRefs,
+} from '../delegation-refs';
 
 const EXPLORER_FINDING = 'Token refresh bug is in src/auth/refresh.ts:88 — the expiry check uses `<` instead of `<=`.';
 
@@ -192,6 +198,66 @@ describe('delegation result references — helpers', () => {
 
     const again = resolveDelegationRefs(registry, ['explorer-1'], 'p').prompt;
     expect(again).not.toContain(tags[0]!);
+  });
+});
+
+describe('delegation result references — restoring from the conversation', () => {
+  const toolResult = (toolName: string, output: unknown) => ({
+    role: 'tool',
+    content: [{ type: 'tool-result', toolCallId: `${toolName}-call`, toolName, output }],
+  });
+
+  it('restores refs and continues numbering past the highest one', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      { role: 'user', content: [{ type: 'text', text: 'go' }] },
+      toolResult('agent-explorer', { type: 'text', value: `first${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `third${formatDelegationRefTrailer('explorer-3')}` }),
+    ]);
+
+    expect(registry.get('explorer-1')).toEqual({ text: 'first', agentName: 'explorer' });
+    expect(registry.get('explorer-3')).toEqual({ text: 'third', agentName: 'explorer' });
+    expect(registry.register('explorer', 'next')).toBe('explorer-4');
+    expect(registry.register('implementer', 'other')).toBe('implementer-1');
+  });
+
+  it('strips the pending tool-call note and reads raw results', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', {
+        type: 'text',
+        value: `partial${PENDING_SUB_AGENT_TOOL_CALLS_PREFIX}clientTool({}).]${formatDelegationRefTrailer('explorer-1')}`,
+      }),
+      toolResult('agent-implementer', { type: 'json', value: { text: 'raw', ref: 'implementer-2' } }),
+    ]);
+
+    expect(registry.get('explorer-1')?.text).toBe('partial');
+    expect(registry.get('implementer-2')).toEqual({ text: 'raw', agentName: 'implementer' });
+  });
+
+  it('ignores results without a ref, from other tools, or with a ref for another agent', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: 'no ref here' }),
+      toolResult('search', { type: 'text', value: `x${formatDelegationRefTrailer('search-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `x${formatDelegationRefTrailer('implementer-5')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `x${formatDelegationRefTrailer('explorer-0')}` }),
+    ]);
+
+    expect(registry.get('search-1')).toBeUndefined();
+    expect(registry.get('implementer-5')).toBeUndefined();
+    expect(registry.get('explorer-0')).toBeUndefined();
+    expect(registry.register('explorer', 'a')).toBe('explorer-1');
+    expect(registry.register('implementer', 'b')).toBe('implementer-1');
+  });
+
+  it('keeps a result already in the registry', () => {
+    const registry = createDelegationRefRegistry();
+    registry.register('explorer', 'live');
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `stale${formatDelegationRefTrailer('explorer-1')}` }),
+    ]);
+    expect(registry.get('explorer-1')?.text).toBe('live');
   });
 });
 

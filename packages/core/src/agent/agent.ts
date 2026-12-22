@@ -208,7 +208,13 @@ import type {
   DelegationHookError,
 } from './agent.types';
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
-import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
+import {
+  createDelegationRefRegistry,
+  formatDelegationRefTrailer,
+  PENDING_SUB_AGENT_TOOL_CALLS_PREFIX,
+  resolveDelegationRefs,
+  restoreDelegationRefs,
+} from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
 import {
   AgentStreamEventTypes,
@@ -730,7 +736,7 @@ function getPendingSubAgentToolCalls(
 function formatPendingSubAgentToolCalls(pendingToolCalls: SubAgentPendingToolCall[] | undefined): string {
   if (!pendingToolCalls?.length) return '';
   const calls = pendingToolCalls.map(toolCall => `${toolCall.toolName}(${JSON.stringify(toolCall.args ?? {})})`);
-  return `\n\n[The sub-agent stopped before finishing: it called tools that have no server-side execute and were never run: ${calls.join(', ')}.]`;
+  return `${PENDING_SUB_AGENT_TOOL_CALLS_PREFIX}${calls.join(', ')}.]`;
 }
 
 /**
@@ -745,7 +751,7 @@ function isStructuredSubAgentOutput(output: object): output is SubAgentToolOutpu
 
 function formatSubAgentModelText(output: SubAgentToolOutput): string {
   return `${output.text ?? ''}${formatPendingSubAgentToolCalls(output.subAgentPendingToolCalls)}${
-    output.ref ? `\n\n[ref: ${output.ref}]` : ''
+    output.ref ? formatDelegationRefTrailer(output.ref) : ''
   }`;
 }
 
@@ -6673,11 +6679,13 @@ export class Agent<
     // Result registry for `delegation.enableResultReferences`. The delegation
     // tools are built once per run (prepare-tools-step, before the agentic loop
     // registers its run scope), so the registry lives in this closure and is
-    // shared by every `agent-*` tool of the run. It is not persisted and does
-    // not survive a suspend/resume rebuild.
+    // shared by every `agent-*` tool of the run. It is not persisted; a
+    // suspend/resume rebuild restores it from the conversation on first use.
     const refRegistry: DelegationRefRegistry | undefined = delegation?.enableResultReferences
       ? createDelegationRefRegistry()
       : undefined;
+    // Restored once from the conversation on first use (see restoreDelegationRefs).
+    let refRegistryRestored = false;
 
     if (Object.keys(agents).length > 0) {
       for (const [agentName, agent] of Object.entries(agents)) {
@@ -6740,6 +6748,11 @@ export class Agent<
               if (inheritedScopes.length > 0) {
                 setRunAgentScopes(subAgentRequestContext, inheritedScopes);
               } else subAgentRequestContext.delete(MASTRA_SCOPES_KEY);
+            }
+
+            if (refRegistry && !refRegistryRestored) {
+              refRegistryRestored = true;
+              restoreDelegationRefs(refRegistry, context?.agent?.messages);
             }
 
             // Expand `contextFromRefs` into the prompt before any hook runs so
