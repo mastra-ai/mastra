@@ -826,6 +826,34 @@ describe('step-finish token usage extraction', () => {
     });
   });
 
+  it('counts each step once when more steps waited for a save than the saved event ids hold', async () => {
+    const storage = new InMemoryStore();
+    controller = createController(storage);
+    await controller.init();
+    session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    const thread = await session.thread.create();
+    const memory = (await storage.getStore('memory'))!;
+    const save = memory.saveThread.bind(memory);
+    let failures = 0;
+    vi.spyOn(memory, 'saveThread').mockImplementation(async input => {
+      if (input.thread.metadata?.tokenUsage && failures++ < 100) throw new Error('Injected save failure');
+      return save(input);
+    });
+    const record = await runStepRecorder(session);
+    const step = (n: number) => ({
+      usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 },
+      eventId: `run-1:step:${n}`,
+    });
+
+    for (let n = 1; n <= 101; n++) await record(step(n));
+    await record(step(1));
+
+    expect((await memory.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage).toMatchObject({
+      promptTokens: 101,
+      totalTokens: 101,
+    });
+  });
+
   it('keeps the usage another process saved while a failed save waited to be retried', async () => {
     const storage = new InMemoryStore();
     controller = createController(storage);
