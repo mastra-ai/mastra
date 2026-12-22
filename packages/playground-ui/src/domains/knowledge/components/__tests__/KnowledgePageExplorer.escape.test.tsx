@@ -65,7 +65,13 @@ const source: KnowledgeExplorerSource = {
   renderSequence: () => createPortal(<button type="button">Popup action</button>, document.body),
 };
 
-const graph = { pages, edges: [], pinnedIds: [], truncated: false };
+// Onboarding's notes mention Billing, so the graph draws a mention line that opens a popup when clicked.
+const graph = {
+  pages,
+  edges: [{ kind: 'mention' as const, source: 'onboarding', target: 'billing', count: 1 }],
+  pinnedIds: [],
+  truncated: false,
+};
 
 // Every case starts on Onboarding; the explorer's own contract uses null for "nothing selected".
 function Host({
@@ -172,6 +178,21 @@ describe('KnowledgePageExplorer Escape from the page view', () => {
     fireEvent.click(within(screen.getByRole('tree', { name: 'Knowledge pages' })).getByText('Billing and refunds'));
     expect(screen.getByTestId('selected').textContent).toBe('billing');
     fireEvent.keyDown(pageRegion(), { key: 'Escape' });
+    expect(view()).toBe('page');
+  });
+
+  it('lets an open mention popup take the Escape first, and stays on the page', () => {
+    renderWithProviders(<Host />);
+    const line = document.querySelector('.react-flow__edge[data-id="mention:onboarding->billing"]');
+    if (!line) throw new Error('mention line not drawn');
+    fireEvent.click(line);
+    const popup = () => screen.queryByLabelText('Customer onboarding mentions Billing and refunds');
+    expect(popup()).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Page details' })).getByRole('button', { name: 'Open page' }),
+    );
+    fireEvent.keyDown(focused(), { key: 'Escape' });
+    expect(popup()).toBeNull();
     expect(view()).toBe('page');
   });
 });
