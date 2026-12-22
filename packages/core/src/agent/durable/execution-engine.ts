@@ -3,7 +3,6 @@ import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
-import type { MastraMemory } from '../../memory/memory';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
@@ -16,11 +15,9 @@ import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
 import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
-import { memoryStorageOf } from '../stored-signals';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
-import { LeaseThreadHold } from '../thread-hold';
-import type { ThreadHold, ThreadHoldOptions } from '../thread-hold';
+import type { PickedThreadHold, ThreadHold, ThreadHoldOptions } from '../thread-hold/thread-hold';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   AGENT_STREAM_TOPIC,
@@ -35,7 +32,6 @@ import {
   markErrorForStreamRejection,
   RECOVER_SHUTDOWN_ERROR_ID,
 } from './constants';
-import { DurableThreadHold } from './durable-thread-hold';
 import type { UntrackedRunLiveness } from './execution-fence';
 import {
   DurableExecutionFenceError,
@@ -55,8 +51,7 @@ import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
-import { findAdmissionStore } from './thread-admission';
-import type { AdmissionAnswer, FoundStore, SignalRunAdmissionStore } from './thread-admission';
+import { DurableThreadHold } from './thread-hold/durable-thread-hold';
 import {
   isActiveSnapshot,
   lastIterationRunId,
@@ -64,8 +59,9 @@ import {
   loadLoopSnapshot,
   loadParkedSnapshot,
   savedRunInput,
-} from './thread-holder';
-import type { EnteringRun } from './thread-turn';
+} from './thread-hold/saved-run';
+import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-hold/thread-store-lookup';
+import type { EnteringRun } from './thread-hold/thread-turn';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -768,45 +764,14 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     });
   }
 
-  threadAdmissionStore(
-    memory: MastraMemory | undefined,
-    resolveMemory: () => Promise<MastraMemory | undefined>,
-    buses: () => (PubSub | undefined)[],
-  ): AdmissionAnswer {
-    const mastraStorage = this.mastra?.getStorage();
-    if (!memory || !mastraStorage) return undefined;
+  override threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): PickedThreadHold {
+    const holdFor = (store: SignalRunAdmissionStore | undefined) => {
+      if (!store) return super.threadHold(options, findStore);
+      return new DurableThreadHold({ ...options, store, recoversCrashedHolders: this.recoversCrashedHolders() });
+    };
 
-    const memoryStorage = memory.hasOwnStorage ? memoryStorageOf(memory) : mastraStorage;
-    if (!memoryStorage) return undefined;
-
-    const found = findAdmissionStore(mastraStorage, memoryStorage, resolveMemory);
-    if (!(found instanceof Promise)) return this.#usableStore(found, buses);
-
-    const pending = found.then(store => this.#usableStore(store, buses));
-    // Some callers never await it.
-    pending.catch(() => {});
-    return pending;
-  }
-
-  /** An in-memory store can't see a run that a bus carries to another process, so every bus must stay in this one. */
-  #usableStore(found: FoundStore, buses: () => (PubSub | undefined)[]): SignalRunAdmissionStore | undefined {
-    if (found === 'none') return undefined;
-    if (!found.inProcess) return found.store;
-
-    const mastraBus = this.mastra?.pubsub;
-    if (!mastraBus || reachesOtherProcesses(mastraBus)) return undefined;
-
-    // Read at every call: an agent's pubsub can be set after it was registered.
-    const leavesProcess = buses().some(bus => bus && reachesOtherProcesses(bus));
-    return leavesProcess ? undefined : found.store;
-  }
-
-  threadHold(options: ThreadHoldOptions, findStore: () => AdmissionAnswer): ThreadHold {
-    const store = options.thread.resourceId ? findStore() : undefined;
-    if (!store) return new LeaseThreadHold(options);
-
-    const recoversCrashedHolders = () => this.recoversCrashedHolders();
-    return new DurableThreadHold({ ...options, findStore, recoversCrashedHolders }, store);
+    const answer = options.thread.resourceId ? findStore() : undefined;
+    return answer instanceof Promise ? answer.then(holdFor) : holdFor(answer);
   }
 
   /** Whether a crashed run that holds a thread is recovered. Otherwise the next run takes the thread over. */

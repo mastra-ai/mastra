@@ -228,10 +228,12 @@ describe.skipIf(!remoteUrl).each(remoteUrls)('LibSQL signal run admission over %
     const stalledAdmission = Promise.allSettled([admit(memory, thread, stalled)]);
     await holdsLock;
 
-    expect(await timeOtherClient()).toBeLessThan(6_000);
-    expect(await admit(peer, thread, other)).toEqual({ acquired: true });
-
-    resume();
+    try {
+      expect(await timeOtherClient()).toBeLessThan(6_000);
+      expect(await admit(peer, thread, other)).toEqual({ acquired: true });
+    } finally {
+      resume();
+    }
     const [outcome] = await stalledAdmission;
     expect(outcome.status).toBe('rejected');
     expect(await peer.getSignalRun({ threadId: thread.id })).toBe(other.runId);

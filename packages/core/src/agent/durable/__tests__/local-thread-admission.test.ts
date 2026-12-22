@@ -19,7 +19,7 @@ import { Agent } from '../../agent';
 import { agentThreadStreamKey, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import { DurableStepIds } from '../constants';
 import { globalRunRegistry } from '../run-registry';
-import type { SignalRunAdmissionStore } from '../thread-admission';
+import type { SignalRunAdmissionStore } from '../thread-hold/thread-store-lookup';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 type Prompt = Array<{ role: string; content: unknown }>;
@@ -113,8 +113,16 @@ function startMastra(
   return mastra.getAgent('support');
 }
 
-/** A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted". */
-function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: string[]) {
+/**
+ * A support agent whose refund tool waits for approval, then answers "refunded". Other turns answer "noted", after
+ * `otherTurns` settled.
+ */
+function startRefundMastra(
+  engine: Engine,
+  storage: InMemoryStore,
+  refunds: string[],
+  { otherTurns, pubsub = new EventEmitterPubSub() }: { otherTurns?: Promise<void>; pubsub?: PubSub } = {},
+) {
   const refund = createTool({
     id: 'refund',
     description: 'Refund the order.',
@@ -129,6 +137,7 @@ function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: stri
     doStream: async ({ prompt }: { prompt: Prompt }) => {
       const answered = prompt.at(-1)?.role === 'tool';
       const asksRefund = JSON.stringify(prompt.filter(m => m.role === 'user').at(-1)?.content ?? '').includes('Refund');
+      if (!answered && !asksRefund) await otherTurns;
       return {
         rawCall: { rawPrompt: null, rawSettings: {} },
         warnings: [],
@@ -160,7 +169,6 @@ function startRefundMastra(engine: Engine, storage: InMemoryStore, refunds: stri
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
     durable: { executionEngine: executionEngineOf(engine) },
   });
-  const pubsub = new EventEmitterPubSub();
   const mastra = new Mastra({ logger: false, agents: { support: agent }, storage, pubsub, ...recoveryOf(engine) });
   instances.push(mastra);
   return mastra.getAgent('support');
@@ -343,6 +351,72 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     30_000,
   );
 
+  // Their senders were told `deliver`, and both the turn they joined and the turn started for them fail, as in a short
+  // database outage.
+  it.each([
+    ['a turn that fails to start', 'waits', ['joined question', 'later question']],
+    ['a read-only turn that ends unread', 'waits', ['joined question', 'later question']],
+    ['a turn that fails to start', 'is cleared by a stop', null],
+  ])(
+    'a message that joined %s %s when the turn started for it cannot start either',
+    async (joinedTurn, _, answered) => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let failModel!: () => void;
+      const failing = new Promise<void>((_, reject) => (failModel = () => reject(new Error('model down'))));
+      failing.catch(() => {});
+      const agent = startMastra(engine, storage, prompts, new Map([['first question', failing]]));
+      const { store } = await watchAdmissions(storage);
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const send = (contents: string) => agent.sendSignal({ type: 'user', contents }, target).accepted;
+
+      let isDown = false;
+      let failedStarts = 0;
+      const list = store.listMessages.bind(store);
+      vi.spyOn(store, 'listMessages').mockImplementation(async args => {
+        if (!isDown) return list(args);
+        failedStarts++;
+        if (joinedTurn === 'a turn that fails to start' && failedStarts === 1) {
+          expect(await send('joined question')).toMatchObject({ action: 'deliver' });
+          expect(await send('later question')).toMatchObject({ action: 'deliver' });
+        } else if (!answered) {
+          agent.abortThreadStream({ ...target, clearPendingSignals: true });
+        }
+        throw new Error('database unavailable');
+      });
+
+      if (joinedTurn === 'a read-only turn that ends unread') {
+        const caller = new AbortController();
+        const turn = await agent.stream('first question', {
+          memory: { ...memory, options: { readOnly: true } },
+          abortSignal: caller.signal,
+        });
+        const drained = turn.consumeStream();
+        await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+        expect(await send('joined question')).toMatchObject({ action: 'deliver' });
+        expect(await send('later question')).toMatchObject({ action: 'deliver' });
+        isDown = true;
+        caller.abort(new Error('the caller left'));
+        failModel();
+        await drained;
+        await expect.poll(() => failedStarts, { timeout: 10_000 }).toBe(1);
+      } else {
+        isDown = true;
+        await expect(agent.stream('failed question', { memory })).rejects.toThrow();
+        await expect.poll(() => failedStarts, { timeout: 10_000 }).toBe(2);
+      }
+      const startsBefore = prompts.length;
+      isDown = false;
+
+      await textOf(await agent.stream('next question', { memory }));
+      await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+      const asked = prompts.slice(startsBefore).map(prompt => JSON.stringify(prompt).match(/(joined|later) question/g));
+      expect(asked).toEqual([answered]);
+      expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
+
   // A closed tab must not leave a subscription and a timer behind for as long as the running turn takes.
   it('a waiting turn whose caller aborts stops listening while the other turn still runs', async () => {
     const storage = new InMemoryStore();
@@ -451,8 +525,16 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
       }
       return ownMemory;
     };
-    const agent = startMastra(engine, storage, prompts, holds, undefined, undefined, agentMemory as never);
+    const bus = new EventEmitterPubSub();
+    const published = vi.spyOn(bus, 'publish');
+    const agent = startMastra(engine, storage, prompts, holds, bus, undefined, agentMemory as never);
     const { store, admit } = await watchAdmissions(storage);
+    /** How often followers were told of the third question before a run took it. */
+    const timesShown = () =>
+      published.mock.calls.filter(([, event]) => {
+        const chunk = event.data?.chunk;
+        return chunk?.type === 'data-user-message-pending' && JSON.stringify(chunk).includes('third question');
+      }).length;
     const target = { resourceId: memory.resource, threadId: memory.thread };
     const firstTurn = await agent.stream('first question', { memory });
     const firstText = textOf(firstTurn);
@@ -470,6 +552,7 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     // Nothing has stored the message yet, so its sender must not be told that it was delivered.
     await new Promise(resolve => setImmediate(resolve));
     expect(isAnswered).toBe(false);
+    expect(timesShown()).toBe(1);
     open();
 
     expect(await joined).toMatchObject({ action: 'deliver', runId: queued.runId });
@@ -479,6 +562,7 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     expect(prompts).toHaveLength(2);
     const asks = JSON.stringify(prompts[1]).match(/(second|third) question/g);
     expect(asks).toEqual(['second question', 'third question']);
+    expect(timesShown()).toBe(1);
     expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
   }, 30_000);
 
@@ -787,18 +871,23 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     const parkedAndFollowed = async () => {
       const storage = new InMemoryStore();
       const refunds: string[] = [];
-      const agent = startRefundMastra(engine, storage, refunds);
+      let finishOtherTurns!: () => void;
+      const otherTurns = new Promise<void>(resolve => (finishOtherTurns = resolve));
+      const agent = startRefundMastra(engine, storage, refunds, { otherTurns });
       const { store, admit } = await watchAdmissions(storage);
       const runId = await parkOnRefund(agent, storage);
       const subscription = await agent.subscribeToThread(target);
       let answer!: () => void;
       const held = new Promise<void>(resolve => (answer = resolve));
       const read = store.getSignalRun.bind(store);
+      const holdersSeenByStop: (string | null)[] = [];
       const stop = (options: { clearPendingSignals?: boolean } = {}) => {
         // Only the stop's own read waits.
         vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
           await held;
-          return read(args);
+          const holder = await read(args);
+          holdersSeenByStop.push(holder);
+          return holder;
         });
         return via === 'subscription'
           ? subscription.abort(options)
@@ -813,19 +902,44 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
         expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
         subscription.unsubscribe();
       };
-      return { agent, store, admit, stop, answer, approvalIsGone };
+      /** The stop is done: the parked run is no longer saved. */
+      const stopIsDone = async () => {
+        const workflows = (await storage.getStore('workflows'))!;
+        const parked = { workflowName: DurableStepIds.AGENTIC_LOOP, runId };
+        await expect
+          .poll(async () => (await workflows.loadWorkflowSnapshot(parked))?.status, { timeout: 10_000 })
+          .not.toBe('suspended');
+      };
+      return {
+        agent,
+        admit,
+        stop,
+        answer,
+        approvalIsGone,
+        stopIsDone,
+        holdersSeenByStop,
+        finishOtherTurns,
+        store,
+        runId,
+      };
     };
 
     it('followed at once by a new turn cancels the approval and not that turn', async () => {
-      const { agent, admit, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      const scenario = await parkedAndFollowed();
+      const { agent, admit, stop, answer, approvalIsGone } = scenario;
       const admissions = admit.mock.results.length;
       expect(stop()).toBe(true);
-      const next = agent.stream('Hello', { memory });
+      const starting = agent.stream('Hello', { memory });
       await expect
         .poll(async () => (await admit.mock.results.slice(admissions).at(-1)?.value)?.acquired, { timeout: 10_000 })
         .toBe(true);
+      const next = await starting;
       answer();
-      expect(await textOf(await next)).toBe('noted');
+      // The turn still has the thread when the stop looks, and is not stopped in place of the approval.
+      await scenario.stopIsDone();
+      expect(scenario.holdersSeenByStop).toEqual([next.runId]);
+      scenario.finishOtherTurns();
+      expect(await textOf(next)).toBe('noted');
       await approvalIsGone();
     }, 30_000);
 
@@ -840,12 +954,17 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     }, 30_000);
 
     it('followed at once by a message cancels the approval, and the message is answered', async () => {
-      const { agent, store, stop, answer, approvalIsGone } = await parkedAndFollowed();
+      const scenario = await parkedAndFollowed();
+      const { agent, store, stop, answer, approvalIsGone } = scenario;
       expect(stop({ clearPendingSignals: true })).toBe(true);
       const sent = agent.sendMessage('Hello', target);
       void sent.accepted.catch(() => {});
       await new Promise(resolve => setTimeout(resolve, 100));
       answer();
+      await scenario.stopIsDone();
+      // The message waits for the approval, so no other turn could have the thread yet.
+      expect(scenario.holdersSeenByStop).toEqual([scenario.runId]);
+      scenario.finishOtherTurns();
       await expect
         .poll(async () => JSON.stringify((await store.listMessages({ ...target, perPage: false })).messages), {
           timeout: 10_000,
@@ -854,6 +973,66 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
       await approvalIsGone();
     }, 30_000);
   });
+
+  // The approval is given while the stop still asks who has the thread. The other Mastra took it over meanwhile, which
+  // this one has not seen.
+  it.each(['another run', 'the parked run'])(
+    'an approval given while a stop finds out that it is for %s waits for that answer',
+    async stopped => {
+      const storage = new InMemoryStore();
+      const refunds: string[] = [];
+      const pubsub = new EventEmitterPubSub();
+      let finishOtherTurn!: () => void;
+      const otherTurns = new Promise<void>(resolve => (finishOtherTurn = resolve));
+      const agent = startRefundMastra(engine, storage, refunds, { pubsub });
+      const { store, admit } = await watchAdmissions(storage);
+      const runId = await parkOnRefund(agent, storage);
+      const workflows = (await storage.getStore('workflows'))!;
+      const isSaved = async () =>
+        (await workflows.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) !== null;
+
+      let otherTypes: Promise<string[]> | undefined;
+      if (stopped === 'another run') {
+        const other = startRefundMastra(engine, storage, refunds, { otherTurns, pubsub });
+        const admissions = admit.mock.results.length;
+        const output = await other.stream('Hello', { memory });
+        expect((await admit.mock.results.slice(admissions).at(-1)?.value)?.acquired).toBe(true);
+        otherTypes = (async () => {
+          const types: string[] = [];
+          for await (const chunk of output.fullStream as AsyncIterable<any>) types.push(chunk.type);
+          return types;
+        })();
+      }
+
+      let answer!: () => void;
+      const held = new Promise<void>(resolve => (answer = resolve));
+      const read = store.getSignalRun.bind(store);
+      vi.spyOn(store, 'getSignalRun').mockImplementationOnce(async args => {
+        await held;
+        return read(args);
+      });
+      expect(agent.abortThreadStream({ resourceId: memory.resource, threadId: memory.thread })).toBe(true);
+      const approving = agent.approveToolCall({ runId, toolCallId: 'call-refund', memory }).then(textOf);
+      void approving.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(await isSaved()).toBe(true);
+      answer();
+
+      if (otherTypes) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        finishOtherTurn();
+        expect(await otherTypes).toContain('abort');
+        expect(await approving).toBe('refunded');
+        expect(refunds).toEqual(['A-1']);
+      } else {
+        await expect(approving).rejects.toMatchObject({ id: 'AGENT_RESUME_ABORTED_RUN' });
+        await expect.poll(isSaved, { timeout: 10_000 }).toBe(false);
+        expect(refunds).toEqual([]);
+      }
+      await expect.poll(() => read({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    },
+    30_000,
+  );
 
   // Without an answer from the store, another server's reply may have the thread, so the approval must stay.
   it.each(['the abort route', 'abortThreadStream', 'subscription'])(

@@ -1,24 +1,26 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, vi } from 'vitest';
-import { EventEmitterPubSub } from '../../events/event-emitter';
-import { Mastra } from '../../mastra';
-import type { MastraMemory } from '../../memory/memory';
-import { MockMemory } from '../../memory/mock';
-import { RequestContext } from '../../request-context';
-import { InMemoryStore } from '../../storage';
-import { InMemoryDB } from '../../storage/domains/inmemory-db';
-import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
-import type { DynamicArgument } from '../../types';
-import { Agent } from '../agent';
-import { maySignalsBeStored } from '../stored-signals';
-import { CallMemory } from '../thread-hold';
-import { closeStoredSignalRun } from './stored-signal-drain';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { Mastra } from '../../../mastra';
+import type { MastraMemory } from '../../../memory/memory';
+import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage';
+import { InMemoryDB } from '../../../storage/domains/inmemory-db';
+import { InMemoryMemory } from '../../../storage/domains/memory/inmemory';
+import type { DynamicArgument } from '../../../types';
+import { Agent } from '../../agent';
+import { maySignalsBeStored } from '../../stored-signals';
+import { CallMemory } from '../../thread-hold/call-memory';
+import { agentThreadStreamKey } from '../../thread-stream-topic';
+import { closeStoredSignalRun } from '../stored-signal-drain';
 
 /** Storage whose memory store admits signal runs, as a shared database's adapter does. */
 function admittingStorage() {
   const storage = new InMemoryStore();
-  // Derived from an in-memory store, but not one: an in-memory store never admits as a shared one, whatever it says.
-  const memory: InMemoryMemory = Object.create(new InMemoryMemory({ db: new InMemoryDB() }));
+  // Hides that it is in memory: an in-memory store never admits as a shared one, whatever it says.
+  const memory = new InMemoryMemory({ db: new InMemoryDB() });
+  Object.defineProperty(memory, '__inMemoryDb', { value: undefined });
   Object.defineProperty(memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
   memory.tryAdmitSignalRun = async () => {
     throw new Error('admission itself is not exercised here');
@@ -62,17 +64,28 @@ function nativeAgent(memory: DynamicArgument<MastraMemory>, storage: InMemorySto
   return { agent: mastra.getAgent('agent'), mastra };
 }
 
-// The engine's own answers (storage swaps, the in-memory rules, failed lookups) are proven in
-// thread-admission-rules.test.ts; these are the agent's uses of them.
-describe('threadAdmissionStore', () => {
-  it('a failed lookup leaves a thread abort to the lease', async () => {
-    const admitting = admittingStorage();
-    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore());
-    vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+// The answers themselves (storage swaps, the in-memory rules, failed lookups) are proven in thread-rules.test.ts.
+describe('what an agent does with the store of its threads', () => {
+  // A fork is made for one request. Asking again would leave its first senders without an answer.
+  it('a fork knows at once what its agent found out', async () => {
+    const storage = new InMemoryStore();
+    const { agent } = nativeAgent(new MockMemory({ storage }), storage);
+    const store = await agent.__findThreadStore();
 
-    await expect(
-      agent.__abortThreadStreamAcrossProcesses({ threadId: 'thread', resourceId: 'resource' }),
-    ).resolves.toBe(false);
+    expect(store).toBeDefined();
+    expect(agent.__fork().__findThreadStore()).toBe(store);
+  });
+
+  it('a stop while the lookup fails reaches the run on the lease, and fails when the lease names none', async () => {
+    const admitting = admittingStorage();
+    const pubsub = new EventEmitterPubSub();
+    const { agent } = nativeAgent(new MockMemory({ storage: admitting.storage }), new InMemoryStore(), pubsub);
+    vi.spyOn(admitting.storage, 'getStore').mockRejectedValue(new Error('storage unavailable'));
+    const target = { threadId: 'thread', resourceId: 'resource' };
+    await expect(agent.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
+
+    await pubsub.acquireLease(agentThreadStreamKey(target.resourceId, target.threadId), 'leased-run', 60_000);
+    expect(await agent.__abortThreadStreamAcrossProcesses(target)).toBe(true);
   });
 
   // `maySignalsBeStored` reads only a settled answer, so it starts a lookup it never awaits.
@@ -91,7 +104,7 @@ describe('threadAdmissionStore', () => {
       vi.spyOn(admitting.storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable again'));
       expect(maySignalsBeStored(agent)).toBe(false);
       // The same lookup, still in flight.
-      await expect(agent.__threadAdmissionStore()).rejects.toThrow('storage unavailable again');
+      await expect(agent.__findThreadStore()).rejects.toThrow('storage unavailable again');
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(unhandled).toEqual([]);
     } finally {
@@ -119,15 +132,37 @@ describe('memory given as a function of the request context', () => {
     const { agent } = nativeAgent(resolve, new InMemoryStore());
 
     const memory = new CallMemory(agent, tenant());
-    expect(await agent.__threadAdmissionStore(memory)).toBe(admitting.memory);
+    expect(await agent.__findThreadStore(memory)).toBe(admitting.memory);
     // One caller asks many times (a subscription, a wait): its one resolution serves them all.
-    expect(await agent.__threadAdmissionStore(memory)).toBe(admitting.memory);
+    expect(await agent.__findThreadStore(memory)).toBe(admitting.memory);
     expect(calls).toEqual(['acme']);
 
-    await expect(agent.__threadAdmissionStore()).rejects.toThrow('needs a request context');
+    await expect(agent.__findThreadStore()).rejects.toThrow('needs a request context');
     // It may store them: a sender waits for the run's answer rather than being told of a delivery nothing kept.
     expect(maySignalsBeStored(agent)).toBe(true);
     expect(calls).toEqual(['acme']);
+  });
+
+  it('is not called for a follower before it hears of a run, nor for a message that is dropped', async () => {
+    const storage = new InMemoryStore();
+    const { calls, resolve } = perTenant(new MockMemory({ storage }));
+    const { agent } = nativeAgent(resolve, storage);
+    const target = { threadId: 'thread', resourceId: 'resource' };
+
+    const subscription = await agent.subscribeToThread({ ...target, requestContext: tenant() });
+    const dropped = agent.sendSignal(
+      { type: 'user', contents: 'hello' },
+      {
+        ...target,
+        ifActive: { behavior: 'discard' },
+        ifIdle: { behavior: 'discard', streamOptions: { requestContext: tenant() } },
+      },
+    );
+    expect(await dropped.accepted).toEqual({ action: 'discard' });
+    await new Promise(resolve => setImmediate(resolve));
+    subscription.unsubscribe();
+
+    expect(calls).toEqual([]);
   });
 
   it('is not called more often for a turn whose thread the store admits than for one that takes the lease', async () => {
@@ -140,7 +175,7 @@ describe('memory given as a function of the request context', () => {
         requestContext: tenant(),
       });
       expect((await output.getFullOutput()).text).toBe('done');
-      return { calls: calls.length, admitted: !!(await agent.__threadAdmissionStore(new CallMemory(agent, tenant()))) };
+      return { calls: calls.length, admitted: !!(await agent.__findThreadStore(new CallMemory(agent, tenant()))) };
     };
     const shared = new InMemoryStore();
     const admitted = await callsOfATurn(shared, shared);
@@ -237,7 +272,7 @@ describe('closing the stored signals of a parked run being aborted', () => {
 
     expect(await agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).not.toBe(false);
     expect(await agent.__closeParkedRunSignals('parked-run')).not.toBe(false);
-    expect(await agent.__threadAdmissionStore()).toBeUndefined();
+    expect(await agent.__findThreadStore()).toBeUndefined();
     // Known now: answered without a promise, still reading nothing.
     expect(agent.__closeParkedRunSignals('parked-run', { exclusiveOfResume: true })).toBeUndefined();
     expect(reads).not.toHaveBeenCalled();

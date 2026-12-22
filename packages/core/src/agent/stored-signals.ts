@@ -3,7 +3,7 @@ import type { MastraDBMessage } from '../memory/types';
 import { MASTRA_INHERITED_MEMORY_KEY } from '../request-context';
 import type { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
-import type { AdmissionAnswer } from './durable/thread-admission';
+import type { AdmissionAnswer } from './durable/thread-hold/thread-store-lookup';
 import { mastraDBMessageToSignal } from './signals';
 import type { CreatedAgentSignal } from './signals';
 
@@ -18,7 +18,7 @@ type SignalQueueOwner = {
   __usesSharedRunLog?: () => boolean;
   __hasDurableExecution?: () => boolean;
   __hasFixedMemory?: () => boolean;
-  __threadAdmissionStore?: () => AdmissionAnswer;
+  __findThreadStore?: () => AdmissionAnswer;
   hasOwnMemory?: () => boolean;
   getMemory: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
 };
@@ -73,7 +73,7 @@ export function maySignalsBeStored(agent: unknown, requestContext?: RequestConte
   const hasFunctionMemory = owner.hasOwnMemory?.() && owner.__hasFixedMemory?.() === false;
   if (hasFunctionMemory) return owner.__hasDurableExecution?.() === true;
 
-  const store = owner.__threadAdmissionStore?.();
+  const store = owner.__findThreadStore?.();
   const isKnown = !(store instanceof Promise);
   if (store && isKnown) return true;
 

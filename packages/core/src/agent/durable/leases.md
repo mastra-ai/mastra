@@ -76,7 +76,7 @@ Storage-backed fencing rejects stale writes; invocation cancellation also asks c
 
 ## Holding a thread through storage
 
-Files: `../thread-hold.ts` (the interface and the lease), `durable-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-admission.ts` (which stores can do it).
+Files: `../thread-hold/` (the interface and the legacy lease) and `thread-hold/`: `durable-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-store-lookup.ts` (which stores can do it).
 
 Durable and evented runs hold their thread through its row in memory storage, where the store supports it:
 

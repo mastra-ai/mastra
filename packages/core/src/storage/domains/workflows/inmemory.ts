@@ -19,7 +19,6 @@ import type {
 } from '../../types';
 import { matchesExpectedWorkflowStatus } from '../../types';
 import { createEmptyWorkflowSnapshot, mergeStepResult, mergeWorkflowStepResult } from '../../workflow-snapshot';
-import { recordInMemoryBacking } from '../inmemory-backing';
 import type { InMemoryDB } from '../inmemory-db';
 import { WorkflowsStorage } from './base';
 import {
@@ -268,7 +267,11 @@ export class WorkflowsInMemory extends WorkflowsStorage {
   constructor({ db }: { db: InMemoryDB }) {
     super();
     this.db = db;
-    recordInMemoryBacking(this, db);
+  }
+
+  /** @internal See `InMemoryMemory.__inMemoryDb`. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
   }
 
   supportsConcurrentUpdates(): boolean {

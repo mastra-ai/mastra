@@ -39,7 +39,6 @@ import {
   storageMessageMatchesMetadataFilter,
   validateStorageMetadataFilter,
 } from '../../utils';
-import { recordInMemoryBacking } from '../inmemory-backing';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
 import type { PendingSignalEnqueueResult, TryAdmitSignalRunArgs, TryAdmitSignalRunResult } from './base';
@@ -90,7 +89,11 @@ export class InMemoryMemory extends MemoryStorage {
   constructor({ db }: { db: InMemoryDB }) {
     super();
     this.db = db;
-    recordInMemoryBacking(this, db);
+  }
+
+  /** @internal Tells core whether a memory and a workflows store share one database. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
   }
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {

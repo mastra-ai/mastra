@@ -748,7 +748,7 @@ export class DurableAgent<
     // Preserve Mastra registration without re-triggering its side effects.
     // The inner fork inherits registration and resolves its shared bus lazily.
     if (this.#mastra) {
-      fork.__inheritMastraForFork(this.#mastra);
+      fork.__inheritMastraForFork(this.#mastra, this as unknown as Agent<any, any, any, any>);
       fork.#mastra = this.#mastra;
     }
     fork.source = this.source;

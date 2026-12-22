@@ -58,7 +58,7 @@ import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
-import type { ThreadEntry } from '../thread-hold';
+import type { ThreadEntry } from '../thread-hold/thread-hold';
 import { TripWire } from '../trip-wire';
 import type {
   AgentInstructions,

@@ -16,4 +16,6 @@ If a feature does need core processor API changes, land them in a separate PR fi
 
 Durable and evented agents hold memory threads through storage; see `src/agent/durable/leases.md`. Build new durable features on that. They don't need to support thread leases, which are legacy
 
+Don't keep state about an object in a module-level `WeakMap`, `WeakSet` or `Map`. Pass the value down, or keep it on the object that owns it and remove it where that owner ends. Use a `WeakMap` only when that is clearly harder
+
 Non-serializable per-run state (MessageList, processor states, converted tools) belongs in `runScope`, never on step input/output schemas; see `src/mastra/run-scope.ts`

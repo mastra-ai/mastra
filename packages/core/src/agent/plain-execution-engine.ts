@@ -19,8 +19,6 @@ import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
 import type { AgentRunRecord } from './streams/run-records';
 import { readAgentRunRecord } from './streams/run-records';
-import { LeaseThreadHold } from './thread-hold';
-import type { ThreadHold, ThreadHoldOptions } from './thread-hold';
 import { agentThreadStreamRuntime } from './thread-stream-runtime';
 
 /**
@@ -95,15 +93,6 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
 
   confirmsLocalAbort(): false {
     return false;
-  }
-
-  /** Plain runs take the thread lease. */
-  threadAdmissionStore(): undefined {
-    return undefined;
-  }
-
-  threadHold(options: ThreadHoldOptions): ThreadHold {
-    return new LeaseThreadHold(options);
   }
 
   getRunOwner(runId: string): AgentRunOwner | undefined {
