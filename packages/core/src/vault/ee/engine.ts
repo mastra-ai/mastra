@@ -5,9 +5,9 @@ import { isEEEnabled } from '../../auth/ee/index';
 import type { StorageVaultGrant } from '../../storage/domains/vault/base';
 import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
+import type { VaultEncryption } from './encryption';
 import { createVaultRequests } from './requests';
 import type { VaultRequests } from './requests';
-import type { VaultEncryption } from './encryption';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   VaultSession,

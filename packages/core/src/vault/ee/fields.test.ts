@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { LocalEncryption } from './encryption';
-import { HmacGrantSigner } from './index';
-import { Vault } from './index';
+import { HmacGrantSigner,Vault } from './index';
 
 async function setup() {
   const db = new InMemoryStore();

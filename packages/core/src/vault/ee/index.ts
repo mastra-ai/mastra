@@ -351,6 +351,7 @@ export interface VaultBroker {
 
 export { Vault, VaultUnavailableError } from './engine';
 export { CredentialSource } from './source';
+export { requestCredentialTool } from './request-credential-tool';
 export { VaultRequestError } from './requests';
 export type {
   NewVaultCredentialRequest,

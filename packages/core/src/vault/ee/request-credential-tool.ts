@@ -1,0 +1,97 @@
+import { z } from 'zod/v4';
+import { createTool } from '../../tools/tool';
+import { VaultRequestError } from './requests';
+
+const fieldSchema = z.object({
+  name: z.string().describe('Field identifier, e.g. "username" or "api_key"'),
+  label: z.string().optional().describe('Label shown to the user'),
+  secret: z.boolean().optional().describe('Whether to mask the input. Defaults to true.'),
+});
+
+/**
+ * Asks the signed-in user for a credential. The user's form posts the values straight to Vault;
+ * the run only ever holds the request ID and, once fulfilled, a grant reference.
+ */
+export const requestCredentialTool = createTool({
+  id: 'request_credential',
+  description:
+    'Ask the user for a credential such as an API key or login. The user enters it in a secure form and you get back a reference, never the value. List only the hosts the credential is needed for. Never ask the user to paste a credential into the chat.',
+  inputSchema: z.object({
+    label: z.string().min(1).describe('Short name for the credential, e.g. "Acme login"'),
+    reason: z.string().optional().describe('Why the credential is needed'),
+    hosts: z.array(z.string()).min(1).describe('Hostnames the credential may be used on, e.g. "api.acme.com"'),
+    fields: z.array(fieldSchema).min(1).max(10),
+  }),
+  suspendSchema: z.object({
+    type: z.literal('vault_credential_request'),
+    requestId: z.string(),
+    label: z.string(),
+    reason: z.string().optional(),
+    hosts: z.array(z.string()),
+    fields: z.array(z.object({ name: z.string(), label: z.string().optional(), secret: z.boolean() })),
+    agentId: z.string().optional(),
+    expiresAt: z.string(),
+  }),
+  // Unknown keys are stripped, so a host can't put submitted values into the run by accident.
+  resumeSchema: z.object({ requestId: z.string() }),
+  execute: async (input, context) => {
+    const vault = context?.mastra?.getVault?.();
+    if (!vault) return { status: 'unavailable' as const, message: 'Vault is not configured' };
+    const agent = context.agent;
+    if (!agent?.suspend)
+      return { status: 'unavailable' as const, message: 'Credentials can only be requested during an agent run' };
+
+    const caller = await vault.caller({
+      requestContext: context.requestContext,
+      agentId: agent.agentId || undefined,
+      toolName: 'request_credential',
+    });
+    const userId = caller && 'userId' in caller.principal ? caller.principal.userId : undefined;
+    if (!caller || !userId)
+      return { status: 'unavailable' as const, message: 'Only a signed-in user can be asked for credentials' };
+
+    const resume = agent.resumeData as { requestId: string } | undefined;
+    if (resume) {
+      const request = await vault.requests.get({ id: resume.requestId, userId });
+      const callerAgentId = 'agentId' in caller.principal ? caller.principal.agentId : undefined;
+      // The request must be the one this exact tool call opened, not another one the user has answered.
+      if (
+        !request ||
+        request.orgId !== caller.orgId ||
+        request.agentId !== callerAgentId ||
+        request.toolCallId !== agent.toolCallId
+      )
+        return { status: 'unavailable' as const, message: 'Credential request not found' };
+      if (request.status !== 'fulfilled' || !request.grantId)
+        return { status: request.status, message: `Credential request is ${request.status}` };
+      return {
+        status: 'fulfilled' as const,
+        ref: request.grantId,
+        fields: request.fields.map(f => f.name),
+        hosts: request.hosts,
+      };
+    }
+
+    try {
+      const request = await vault.requests.create(caller, {
+        ...input,
+        toolName: 'request_credential',
+        runId: agent.runId,
+        toolCallId: agent.toolCallId,
+      });
+      await agent.suspend({
+        type: 'vault_credential_request',
+        requestId: request.id,
+        label: request.label,
+        reason: request.reason,
+        hosts: request.hosts,
+        fields: request.fields.map(f => ({ ...f, secret: f.secret !== false })),
+        agentId: request.agentId,
+        expiresAt: request.expiresAt.toISOString(),
+      });
+    } catch (error) {
+      if (error instanceof VaultRequestError) return { status: 'invalid' as const, message: error.message };
+      throw error;
+    }
+  },
+});
