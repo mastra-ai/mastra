@@ -27,11 +27,10 @@ export interface DurableThreadHoldOptions extends ThreadHoldOptions {
 
 /** Durable agents hold a thread through its row in memory storage, or with the lease when their store can't do that. */
 export class DurableThreadHold implements ThreadHold {
-  #store: SignalRunAdmissionStore | undefined;
-  #usesLease?: boolean;
-  /** Set until storage has answered. */
+  /** What storage said last. Without a store, runs take the lease. */
+  #answer?: { store: SignalRunAdmissionStore | undefined } | 'failed';
+  /** Set while storage is asked. */
   #asking?: Promise<SignalRunAdmissionStore | undefined>;
-  #hasFailed = false;
   readonly #leased: LeaseThreadHold;
 
   constructor(
@@ -45,20 +44,20 @@ export class DurableThreadHold implements ThreadHold {
       // A caller that needs the answer asks for it.
       this.#asking.catch(() => {});
     } else {
-      this.#store = answer;
-      this.#usesLease = false;
+      this.#answer = { store: answer };
     }
   }
 
   get usesLease(): boolean {
-    if (this.#usesLease === undefined) {
+    if (!this.#answer) {
       throw new Error('Storage has not said yet how this thread is held. Await `hold.settle()` first.');
     }
-    return this.#usesLease;
+    return this.#answer === 'failed' || this.#answer.store === undefined;
   }
 
   settle(): Promise<void> | undefined {
-    if (!this.#asking && !this.#hasFailed) return undefined;
+    const isKnown = !this.#asking && this.#answer !== 'failed';
+    if (isKnown) return undefined;
 
     return this.#findStore().then(
       () => {},
@@ -68,20 +67,20 @@ export class DurableThreadHold implements ThreadHold {
 
   /** Resolves `undefined` when the lease holds the thread. Rejects when storage fails, and asks it again next time. */
   async #findStore(): Promise<SignalRunAdmissionStore | undefined> {
-    if (this.#hasFailed) this.#asking ??= this.#ask(this.options.findStore());
-    return this.#asking ?? this.#store;
+    if (this.#answer && this.#answer !== 'failed') return this.#answer.store;
+
+    this.#asking ??= this.#ask(this.options.findStore());
+    return this.#asking;
   }
 
   async #ask(answer: AdmissionAnswer): Promise<SignalRunAdmissionStore | undefined> {
     try {
-      this.#store = await answer;
-      this.#usesLease = this.#store === undefined;
-      this.#hasFailed = false;
-      return this.#store;
+      const store = await answer;
+      this.#answer = { store };
+      return store;
     } catch (error) {
       // Starts go on with the lease.
-      this.#usesLease = true;
-      this.#hasFailed = true;
+      this.#answer = 'failed';
       throw error;
     } finally {
       this.#asking = undefined;
@@ -265,7 +264,7 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   giveBack(runId: string, owner?: string): void {
-    if (this.#usesLease === undefined) {
+    if (!this.#answer) {
       void this.settle()?.then(() => this.giveBack(runId, owner));
     } else if (this.usesLease) {
       this.#leased.giveBack(runId, owner);

@@ -1,44 +1,84 @@
-/** Which way a durable agent holds a thread, and what its hold does until storage has answered. */
-import { describe, expect, it, vi } from 'vitest';
+/**
+ * The two ways to hold a thread, through the methods callers use. Bus, storage and run claims are real. Two servers
+ * are two runtimes on one bus and one storage; no agent runs here.
+ */
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
+import { createSignal } from '../signals';
 import { CallMemory, LeaseThreadHold } from '../thread-hold';
-import type { ThreadHoldOptions } from '../thread-hold';
+import type { AnnouncedRun, HeldThread, ThreadHold, ThreadHoldOptions } from '../thread-hold';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import { agentThreadStreamKey } from '../thread-stream-topic';
 import { DurableThreadHold } from './durable-thread-hold';
 import { DefaultAgentExecutionEngine } from './execution-engine';
+import { ExecutionFence } from './execution-fence';
 import type { AdmissionAnswer, SignalRunAdmissionStore } from './thread-admission';
 
 const threadId = 'thread';
 
+const claimedRuns: ExecutionFence[] = [];
+afterEach(() => {
+  for (const run of claimedRuns.splice(0)) run.stopHeartbeat();
+});
+
 async function setup() {
   const storage = new InMemoryStore();
-  const mastra = new Mastra({ storage, logger: false });
+  const pubsub = new EventEmitterPubSub();
+  const mastra = new Mastra({ storage, pubsub, logger: false });
   const engine = new DefaultAgentExecutionEngine('agent', mastra);
   const agent = { id: 'agent', getMastraInstance: () => mastra } as unknown as ThreadHoldOptions['agent'];
   const store = (await storage.getStore('memory')) as SignalRunAdmissionStore;
+  const now = new Date();
+  await store.saveThread({
+    thread: { id: threadId, resourceId: 'customer', title: '', createdAt: now, updatedAt: now },
+  });
 
-  const hold = (findStore: () => AdmissionAnswer, resourceId: string | undefined = 'customer') =>
+  const threadOf = (resourceId: string): HeldThread => ({
+    pubsub,
+    key: agentThreadStreamKey(resourceId, threadId),
+    threadId,
+    resourceId,
+  });
+  /** The hold of one server. */
+  const hold = (findStore: () => AdmissionAnswer, resourceId = 'customer', runtime = new AgentThreadStreamRuntime()) =>
     engine.threadHold(
       {
-        runtime: new AgentThreadStreamRuntime(),
-        thread: {
-          pubsub: new EventEmitterPubSub(),
-          key: agentThreadStreamKey(resourceId, threadId),
-          threadId,
-          resourceId,
-        },
+        runtime,
+        thread: threadOf(resourceId),
         agent,
         memory: new CallMemory({ getMemory: async () => new MockMemory({ storage }) }, new RequestContext()),
       },
       findStore,
     );
 
-  return { hold, store };
+  const claimRun = async () => {
+    const workflowsStore = (await storage.getStore('workflows'))!;
+    const runId = `run-${randomUUID()}`;
+    const run = await ExecutionFence.claim({
+      runId,
+      agentId: 'agent',
+      mode: 'acquire',
+      workflowsStore,
+      leaseProvider: pubsub,
+    });
+    claimedRuns.push(run);
+    await run.coverMemory(store);
+    return run;
+  };
+
+  return { hold, store, pubsub, claimRun, thread: threadOf('customer') };
+}
+
+/** Puts `run` on the thread as a start does. Resolves how it leaves again. */
+async function enterStoredThread(hold: ThreadHold, run: ExecutionFence) {
+  const entry = await hold.entryFor({ executionFence: run, recoverHolder: async () => true }, 'start');
+  await entry!.enter();
+  return () => entry!.leave();
 }
 
 describe('how a durable agent holds a thread', () => {
@@ -78,6 +118,115 @@ describe('how a durable agent holds a thread', () => {
     expect(await held.reserve('run')).toEqual({ acquired: true, owner: 'run' });
     expect(held.usesLease).toBe(false);
     expect(findStore).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe.each(['the lease', 'storage'] as const)('a thread held through %s', kind => {
+  it('shows another server the run on it until that run leaves, and ends its wait then', async () => {
+    const { hold, store, claimRun, thread } = await setup();
+    const usesStorage = kind === 'storage';
+    const findStore = () => (usesStorage ? store : undefined);
+    const runtime = new AgentThreadStreamRuntime();
+    const here = hold(findStore, 'customer', runtime);
+    const elsewhere = hold(findStore);
+    const run = await claimRun();
+    const { runId } = run;
+    const announced = (id: string): AnnouncedRun => ({ runId: id, hasClaim: usesStorage, storesSignals: usesStorage });
+    expect(await elsewhere.activeRun()).toBeUndefined();
+
+    let leave: () => unknown;
+    if (usesStorage) {
+      leave = await enterStoredThread(here, run);
+    } else {
+      expect(await here.reserve(runId)).toMatchObject({ acquired: true });
+      leave = () => {
+        here.giveBack(runId);
+        return runtime.announceUnstartedRun(thread, runId);
+      };
+    }
+
+    expect(await elsewhere.activeRun()).toBe(runId);
+    expect(await elsewhere.holdsThread(announced(runId))).toBe(true);
+    expect(await elsewhere.holdsThread(announced('an-ended-run'))).toBe(false);
+
+    const wait = elsewhere.waitForRun(runId);
+    await leave();
+    expect(await wait).toBe('ended');
+    expect(await elsewhere.activeRun()).toBeUndefined();
+  });
+});
+
+describe('a start on a thread that another server holds', () => {
+  it('is refused by the lease, which names the holder, until the holder gives it back', async () => {
+    const { hold } = await setup();
+    const here = hold(() => undefined);
+    const elsewhere = hold(() => undefined);
+    await elsewhere.reserve('holder');
+
+    const refused = await here.reserve('run');
+    expect(refused.acquired).toBe(false);
+    expect(await here.activeRun()).toBe('holder');
+
+    elsewhere.giveBack('holder');
+    await vi.waitFor(async () => expect(await here.reserve('run')).toMatchObject({ acquired: true }));
+  });
+
+  it('waits when storage holds the thread, and takes no lease', async () => {
+    const { hold, store, pubsub, claimRun } = await setup();
+    const lease = vi.spyOn(pubsub, 'acquireLease');
+    const here = hold(() => store);
+    const elsewhere = hold(() => store);
+    const [holder, run] = await Promise.all([claimRun(), claimRun()]);
+    const leave = await enterStoredThread(elsewhere, holder);
+    // Resolves once the store refused the thread to `run`.
+    const admit = vi.spyOn(store, 'tryAdmitSignalRun');
+
+    const entering = enterStoredThread(here, run);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalled());
+    expect(await admit.mock.results[0]!.value).toEqual({ acquired: false, holder: holder.runId });
+    expect(await store.getSignalRun({ threadId })).toBe(holder.runId);
+
+    await leave();
+    await entering;
+    expect(await store.getSignalRun({ threadId })).toBe(run.runId);
+    expect(lease).not.toHaveBeenCalled();
+  });
+});
+
+describe('a message for the run on a thread', () => {
+  const signal = createSignal({ type: 'user', contents: 'also add a note' });
+
+  it('is not answered by a lease', async () => {
+    const { hold } = await setup();
+    const held = hold(() => undefined);
+
+    expect(held.sendToHolder({ signal, queued: false, ifActive: 'deliver' })).toBeUndefined();
+  });
+
+  it('gets the answer its sender asked for, and none on a free thread', async () => {
+    const { hold, store, claimRun } = await setup();
+    const elsewhere = hold(() => store);
+    const send = (options: { ifActive?: 'deliver' | 'persist' | 'discard'; onlyRunId?: string; scopes?: string[] }) =>
+      elsewhere.sendToHolder({ signal, queued: false, ifActive: 'deliver', ...options });
+    expect(await send({ ifActive: 'persist' })).toBeUndefined();
+
+    const run = await claimRun();
+    await enterStoredThread(
+      hold(() => store),
+      run,
+    );
+    const holderRunId = run.runId;
+
+    const saved = { holderRunId, accepted: { action: 'persist' } };
+    expect(await send({ ifActive: 'persist' })).toEqual(saved);
+    expect(await send({ ifActive: 'persist', onlyRunId: holderRunId })).toEqual(saved);
+
+    const dropped = { holderRunId, accepted: { action: 'discard' } };
+    expect(await send({ ifActive: 'discard' })).toEqual(dropped);
+    expect(await send({ onlyRunId: 'an-ended-run' })).toEqual(dropped);
+
+    const blocked = { action: 'blocked', reason: 'scope-mismatch', runId: holderRunId };
+    expect(await send({ scopes: ['billing'] })).toEqual({ holderRunId, accepted: blocked });
   });
 });
 
