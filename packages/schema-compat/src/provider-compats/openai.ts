@@ -7,13 +7,18 @@ import type { Schema } from '../json-schema';
 import { jsonSchema } from '../json-schema';
 import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema, ZodType } from '../schema.types';
-import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
+import {
+  JSON_SCHEMA_LIBRARY_OPTIONS,
+  standardSchemaToJSONSchema,
+  toStandardSchema,
+} from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
 import {
   entriesValueSchema,
   localRefTarget,
   mapValueSchema,
+  prepareGroqObjects,
   rootMapEntriesSchema,
   toOpenAIJSONSchema,
   withoutMastraMarkers,
@@ -122,13 +127,24 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
   /** The schema sent to OpenAI, with `x-optional` markers for the properties for which strict mode added null. */
   #markedJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output'): JSONSchema7 {
-    const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), { target: 'draft-07', io });
     const model = this.getModel();
+    const groq = !this.strictMode && model.provider.includes('groq');
+    const jsonSchema = standardSchemaToJSONSchema(toStandardSchema(schema), {
+      target: 'draft-07',
+      io,
+      override: groq
+        ? ctx => {
+            const open = ctx.jsonSchema.additionalProperties === undefined;
+            JSON_SCHEMA_LIBRARY_OPTIONS.override(ctx);
+            if (open && ctx.jsonSchema.additionalProperties === false) delete ctx.jsonSchema.additionalProperties;
+            return undefined;
+          }
+        : undefined,
+    });
+    if (groq) prepareGroqObjects(jsonSchema);
     return toOpenAIJSONSchema(jsonSchema, {
       strict: this.strictMode,
       fineTuned: model.modelId?.startsWith('ft:') ?? false,
-      // Groq misses fields inside allOf even without strict generation.
-      mergeIntersections: model.provider.includes('groq'),
       enforceLimits: !model.provider.includes('groq'),
       responsesApi: model.provider.endsWith('.responses'),
     });
@@ -200,7 +216,8 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     path: PropertyKey[] = [],
   ): unknown {
     // If schema uses anyOf, find the variant matching the value for traversal
-    const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
+    const enclosing = derefLocal(schema, root);
+    const resolved = this.#resolveAnyOf(enclosing, value, root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
@@ -284,11 +301,19 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const obj = value as Record<string, unknown>;
+    const enclosingFields =
+      !this.strictMode && this.getModel().provider.includes('groq') && enclosing.oneOf
+        ? (enclosing.properties as Record<string, Record<string, unknown>> | undefined)
+        : undefined;
     const optionalProperties = (resolved['x-optional'] ?? []) as string[];
     for (const key in obj) {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
+        const outer = enclosingFields?.[key];
+        if (outer && outer !== properties[key]) {
+          obj[key] = this.#traverse(obj[key], outer, root, [...path, key]);
+        }
         obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
       }
     }

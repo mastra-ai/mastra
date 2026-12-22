@@ -79,8 +79,6 @@ const ANY_VALUE_SCHEMA: JSONSchema7 = { type: ['string', 'number', 'boolean', 'n
 export interface OpenAIJSONSchemaOptions {
   /** Apply the strict-mode rules. */
   strict: boolean;
-  /** Merge allOf even outside strict mode for Groq. */
-  mergeIntersections?: boolean;
   /** The model is fine-tuned (`ft:` model ID), which rejects length, range, pattern and format keywords. */
   fineTuned?: boolean;
   /** Throw when the schema is larger than strict mode allows. Off for providers without OpenAI's limits. */
@@ -155,10 +153,7 @@ export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchem
   const copy = structuredClone(schema);
   rootToObject(copy);
   prepareInput(copy, schema, { cache: new Map(), active: new Set(), cycles: 0, remaining: 10_000 });
-  if (!options.strict) {
-    if (options.mergeIntersections) mergeGroqIntersections(copy);
-    return copy;
-  }
+  if (!options.strict) return copy;
 
   const result = toStrictNode(wrapRootMap(copy), 'root', options) as JSONSchema7;
   if (options.enforceLimits) {
@@ -372,27 +367,42 @@ function acceptsNull(schema: JSONSchema7Definition, root: JSONSchema7, walk: Nul
   return true;
 }
 
-function mergeGroqIntersections(node: JSONSchema7): void {
-  forEachSubschema(node, mergeGroqIntersections);
-  if (!node.allOf) return;
-  // The strict merger closes objects and skips boolean schemas. Neither is safe for a non-strict map.
-  const constrainsExtraKeys = (part: JSONSchema7) => isSchemaObject(part.additionalProperties);
-  if (
-    constrainsExtraKeys(node) ||
-    node.allOf.some(part => part === false || (isSchemaObject(part) && constrainsExtraKeys(part)))
-  )
-    return;
-  // Overlapping constraints can be compatible without being identical. Keep the conjunction
-  // when the strict merge cannot represent it, rather than rejecting non-strict tools.
-  const merged = structuredClone(node);
-  try {
-    mergeIntersection(merged);
-  } catch {
-    return;
+const OPEN_OBJECT_KEYS = new Set(['type', 'properties', 'required', 'description']);
+
+/** Apply the usual object closure only after merging plain open intersections. */
+export function prepareGroqObjects(root: JSONSchema7): void {
+  const objects: JSONSchema7[] = [];
+  let keptIntersection = false;
+  function visit(node: JSONSchema7) {
+    if (node.allOf) {
+      const { allOf, ...parent } = node;
+      const plain = (part: JSONSchema7) => Object.keys(part).every(key => OPEN_OBJECT_KEYS.has(key));
+      if (
+        allOf.length &&
+        plain(parent) &&
+        (!parent.type || parent.type === 'object') &&
+        allOf.every(part => isSchemaObject(part) && part.type === 'object' && plain(part))
+      ) {
+        // Conflicting property definitions cannot be represented by one property.
+        try {
+          mergeAllOfSubschemas(parent, allOf.filter(isSchemaObject));
+          if (!parent.required?.some(key => !Object.hasOwn(parent.properties ?? {}, key))) {
+            delete node.allOf;
+            Object.assign(node, parent);
+          }
+        } catch {
+          // Keep the original conjunction.
+        }
+      }
+      if (node.allOf) keptIntersection = true;
+    }
+    if (node.type === 'object' && node.properties && node.additionalProperties === undefined) objects.push(node);
+    forEachSubschema(node, visit);
   }
-  delete node.allOf;
-  delete (node as Record<string, unknown>)['x-optional'];
-  Object.assign(node, merged);
+  visit(root);
+  // Even a definition outside allOf can participate through a reference. Closing
+  // it independently would forbid fields required by another branch.
+  if (!keptIntersection) for (const object of objects) object.additionalProperties = false;
 }
 
 function mergeIntersection(node: JSONSchema7): void {
