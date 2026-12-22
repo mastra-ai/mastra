@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import type { IMastraLogger } from '@internal/core/logger';
 import { findWorkspaces, findWorkspacesRoot, createWorkspacesCache, isRootWorkspace } from '@internal/find-workspaces';
 import * as pkg from 'empathic/package';
@@ -61,13 +61,16 @@ function dependsOnWorkspacePackage(pkgJsonPath: string | undefined, workspaceMap
 /**
  * Whether every dependency is installed from outside the project. Package managers link a
  * workspace package to its source, so a copy that really lives in `node_modules` is not one.
- * A dependency that is not installed could be either, so it counts as local.
+ * A dependency that is not installed could be either, so it counts as local. Paths are compared
+ * relative to the project, which may itself sit inside a `node_modules` folder.
  */
 function onlyUsesInstalledPackages(pkgJsonPath: string): boolean {
+  const projectDir = realpathSync(dirname(pkgJsonPath));
   return Object.entries(readDependencies(pkgJsonPath)).every(([name, version]) => {
     if (/^(workspace|file|link|portal):/.test(version)) return false;
     try {
-      return slash(realpathSync(join(dirname(pkgJsonPath), 'node_modules', name))).includes('/node_modules/');
+      const installedPath = relative(projectDir, realpathSync(join(projectDir, 'node_modules', name)));
+      return slash(installedPath).split('/').includes('node_modules');
     } catch {
       return false;
     }

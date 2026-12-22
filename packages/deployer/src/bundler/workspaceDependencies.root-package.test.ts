@@ -130,4 +130,21 @@ describe('getWorkspaceInformation when the app is the workspace root package', (
       expect(info.workspaceMap.has('shared')).toBe(true);
     },
   );
+
+  it('finds a linked workspace package when the project itself is inside node_modules (#32301)', async () => {
+    const project = join(root, 'node_modules', 'project');
+    await writePackage(project, { name: 'app', version: '0.1.0', dependencies: { shared: '^0.1.0' } });
+    await writeFile(join(project, 'pnpm-workspace.yaml'), 'packages:\n  - "packages/*"\n');
+    await writePackage(join(project, 'packages', 'shared'), { name: 'shared', version: '0.1.0' });
+    await mkdir(join(project, 'node_modules'));
+    await symlink(join(project, 'packages', 'shared'), join(project, 'node_modules', 'shared'), 'junction');
+
+    const info = await getWorkspaceInformation({
+      dir: project,
+      mastraEntryFile: join(project, 'src', 'mastra', 'index.ts'),
+    });
+
+    expect(info.isWorkspacePackage).toBe(true);
+    expect(info.workspaceMap.has('shared')).toBe(true);
+  });
 });
