@@ -1985,6 +1985,9 @@ export class EventedWorkflow<
         );
       }
 
+      // A cancel during the write above already released this handle, so do not cache it again.
+      if (reused && this.liveRun(runIdToUse) !== reused) return reused;
+
       // Publish the handle only once its initial write succeeds. A failed open must not
       // leave a pending run or a persistence override behind for the next caller.
       const wasCached = this.runs.get(runIdToUse) === run;

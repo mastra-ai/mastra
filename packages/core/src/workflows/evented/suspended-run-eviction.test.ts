@@ -89,6 +89,33 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     expect((await retry.start({ inputData: {} })).status).toBe('suspended');
   });
 
+  it('does not cache a reopened run again when it is canceled during the initial snapshot write', async () => {
+    const { workflow } = await setup();
+    const persist = vi.fn(() => false);
+    (workflow as any).options.shouldPersistSnapshot = persist;
+    const runId = 'canceled-while-opening';
+    const run = await workflow.createRun({ runId });
+    expect(workflow.runs.get(runId)).toBe(run);
+
+    persist.mockReturnValue(true);
+    const store = (await storage!.getStore('workflows'))!;
+    const write = store.persistWorkflowSnapshot.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const spy = vi.spyOn(store, 'persistWorkflowSnapshot').mockImplementationOnce(async args => {
+      await held;
+      return write(args);
+    });
+    const reopening = workflow.createRun({ runId });
+    await expect.poll(() => spy.mock.calls.length).toBe(1);
+    await run.cancel();
+    expect(workflow.runs.has(runId)).toBe(false);
+    release();
+    await reopening;
+
+    expect(workflow.runs.has(runId)).toBe(false);
+  });
+
   it('evicts a run once its suspension is persisted', async () => {
     const { workflow } = await setup();
     const run = await workflow.createRun();
