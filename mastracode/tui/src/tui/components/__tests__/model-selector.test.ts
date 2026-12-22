@@ -421,6 +421,25 @@ describe('model order', () => {
     },
   );
 
+  it('given an exact id that a router also resells, selects that id, not the router the user picks more often', () => {
+    const onSelect = vi.fn();
+    const direct = {
+      ...netlify('claude-fable-5', '2026-06-07'),
+      id: 'anthropic/claude-fable-5',
+      provider: 'anthropic',
+    };
+    const selector = new ModelSelectorComponent({
+      tui: { requestRender: vi.fn() } as unknown as TUI,
+      models: [{ ...netlify('anthropic/claude-fable-5', '2026-06-07'), hasApiKey: true, useCount: 5 }, direct],
+      onSelect,
+      onCancel: vi.fn(),
+    });
+    selector.setFilter('anthropic/claude-fable-5');
+    expect(selector.render(100).join('\n')).not.toContain('Use: ');
+    selector.handleInput('\r');
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: direct.id, releaseDate: '2026-06-07' }));
+  });
+
   it('leaves deprecated models out, except the one in use', () => {
     const retired = { ...netlify('anthropic/claude-opus-4-5', '2025-11-24'), deprecated: true };
     const current = netlify('anthropic/claude-opus-5-6', '2026-12-21');

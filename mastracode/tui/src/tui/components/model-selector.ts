@@ -194,8 +194,12 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
     this.query = query;
     // Apply fuzzy filter if there's a query, otherwise show all
     // Sorting already puts models with API keys first
-    // A whole name comes first, so Enter never picks a newer model that merely contains it.
-    const named = this.catalog.filter(model => isNamed(model, query));
+    // A whole name comes first, so Enter never picks a newer model that merely contains it. An exact id comes before
+    // a router's model of that name.
+    const isTypedId = (model: ModelItem) => model.id === query.trim();
+    const named = this.catalog
+      .filter(model => isNamed(model, query))
+      .sort((a, b) => Number(isTypedId(b)) - Number(isTypedId(a)));
     const matching = query
       ? fuzzyFilter(this.allModels, query, m => `${m.displayName ?? ''} ${m.id} ${m.provider} ${m.modelName}`)
       : this.allModels;
