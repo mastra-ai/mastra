@@ -101,7 +101,7 @@ See [Mastra storage exporter](/docs/observability/integrations/exporters/mastra-
 
 ### View hosted data in Studio
 
-Studio reads observability from your self-hosted app's `/api/observability` routes. To answer its reads from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`, and set `server.auth` so the routes work in a deployed app. You don't need `MastraStorageExporter` to see the project's traces.
+Studio reads observability from your self-hosted app's `/api/observability` routes. To answer its reads from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`, and set `server.auth` so the routes work in a deployed app. You don't need `MastraStorageExporter` to see the project's traces. To also store the app's datasets and experiments in the project, see [Use a project from your own app](/docs/mastra-platform/self-hosted-app).
 
 The example signs Studio in with `SimpleAuth` and a token you choose. Set it next to your Platform API key:
 
@@ -148,6 +148,7 @@ The reader only answers reads. The server calls it after its own auth and permis
 - Reads scoped to a tenant with the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`. The project holds every tenant's data and can't filter by your app's tenants.
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
 - The project validates reads with its own version of `@mastra/core`. If your app is newer, a filter the project doesn't know yet is rejected or ignored until it updates.
+- Your app's built-in [MCP server](/docs/server/mcp) asks the reader which observability tools work. If the project doesn't answer within five seconds, or answers with an error, the server lists no observability tools until a later request gets an answer.
 - With auth configured (`server.auth` or `studio.auth`), the reader only answers signed-in users. Without auth, it answers every caller, like the rest of your app's routes.
 
 :::warning

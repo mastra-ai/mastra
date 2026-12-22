@@ -4,12 +4,13 @@ description: "Store your own Mastra app's datasets and experiments in a Mastra p
 packages:
   - "@mastra/platform"
   - "@mastra/core"
-draft: true
 ---
 
 # Datasets storage
 
 `project.getDatasetsStorage()` and `project.getExperimentsStorage()` store your Mastra app's [datasets](/docs/evals/datasets) and [experiments](/docs/evals/experiments) in a Mastra platform project. Your app keeps running experiments with its own agents, scorers, and Studio, while the rows live in the project, where Platform Studio and your team see them.
+
+The project stores datasets and experiments but doesn't run experiments: they always run where your code runs, with your agents and scorers. To also see the project's traces in your own Studio, see [Use a project from your own app](/docs/mastra-platform/self-hosted-app).
 
 :::note
 Datasets storage isn't enabled for every organization yet. If calls answer `DATASETS_STORAGE_NOT_AVAILABLE`, contact Mastra support.
@@ -29,7 +30,7 @@ Both read and write the same rows.
 ## Before you start
 
 - The project needs managed agents set up, because its datasets live in their database. Run `project.setupAgents()` or set up agents in Studio. Until then, reads answer as an empty project and writes throw `PROJECT_DATABASE_NOT_SET_UP`.
-- The [access token](/docs/mastra-platform/access-tokens) needs `datasets:write` and `experiments:write` to write. A read-only token can read.
+- The [access token](/docs/mastra-platform/access-tokens) needs `datasets:write` and `experiments:write` to write. A token with only `datasets:read` and `experiments:read` can read.
 
 ## Configure storage
 
@@ -84,7 +85,64 @@ const run = await dataset.startExperiment({
 })
 ```
 
-The experiment runs in your app, with your agent and scorers. The dataset, experiment, and results are stored in the project. Scores go to your default store, or to the Platform when your app exports [observability](/docs/mastra-platform/observability/overview) to it.
+The experiment runs in your app, with your agent and scorers. The dataset, experiment, and results are stored in the project. Scores go to the `scores` domain of your default store, and to the project's [observability](/docs/mastra-platform/observability/overview) when your app exports to it with `MastraPlatformExporter`. Your app's Studio reads an experiment's scores from your default store, and Platform Studio reads them from the project's observability.
+
+## Run experiments from a script
+
+With `project.datasets`, your own code runs an experiment without a Mastra app's storage: it runs each item, scores it, and submits the result. Use it for scripts and CI jobs. `startExperiment()`, `startExperimentAsync()`, and `runExperimentItem()` aren't supported, because the project can't run your agent.
+
+Create an experiment pinned to a dataset version, submit one result per item, then finalize it:
+
+```typescript title="scripts/run-experiment.ts"
+import type { DatasetItem } from '@mastra/core/storage'
+import { MastraProject } from '@mastra/platform'
+import { mastra } from '../src/mastra'
+
+const project = new MastraProject()
+const agent = mastra.getAgentById('support-agent')
+
+const dataset = await project.datasets.get({ id: process.env.DATASET_ID! })
+const { version } = await dataset.getDetails()
+const items = (await dataset.listItems({ version })) as DatasetItem[]
+
+const { experimentId } = await dataset.createExperiment({
+  name: 'support-agent baseline',
+  version,
+  metadata: { agent: 'support-agent' },
+})
+
+for (const item of items) {
+  const startedAt = new Date()
+  const { text } = await agent.generate(String(item.input))
+  await dataset.submitExperimentResult({
+    experimentId,
+    itemId: item.id,
+    input: item.input,
+    output: text,
+    groundTruth: item.groundTruth,
+    startedAt,
+    completedAt: new Date(),
+    scores: [{ scorerId: 'exact-match', score: text.trim() === item.groundTruth ? 1 : 0 }],
+  })
+}
+
+const experiment = await dataset.finalizeExperiment({ experimentId })
+console.log(experiment.status, experiment.succeededCount, experiment.failedCount)
+```
+
+`createExperiment()` refuses `targetType`, `targetId`, and `scorers`. Record what ran in `metadata` or `provenance` instead. Send a failed item as a result with `error: { message }`. `finalizeExperiment()` marks the experiment `completed` and counts its successes and failures.
+
+Submitted scores go to the project's observability, so set up observability on the project first. Each result takes at most 50 scores, and `completedAt` is required with scores. Scores can take a few seconds to show up, so a comparison run right after `finalizeExperiment()` can miss the last ones.
+
+To compare 2 to 10 experiments item by item, with the first as the baseline:
+
+```typescript
+const comparison = await project.datasets.compareExperiments({
+  experimentIds: [baselineId, candidateId],
+})
+```
+
+See [`createExperiment()`](/reference/datasets/createExperiment), [`submitExperimentResult()`](/reference/datasets/submitExperimentResult), [`finalizeExperiment()`](/reference/datasets/finalizeExperiment), and [`compareExperiments()`](/reference/datasets/compareExperiments) for every option.
 
 ## Errors
 
@@ -145,9 +203,11 @@ The items after `savedItems` may or may not be saved: the failed chunk may still
 - Writes other than those listed under [Retries](#retries) aren't safe to repeat. A timed-out `addItem` without an `externalId` or `addExperimentResult` may have been applied.
 - Reads aren't paged on the server, so large datasets and experiments take longer to load.
 - `init()` does nothing, and `dangerouslyClearAll()` throws: the Platform owns the data.
+- Your app's Studio shows scores only for experiments your app ran: it reads them from your default store. Experiments run from a script or by another deployment of your app show their results without scores there. Platform Studio shows every experiment's scores.
 
 ## Related
 
+- [Use a project from your own app](/docs/mastra-platform/self-hosted-app)
 - [Datasets](/docs/evals/datasets)
 - [Experiments](/docs/evals/experiments)
 - [Composite storage](/reference/storage/composite)

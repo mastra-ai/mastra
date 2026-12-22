@@ -1,0 +1,136 @@
+---
+title: 'Use a project from your own app | Mastra platform'
+description: "Store a self-hosted Mastra app's datasets and experiments in a Mastra platform project, send its observability there, and read the project's traces in your own Studio."
+packages:
+  - '@mastra/core'
+  - '@mastra/observability'
+  - '@mastra/platform'
+---
+
+import Steps from '@site/src/components/Steps'
+import StepItem from '@site/src/components/StepItem'
+
+# Use a project from your own app
+
+Connect a Mastra app you host yourself to a Mastra platform project. The project stores the app's datasets and experiments and receives its traces, scores, and feedback. Your app's Studio shows the project's datasets, experiments, and traces, and your team sees the same data in Platform Studio.
+
+Apps deployed on Mastra platform already show the project's observability in Studio. To store their datasets and experiments in the project, they only need the `storage` configuration below.
+
+## Before you begin
+
+- A Mastra app with [Studio](/docs/studio/overview), and a [Mastra platform](https://projects.mastra.ai) project.
+- The project's managed agents database, which holds its datasets. Set it up with [`mastra agents setup`](/reference/cli/mastra#mastra-agents-setup) or `project.setupAgents()`.
+- An [access token](/docs/mastra-platform/access-tokens) for the project's organization. By default a token has a member's permissions, which cover everything on this page. A token limited to fewer permissions needs `datasets:write` and `experiments:write` to write datasets and experiments.
+
+## Connect your app to the project
+
+<Steps>
+  <StepItem>
+    Install the packages:
+
+    ```bash npm2yarn
+    npm install @mastra/platform @mastra/observability @mastra/libsql
+    ```
+  </StepItem>
+
+  <StepItem>
+    Add the token, the project ID, and a token for signing in to Studio to `.env`:
+
+    ```bash title=".env"
+    MASTRA_PLATFORM_ACCESS_TOKEN=<your-platform-access-token>
+    MASTRA_PROJECT_ID=<your-project-id>
+    STUDIO_TOKEN=<a-long-random-string>
+    ```
+
+    `MASTRA_PROJECT_ID` is optional with a project access token, which names its project.
+  </StepItem>
+
+  <StepItem>
+    Configure storage, observability, and auth in your Mastra instance:
+
+    ```typescript title="src/mastra/index.ts"
+    import { Mastra } from '@mastra/core/mastra'
+    import { SimpleAuth } from '@mastra/core/server'
+    import { MastraCompositeStore } from '@mastra/core/storage'
+    import { LibSQLStore } from '@mastra/libsql'
+    import { MastraPlatformExporter, Observability } from '@mastra/observability'
+    import { MastraProject } from '@mastra/platform'
+
+    const project = new MastraProject()
+
+    export const mastra = new Mastra({
+      storage: new MastraCompositeStore({
+        id: 'storage',
+        default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+        domains: {
+          datasets: project.getDatasetsStorage(),
+          experiments: project.getExperimentsStorage(),
+        },
+      }),
+      observability: new Observability({
+        configs: {
+          default: {
+            serviceName: 'my-app',
+            exporters: [new MastraPlatformExporter()],
+          },
+        },
+        reader: project.getObservabilityReader(),
+      }),
+      server: {
+        auth: new SimpleAuth({
+          tokens: { [process.env.STUDIO_TOKEN!]: { id: 'studio', name: 'Studio' } },
+        }),
+      },
+    })
+    ```
+
+    - `getDatasetsStorage()` and `getExperimentsStorage()` store datasets and experiments in the project. Add both. Memory, workflows, and scores stay in the default store.
+    - [`MastraPlatformExporter`](/reference/observability/tracing/exporters/mastra-platform-exporter) sends traces, logs, metrics, scores, and feedback to the project.
+    - [`reader`](/reference/observability/tracing/configuration) answers Studio's observability reads from the project instead of local storage.
+    - [`server.auth`](/docs/auth/overview) keeps the project's data behind sign-in. Any auth provider works.
+  </StepItem>
+
+  <StepItem>
+    Start your app with `mastra dev`, open Studio, and sign in with `STUDIO_TOKEN`. **Datasets** lists the project's datasets, and **Traces** shows the project's traces. To check the reader from the command line, list one trace:
+
+    ```bash
+    curl -H "Authorization: Bearer $STUDIO_TOKEN" "http://localhost:4111/api/observability/traces?perPage=1"
+    ```
+  </StepItem>
+</Steps>
+
+## Where each piece is stored
+
+| Data | Stored in | Your app's Studio reads it from |
+| - | - | - |
+| Datasets, items, and versions | The project | The project |
+| Experiments and their results | The project | The project |
+| Experiment scores | Your default store, and the project through the exporter | Your default store |
+| Traces, logs, and metrics | The project, through the exporter | The project, through the reader |
+| Scores and feedback added in Studio | Your app's observability store, and the project through the exporter | The project, through the reader |
+| Memory, workflows, and other domains | Your default store | Your default store |
+
+Whether you start an experiment in Studio or with `dataset.startExperiment()`, it runs in your app with your agents and scorers, and the project only stores it.
+
+## Limitations
+
+The features keep their own limitations. See [Datasets storage limitations](/docs/mastra-platform/datasets#limitations) and the reader's [limitations](/docs/mastra-platform/observability/overview#view-hosted-data-in-studio). Together, they also mean:
+
+- Your app's Studio shows experiment scores only for experiments your app ran, because it reads them from your default store. Experiments run from a script with `project.datasets`, or by another deployment of your app with its own store, show their results without scores. Platform Studio shows every experiment's scores.
+- Scores and feedback you add in your app's Studio show up there after the exporter sends its next batch, up to five seconds later.
+- Your app's Studio can edit and delete datasets and experiments, but not traces, scores, or feedback. Deleting those, or scoring a trace, answers 501 with code `OBSERVABILITY_READER_UNSUPPORTED`.
+- Your app's `environment` (`development` under `mastra dev`) is the default filter for observability. Datasets and experiments aren't split by environment: every deployment of your app shares them.
+
+:::warning
+
+With no auth configured (neither `server.auth` nor `studio.auth`), anyone who can reach your app can read and change the project's datasets and experiments and read its observability through your app. Set `server.auth` before your app is reachable beyond your machine.
+
+:::
+
+## Related
+
+- [Datasets storage](/docs/mastra-platform/datasets)
+- [Observability on Mastra platform](/docs/mastra-platform/observability/overview)
+- [Experiments](/docs/evals/experiments)
+- [Composite storage](/reference/storage/composite)
+- [Access tokens](/docs/mastra-platform/access-tokens)
