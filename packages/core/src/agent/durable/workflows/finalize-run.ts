@@ -38,7 +38,7 @@ import { isDurableAgentLike } from '../../types';
 import { assertExecutionOwned, isExecutionFenceError } from '../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../memory-fga';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
-import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
+import { restoreStructuredOutputSchema, toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { installOutputProcessors } from '../utils/output-pipeline';
@@ -286,7 +286,7 @@ export async function runDurableFinishSideEffects({
   // it, a 'strict' failure already failed the step. Prefer the live config (keeps Zod refinements/transforms
   // and non-JSON fallback values). Remote and recovered runs only have the persisted config,
   // which is what cross-process observers use too.
-  const structuredOutput = initData.options?.structuredOutput;
+  const structuredOutput = restoreStructuredOutputSchema(initData.options?.structuredOutput);
   const structuredOutputText = resolveOutputText(messageList);
   const liveStructuredOutput = registryEntry?.structuredOutput;
   const structuredOutputSchema =

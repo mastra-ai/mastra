@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { ArrivalScope } from '@mastra/playground-ui/components/Arrival';
-import { ToolCard } from '../tool/ToolCard';
+import { ToolCard } from '@mastra/playground-ui/domains/chat/transcript/components/tool/ToolCard';
 
 const ToolExample = ({ running }: { running: boolean }) => (
   <ArrivalScope>

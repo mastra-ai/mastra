@@ -7739,5 +7739,22 @@ export const API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "single"
     }
+  },
+  "POST /vault/requests/submit": {
+    "method": "POST",
+    "path": "/vault/requests/submit",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "hosts",
+      "ticket",
+      "values"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "hosts"
+    }
   }
 } as const;

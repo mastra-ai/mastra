@@ -154,10 +154,14 @@ const meta: Meta<typeof LayoutStory> = {
 export default meta;
 type Story = StoryObj<typeof LayoutStory>;
 
+/** At rest, everything fits on one line. */
 export const Default: Story = { args: {} };
 
+/** Session context sits below on the left, and runtime readings on the right. */
 export const WithStatus: Story = { args: { status: true } };
 
+/** The header says the connection is coming back. */
 export const Reconnecting: Story = { args: { status: true, reconnecting: true } };
 
+/** With one provider connected, the model picker needs no provider step. */
 export const SingleProvider: Story = { args: { singleProvider: true } };
