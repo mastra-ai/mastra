@@ -2301,7 +2301,9 @@ function KnowledgePageGraphInner({
     if (node) onNodeMouseEnter(event, node);
   };
   const onNodeBlur = (event: React.FocusEvent) => {
-    if (focusedNode(event.target)) setHoveredId(null);
+    const node = focusedNode(event.target);
+    // The pointer may have moved on to another page; leave that one highlighted.
+    if (node) setHoveredId(id => (id === node.id ? null : id));
   };
   const onNodeClick = useCallback((_: unknown, node: PageFlowNode) => {
     if (node.type === 'itemTag') {

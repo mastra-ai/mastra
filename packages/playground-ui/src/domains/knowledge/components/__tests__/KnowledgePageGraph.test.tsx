@@ -289,6 +289,17 @@ describe('KnowledgePageGraph', () => {
   });
 
   describe('for keyboard and screen readers', () => {
+    it('keeps the page under the pointer highlighted when another page loses keyboard focus', async () => {
+      const onHover = vi.fn();
+      renderGraph({ selectedPageId: 'refunds', onHover });
+      await screen.findAllByTestId('knowledge-page-node');
+      const [focused, pointed] = [...document.querySelectorAll<HTMLElement>('.react-flow__node')];
+      fireEvent.focus(focused);
+      fireEvent.mouseEnter(pointed);
+      fireEvent.blur(focused);
+      expect(onHover).toHaveBeenLastCalledWith(pointed.dataset.id);
+    });
+
     it('names each focusable node with what its hover card says', async () => {
       renderGraph({ selectedPageId: 'refunds' });
       const inner = await screen.findAllByTestId('knowledge-page-node');
