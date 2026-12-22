@@ -9,6 +9,7 @@ import { removeUndefinedValues } from '../utils';
 import { waitMs } from '../utils/test-waits';
 import { MAX_DRAIN_TIMEOUT_MS as MAX_TIMER_DELAY_MS } from '../worker/drain-timeout';
 import type { ExecutionGraph } from './execution-engine';
+import { unwrapForeachCompletedNulls } from '../storage/workflow-snapshot';
 import { withoutNestedRunStartState } from './nested-state';
 import type { Step } from './step';
 import { getEntryId } from './step-entry';
@@ -930,7 +931,9 @@ function cleanSingleResult(result: Record<string, unknown>): Record<string, unkn
  * @param stepResult - A step result object, or an array of iteration results (forEach)
  * @returns The cleaned step result with internal properties removed
  */
-export function cleanStepResult(stepResult: unknown): unknown {
+export function cleanStepResult(rawStepResult: unknown): unknown {
+  // A running or suspended evented foreach keeps completed-null markers in its stored slots.
+  const stepResult = unwrapForeachCompletedNulls(rawStepResult);
   if (stepResult === null || stepResult === undefined) {
     return stepResult;
   }

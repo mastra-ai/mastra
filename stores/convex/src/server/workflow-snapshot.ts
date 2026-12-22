@@ -12,6 +12,23 @@ function isPendingMarker(val: unknown): boolean {
   );
 }
 
+// The evented foreach marks an iteration that finished with null/undefined output, since a plain
+// null slot means "still running".
+const FOREACH_COMPLETED_NULL_KEY = '__mastra_foreach_completed_null__';
+
+function unwrapForeachIterationOutput(val: unknown): unknown {
+  if (
+    val === null ||
+    typeof val !== 'object' ||
+    Array.isArray(val) ||
+    Object.keys(val).length !== 1 ||
+    !['null', 'undefined'].includes((val as Record<string, unknown>)[FOREACH_COMPLETED_NULL_KEY] as string)
+  ) {
+    return val;
+  }
+  return (val as Record<string, unknown>)[FOREACH_COMPLETED_NULL_KEY] === 'undefined' ? undefined : null;
+}
+
 // Suspended forEach iteration results may come from multiple engines. Treat
 // StepResult-shaped suspended entries as resettable without relying only on
 // evented __workflow_meta, but avoid matching plain user outputs with only
@@ -107,20 +124,6 @@ export function mergeWorkflowStepResult({
       ...(hasPendingMarker ? {} : result),
       output: mergedOutput,
     };
-    // The evented foreach marks an iteration that finished with null/undefined output, since a
-    // plain null slot means "still running". Once the foreach succeeds the marker is unwrapped.
-    if (merged.status === 'success') {
-      merged = {
-        ...merged,
-        output: mergedOutput.map(val =>
-          val && typeof val === 'object' && '__mastra_foreach_completed_null__' in val
-            ? (val as Record<string, unknown>).__mastra_foreach_completed_null__ === 'undefined'
-              ? undefined
-              : null
-            : val,
-        ),
-      };
-    }
     // A failed foreach stays failed with its first failure. Siblings settling from a read taken
     // before the failure landed would otherwise flip it back to running, and a later failure
     // would replace the error (and the failed index) the run fails with.
@@ -135,6 +138,12 @@ export function mergeWorkflowStepResult({
           ? { metadata: { ...snapshot.context[stepId].metadata, foreachFailedIndex: failedIndex } }
           : {}),
       };
+    }
+    // Only a running or suspended foreach needs the completed-null markers (to tell finished slots
+    // from pending ones); a finished foreach stores the public output shape.
+    const merged = snapshot.context[stepId];
+    if (merged.status === 'success' || merged.status === 'failed') {
+      snapshot.context[stepId] = { ...merged, output: merged.output.map(unwrapForeachIterationOutput) };
     }
   } else {
     snapshot.context[stepId] = result;

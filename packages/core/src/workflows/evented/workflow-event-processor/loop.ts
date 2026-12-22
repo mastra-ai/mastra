@@ -1,6 +1,7 @@
 import { RequestContext } from '../../../di';
 import { getErrorFromUnknown } from '../../../error';
 import type { PubSub } from '../../../events';
+import { unwrapForeachIterationOutput, wrapForeachIterationOutput } from '../../../storage/workflow-snapshot';
 import { isFrameworkCondition } from '../../framework-condition';
 import type { StepFlowEntry, StepResult } from '../../index';
 import type { RunStorage } from '../../run-storage';
@@ -19,20 +20,6 @@ import { currentStorageVersion } from './storage-scope';
 import type { ProcessorArgs } from './index';
 
 const FOREACH_QUEUED = '__mastra_foreach_queued__';
-
-// A finished iteration whose output is null/undefined. Plain null slots mean "still running",
-// so a completed null needs its own marker until the foreach completes and it is unwrapped.
-// Keep in sync with mergeStepResult in storage/workflow-snapshot.ts.
-const FOREACH_COMPLETED_NULL = '__mastra_foreach_completed_null__';
-
-export function wrapForeachIterationOutput(output: unknown): unknown {
-  return output == null ? { [FOREACH_COMPLETED_NULL]: output === null ? 'null' : 'undefined' } : output;
-}
-
-function unwrapForeachIterationOutput(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || !(FOREACH_COMPLETED_NULL in value)) return value;
-  return (value as Record<string, unknown>)[FOREACH_COMPLETED_NULL] === 'undefined' ? undefined : null;
-}
 
 export function isQueuedForeachIteration(value: unknown): value is { [FOREACH_QUEUED]: true; nestedRunId?: string } {
   return Boolean(value && typeof value === 'object' && FOREACH_QUEUED in value);

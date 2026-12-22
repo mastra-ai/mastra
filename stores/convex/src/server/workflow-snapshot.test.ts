@@ -76,4 +76,25 @@ describe('mergeWorkflowStepResult', () => {
     expect(foreach.metadata.foreachFailedIndex).toBe(1);
     expect(foreach.output).toEqual([10, null, null]);
   });
+  it('unwraps completed-null foreach markers once the foreach finishes, and keeps them while running', () => {
+    const marker = (kind: 'null' | 'undefined') => ({ __mastra_foreach_completed_null__: kind });
+    for (const status of ['running', 'success', 'failed'] as const) {
+      const snapshot = createEmptyWorkflowSnapshot('run-1');
+      snapshot.context.foreach = {
+        status: 'running',
+        startedAt: 1,
+        payload: [1, 2, 3],
+        output: [10, marker('null'), null],
+      };
+      mergeWorkflowStepResult({
+        snapshot,
+        stepId: 'foreach',
+        requestContext: {},
+        result: { status, startedAt: 1, payload: [1, 2, 3], output: [10, marker('null'), marker('undefined')] },
+      });
+      expect(snapshot.context.foreach?.output).toEqual(
+        status === 'running' ? [10, marker('null'), marker('undefined')] : [10, null, undefined],
+      );
+    }
+  });
 });

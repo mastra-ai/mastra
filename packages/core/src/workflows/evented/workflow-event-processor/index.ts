@@ -37,6 +37,7 @@ import {
 } from '../../../storage/run-fencing';
 import type { RunFence } from '../../../storage/run-fencing';
 import type { UpdateWorkflowStateOptions } from '../../../storage/types';
+import { wrapForeachIterationOutput } from '../../../storage/workflow-snapshot';
 import { assertWorkflowStepGuard, isWorkflowStepConflictError } from '../../../storage/workflow-step-guard';
 import type { StepExecutionStrategy } from '../../../worker/types';
 import { getEntryId, getEntryRetries, getEntrySchemas, getEntryWorkflow } from '../../../workflows/step-entry';
@@ -86,7 +87,6 @@ import {
   evaluateLoopCondition,
   failedLoopStep,
   isQueuedForeachIteration,
-  wrapForeachIterationOutput,
   processWorkflowForEach,
   processWorkflowLoop,
 } from './loop';

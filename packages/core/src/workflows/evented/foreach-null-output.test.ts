@@ -85,4 +85,96 @@ describe('evented foreach with null/undefined iteration output (#34090)', () => 
       });
     }
   }
+  // The completed-null marker is engine bookkeeping: it must not reach a run read back from
+  // storage when the foreach ends in any other state either.
+  const MARKER = '__mastra_foreach_completed_null__';
+  const buildEnding = (ending: 'fail' | 'suspend', concurrency: number) => {
+    const list = createStep({
+      id: 'list',
+      inputSchema: z.object({}),
+      outputSchema: z.array(z.number()),
+      execute: async () => [1, 2, 3, 4],
+    });
+    const lookup = createStep({
+      id: 'lookup',
+      inputSchema: z.number(),
+      outputSchema: z.any(),
+      resumeSchema: z.object({ value: z.number() }),
+      execute: async ({ inputData, resumeData, suspend }) => {
+        if (inputData === 2) return null;
+        if (inputData === 3) return undefined;
+        if (inputData === 4) {
+          if (ending === 'fail') throw new Error('item 4 failed');
+          if (!resumeData) return suspend({});
+          return resumeData.value;
+        }
+        return inputData * 10;
+      },
+    });
+    const workflow = createWorkflow({
+      id: `foreach-null-${ending}-${concurrency}`,
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+    })
+      .then(list)
+      .foreach(lookup, { concurrency })
+      .commit();
+    const storage = new MockStore();
+    mastra = new Mastra({
+      workflows: { [workflow.id]: workflow },
+      storage,
+      pubsub: new EventEmitterPubSub(),
+      logger: false,
+    });
+    return { workflow, storage };
+  };
+
+  for (const concurrency of [1, 4]) {
+    it(`keeps the marker out of a failed foreach read back from storage (concurrency ${concurrency})`, async () => {
+      const { workflow, storage } = buildEnding('fail', concurrency);
+      await mastra!.startWorkers();
+      const run = await workflow.createRun();
+      const result: any = await Promise.race([
+        run.start({ inputData: {} }),
+        new Promise(resolve => setTimeout(() => resolve({ status: 'hung' }), 3000)),
+      ]);
+      expect(result.status).toBe('failed');
+      // Let iterations still settling after the failure land before reading back.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const stored = await workflow.getWorkflowRunById(run.runId);
+      expect(stored?.status).toBe('failed');
+      expect(JSON.stringify(stored)).not.toContain(MARKER);
+      expect(JSON.stringify(result)).not.toContain(MARKER);
+      const snapshot = await (await storage.getStore('workflows'))!.loadWorkflowSnapshot({
+        workflowName: workflow.id,
+        runId: run.runId,
+      });
+      expect(JSON.stringify(snapshot)).not.toContain(MARKER);
+    });
+
+    it(`keeps the marker out of a suspended foreach read back from storage, then resumes (concurrency ${concurrency})`, async () => {
+      const { workflow } = buildEnding('suspend', concurrency);
+      await mastra!.startWorkers();
+      const run = await workflow.createRun();
+      const result: any = await Promise.race([
+        run.start({ inputData: {} }),
+        new Promise(resolve => setTimeout(() => resolve({ status: 'hung' }), 3000)),
+      ]);
+      expect(result.status).toBe('suspended');
+      expect(JSON.stringify(result)).not.toContain(MARKER);
+      const stored = await workflow.getWorkflowRunById(run.runId);
+      expect(stored?.status).toBe('suspended');
+      expect(JSON.stringify(stored)).not.toContain(MARKER);
+
+      const resumed: any = await Promise.race([
+        run.resume({ step: 'lookup', resumeData: { value: 40 }, forEachIndex: 3 }),
+        new Promise(resolve => setTimeout(() => resolve({ status: 'hung' }), 3000)),
+      ]);
+      expect(resumed.status).toBe('success');
+      expect(resumed.result).toEqual([10, null, undefined, 40]);
+      const final = await workflow.getWorkflowRunById(run.runId);
+      expect(final?.status).toBe('success');
+      expect(JSON.stringify(final)).not.toContain(MARKER);
+    });
+  }
 });
