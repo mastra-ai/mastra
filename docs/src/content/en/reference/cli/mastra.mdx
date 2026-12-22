@@ -1677,7 +1677,7 @@ Trace Intelligence commands (`learning`) target `https://output.signals.mastra.a
 1. Project metadata from `.mastra-project.json` for the project ID.
 1. Your Mastra CLI login token as an auth fallback.
 
-Learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order.
+Observability and learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order. The organization from `.mastra-project.json` is only used when the request targets that file's project. This keeps requests scoped to the project's organization when you belong to several organizations.
 
 European Union observability data is stored at `https://observability.eu.mastra.ai`. Pass that trusted host with `--url`; it uses the same Platform credential resolution as the default United States endpoint:
 
@@ -1691,12 +1691,19 @@ If hosted observability returns `401` or `403`, the error's `details.hint` sugge
 
 ### Factory commands
 
-Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
+Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, sessions, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
 
 List the Factory projects available to the current organization:
 
 ```bash
 mastra api factory project list
+```
+
+List a project's sessions, then rename one you own:
+
+```bash
+mastra api factory session list <project-id>
+mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
 ```
 
 List the tools Factory sessions get. Board phases grant tools by the `id` shown here:
@@ -1705,11 +1712,29 @@ List the tools Factory sessions get. Board phases grant tools by the `id` shown 
 mastra api factory tools
 ```
 
-Set the model your own new Factory sessions start on, then read back your default model and model packs:
+List the models you can run to find the id to set, then set the model your own new Factory sessions start on and read back your default model and model packs:
 
 ```bash
+mastra api factory models
 mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
 mastra api factory default-model get
+```
+
+Read and change your own memory settings. Add the Factory's project id as `factoryId` to read its shared memory settings, which only organization admins can change:
+
+```bash
+mastra api factory memory thresholds '{"observationThreshold":30000}'
+mastra api factory memory model observer '{"modelId":"auto"}'
+mastra api factory memory get '{"factoryId":"<project-id>"}'
+```
+
+Set up intake: find a source, sync it, and point it at a Factory project. Anyone in the organization can read intake settings, and only organization admins can change them. Setting a service's `sourceIds` replaces the sources it syncs, so read the current config first and list every source you want to keep:
+
+```bash
+mastra api factory intake sources '{"integrationId":"linear"}'
+mastra api factory intake-config get
+mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'
+mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'
 ```
 
 Inspect the generated request schema before sending a governed work-item transition:

@@ -1528,6 +1528,63 @@ describe('Agent Routes Authorization', () => {
       }
     });
 
+    it('answers 409 with the reason and blocking run when the runtime blocks the signal (#32665)', async () => {
+      const blocked = vi.fn(() => ({
+        accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'run-1' }),
+      }));
+      (mockAgent as any).sendSignal = blocked;
+      (mockAgent as any).sendMessage = blocked;
+      (mockAgent as any).queueMessage = blocked;
+      const base = { mastra, agentId: 'test-agent', requestContext: middlewareContext() };
+      const calls = [
+        () =>
+          (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+            ...base,
+            signal: { type: 'user-message', contents: 'hello' },
+            resourceId: 'user-a',
+            threadId: 'thread-a',
+          }),
+        () =>
+          (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+            ...base,
+            signal: { type: 'user-message', contents: 'hello' },
+            runId: 'run-1',
+          }),
+        () =>
+          (SEND_AGENT_MESSAGE_ROUTE.handler as any)({
+            ...base,
+            message: { contents: 'hello' },
+            resourceId: 'user-a',
+            threadId: 'thread-a',
+          }),
+        () => (SEND_AGENT_MESSAGE_ROUTE.handler as any)({ ...base, message: { contents: 'hello' }, runId: 'run-1' }),
+      ];
+      for (const call of calls) {
+        const error = await call().then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(error).toMatchObject({ status: 409 });
+        await expect((error as HTTPException).getResponse().json()).resolves.toMatchObject({
+          accepted: false,
+          reason: 'thread-blocked',
+          runId: 'run-1',
+        });
+      }
+    });
+
+    it('documents the blocked 409 response in OpenAPI for every signal route (#32665)', () => {
+      for (const route of [
+        SEND_AGENT_SIGNAL_ROUTE,
+        SEND_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_MESSAGE_ROUTE,
+        QUEUE_AGENT_SIGNAL_ROUTE,
+      ]) {
+        expect(route.openapi?.responses).toHaveProperty('409');
+        expect(route.openapi?.responses).toHaveProperty('200');
+      }
+    });
+
     it('maps a scopes conflict to HTTP 400 on generate and stream', async () => {
       for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
         await expect(
@@ -5832,6 +5889,78 @@ describe('Agent Routes Authorization', () => {
         permission: 'memory:read',
         context: expect.objectContaining({ resourceId: 'user-a' }),
       });
+    });
+
+    it('closes the thread stream if the client disconnects while the subscription is opening', async () => {
+      const abort = new AbortController();
+      const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+        abortSignal: abort.signal,
+        threadId: 'opening-thread',
+        withInitialHistory: true,
+      });
+      abort.abort();
+
+      const stream = (await opening) as ReadableStream;
+      const reader = stream.getReader();
+      try {
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+      } finally {
+        await reader.cancel();
+      }
+    });
+
+    it('unsubscribes without a heartbeat if the client disconnects while subscribeToThread is pending', async () => {
+      vi.useFakeTimers();
+      try {
+        await mockMemory.createThread({
+          threadId: 'subscribe-thread-pending-abort',
+          resourceId: 'user-a',
+          title: 'Subscribe Pending Abort',
+        });
+        const abortController = new AbortController();
+        const unsubscribe = vi.fn();
+        let started!: () => void;
+        const subscribeStarted = new Promise<void>(resolve => {
+          started = resolve;
+        });
+        let release!: () => void;
+        (mockAgent as any).subscribeToThread = vi.fn(async () => {
+          started();
+          await new Promise<void>(resolve => {
+            release = resolve;
+          });
+          return {
+            activeRunId: () => null,
+            abort: vi.fn(),
+            unsubscribe,
+            stream: (async function* () {
+              await new Promise(() => {});
+            })(),
+          };
+        });
+
+        const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          abortSignal: abortController.signal,
+          resourceId: 'user-a',
+          threadId: 'subscribe-thread-pending-abort',
+        } as any);
+        await subscribeStarted;
+        abortController.abort();
+        release();
+
+        const stream = (await opening) as ReadableStream;
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        await expect(stream.getReader().read()).resolves.toEqual({ value: undefined, done: true });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should clear heartbeat timers when an idle subscription stream is aborted', async () => {

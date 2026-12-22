@@ -1,14 +1,6 @@
-import type { Package } from '@manypkg/get-packages';
-
 export type BumpType = 'major' | 'minor' | 'patch';
 
 export type VersionBumps = Record<string, BumpType>;
-
-export interface ChangedPackage {
-  name: string;
-  path: string;
-  version: string;
-}
 
 export interface PackageJson {
   name: string;
@@ -30,28 +22,10 @@ export interface PreSelectedPackages {
   patch: string[];
 }
 
-export interface PromptResults {
-  packages?: string[];
-  major?: string[];
-  minor?: string[];
-  patch?: string[];
-}
-
-export interface BumpSelections {
-  packages: string[];
-  major: string[];
-  minor: string[];
-  patch: string[];
-}
-
 export interface CliArgs {
   message: string;
   skipPrompt: boolean;
   major: string[];
   minor: string[];
   patch: string[];
-}
-
-export interface PublicPackage extends Package {
-  packageJson: PackageJson;
 }

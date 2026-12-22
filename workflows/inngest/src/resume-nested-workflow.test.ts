@@ -105,7 +105,65 @@ function buildWorkflows(inngest: Inngest) {
     .then(labelInnerWorkflow)
     .commit();
 
-  // Scenario 3: resume that names no step.
+  // Scenario 3: a foreach whose nested workflow suspends once per item.
+  const itemSchema = z.object({ id: z.number() });
+  const answerSchema = z.object({ id: z.number(), note: z.string() });
+  const askStep = createStep({
+    id: 'ask-step',
+    inputSchema: itemSchema,
+    outputSchema: answerSchema,
+    suspendSchema: z.object({ id: z.number() }),
+    resumeSchema: z.object({ note: z.string() }),
+    execute: async ({ inputData, resumeData, suspend }) => {
+      if (!resumeData) return await suspend({ id: inputData.id });
+      return { id: inputData.id, note: resumeData.note };
+    },
+  });
+  const foreachInnerWorkflow = createWorkflow({
+    id: 'foreach-inner-wf',
+    inputSchema: itemSchema,
+    outputSchema: answerSchema,
+  })
+    .then(askStep)
+    .commit();
+  const foreachWorkflow = createWorkflow({
+    id: 'foreach-main-wf',
+    inputSchema: z.array(itemSchema),
+    outputSchema: z.array(answerSchema),
+  })
+    .foreach(foreachInnerWorkflow, { concurrency: 1 })
+    .commit();
+
+  // Scenario 4: a parallel foreach whose nested workflows are all suspended at once.
+  const moveSchema = z.object({ id: z.string() });
+  const movedSchema = z.object({ id: z.string(), outcome: z.string() });
+  const moveStep = createStep({
+    id: 'move-step',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+    suspendSchema: moveSchema,
+    resumeSchema: z.object({ outcomes: z.record(z.string(), z.string()) }),
+    execute: async ({ inputData, resumeData, suspend }) => {
+      if (!resumeData) return await suspend({ id: inputData.id });
+      return { id: inputData.id, outcome: resumeData.outcomes[inputData.id]! };
+    },
+  });
+  const parallelInnerWorkflow = createWorkflow({
+    id: 'parallel-inner-wf',
+    inputSchema: moveSchema,
+    outputSchema: movedSchema,
+  })
+    .then(moveStep)
+    .commit();
+  const parallelForeachWorkflow = createWorkflow({
+    id: 'parallel-main-wf',
+    inputSchema: z.array(moveSchema),
+    outputSchema: z.array(movedSchema),
+  })
+    .foreach(parallelInnerWorkflow, { concurrency: 3 })
+    .commit();
+
+  // Scenario 5: resume that names no step.
   const noStepAction = vi.fn().mockImplementation(async ({ resumeData, suspend }) => {
     if (!resumeData?.suspect) {
       return await suspend({ message: 'Who is the suspect?' });
@@ -136,7 +194,7 @@ function buildWorkflows(inngest: Inngest) {
     .then(noStepInnerWorkflow)
     .commit();
 
-  // Scenario 4: foreach items, each suspended under its own resume label, top-level and nested.
+  // Scenario 6: foreach items, each suspended under its own resume label, top-level and nested.
   const itemStep = createStep({
     id: 'item-step',
     inputSchema: suspectSchema,
@@ -150,7 +208,7 @@ function buildWorkflows(inngest: Inngest) {
       return { suspect: resumeData.suspect };
     },
   });
-  const foreachWorkflow = createWorkflow({
+  const labelForeachWorkflow = createWorkflow({
     id: 'foreach-label-wf',
     inputSchema: z.array(suspectSchema),
     outputSchema: z.array(suspectSchema),
@@ -175,8 +233,10 @@ function buildWorkflows(inngest: Inngest) {
   return {
     outerIdWorkflow,
     labelWorkflow,
-    noStepWorkflow,
     foreachWorkflow,
+    parallelForeachWorkflow,
+    noStepWorkflow,
+    labelForeachWorkflow,
     nestedForeachWorkflow,
     innerStepAction,
     labelStepAction,
@@ -225,8 +285,10 @@ beforeAll(async () => {
     workflows: {
       outerIdWorkflow: workflows.outerIdWorkflow,
       labelWorkflow: workflows.labelWorkflow,
-      noStepWorkflow: workflows.noStepWorkflow,
       foreachWorkflow: workflows.foreachWorkflow,
+      parallelForeachWorkflow: workflows.parallelForeachWorkflow,
+      noStepWorkflow: workflows.noStepWorkflow,
+      labelForeachWorkflow: workflows.labelForeachWorkflow,
       nestedForeachWorkflow: workflows.nestedForeachWorkflow,
     } as any,
   });
@@ -281,6 +343,8 @@ beforeAll(async () => {
   await waitForFunctionRegistration([
     'workflow.outer-id-main-wf',
     'workflow.label-main-wf',
+    'workflow.foreach-main-wf',
+    'workflow.parallel-main-wf',
     'workflow.no-step-main-wf',
     'workflow.foreach-label-wf',
     'workflow.nested-foreach-main-wf',
@@ -358,7 +422,7 @@ describe('nested workflow suspend/resume (#23182)', () => {
   });
 
   it.each([
-    ['a foreach', 'foreachWorkflow'],
+    ['a foreach', 'labelForeachWorkflow'],
     ['a nested foreach', 'nestedForeachWorkflow'],
   ] as const)('resumes only the item of %s its resume label names', async (_, key) => {
     const run = await workflows[key].createRun();
@@ -371,4 +435,43 @@ describe('nested workflow suspend/resume (#23182)', () => {
     const second = await run.resume({ label: 'item-a', resumeData: { suspect: 'A' } });
     expect(second).toMatchObject({ status: 'success', result: [{ suspect: 'A' }, { suspect: 'B' }] });
   });
+
+  it('runs every foreach item when the nested workflow suspends once per item (#30938)', async () => {
+    const run = await workflows.foreachWorkflow.createRun();
+    let result = await run.start({ inputData: [{ id: 1 }, { id: 2 }, { id: 3 }] });
+
+    for (const id of [1, 2, 3]) {
+      expect(result.status, `before item ${id} is answered`).toBe('suspended');
+      result = await run.resume({ step: ['foreach-inner-wf'], resumeData: { note: `note ${id}` } });
+    }
+
+    expect(result).toMatchObject({
+      status: 'success',
+      result: [
+        { id: 1, note: 'note 1' },
+        { id: 2, note: 'note 2' },
+        { id: 3, note: 'note 3' },
+      ],
+    });
+  }, 60_000);
+
+  it('gives each parallel foreach item its own result after one resume (#32790)', async () => {
+    const run = await workflows.parallelForeachWorkflow.createRun();
+    const initialResult = await run.start({ inputData: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+    expect(initialResult.status).toBe('suspended');
+
+    const resumeResult = await run.resume({
+      step: ['parallel-inner-wf'],
+      resumeData: { outcomes: { a: 'moved a', b: 'moved b', c: 'moved c' } },
+    });
+
+    expect(resumeResult).toMatchObject({
+      status: 'success',
+      result: [
+        { id: 'a', outcome: 'moved a' },
+        { id: 'b', outcome: 'moved b' },
+        { id: 'c', outcome: 'moved c' },
+      ],
+    });
+  }, 60_000);
 });
