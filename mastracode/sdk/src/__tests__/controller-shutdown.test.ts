@@ -114,6 +114,30 @@ describe('shutdown() on an embedded controller', () => {
     expect(sessionRegistered()).toBe(false);
   });
 
+  it('keeps the thread schedules in the schedule storage for the next start, and drops them with the thread', async () => {
+    const { directory, settingsPath } = scratch();
+    const code = await boot(directory, settingsPath);
+    const thread = await code.session.thread.create();
+    const schedule = await code.threadScheduler.create(
+      { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 3_600_000, label: '1h' } } },
+      { threadId: thread.id, resourceId: code.session.identity.getResourceId() },
+    );
+    await code.shutdown();
+
+    const store = new LibSQLStore({ id: 'inspect', url: `file:${path.join(directory, 'mastra.db')}` });
+    const stored = async () =>
+      (await store.getStore('schedules'))!.listDueSchedules(Number.MAX_SAFE_INTEGER, 10, { tenants: true });
+    expect(await stored()).toMatchObject([{ id: schedule.id }]);
+
+    const next = await boot(directory, settingsPath);
+    await next.session.thread.switch({ threadId: thread.id });
+    expect(await next.threadScheduler.list()).toMatchObject([{ id: schedule.id, prompt: 'check the build' }]);
+    await next.session.thread.delete({ threadId: thread.id });
+    await vi.waitFor(async () => expect(await stored()).toEqual([]));
+    await next.shutdown();
+    await store.close();
+  });
+
   it('is idempotent and safe to call concurrently', async () => {
     const { directory, settingsPath } = scratch();
     const storeClose = vi.spyOn(LibSQLStore.prototype, 'close');

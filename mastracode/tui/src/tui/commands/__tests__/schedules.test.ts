@@ -168,6 +168,18 @@ describe('/schedules picker', () => {
 });
 
 describe('/schedules create', () => {
+  it('says whether the schedule outlives this process before creating it', async () => {
+    const { ctx } = createContext();
+    answer('Create schedule', 'Prompt', 'check CI', '5m', 'Cancel');
+    await handleSchedulesCommand(ctx, []);
+    expect(asked.at(-1)!.question).toContain('It ends when Mastra Code exits.');
+
+    Object.defineProperty(ctx.threadScheduler, 'persistent', { value: true });
+    answer('Create schedule', 'Prompt', 'check CI', '5m', 'Cancel');
+    await handleSchedulesCommand(ctx, []);
+    expect(asked.at(-1)!.question).toContain('It survives restarts and fires only while this thread is selected.');
+  });
+
   it('creates a prompt schedule after confirmation', async () => {
     const { ctx, scheduler, showInfo } = createContext();
     answer('Create schedule', 'Prompt', 'check CI', '5m', 'Create');
