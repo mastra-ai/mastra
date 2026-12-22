@@ -48,7 +48,8 @@ export interface IssueReconcilerOptions<TScope = void> {
   ): Record<string, unknown> | Promise<Record<string, unknown>>;
   /**
    * The title the stored card should take, or undefined to keep its own. Asked
-   * only when `metadata` changed, so the metadata must include the issue's title.
+   * only when the metadata from `metadata` or `onClosed` changed, so both must
+   * include the issue's title.
    */
   title?(card: Card, issue: IntakeIssue): string | undefined;
   /**
@@ -138,14 +139,15 @@ function cardMetadata(item: Card): Record<string, unknown> {
 /**
  * The card a write of `item` builds on. A kept card may be older than the
  * stored one, and writing its metadata back would undo what changed since, so
- * the card is read again. Null when the card is gone.
+ * the card is read again. So is one whose title may be written, since a user can
+ * retitle it while the issue is fetched. Null when the card is gone.
  */
 async function storedCard<TScope>(
   options: IssueReconcilerOptions<TScope>,
   project: FactoryProject,
   item: Card,
 ): Promise<Card | null> {
-  if (!options.cards) return item;
+  if (!options.cards && !options.title) return item;
   return options.storage.get({ orgId: project.orgId, id: item.id });
 }
 
@@ -231,11 +233,13 @@ export function createIssueReconciler<TScope = void>(options: IssueReconcilerOpt
             if (hadMissingMarker || !metadataMatches(baseMetadata, closedMetadata)) {
               const stored = await storedCard(options, project, item);
               if (!stored) continue;
+              const title = options.title?.(stored, issue);
               await options.storage.syncCard({
                 orgId: project.orgId,
                 id: item.id,
                 userId: 'factory-rule-dispatcher',
                 patch: {
+                  ...(title !== undefined ? { title } : {}),
                   metadata: {
                     ...cardMetadata(stored),
                     ...closedMetadata,

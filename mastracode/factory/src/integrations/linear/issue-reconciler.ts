@@ -79,6 +79,7 @@ export function attachLinearIssueReconciler(
         factoryProjectId: project.id,
         issues: [issueToIngress(issue)],
       });
+      return { linearTitle: linearCardTitle(issue) };
     },
   });
 
