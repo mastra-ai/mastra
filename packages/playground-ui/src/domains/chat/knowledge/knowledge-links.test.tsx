@@ -18,7 +18,7 @@ const Anchor = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElem
 const preview: UseKnowledgePagePreview = target => ({
   name: 'Refunds',
   kind: 'Page',
-  pageRef: target.pageRef ?? 'org:acme#policies/refunds',
+  path: target.pageRef ? 'Acme › Policies' : undefined,
   childCount: '3',
   links: { in: 4, out: 2 },
 });
@@ -52,7 +52,7 @@ describe('KnowledgePageLink hover card', () => {
     expect(screen.getByRole('link', { name: 'Refunds' }).getAttribute('href')).toBe('/k?page=p1');
   });
 
-  it('shows name, ref, child count and link counts once the link is hovered', async () => {
+  it('shows name, where the page lives, child count and link counts once the link is hovered', async () => {
     render(
       <KnowledgeLinksProvider
         pageHref={id => `/k?page=${id}`}
@@ -66,7 +66,7 @@ describe('KnowledgePageLink hover card', () => {
     fireEvent.pointerEnter(screen.getByRole('link', { name: 'Refunds' }), { pointerType: 'mouse' });
     fireEvent.mouseEnter(screen.getByRole('link', { name: 'Refunds' }));
     const card = await screen.findByTestId('knowledge-link-card', undefined, { timeout: 2000 });
-    expect(card.textContent).toContain('org:acme#policies/refunds');
+    expect(card.textContent).toContain('Acme › Policies');
     expect(card.textContent).toContain('3 children');
     expect(card.textContent).toContain('4 links in');
   });

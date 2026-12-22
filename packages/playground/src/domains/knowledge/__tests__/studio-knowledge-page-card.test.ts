@@ -1,7 +1,7 @@
 import type { KnowledgePageResponse, KnowledgeTreeResponse } from '@mastra/client-js';
 import { describe, expect, it } from 'vitest';
 
-import { isDeclaredAddress, studioPageCard } from '../studio-knowledge-links';
+import { isDeclaredAddress, studioPageCard } from '../studio-knowledge-page-card';
 
 const base = { position: 'a', version: 1, createdAt: '', updatedAt: '', createdBy: {}, updatedBy: {} };
 const scope = { ...base, id: 's', scopeId: 's', parentId: null, isScope: true, address: 'org:acme', name: 'Acme' };
@@ -27,20 +27,19 @@ describe('studioPageCard', () => {
       ...(nextCursor ? { nextCursor } : {}),
     }) as unknown as KnowledgeTreeResponse;
 
-  it('addresses a page by its scope and keys, with its child count from the tree route', () => {
+  it('places a page by the names above it, with its child count from the tree route', () => {
     expect(studioPageCard(view(refunds, [scope, policies]), tree(3))).toEqual({
       name: 'Refunds',
       kind: 'Page',
-      pageRef: 'org:acme#policies/refunds',
+      path: expect.stringContaining('›'),
       childCount: '3',
     });
   });
 
-  it('names a scope by its label and address', () => {
-    expect(studioPageCard(view({ ...scope, displayLabel: 'Team' }, []))).toMatchObject({
-      kind: 'Team',
-      pageRef: 'org:acme',
-    });
+  it('names a scope by its label, with no path above it', () => {
+    const card = studioPageCard(view({ ...scope, displayLabel: 'Team' }, []));
+    expect(card.kind).toBe('Team');
+    expect(card.path).toBeUndefined();
   });
 
   it('shows no child count for a page with no children, and a plus when more follow', () => {

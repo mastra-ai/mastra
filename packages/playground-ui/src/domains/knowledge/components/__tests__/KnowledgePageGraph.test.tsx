@@ -550,7 +550,7 @@ describe('KnowledgePageGraph', () => {
 
     it('names a farther page, its path and how many children it has on hover', () => {
       renderGraph({ pages: deep });
-      expect(hoverDot('ticket').textContent).toBe('TicketPageAcme › Support4 children');
+      expect(hoverDot('ticket').textContent).toBe('TicketAcme › SupportPage4 children');
     });
 
     it('tells how to open a collapsed group of scopes rather than counting it twice', () => {
@@ -579,13 +579,13 @@ describe('KnowledgePageGraph', () => {
       const dot = (id: string) =>
         document.querySelector<HTMLElement>(`[data-testid="knowledge-page-dot"][data-page-id="${id}"]`) as HTMLElement;
 
-      it('shows its kind, address and how many links go in and out', () => {
+      it('shows its kind, where it lives in names, and how many links go in and out', () => {
         renderGraph({ pages: linked, knownLinks: known });
         const tooltip = within(hoverDot('ticket'));
         expect(tooltip.getByText('Ticket')).toBeTruthy();
         expect(tooltip.getByText('Page')).toBeTruthy();
-        expect(tooltip.getByText('team:support#ticket')).toBeTruthy();
-        expect(tooltip.getByText('org:acme › team:support')).toBeTruthy();
+        expect(tooltip.queryByText('team:support#ticket')).toBeNull();
+        expect(tooltip.getByText(/ › /).textContent).not.toMatch(/org:|team:/);
         expect(tooltip.getByText('1 link in, 1 link out')).toBeTruthy();
       });
 

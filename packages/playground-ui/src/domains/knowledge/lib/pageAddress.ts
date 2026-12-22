@@ -63,7 +63,7 @@ export function pagePath(page: KnowledgePagePayload, byId: ReadonlyMap<string, K
   const seen = new Set<string>();
   for (let up = page.parentId ? byId.get(page.parentId) : undefined; up && !seen.has(up.id);) {
     seen.add(up.id);
-    names.unshift(up.isScope && up.address ? up.address : up.name);
+    names.unshift(scopeTitle(up));
     up = up.parentId ? byId.get(up.parentId) : undefined;
   }
   return names.join(' › ');

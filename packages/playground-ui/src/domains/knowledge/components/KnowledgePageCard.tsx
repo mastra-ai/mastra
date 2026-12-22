@@ -1,14 +1,13 @@
 import { linkCountsText } from '../lib/linkCountsText';
+import { Badge } from '@/ds/components/Badge';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
 
 export interface KnowledgePageCardProps {
   name: string;
-  /** `Page`, `Scope` or a scope's display label. */
+  /** `Page`, `Scope`, `Timeline` or a scope's display label. */
   kind: string;
-  /** Where the page is addressed, e.g. `org:acme#policies/refunds`. */
-  pageRef?: string;
-  /** Where the page sits, from its root scope down. */
+  /** Where the page sits, from its root scope down, in names (`Acme › Support`). */
   path?: string;
   /** Already formatted (`1000+` when the server capped the count); left out when unknown or zero. */
   childCount?: string;
@@ -19,39 +18,37 @@ export interface KnowledgePageCardProps {
 }
 
 /**
- * What the explorer's graph tooltip says about a page: name, kind and ref, children, links. The graph's circles,
- * dots and the hover cards on page links in chat all draw it.
+ * What a hover says about a page, read top down: its name, where it lives, then what kind it is and what hangs off
+ * it. The graph's circles and dots and the hover cards on page links in chat all draw it. The page's address is
+ * left to the page itself, where it can be read and copied whole.
  */
-export function KnowledgePageCard({ name, kind, pageRef, path, childCount, links, notShown }: KnowledgePageCardProps) {
+export function KnowledgePageCard({ name, kind, path, childCount, links, notShown }: KnowledgePageCardProps) {
   const children =
     childCount && childCount !== '0' ? `${childCount} ${childCount === '1' ? 'child' : 'children'}` : null;
   const linkText = links && (links.in > 0 || links.out > 0) ? linkCountsText(links, notShown) : null;
   return (
-    <>
-      <Txt as="span" variant="label" tone="ink">
-        {name}
-      </Txt>
-      <Txt as="span" variant="meta" tone="muted">
+    <span className="flex min-w-0 flex-col gap-1">
+      <span className="flex min-w-0 flex-col">
+        <Txt as="span" variant="label" tone="ink">
+          {name}
+        </Txt>
+        {path ? (
+          <Txt as="span" variant="caption" tone="muted" truncate>
+            {path}
+          </Txt>
+        ) : null}
+      </span>
+      <Txt as="span" variant="caption" tone="muted">
         <Metadata>
-          <Metadata.Item>{kind}</Metadata.Item>
-          {pageRef && <Metadata.Item>{pageRef}</Metadata.Item>}
+          <Metadata.Item>
+            <Badge size="sm" emphasis="subtle">
+              {kind}
+            </Badge>
+          </Metadata.Item>
+          {children ? <Metadata.Item>{children}</Metadata.Item> : null}
+          {linkText ? <Metadata.Item>{linkText}</Metadata.Item> : null}
         </Metadata>
       </Txt>
-      {path ? (
-        <Txt as="span" variant="meta" tone="muted">
-          {path}
-        </Txt>
-      ) : null}
-      {children ? (
-        <Txt as="span" variant="meta" tone="muted">
-          {children}
-        </Txt>
-      ) : null}
-      {linkText ? (
-        <Txt as="span" variant="meta" tone="muted">
-          {linkText}
-        </Txt>
-      ) : null}
-    </>
+    </span>
   );
 }
