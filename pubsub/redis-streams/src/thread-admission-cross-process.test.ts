@@ -713,6 +713,28 @@ describe('a thread runs one turn at a time across servers', () => {
     const storedWith = async (d: Awaited<ReturnType<typeof deployment>>, text: string) =>
       (await d.storedTexts()).filter(stored => stored.includes(text)).length;
 
+    it.each(['wake', 'persist'])(
+      'a message sent with ifIdle %s from a server that never saw the running turn reaches it with its ifActive attributes',
+      async idle => {
+        const { d, owner, cold, runId } = await turnRunningElsewhere();
+        cold.send({ cmd: 'signal', idle, tagged: true, text: 'SIGNAL_T: also add a note' });
+        expect(await cold.next('signal')).toMatchObject({ accepted: { action: 'deliver', runId } });
+        const done = owner.next('done');
+        d.release('first');
+        expect(await done).toMatchObject({ runId });
+
+        const { messages } = await (await d.store.getStore('memory'))!.listMessages({
+          threadId: d.thread.threadId,
+          perPage: false,
+        });
+        const saved = messages.map(message => JSON.stringify(message)).filter(text => text.includes('SIGNAL_T'));
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toContain('while-running');
+        expect(saved[0]).not.toContain('while-idle');
+      },
+      180_000,
+    );
+
     // #31495: what to do with a message on an idle thread was decided from what the sending server had seen.
     it.each([
       ['persist', 'SIGNAL_T', 'an instance', false],

@@ -694,7 +694,7 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     process.stdout.write('', () => process.exit(0));
   },
   // `active` and `idle` name the `ifActive` and `ifIdle` behaviors, and `pin` the run the signal is meant for; `billing`
-  // sends it to the other agent. A signal that starts a run is reported as `done` like a streamed one. With `shutdown`,
+  // sends it to the other agent. `tagged` gives it a `sent` attribute that says which of the two applied. A signal that starts a run is reported as `done` like a streamed one. With `shutdown`,
   // the server starts to shut down in the same tick and exits after it, as when a deploy stops it.
   async signal(cmd) {
     const to = cmd.billing ? billing : agent;
@@ -703,10 +703,12 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
       {
         ...target,
         ...(cmd.pin ? { runId: cmd.pin } : {}),
-        ...(cmd.active ? { ifActive: { behavior: cmd.active } } : {}),
-        ...(cmd.idle || env.FUNCTION_MEMORY
-          ? { ifIdle: { ...(cmd.idle ? { behavior: cmd.idle } : {}), streamOptions: caller(to.id) } }
-          : {}),
+        ifActive: { behavior: cmd.active, attributes: cmd.tagged ? { sent: 'while-running' } : undefined },
+        ifIdle: {
+          behavior: cmd.idle,
+          attributes: cmd.tagged ? { sent: 'while-idle' } : undefined,
+          ...(env.FUNCTION_MEMORY ? { streamOptions: caller(to.id) } : {}),
+        },
       },
     );
     const shutdown = cmd.shutdown ? mastra.shutdown() : undefined;
