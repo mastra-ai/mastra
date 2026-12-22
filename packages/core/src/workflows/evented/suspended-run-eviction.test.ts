@@ -7,7 +7,7 @@
 
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
@@ -76,6 +76,45 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
     if (evented) await created.startWorkers();
     return created;
   }
+
+  it('only caches a new run after the initial snapshot succeeds', async () => {
+    const { workflow } = await setup();
+    const store = await storage!.getStore('workflows');
+    const error = new Error('first save failed');
+    vi.spyOn(store!, 'persistWorkflowSnapshot').mockRejectedValueOnce(error);
+    const runId = 'retry';
+    await expect(workflow.createRun({ runId })).rejects.toBe(error);
+    expect(workflow.runs.has(runId)).toBe(false);
+    const retry = await workflow.createRun({ runId });
+    expect((await retry.start({ inputData: {} })).status).toBe('suspended');
+  });
+
+  it('does not cache a reopened run again when it is canceled during the initial snapshot write', async () => {
+    const { workflow } = await setup();
+    const persist = vi.fn(() => false);
+    (workflow as any).options.shouldPersistSnapshot = persist;
+    const runId = 'canceled-while-opening';
+    const run = await workflow.createRun({ runId });
+    expect(workflow.runs.get(runId)).toBe(run);
+
+    persist.mockReturnValue(true);
+    const store = (await storage!.getStore('workflows'))!;
+    const write = store.persistWorkflowSnapshot.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const spy = vi.spyOn(store, 'persistWorkflowSnapshot').mockImplementationOnce(async args => {
+      await held;
+      return write(args);
+    });
+    const reopening = workflow.createRun({ runId });
+    await expect.poll(() => spy.mock.calls.length).toBe(1);
+    await run.cancel();
+    expect(workflow.runs.has(runId)).toBe(false);
+    release();
+    await reopening;
+
+    expect(workflow.runs.has(runId)).toBe(false);
+  });
 
   it('evicts a run once its suspension is persisted', async () => {
     const { workflow } = await setup();
