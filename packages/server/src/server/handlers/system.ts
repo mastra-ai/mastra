@@ -134,11 +134,12 @@ export const GET_API_SCHEMA_ROUTE = createRoute({
   description: 'Returns the route-contract-derived API schema manifest for the machine-readable CLI',
   tags: ['System'],
   requiresAuth: true,
-  handler: async () => {
+  handler: async ({ mastra }) => {
     // Dynamic import to avoid circular dependency issues
     const { buildApiSchemaManifest } = await import('../server-adapter/api-schema-manifest');
+    const { getServerRoutes } = await import('../server-adapter/routes');
     // JSONSchema7 is an interface without an index signature, so it needs an explicit widening to the record schema.
-    return buildApiSchemaManifest() as ApiSchemaManifestResponse;
+    return buildApiSchemaManifest(getServerRoutes(mastra)) as ApiSchemaManifestResponse;
   },
 });
 

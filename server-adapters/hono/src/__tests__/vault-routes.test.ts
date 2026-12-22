@@ -44,21 +44,29 @@ async function setup({ withVault, withAuth = true }: { withVault: boolean; withA
     expect(response.status).toBe(200);
     return '/vault/requests/submit' in (await response.json()).paths;
   };
-  return { submit, mounted, documented };
+  const inApiSchema = async () => {
+    const response = await app.request('/api/system/api-schema', { headers: { authorization: 'Bearer ada-token' } });
+    expect(response.status).toBe(200);
+    const { routes } = (await response.json()) as { routes: { path: string }[] };
+    return routes.some(route => route.path === '/vault/requests/submit');
+  };
+  return { submit, mounted, documented, inApiSchema };
 }
 
 describe('Vault routes', () => {
   it('are not mounted or documented without a Vault', async () => {
-    const { submit, mounted, documented } = await setup({ withVault: false });
+    const { submit, mounted, documented, inApiSchema } = await setup({ withVault: false });
     expect(mounted).toBe(false);
     expect(await documented()).toBe(false);
+    expect(await inApiSchema()).toBe(false);
     expect((await submit('ada-token')).status).toBe(404);
   });
 
   it('are mounted and documented with a Vault, for signed-in users only', async () => {
-    const { submit, mounted, documented } = await setup({ withVault: true });
+    const { submit, mounted, documented, inApiSchema } = await setup({ withVault: true });
     expect(mounted).toBe(true);
     expect(await documented()).toBe(true);
+    expect(await inApiSchema()).toBe(true);
     expect((await submit()).status).toBe(401);
     expect((await submit('wrong-token')).status).toBe(401);
     expect((await submit('ada-token')).status).toBe(200);
