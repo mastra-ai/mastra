@@ -1678,16 +1678,12 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ? false
           : ((await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
             agentOptions.requireToolApproval));
-      // After the suspension is saved, like the SUSPENDED event, so a resume the hook starts finds it. The
-      // execution id tells a later suspension of the same tool call, in the next resume, from this one.
+      // After the suspension is saved, like the SUSPENDED event, so a resume the hook starts finds it. The step's
+      // segment, its execution or on Inngest the event that started or resumed it, tells a later suspension of the
+      // same tool call, in the next resume, from this one.
       const fireSuspendHooks = async (suspendedToolName: string, kind: 'approval' | 'suspend') => {
         const event = {
-          eventId: runHookEventId(
-            runId,
-            'suspend',
-            toolCallId,
-            getExecutionClaim(requestContext, runId)?.executionId ?? 0,
-          ),
+          eventId: runHookEventId(runId, 'suspend', toolCallId, getStepSegment(runId, stepRequestContext) ?? 0),
           agentId: initData.agentId,
           runId,
           threadId: state?.threadId,

@@ -290,7 +290,7 @@ await durableAgent.resume(output.runId, { approved: true })
 
 A durable run can continue in a process that didn't start it: an evented worker runs the next step, recovery continues the run after a restart, or another server resumes it. Callbacks passed to `stream()` or `generate()` run only in the process that started the run, and only while its stream is open. They stop firing when that process exits or its stream ends, even though the run continues elsewhere.
 
-Use [`runHooks`](/reference/agents/agent#run-hooks) for callbacks that report on the run, such as recording token usage or notifying a user. Run hooks are part of the agent's configuration, so whichever process runs a step calls them. Agents created with `createInngestAgent()` don't call `onStepFinish` or `onFinish` yet, and call `onError` only for failures a model step reports, such as a failed model call or structured output that fails validation: the Inngest steps that continue, finish, or fail a run don't call run hooks.
+Use [`runHooks`](/reference/agents/agent#run-hooks) for callbacks that report on the run, such as recording token usage or notifying a user. Run hooks are part of the agent's configuration, so whichever process runs a step calls them.
 
 This agent records each run's token usage, in whichever process finishes the run:
 
@@ -318,6 +318,8 @@ export const supportAgent = new Agent({
 ```
 
 The step that reaches an event waits for its hooks. The run's end reaches the caller before the `onFinish` hooks run, so a slow hook doesn't hold up the caller or fail a run that finished. A hook that throws is tried up to 3 times. After that, Mastra logs the failure and the run continues. A hook that hasn't settled within 30 seconds isn't tried again: Mastra logs it and the run continues without waiting for it, while that call keeps running. A durable engine can deliver the same event more than once, for example when another process takes over a step, so make hooks idempotent: `eventId` stays the same for every delivery of an event.
+
+Agents created with `createInngestAgent()` run hooks inside the Inngest step that reaches the event. The time hooks take counts toward the request time limit of the host that serves your Inngest functions. If the host ends the request, Inngest retries the step, and the step's hooks run again. Keep hooks short, and hand slow work to a queue.
 
 Set `runHooks` on `Mastra` to report on every agent registered on it, sub-agents included. Mastra's hooks run before the agent's. Every process that runs the agent's steps needs the same agent and `Mastra` configuration, because each process runs the hooks it was configured with.
 

@@ -41,87 +41,87 @@ export const knowledge = new Knowledge({
 
 <PropertiesTable
   content={[
-    {
-      name: 'scopes',
-      type: 'KnowledgeScopeDeclarations',
-      description:
-        "Scope types and concrete scopes this Knowledge knows, keyed by pattern (`team:$orgId:$teamId`) or address (`org:acme`). Required. Every run scope of an attached agent must match a declaration. Spread `knowledgeMemoryScopes()` for Memory's scopes, or pass `{}` to declare none. See [Scope declarations](/reference/knowledge/scope-declarations) for the fields of each declaration.",
-    },
-    {
-      name: 'propertySchemas',
-      type: 'Record<string, KnowledgePropertySchema>',
-      description:
-        "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A [sequence](/docs/knowledge/sequences) names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description`, `propertiesSchema` and [`sensitive: true`](/reference/knowledge/scope-declarations#sensitive-item-types)). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
-      isOptional: true,
-    },
-    {
-      name: 'id',
-      type: 'string',
-      description: 'Identifier. Random if omitted.',
-      isOptional: true,
-    },
-    {
-      name: 'name',
-      type: 'string',
-      description: 'Name used in logs. Defaults to `id`.',
-      isOptional: true,
-    },
-    {
-      name: 'description',
-      type: 'string',
-      description: "Stored as `knowledge.description`. Agents and Studio don't use it yet.",
-      isOptional: true,
-    },
-    {
-      name: 'storage',
-      type: 'MastraCompositeStore',
-      description: 'Storage adapter. Without it, Knowledge uses the storage of the Mastra instance it is registered on.',
-      isOptional: true,
-    },
-    {
-      name: 'tools',
-      type: 'boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } }',
-      description:
-        'Tools an attached agent gets. `true` gives all six: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page` and `knowledge_note`. `{ read: true }` gives the first four. `{ write: true }` gives the last two. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read pages](/docs/knowledge/agents-and-tools#read-pages). `{ write: { allowBulkEdits: true } }` turns on write and lets `knowledge_page` delete a page with every page under it, up to 10,000 pages, in one call. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).',
-      isOptional: true,
-      defaultValue: 'false',
-    },
-    {
-      name: 'pinnedContext',
-      type: 'boolean | { maxPins?: number; maxTokens?: number }',
-      description:
-        'Pinned pages delivered to an attached agent every turn, plus the `knowledge_pin` tool. Needs Memory. `maxPins` defaults to 20 and `maxTokens` to 500, with no maximum. See [Pinned context](/docs/knowledge/pinned-context).',
-      isOptional: true,
-      defaultValue: 'false',
-    },
-    {
-      name: 'vector',
-      type: 'MastraVector',
-      description:
-        'Vector store for semantic search. Pass with `embedder`; passing only one throws. Without both, search is keyword only.',
-      isOptional: true,
-    },
-    {
-      name: 'embedder',
-      type: 'MastraEmbeddingModel<string>',
-      description: 'Embedding model for semantic search. Pass with `vector`.',
-      isOptional: true,
-    },
-    {
-      name: 'embedderOptions',
-      type: 'MastraEmbeddingOptions',
-      description:
-        'Options passed to the embedder on every call: `maxRetries`, `headers`, `providerOptions`, `telemetry`.',
-      isOptional: true,
-    },
-    {
-      name: 'instructions',
-      type: 'false | string | ((parts: { read: string; write: string; pins: string }) => string)',
-      description:
-        'Replaces the built-in usage instructions added when Knowledge attaches tools. `false` adds none. A function receives the built-in parts, with an empty string for each disabled group, and must return the same text for the same input so the prompt stays cacheable. See [Tool instructions](/reference/knowledge/tool-instructions).',
-      isOptional: true,
-    },
-  ]}
+  {
+    name: 'scopes',
+    type: 'KnowledgeScopeDeclarations',
+    description:
+      "Scope types and concrete scopes this Knowledge knows, keyed by pattern (`team:$orgId:$teamId`) or address (`org:acme`). Required. Every run scope of an attached agent must match a declaration. Spread `knowledgeMemoryScopes()` for Memory's scopes, or pass `{}` to declare none. See [Scope declarations](/reference/knowledge/scope-declarations) for the fields of each declaration.",
+  },
+  {
+    name: 'propertySchemas',
+    type: 'Record<string, KnowledgePropertySchema>',
+    description:
+      "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A [sequence](/docs/knowledge/sequences) names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description`, `propertiesSchema` and [`sensitive: true`](/reference/knowledge/scope-declarations#sensitive-item-types)). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
+    isOptional: true,
+  },
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Identifier. Random if omitted.',
+    isOptional: true,
+  },
+  {
+    name: 'name',
+    type: 'string',
+    description: 'Name used in logs. Defaults to `id`.',
+    isOptional: true,
+  },
+  {
+    name: 'description',
+    type: 'string',
+    description: "Stored as `knowledge.description`. Agents and Studio don't use it yet.",
+    isOptional: true,
+  },
+  {
+    name: 'storage',
+    type: 'MastraCompositeStore',
+    description: 'Storage adapter. Without it, Knowledge uses the storage of the Mastra instance it is registered on.',
+    isOptional: true,
+  },
+  {
+    name: 'tools',
+    type: 'boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } }',
+    description:
+      'Tools an attached agent gets. `true` gives all six: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page` and `knowledge_note`. `{ read: true }` gives the first four. `{ write: true }` gives the last two. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read pages](/docs/knowledge/agents-and-tools#read-pages). `{ write: { allowBulkEdits: true } }` turns on write and lets `knowledge_page` delete a page with every page under it, up to 10,000 pages, in one call. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).',
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
+    name: 'pinnedContext',
+    type: 'boolean | { maxPins?: number; maxTokens?: number }',
+    description:
+      'Pinned pages delivered to an attached agent every turn, plus the `knowledge_pin` tool. Needs Memory. `maxPins` defaults to 20 and `maxTokens` to 500, with no maximum. See [Pinned context](/docs/knowledge/pinned-context).',
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
+    name: 'vector',
+    type: 'MastraVector',
+    description:
+      'Vector store for semantic search. Pass with `embedder`; passing only one throws. Without both, search is keyword only.',
+    isOptional: true,
+  },
+  {
+    name: 'embedder',
+    type: 'MastraEmbeddingModel<string>',
+    description: 'Embedding model for semantic search. Pass with `vector`.',
+    isOptional: true,
+  },
+  {
+    name: 'embedderOptions',
+    type: 'MastraEmbeddingOptions',
+    description:
+      'Options passed to the embedder on every call: `maxRetries`, `headers`, `providerOptions`, `telemetry`.',
+    isOptional: true,
+  },
+  {
+    name: 'instructions',
+    type: 'false | string | ((parts: { read: string; write: string; pins: string }) => string)',
+    description:
+      'Replaces the built-in usage instructions added when Knowledge attaches tools. `false` adds none. A function receives the built-in parts, with an empty string for each disabled group, and must return the same text for the same input so the prompt stays cacheable. See [Tool instructions](/reference/knowledge/tool-instructions).',
+    isOptional: true,
+  },
+]}
 />
 
 The constructor throws a `KnowledgeDeclarationError` when `scopes` is missing or a declaration is invalid, for example two patterns of one type that overlap or a rule principal that doesn't bind. Without `scopes` the message is:
@@ -242,37 +242,37 @@ await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds
 
 <PropertiesTable
   content={[
-    {
-      name: 'role',
-      type: "'viewer' | 'contributor' | 'editor' | 'owner' | null",
-      description: "The strongest role the run has on the target scope. `null` when it can't read it.",
-    },
-    {
-      name: 'reasons',
-      type: 'Array<{ principal: string; role: string; rule: string; via: "self" | "rule" | "belongsTo" }>',
-      description:
-        "Every rule that gives one of the run's scopes a role there: the held scope, the role, the declaration key or concrete address, and how the rule bound.",
-    },
-    {
-      name: 'denials',
-      type: 'Array<{ principal: string; rule: string; declaredOn: string }>',
-      description:
-        "Every `none` rule that hides the target scope from one of the run's scopes: the held scope, the rule's principal as declared, and the declaration it sits on (the parent's, for an inherited rule). When it isn't empty, `role` is `null`.",
-    },
-    {
-      name: 'page',
-      type: '{ id: string; scope: string }',
-      description: 'The resolved page and its home scope, for page targets that exist.',
-      isOptional: true,
-    },
-    {
-      name: 'reason',
-      type: "'missing' | 'hidden' | 'no-rule' | 'denied'",
-      description:
-        "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope. `denied`: a `none` rule hides the scope from the run.",
-      isOptional: true,
-    },
-  ]}
+  {
+    name: 'role',
+    type: "'viewer' | 'contributor' | 'editor' | 'owner' | null",
+    description: "The strongest role the run has on the target scope. `null` when it can't read it.",
+  },
+  {
+    name: 'reasons',
+    type: 'Array<{ principal: string; role: string; rule: string; via: "self" | "rule" | "belongsTo" }>',
+    description:
+      "Every rule that gives one of the run's scopes a role there: the held scope, the role, the declaration key or concrete address, and how the rule bound.",
+  },
+  {
+    name: 'denials',
+    type: 'Array<{ principal: string; rule: string; declaredOn: string }>',
+    description:
+      "Every `none` rule that hides the target scope from one of the run's scopes: the held scope, the rule's principal as declared, and the declaration it sits on (the parent's, for an inherited rule). When it isn't empty, `role` is `null`.",
+  },
+  {
+    name: 'page',
+    type: '{ id: string; scope: string }',
+    description: 'The resolved page and its home scope, for page targets that exist.',
+    isOptional: true,
+  },
+  {
+    name: 'reason',
+    type: "'missing' | 'hidden' | 'no-rule' | 'denied'",
+    description:
+      "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope. `denied`: a `none` rule hides the scope from the run.",
+    isOptional: true,
+  },
+]}
 />
 
 Run scopes that reach two scopes of one [exclusive group](/reference/knowledge/scope-declarations#exclusive-scopes) throw `KnowledgeExclusiveScopeError`, as they do at run start. A run scope with no declaration also throws:
@@ -499,7 +499,13 @@ const page = await store.getPageByPath({ scopeId: scope.id, path: ['handbook', '
 #### `reembed()`
 
 ```typescript oxfmt:false
-reembed(options?: { scope?: string; limit?: number; cursor?: string; pauseOnError?: (error: unknown) => boolean }): Promise<KnowledgeReembedResult>
+reembed(options?: {
+  scope?: string
+  limit?: number
+  cursor?: string
+  pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean
+  onRejectedInput?: (source: { kind: 'page' | 'note'; id: string; pageId?: string }) => void
+}): Promise<KnowledgeReembedResult>
 ```
 
 Embeds pages, notes and sequence items that already exist, without changing them. Use it for content written before you added `vector` and `embedder`, or after you switch embedders. Each call handles up to `limit` pages (default 50, at most 500) with their notes, and a sequence page with its items, and resolves to:
@@ -511,7 +517,13 @@ Embeds pages, notes and sequence items that already exist, without changing them
 - `paused`: `true` when the experimental `pauseOnError` predicate returns `true` for an embedding error. HTTP 429 bypasses the predicate and keeps the `rateLimited` behavior.
 - `nextCursor`: save it and pass it as `cursor` to the next call with the same scope and predicate. It's absent when the run finishes.
 
-`pauseOnError` runs embedding batches one at a time within this call. It checks each embedding error before the SDK retries it. Without this option, the default retry and error handling stay the same. A paused run won't activate a replacement index. A crash before you save `nextCursor` can cause the next run to repeat completed work.
+`pauseOnError(error, batch?)` checks each embedding error before the SDK retries it. For page chunks and notes, `batch.inputCount` is the number of inputs in the request, not the number of pages. Dimension checks and sequence items omit `batch`. Returning `true` pauses the run before Knowledge splits a request or calls `onRejectedInput`. A paused run won't activate a replacement index.
+
+`onRejectedInput` accepts a rejected page or note as keyword-only. It receives `{ kind, id }` for a page and `{ kind, id, pageId }` for a note. Knowledge removes published chunks for the rejected revision before calling it. Without this callback, Knowledge lists the source in `failed` and blocks activation.
+
+Knowledge isolates inputs after a non-retryable HTTP 400 or 422. Only `invalid_input` and `context_length_exceeded` qualify for `onRejectedInput` when the provider rejects an individual input. A single input that exceeds a local model limit also qualifies. If an input still fails alone with a missing or unknown code, it stays in `failed` even with the callback.
+
+A full scan restarted without its cursor can reuse saved page chunks and notes in an unfinished index when the content and embedding dimension match. A crash before Knowledge saves the vectors can still cause repeated work.
 
 `scope` limits the run to one scope's pages and the notes on them, such as `org:acme`. Without it, the run covers every page, then the notes on scope pages, where each scope counts toward `limit` like a page. Embedding a page again overwrites its vectors, so you can stop a run and resume it from the last cursor, or rerun it. The cursor isn't a snapshot. Pages added or removed during a run can be missed or handled twice, and a page read before a concurrent edit can overwrite the vectors that edit wrote. Run `reembed()` again after concurrent writes finish. Throws without `vector` and `embedder`.
 
