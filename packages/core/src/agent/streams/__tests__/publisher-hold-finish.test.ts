@@ -237,4 +237,73 @@ describe('agent stream publisher held finish', () => {
       await pubsub.close();
     },
   );
+
+  it.each(['release after end', 'release before end'] as const)(
+    'still schedules cleanup, without an unhandled rejection, when onEnd throws (%s)',
+    async ordering => {
+      const pubsub = new EventEmitterPubSub();
+      const runId = `onend-throws-${ordering.replace(/ /g, '-')}`;
+      const clearTopic = vi.spyOn(pubsub, 'clearTopic');
+      const warn = vi.fn();
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        const publisher = createAgentStreamPublisher({
+          pubsub,
+          runId,
+          cleanupTimeoutMs: 1,
+          logger: { warn } as any,
+          onEnd: () => {
+            throw new Error('onEnd failed');
+          },
+        });
+        publisher.holdFinish();
+        publisher.publish(finishChunk(runId));
+        if (ordering === 'release before end') publisher.releaseFinish();
+        await publisher.close().catch(error => unhandled(error));
+        if (ordering === 'release after end') publisher.releaseFinish();
+
+        await vi.waitFor(() => expect(clearTopic).toHaveBeenCalledWith(AGENT_STREAM_TOPIC(runId)));
+        await tick();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('failed to end the run'),
+          expect.objectContaining({ error: expect.objectContaining({ message: 'onEnd failed' }) }),
+        );
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+        await pubsub.close();
+      }
+    },
+  );
+
+  it('logs a held terminal that fails to publish, and still ends the run', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const runId = 'terminal-publish-fails';
+    const publish = pubsub.publish.bind(pubsub);
+    vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event, options) => {
+      if (event.type === AgentStreamEventTypes.FINISH) throw new Error('bus down');
+      return publish(topic, event, options);
+    });
+    const warn = vi.fn();
+    let ended = 0;
+    const publisher = createAgentStreamPublisher({
+      pubsub,
+      runId,
+      cleanupTimeoutMs: 60_000,
+      logger: { warn } as any,
+      onEnd: () => void ended++,
+    });
+    publisher.holdFinish();
+    publisher.publish(finishChunk(runId));
+    await publisher.close();
+    publisher.releaseFinish();
+
+    await vi.waitFor(() => expect(ended).toBe(1));
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('failed to publish the held terminal event'),
+      expect.objectContaining({ error: expect.objectContaining({ message: 'bus down' }) }),
+    );
+    await pubsub.close();
+  });
 });

@@ -508,9 +508,8 @@ function createOwnerHandle(
     if (holding) return;
     if (heldTerminal) {
       await heldTerminal;
-      onEnd?.();
-    }
-    scheduleCleanup();
+      endHeldRun();
+    } else scheduleCleanup();
   };
 
   const initialized = Promise.all([ready, publications.flush()]).then(() => {});
@@ -523,16 +522,25 @@ function createOwnerHandle(
     const data = hold?.data;
     if (!data) return;
     const reason = error === undefined ? undefined : toError(error);
-    const published = enqueue(() =>
-      reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data),
-    ).catch(() => {});
+    const published = enqueue(
+      () => (reason ? emitErrorEvent(pubsub, runId, reason) : emitFinishEvent(pubsub, runId, data)),
+      true,
+    ).catch(error => {
+      logger?.warn?.(`[AgentStream:${runId}] failed to publish the held terminal event`, { error });
+    });
     heldTerminal = published;
     // The loop already ended while `finish` was held and left ending the run to this release.
-    if (hold.ended) {
-      void published.then(() => {
-        onEnd?.();
-        scheduleCleanup();
-      });
+    if (hold.ended) void published.then(endHeldRun);
+  }
+
+  /** Ends a run whose held terminal publish settled. Cleanup is scheduled even if `onEnd` throws. */
+  function endHeldRun() {
+    try {
+      onEnd?.();
+    } catch (error) {
+      logger?.warn?.(`[AgentStream:${runId}] failed to end the run`, { error });
+    } finally {
+      scheduleCleanup();
     }
   }
 
