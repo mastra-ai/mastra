@@ -57,7 +57,6 @@ export function scopeTitle(page: KnowledgePagePayload): string {
   );
 }
 
-/** The page's place from its root scope down, through the pages the graph holds. */
 /** An importer's root page shares its scope's name (Linear › Linear); the path says it once. */
 function sharesImporterName(
   scope: KnowledgePagePayload,
@@ -68,6 +67,7 @@ function sharesImporterName(
   return scope.isScope && root?.parentId === scope.id && importerRootKey(root) !== undefined && rootName === scopeName;
 }
 
+/** The page's place from its root scope down, through the pages the graph holds. */
 export function pagePath(page: KnowledgePagePayload, byId: ReadonlyMap<string, KnowledgePagePayload>): string {
   const names: string[] = [];
   const seen = new Set<string>();
