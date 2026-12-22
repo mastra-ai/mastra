@@ -5910,6 +5910,57 @@ describe('Agent Routes Authorization', () => {
       }
     });
 
+    it('unsubscribes without a heartbeat if the client disconnects while subscribeToThread is pending', async () => {
+      vi.useFakeTimers();
+      try {
+        await mockMemory.createThread({
+          threadId: 'subscribe-thread-pending-abort',
+          resourceId: 'user-a',
+          title: 'Subscribe Pending Abort',
+        });
+        const abortController = new AbortController();
+        const unsubscribe = vi.fn();
+        let started!: () => void;
+        const subscribeStarted = new Promise<void>(resolve => {
+          started = resolve;
+        });
+        let release!: () => void;
+        (mockAgent as any).subscribeToThread = vi.fn(async () => {
+          started();
+          await new Promise<void>(resolve => {
+            release = resolve;
+          });
+          return {
+            activeRunId: () => null,
+            abort: vi.fn(),
+            unsubscribe,
+            stream: (async function* () {
+              await new Promise(() => {});
+            })(),
+          };
+        });
+
+        const opening = SUBSCRIBE_AGENT_THREAD_ROUTE.handler({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: createContextWithReservedKeys({ resourceId: 'user-a' }),
+          abortSignal: abortController.signal,
+          resourceId: 'user-a',
+          threadId: 'subscribe-thread-pending-abort',
+        } as any);
+        await subscribeStarted;
+        abortController.abort();
+        release();
+
+        const stream = (await opening) as ReadableStream;
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        await expect(stream.getReader().read()).resolves.toEqual({ value: undefined, done: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('should clear heartbeat timers when an idle subscription stream is aborted', async () => {
       vi.useFakeTimers();
       try {
