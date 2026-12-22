@@ -2,6 +2,7 @@ import type { PubSub } from '../events/pubsub';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { ExtendedRunRegistry } from './durable/run-registry';
+import type { AgentRunRuntime, RunRuntimeHost } from './run-runtime';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentRunRecord } from './streams/run-records';
 
@@ -92,4 +93,7 @@ export abstract class AgentExecutionEngine {
 
   /** The value of `key` in the request context a suspended run saved, or undefined. */
   abstract getSuspendedRequestContextValue(lookup: SuspendedRequestContextLookup): Promise<unknown>;
+
+  /** Creates the runtime that starts an agent's runs on this engine. The agent keeps it. */
+  abstract createRunRuntime(host: RunRuntimeHost): AgentRunRuntime;
 }

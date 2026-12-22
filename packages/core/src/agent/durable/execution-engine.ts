@@ -11,6 +11,7 @@ import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
 import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
+import type { RunRuntimeHost } from '../run-runtime';
 import type { DurableRunScopeGrant } from '../scopes';
 import { intersectDurableRunScopeGrants } from '../scopes';
 import type { AgentRunRecord } from '../streams/run-records';
@@ -45,6 +46,7 @@ import {
 import { withExecutionStreamProducer } from './execution-stream-publisher';
 import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
+import { DurableRunRuntime } from './run-runtime';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
 import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
@@ -156,6 +158,10 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   get durable(): true {
     return true;
+  }
+
+  createRunRuntime(host: RunRuntimeHost): DurableRunRuntime {
+    return new DurableRunRuntime(host, this);
   }
 
   /** Storage version of new runs when the agent doesn't set `storageVersion`. */

@@ -67,6 +67,7 @@ import {
   requestAcknowledgedAbort,
   RUN_DEADLINE_KEY,
   normalizeResumeGenerateArgs,
+  finishGenerate,
   validateAgentRequestContext,
   validateModelTimeoutSettings,
   DurableStepIds,
@@ -203,15 +204,6 @@ class InngestAgentPubSubRouter extends PubSub {
     return this.resolve(topic).subscribeFromOffset(topic, offset, cb);
   }
 }
-
-/**
- * Internal symbol used by `generate()` / `resumeGenerate()` to tear down the
- * pubsub subscription on suspend without removing the run-registry entry.
- * The public `cleanup()` does both; this lets the generate wrappers keep the
- * registry alive across `suspend` → `resumeGenerate()` while still releasing
- * the local stream subscription.
- */
-const STREAM_CLEANUP = Symbol('mastra.durable.inngest.streamCleanup');
 
 const RESUME_SNAPSHOT_WAIT_MS = 10_000;
 const RESUME_SNAPSHOT_POLL_MS = 100;
@@ -916,6 +908,9 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
 
   // Late-bound reference to the proxy so stream() can pass it to runDurableStreamUntilIdle
   let proxyRef: InngestAgent<TOutput> | undefined;
+
+  // A suspended run's snapshot lands when its workflow trigger settles, so generate() waits for it.
+  const suspendSaved = { suspendSaved: (runId: string) => getRunRegistryEntry(runId, mastra)?.workflowExecution };
 
   // Create the durable workflow for this agent
   // Mastra's addWorkflow handles deduplication, so creating multiple times is fine
@@ -1897,9 +1892,6 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         get fullStream() {
           return output.fullStream;
         },
-        // Internal: stream-only cleanup for generate()/resumeGenerate() to
-        // release the subscription on suspend without dropping the registry.
-        [STREAM_CLEANUP]: streamCleanup,
       };
 
       return result as InngestAgentStreamResult<TOutput>;
@@ -2496,9 +2488,6 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         spanId: output.spanId,
         cleanup,
         abort,
-        // Internal: stream-only cleanup for resumeGenerate() to release the
-        // subscription on suspend without dropping the resumed registry entry.
-        [STREAM_CLEANUP]: streamCleanup,
       } as InngestAgentStreamResult<TOutput>;
     },
 
@@ -2680,36 +2669,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         __methodType: 'generate',
       } as InngestAgentStreamOptions<TOutput>;
       const result = await proxyRef!.stream(messages, streamOpts);
-
-      let suspended = false;
-      try {
-        const fullOutput = (await result.output.getFullOutput()) as FullOutput<TOutput>;
-        if (fullOutput.error) {
-          throw fullOutput.error;
-        }
-        suspended = fullOutput.finishReason === 'suspended';
-        // On suspend, wait for the workflow trigger promise so the suspend
-        // snapshot has landed before returning — otherwise a follow-up
-        // resumeGenerate() may race the storage write.
-        if (suspended) {
-          await getRunRegistryEntry(result.runId, mastra)?.workflowExecution;
-        }
-        if (!fullOutput.runId) {
-          (fullOutput as { runId?: string }).runId = result.runId;
-        }
-        return fullOutput;
-      } finally {
-        // Always release the local stream subscription. On suspend, keep the
-        // registry entry alive so resumeGenerate() can pick it up; other
-        // outcomes run the full public cleanup (which also finalizes the
-        // registry).
-        if (suspended) {
-          const streamOnlyCleanup = (result as unknown as { [STREAM_CLEANUP]?: () => void })[STREAM_CLEANUP];
-          streamOnlyCleanup?.();
-        } else {
-          result.cleanup();
-        }
-      }
+      return finishGenerate(suspendSaved, result);
     },
 
     async resumeGenerate(...args: unknown[]): Promise<FullOutput<TOutput>> {
@@ -2726,29 +2686,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         ...rest,
         closeOnSuspend: true,
       } as InngestAgentResumeOptions<TOutput>);
-
-      let suspended = false;
-      try {
-        const fullOutput = (await result.output.getFullOutput()) as FullOutput<TOutput>;
-        if (fullOutput.error) {
-          throw fullOutput.error;
-        }
-        suspended = fullOutput.finishReason === 'suspended';
-        if (suspended) {
-          await getRunRegistryEntry(result.runId, mastra)?.workflowExecution;
-        }
-        if (!fullOutput.runId) {
-          (fullOutput as { runId?: string }).runId = result.runId;
-        }
-        return fullOutput;
-      } finally {
-        if (suspended) {
-          const streamOnlyCleanup = (result as unknown as { [STREAM_CLEANUP]?: () => void })[STREAM_CLEANUP];
-          streamOnlyCleanup?.();
-        } else {
-          result.cleanup();
-        }
-      }
+      return finishGenerate(suspendSaved, result);
     },
 
     async resumeStream(resumeData, streamOptions) {
