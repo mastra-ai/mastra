@@ -1143,7 +1143,7 @@ export class Mastra<
   #fallbackWrappers = new WeakMap<IMastraLogger, DualLogger>();
   #loggerExplicit = false;
   #workflows: TWorkflows;
-  #harnesses: Record<string, Harness<any>> = {};
+  #harnesses: Record<string, Harness<any>> = Object.create(null);
   #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
@@ -1205,7 +1205,7 @@ export class Mastra<
   #knowledge: TKnowledge;
   #workspace?: Workspace;
   #vault?: Vault;
-  #workspaces: Record<string, RegisteredWorkspace> = {};
+  #workspaces: Record<string, RegisteredWorkspace> = Object.create(null);
   #server?: ServerConfig;
   #serverExplicit = false;
   #signalProviderRouteOwners = new WeakMap<ApiRoute, SignalProvider>();
@@ -1351,7 +1351,7 @@ export class Mastra<
   #events: {
     [topic: string]: ((event: Event) => Promise<void> | void)[];
   } = {};
-  #internalMastraWorkflows: Record<string, AnyWorkflow> = {};
+  #internalMastraWorkflows: Record<string, AnyWorkflow> = Object.create(null);
   // Unscoped internal workflow ids that every process registers identically
   // (e.g. the evented durable-agent loop), so any process's workers can run
   // them. The pubsub proxy never tags their events `localOnly`.
@@ -1393,7 +1393,7 @@ export class Mastra<
   // Cache for stored scorers to allow in-memory modifications to persist across requests
   #storedScorersCache: Map<string, MastraScorer<any, any, any, any>> = new Map();
   // Registry for prompt blocks (stored or code-defined)
-  #promptBlocks: Record<string, StorageResolvedPromptBlockType> = {};
+  #promptBlocks: Record<string, StorageResolvedPromptBlockType> = Object.create(null);
   // Editor instance for handling agent instantiation and configuration
   #editor?: IMastraEditor;
   #identity?: AgentIdentity;
@@ -1988,7 +1988,7 @@ export class Mastra<
       this.#pubsub = new EventEmitterPubSub();
     }
 
-    this.#events = {};
+    this.#events = Object.create(null);
     for (const topic in config?.events ?? {}) {
       if (!Array.isArray(config?.events?.[topic])) {
         this.#events[topic] = [config?.events?.[topic] as any];
@@ -2157,18 +2157,18 @@ export class Mastra<
     // Initialize primitive registries before registering storage or editor integrations.
     // Those integrations can call back into Mastra during construction (for example,
     // an editor can replace storage), so registry-dependent methods must already be safe.
-    this.#vectors = {} as TVectors;
-    this.#mcpServers = {} as TMCPServers;
-    this.#tts = {} as TTTS;
-    this.#agents = {} as TAgents;
-    this.#scorers = {} as TScorers;
-    this.#classifiers = {} as TClassifiers;
-    this.#tools = {} as TTools;
-    this.#processors = {} as TProcessors;
-    this.#memory = {} as TMemory;
-    this.#knowledge = {} as TKnowledge;
-    this.#workflows = {} as TWorkflows;
-    this.#gateways = {} as Record<string, MastraModelGatewayInterface>;
+    this.#vectors = Object.create(null) as TVectors;
+    this.#mcpServers = Object.create(null) as TMCPServers;
+    this.#tts = Object.create(null) as TTTS;
+    this.#agents = Object.create(null) as TAgents;
+    this.#scorers = Object.create(null) as TScorers;
+    this.#classifiers = Object.create(null) as TClassifiers;
+    this.#tools = Object.create(null) as TTools;
+    this.#processors = Object.create(null) as TProcessors;
+    this.#memory = Object.create(null) as TMemory;
+    this.#knowledge = Object.create(null) as TKnowledge;
+    this.#workflows = Object.create(null) as TWorkflows;
+    this.#gateways = Object.create(null) as Record<string, MastraModelGatewayInterface>;
 
     this.#storage = storage;
 
