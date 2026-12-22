@@ -201,7 +201,13 @@ async function deferBlockedDelivery({
   now: Date;
 }) {
   for (const record of records) {
-    await storage.updateNotification({ id: record.id, threadId: record.threadId, lastDeliveryAttemptAt: now });
+    await storage.updateNotification({
+      id: record.id,
+      threadId: record.threadId,
+      // A summary claims its records by clearing `summaryAt`; put it back so the next pass finds them due.
+      summaryAt: record.summaryAt,
+      lastDeliveryAttemptAt: now,
+    });
   }
 }
 
