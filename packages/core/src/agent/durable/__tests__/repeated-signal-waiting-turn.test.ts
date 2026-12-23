@@ -271,4 +271,60 @@ describe.each<Engine>(['default', 'evented'])('a woken run that waits for anothe
     await servers.isFree();
     expect(servers.modelCalls()).toBe(3);
   }, 60_000);
+
+  // A waiting run whose events were lost looks at the thread again only after 15 seconds.
+  describe.each(['heard', 'lost'] as const)('when the end of the other run is %s', end => {
+    it('leaves a signal that the other run answered', async () => {
+      const servers = await twoServers(engine);
+      const { woken, firstRunId } = await servers.wakeBehindFirstTurn();
+      await servers.send(servers.answering);
+      if (end === 'lost') servers.loseEndEvents();
+      servers.finishFirstTurn();
+
+      expect(await woken).toEqual({ action: 'deliver', runId: firstRunId });
+      await servers.isFree();
+      expect(servers.modelCalls()).toBe(2);
+    }, 60_000);
+
+    it('answers a signal that the other run read before it failed', async () => {
+      const servers = await twoServers(engine);
+      const { woken } = await servers.wakeBehindFirstTurn();
+      await servers.send(servers.answering);
+      servers.onFirstRead('fail');
+      if (end === 'lost') servers.loseEndEvents();
+      servers.finishFirstTurn();
+
+      expect(await woken).toMatchObject({ action: 'wake' });
+      await expect.poll(servers.modelCalls, { timeout: 10_000 }).toBe(3);
+      await servers.isFree();
+      expect(await servers.savedIds()).toEqual(['build-signal']);
+    }, 60_000);
+  });
+
+  it('answers a signal that the other run failed on, after an unrelated run had the thread', async () => {
+    const servers = await twoServers(engine);
+    const { woken } = await servers.wakeBehindFirstTurn();
+    await servers.send(servers.answering);
+    servers.onFirstRead('fail');
+    await servers.finishFirstTurnBeforeAnother();
+    servers.finishOtherTurn();
+
+    expect(await woken).toMatchObject({ action: 'wake' });
+    await expect.poll(servers.modelCalls, { timeout: 10_000 }).toBe(4);
+    await servers.isFree();
+  }, 60_000);
+
+  it('does not restart a signal whose run was stopped', async () => {
+    const servers = await twoServers(engine);
+    const { woken, firstRunId } = await servers.wakeBehindFirstTurn();
+    await servers.send(servers.answering);
+    servers.onFirstRead('hang');
+    servers.finishFirstTurn();
+    await servers.signalRead;
+    servers.answering.abortRunStream(firstRunId!);
+
+    expect(await woken).toEqual({ action: 'deliver', runId: firstRunId });
+    await servers.isFree();
+    expect(servers.modelCalls()).toBe(2);
+  }, 60_000);
 });
