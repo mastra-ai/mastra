@@ -1,6 +1,8 @@
 import { reachesOtherProcesses } from '../../../events/reach';
 import type { WorkflowRunStatus } from '../../../workflows/types';
 import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../../run-ownership';
+import { mastraDBMessageToSignal } from '../../signals';
+import type { CreatedAgentSignal } from '../../signals';
 import { resumesWithNextMessage } from '../../suspended-run-snapshot';
 import type {
   AnnouncedRun,
@@ -10,7 +12,11 @@ import type {
   ThreadHoldOptions,
   ThreadMessage,
 } from '../../thread-hold/thread-hold';
-import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
+import {
+  AgentThreadLeaseConflictError,
+  SignalAlreadyAnsweredError,
+  signalContentKey,
+} from '../../thread-stream-runtime';
 import { isRunRegisteredOnBus } from '../run-registry';
 import { RemoteRunWait } from './remote-run-wait';
 import { agentUsesStorage } from './thread-store-lookup';
@@ -160,6 +166,13 @@ export class DurableThreadHold implements ThreadHold {
       enter: async () => {
         await turn.take();
         hasEntered = true;
+
+        // A sender that gave up waiting may have sent the signal again, to the run that had the thread.
+        const { wakeSignal } = run;
+        if (!turn.waitedFor || !wakeSignal) return;
+        if (await wasAnsweredMeanwhile(store, threadId, wakeSignal)) {
+          throw new SignalAlreadyAnsweredError(runId, turn.waitedFor);
+        }
       },
       leave: async () => {
         if (!hasEntered) return;
@@ -173,4 +186,20 @@ export class DurableThreadHold implements ThreadHold {
   giveBack(runId: string): void {
     this.options.runtime.leaveStoredThread(this.options.thread, runId);
   }
+}
+
+/** Whether another run took a later copy of `signal`. A copy that still waits in a queue was read by no run. */
+async function wasAnsweredMeanwhile(
+  store: SignalRunAdmissionStore,
+  threadId: string,
+  signal: CreatedAgentSignal,
+): Promise<boolean> {
+  const { messages } = await store.listMessagesById({ messageIds: [signal.id] });
+  const saved = messages.find(message => message.threadId === threadId && message.role === 'signal');
+  if (!saved || !signal.acceptedAt) return false;
+
+  const copy = mastraDBMessageToSignal(saved);
+  // An earlier copy belongs to a turn that ended before this send, which asks for a new one.
+  const isLater = copy.acceptedAt !== undefined && copy.acceptedAt > signal.acceptedAt;
+  return isLater && signalContentKey(copy) === signalContentKey(signal);
 }

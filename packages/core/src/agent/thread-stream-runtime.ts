@@ -132,7 +132,7 @@ function claimedQueuedMessageKey(key: string, signalId: string): string {
  * What a signal says, without its attributes: those depend on whether it woke a run or joined one, so the same
  * message can arrive with different ones.
  */
-function signalContentKey(signal: CreatedAgentSignal): string {
+export function signalContentKey(signal: CreatedAgentSignal): string {
   return createHash('sha256')
     .update(JSON.stringify([signal.type, signal.tagName, signal.contents]))
     .digest('hex');
@@ -337,6 +337,22 @@ export class AgentThreadLeaseConflictError extends Error {
     super(`Cannot register run ${runId}: thread lease is held by ${owner}`);
     this.name = 'AgentThreadLeaseConflictError';
   }
+}
+
+/** A woken run stops before it starts: while it waited for its thread, `answeredBy` answered a repeat of its signal. */
+export class SignalAlreadyAnsweredError extends Error {
+  constructor(
+    runId: string,
+    readonly answeredBy: string,
+  ) {
+    super(`Run ${runId} did not start: run ${answeredBy} already answered its signal`);
+    this.name = 'SignalAlreadyAnsweredError';
+  }
+}
+
+function deliveredElsewhere(error: unknown): RunPreparation {
+  if (error instanceof SignalAlreadyAnsweredError) return { action: 'deliver', runId: error.answeredBy };
+  throw error;
 }
 
 /** The `reason` an `abort` chunk carries when its run stopped because another run holds its thread lease. */
@@ -4375,7 +4391,7 @@ export class AgentThreadStreamRuntime {
         this.#trackRunPreparation(
           state,
           runId,
-          started.then(() => ({ action: 'deliver', runId })),
+          started.then(() => ({ action: 'deliver', runId }), deliveredElsewhere),
         );
         const output = toModelOutput<OUTPUT>(await started);
         settleMessageIdentity?.({ runId });
@@ -4385,22 +4401,26 @@ export class AgentThreadStreamRuntime {
         const message = getErrorFromUnknown(error).message;
         // The run failed while it was prepared, so the model never read the message
         // and no tool ran: a waiting retry gets this failure, and a later one starts a new run.
-        releaseMessageIdentity(message);
+        const answered = error instanceof SignalAlreadyAnsweredError ? error : undefined;
+        if (answered) settleMessageIdentity?.({ runId: answered.answeredBy });
+        else releaseMessageIdentity(message);
         state.threadKeysByRunId.delete(runId);
         this.#cleanupPreparedRun(state, runId);
         if (state.activeThreadRunIds.get(key) === runId) {
           state.activeThreadRunIds.delete(key);
         }
-        this.#publish(pubsub, key, {
-          type: 'run-failed',
-          runId,
-          error: message,
-        });
+        if (!answered) {
+          this.#publish(pubsub, key, {
+            type: 'run-failed',
+            runId,
+            error: message,
+          });
+        }
         this.#trimRunLater(pubsub, key, runId);
         if (!(await this.#drainPendingIdleSignals(state, pubsub, key, runId))) {
           hold.giveBack(runId);
         }
-        return { runId, error: message };
+        return answered ? { runId: answered.answeredBy } : { runId, error: message };
       }
     } finally {
       // An unexpected failure before admission settled (a control subscription that
@@ -9345,7 +9365,7 @@ export class AgentThreadStreamRuntime {
       this.#trackRunPreparation(
         state,
         pendingIdle.runId,
-        started.then(() => ({ action: 'deliver', runId: pendingIdle.runId })),
+        started.then(() => ({ action: 'deliver', runId: pendingIdle.runId }), deliveredElsewhere),
       );
       const output = await started;
 
@@ -9357,18 +9377,21 @@ export class AgentThreadStreamRuntime {
       }
     } catch (err) {
       const message = getErrorFromUnknown(err).message;
+      const answered = err instanceof SignalAlreadyAnsweredError;
       // As in the immediate-start path: the model never read the message, so a retry starts a new run.
-      if (drainedIdentity) this.#releaseUnreadMessage(state, drainedIdentity, pendingIdle.runId);
+      if (drainedIdentity && !answered) this.#releaseUnreadMessage(state, drainedIdentity, pendingIdle.runId);
       state.threadKeysByRunId.delete(pendingIdle.runId);
       this.#cleanupPreparedRun(state, pendingIdle.runId);
       if (state.activeThreadRunIds.get(key) === pendingIdle.runId) {
         state.activeThreadRunIds.delete(key);
       }
-      this.#publish(pubsub, key, {
-        type: 'run-failed',
-        runId: pendingIdle.runId,
-        error: message,
-      });
+      if (!answered) {
+        this.#publish(pubsub, key, {
+          type: 'run-failed',
+          runId: pendingIdle.runId,
+          error: message,
+        });
+      }
       this.#trimRunLater(pubsub, key, pendingIdle.runId);
       // No completion watcher exists for a failed startup. Preserve pending-before-idle recovery here too.
       await drainNext();
@@ -12511,13 +12534,17 @@ export class AgentThreadStreamRuntime {
           state.activeThreadRunIds.delete(reservedKey);
         }
         hold.giveBack(reservedRunId);
-        this.#publish(pubsub, reservedKey, {
-          type: 'run-failed',
-          runId: reservedRunId,
-          error: getErrorFromUnknown(error).message,
-        });
+        const answered = error instanceof SignalAlreadyAnsweredError ? error : undefined;
+        if (!answered) {
+          this.#publish(pubsub, reservedKey, {
+            type: 'run-failed',
+            runId: reservedRunId,
+            error: getErrorFromUnknown(error).message,
+          });
+        }
         this.#trimRunLater(pubsub, reservedKey, reservedRunId);
         void this.#drainPendingIdleSignals(state, pubsub, reservedKey);
+        if (answered) return { action: 'deliver' as const, runId: answered.answeredBy };
         throw error;
       }
     })();

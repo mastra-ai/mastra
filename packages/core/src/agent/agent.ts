@@ -15383,7 +15383,7 @@ export class Agent<
 
   #enteringRun(
     executionFence: ExecutionFence,
-    options: Pick<EnteringRun, 'abortSignal' | 'storedInput'> = {},
+    options: Pick<EnteringRun, 'abortSignal' | 'storedInput' | 'wakeSignal'> = {},
   ): EnteringRun {
     return {
       executionFence,
@@ -15451,6 +15451,7 @@ export class Agent<
           const run = this.#enteringRun(executionFence, {
             abortSignal: options?.abortSignal,
             storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+            wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
           });
           threadEntry = await hold.entryFor(run, 'start');
           return threadEntry;

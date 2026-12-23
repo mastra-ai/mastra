@@ -5,6 +5,7 @@ import type { Mastra } from '../../../mastra';
 import type { WorkflowsStorage } from '../../../storage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import type { RunFence } from '../../../storage/run-fencing';
+import type { CreatedAgentSignal } from '../../signals';
 import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
 import { RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from '../constants';
 import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEASE_TTL_MS } from '../execution-fence';
@@ -24,6 +25,8 @@ export interface EnteringRun {
   abortSignal?: AbortSignal;
   logger?: IMastraLogger;
   storedInput?: StoredStartInput;
+  /** The signal this run was woken for. */
+  wakeSignal?: CreatedAgentSignal;
 }
 
 export interface ThreadTurnOptions extends EnteringRun {
@@ -45,6 +48,8 @@ const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 /** One run's turn on its thread. It waits for the run that holds the thread, has it recovered, or takes over. */
 export class ThreadTurn {
   readonly #notRecoverableHere = new Set<string>();
+  /** The last run this one waited for. */
+  waitedFor: string | undefined;
 
   constructor(private readonly options: ThreadTurnOptions) {}
 
@@ -127,6 +132,7 @@ export class ThreadTurn {
 
     if (tookOver) return true;
 
+    this.waitedFor = holderRunId;
     await untilAborted(waitForHolder(holderRunId, holder.status === 'live'), abortSignal);
     return false;
   }
