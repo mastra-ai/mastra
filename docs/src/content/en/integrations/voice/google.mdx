@@ -1025,7 +1025,7 @@ Returns: `Promise<void>`
 
 #### `sendVideo()`
 
-Sends one video frame or still image to the model. Call it to stream video. The Live API processes at most one frame per second.
+Sends one video frame or still image to the model. To stream video, call it once for each frame. The Live API processes at most one frame per second.
 
 ```typescript
 await voice.sendVideo(jpegFrame)
