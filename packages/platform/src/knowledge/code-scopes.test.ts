@@ -227,6 +227,42 @@ describe('scopes declared in code through PlatformKnowledge', () => {
     expect((error as Error).message).toContain('codeScopes.expectedVersion` to 9');
   });
 
+  describe('explains how to add a new scope next to an update', () => {
+    const refusal = async (status: number, body: Record<string, unknown>) => {
+      const { connect } = await service(operation =>
+        operation === 'declareScopes' ? { status, body } : answer(operation),
+      );
+      const storage = await connect({ codeScopes: { ...codeScopes, expectedVersion: 3 } });
+      return ((await storage.getPage({ id: 'p1', read: 'all' }).catch((e: unknown) => e)) as Error).message;
+    };
+    const conflict = (reason: string) => ({
+      name: 'KnowledgeScopeDeclarationConflictError',
+      detail: 'Scope declarations conflict.',
+      configVersion: 9,
+      conflicts: [{ key: 'docs:$orgId', reason }],
+    });
+
+    it('when the instance does not have the scope yet', async () => {
+      const message = await refusal(409, conflict('not-code-owned'));
+
+      expect(message).toContain('"docs:$orgId" is new');
+      expect(message).toContain('without `codeScopes.expectedVersion`');
+      expect(message).not.toContain('managed in Platform');
+    });
+
+    it('when the version is also outdated', async () => {
+      const message = await refusal(409, conflict('stale-version'));
+
+      expect(message).toContain('codeScopes.expectedVersion` to 9');
+      expect(message).toContain('without `codeScopes.expectedVersion`');
+    });
+
+    it("without doubling the full stop after the service's own words", async () => {
+      expect(await refusal(409, conflict('changed'))).not.toContain('..');
+      expect(await refusal(403, { detail: 'Declaring scopes requires an organization API key.' })).not.toContain('..');
+    });
+  });
+
   describe('refuses before any call', () => {
     const create = (value: unknown, options: Partial<PlatformKnowledgeOptions> = { accessToken: 'token' }) =>
       new PlatformKnowledge({
