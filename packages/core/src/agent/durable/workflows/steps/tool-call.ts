@@ -186,6 +186,7 @@ const durableToolCallInputSchema = z.object({
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
   activeTools: z.array(z.string()).nullable().optional(),
+  offered: z.boolean().optional(),
   // Stamps from the step's *effective* tool set so the durable foreach
   // concurrency gate can see approval/suspension capability that the run-start
   // `toolsMetadata` lacks (e.g. tools added by input processors, issue #24377).
@@ -640,7 +641,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Calls of runs started by earlier versions, and Inngest's, carry the model step's span. The results
       // don't pass it or its id on: nothing after this step reads them.
       const { stepSpanData: carriedStepSpanData, stepSpanId, ...typedInput } = inputData as DurableToolCallInput;
-      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools, offered } = typedInput;
       let llmOutputRead: Promise<DurableLLMStepOutput | null | undefined> | undefined;
       const readLLMOutput = () =>
         (llmOutputRead ??= Promise.resolve(getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION)));
@@ -992,7 +993,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         }
       }
 
-      let tool = registryEntry?.tools?.[toolName];
+      // A rebuild here leaves the agent's full toolset in the registry, so a tool the model step removed can
+      // still be in it.
+      const registryTools = offered === false ? undefined : registryEntry?.tools;
+      let tool = registryTools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
       // Tools rebuilt from the Mastra instance when the per-process registry is
       // empty (cross-process worker). Populated lazily below; reused for
@@ -1006,11 +1010,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       let rebuiltRequestContext: RequestContext | undefined;
 
       if (!tool) {
-        tool = findProviderToolByName(registryEntry?.tools as any, toolName) as typeof tool;
+        tool = findProviderToolByName(registryTools as any, toolName) as typeof tool;
       }
 
       if (!tool) {
-        tool = Object.values(registryEntry?.tools ?? {}).find(
+        tool = Object.values(registryTools ?? {}).find(
           (t: any) => t && typeof t === 'object' && 'id' in t && t.id === toolName,
         ) as typeof tool;
       }
@@ -1041,19 +1045,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // replaced the output processors runs none here, so it needs none rebuilt and must not fail on them.
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
-      // The snapshot is of an earlier model step when this process's transcript lacks the call: the step that
-      // made it ran in another process and may have offered tools this one has not seen.
-      const snapshotPredatesCall =
-        hasAuthoritativeToolSnapshot &&
-        !!registryEntry?.messageList &&
-        !registryEntry.messageList.get.all
-          .db()
-          .some(message =>
-            message.content?.parts?.some(
-              part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
-            ),
-          );
-      const canUseRebuiltTool = !hasAuthoritativeToolSnapshot || snapshotPredatesCall;
+      // The model step had the tool but this process's snapshot lacks it: the step ran in another process, and
+      // the snapshot is of an earlier one. A tool that step removed stays unavailable.
+      const snapshotPredatesCall = hasAuthoritativeToolSnapshot && !tool && offered === true;
+      const canUseRebuiltTool = hasAuthoritativeToolSnapshot ? snapshotPredatesCall : offered !== false;
       const getRunMessages = async () => {
         const messageListState = await readMessageListState(params, (await readLLMOutput()) ?? {});
         if (!messageListState) return undefined;
@@ -1143,7 +1138,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // catalog when prepareStep or an input processor omitted a tool. If a
       // pinned agent could not be rebuilt, only an already-resolved tool is safe.
       const canUseGlobalTools =
-        !hasAuthoritativeToolSnapshot && (!initData.agentVersionId || rebuiltTools !== undefined);
+        !hasAuthoritativeToolSnapshot && offered !== false && (!initData.agentVersionId || rebuiltTools !== undefined);
       if (!tool && canUseGlobalTools) {
         tool = resolveTool(toolName, mastra as Mastra);
       }

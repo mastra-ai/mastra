@@ -266,6 +266,7 @@ const durableLLMOutputSchema = z.object({
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
       activeTools: z.array(z.string()).nullable().optional(),
+      offered: z.boolean().optional(),
       requireApproval: z.boolean().optional(),
       hasSuspendSchema: z.boolean().optional(),
       stepSpanData: z.any().optional(),
@@ -353,6 +354,15 @@ function withStepLifetime<Params, Result extends { state?: SerializableDurableSt
       lifetime.onClose?.();
     }
   };
+}
+
+/** Whether a call's tool name matches a tool by its key, provider name or id, as the tool step looks it up. */
+function hasTool(tools: Record<string, any> | undefined, toolName: string): boolean {
+  return (
+    !!tools?.[toolName] ||
+    !!findProviderToolByName(tools as any, toolName) ||
+    Object.values(tools ?? {}).some(tool => tool?.id === toolName)
+  );
 }
 
 /**
@@ -3113,6 +3123,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
+                      offered: hasTool(currentTools, payload.toolName)
+                        ? true
+                        : hasTool(tools, payload.toolName)
+                          ? false
+                          : undefined,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
                       ...(effectiveTool?.hasSuspendSchema ? { hasSuspendSchema: true } : {}),
                     });
