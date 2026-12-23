@@ -5,7 +5,10 @@ import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
+import { InMemoryStore } from '@mastra/core/storage';
+import { createTool } from '@mastra/core/tools';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { chatRoute } from '../chat-route';
 
@@ -140,6 +143,65 @@ function createRouteFetch(mastra: Mastra) {
   };
 }
 
+function createApprovalChat() {
+  let releaseToolCall!: () => void;
+  let releaseReply!: () => void;
+  const toolCallGate = new Promise<void>(resolve => (releaseToolCall = resolve));
+  const replyGate = new Promise<void>(resolve => (releaseReply = resolve));
+  const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+  let call = 0;
+  const model = new MockLanguageModelV2({
+    doStream: async () => {
+      const first = call++ === 0;
+      return {
+        stream: new ReadableStream<any>({
+          async start(controller) {
+            controller.enqueue({ type: 'stream-start', warnings: [] });
+            controller.enqueue({ type: 'text-start', id: 'text-1' });
+            controller.enqueue({ type: 'text-delta', id: 'text-1', delta: first ? 'Checking first' : 'All deleted' });
+            await (first ? toolCallGate : replyGate);
+            controller.enqueue({ type: 'text-end', id: 'text-1' });
+            if (first) {
+              controller.enqueue({
+                type: 'tool-call',
+                toolCallId: 'call-1',
+                toolName: 'deleteFile',
+                input: '{"path":"a.txt"}',
+              });
+            }
+            controller.enqueue({ type: 'finish', finishReason: first ? 'tool-calls' : 'stop', usage });
+            controller.close();
+          },
+        }),
+        rawCall: { rawPrompt: [], rawSettings: {} },
+        warnings: [],
+      };
+    },
+  });
+  const agent = new Agent({
+    id: 'test-agent',
+    name: 'Test Agent',
+    instructions: 'Help the user.',
+    model,
+    tools: {
+      deleteFile: createTool({
+        id: 'deleteFile',
+        description: 'Deletes a file',
+        inputSchema: z.object({ path: z.string() }),
+        requireApproval: true,
+        execute: async () => ({ deleted: true }),
+      }),
+    },
+  });
+  const mastra = new Mastra({
+    logger: false,
+    storage: new InMemoryStore(),
+    agents: { [agent.id]: agent },
+    server: { apiRoutes: [chatRoute({ path: '/chat/:agentId', resumable: true })] },
+  });
+  return { agent, mastra, model, releaseToolCall, releaseReply };
+}
+
 describe('chatRoute resumable streams', () => {
   it('returns explicit POST and GET routes and normalizes them in server config', () => {
     const routes = chatRoute({ path: '/chat/:agentId', resumable: true });
@@ -235,7 +297,7 @@ describe('chatRoute resumable streams', () => {
       controlled.finish();
 
       expect(await reconnectBody).toContain('Hello from a resumable run');
-      expect(observe).toHaveBeenCalledWith(runId);
+      expect(observe).toHaveBeenCalledWith(runId, { closeOnSuspend: true });
     },
   );
 
@@ -631,6 +693,48 @@ describe('chatRoute resumable streams', () => {
 
     expect(response.status).toBe(204);
     controlled.finish();
+  });
+
+  it('returns 204 while the run waits for a tool approval, then reconnects once it is approved', async () => {
+    const { agent, mastra, model, releaseToolCall, releaseReply } = createApprovalChat();
+    const runId = 'suspended-run';
+    const reconnect = () => invoke(getRoute(mastra, 'GET'), createContext({ mastra, method: 'GET', runId }));
+
+    const postResponse = await invoke(getRoute(mastra, 'POST'), createContext({ mastra, method: 'POST', runId }));
+    const postReader = postResponse.body!.getReader();
+    await readUntil(postReader, 'Checking first');
+    releaseToolCall();
+    await vi.waitFor(async () => expect(await agent.__getRunRecord(runId)).toMatchObject({ status: 'suspended' }));
+    await postReader.cancel();
+
+    expect((await reconnect()).status).toBe(204);
+
+    const resumed = await agent.approveToolCall({ runId, toolCallId: 'call-1' });
+    const resumedText = resumed.text;
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(2));
+
+    const response = await reconnect();
+    expect(response.status).toBe(200);
+    const body = response.text();
+    releaseReply();
+    expect(await body).toContain('All deleted');
+    await resumedText;
+  });
+
+  it('ends a reconnected stream when the run stops for a tool approval', async () => {
+    const { mastra, releaseToolCall } = createApprovalChat();
+    const runId = 'suspends-after-reconnect';
+
+    const postResponse = await invoke(getRoute(mastra, 'POST'), createContext({ mastra, method: 'POST', runId }));
+    const postReader = postResponse.body!.getReader();
+    await readUntil(postReader, 'Checking first');
+    await postReader.cancel();
+
+    const response = await invoke(getRoute(mastra, 'GET'), createContext({ mastra, method: 'GET', runId }));
+    expect(response.status).toBe(200);
+    const body = response.text();
+    releaseToolCall();
+    expect(await body).toContain('data-tool-call-approval');
   });
 
   it('returns 204 when the chat has no active run', async () => {

@@ -504,6 +504,8 @@ export interface DurableToolCallInput {
   scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
+  /** Why the arguments could not be parsed. */
+  argsParseError?: string;
   /** Provider-specific metadata */
   providerMetadata?: SharedV2ProviderMetadata;
   /** Whether the tool was already executed by the provider */
