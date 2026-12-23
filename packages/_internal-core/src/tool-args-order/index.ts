@@ -1,4 +1,10 @@
-import { toPgJson } from '../../db/sanitize-json';
+/**
+ * Keeps the key order of tool call arguments in a saved workflow run, for storage adapters whose
+ * JSON type reorders object keys. A model's tool call has to be sent back to it as it was written.
+ *
+ * Serialize with {@link saveToolArgsOrder} as the `JSON.stringify` replacer, and pass what is read
+ * back through {@link restoreToolArgsOrder}.
+ */
 
 /**
  * The key names of a value in the order they were written: a name, or a name with the order of the
@@ -6,7 +12,7 @@ import { toPgJson } from '../../db/sanitize-json';
  */
 type KeyOrder = (string | [string, KeyOrder] | KeyOrder | null)[] | null;
 
-/** Where a saved tool call keeps the order of its `args`. Only this adapter sees it. */
+/** Where the order is saved. It sits next to the arguments, so SQL that edits other fields keeps it. */
 const ARGS_KEYS = '__argsKeys';
 
 function keyOrder(value: unknown): KeyOrder {
@@ -37,27 +43,32 @@ function inKeyOrder(value: unknown, order: unknown): unknown {
   return Object.fromEntries([...ordered, ...rest]);
 }
 
-/**
- * `toPgJson` for a saved run. `jsonb` doesn't keep the order of object keys, and a model's tool call
- * has to be replayed to it as it was written, so each tool call is saved with the order of its
- * arguments' keys. It sits next to `args`, so SQL that moves or edits other fields keeps it.
- */
-export function toRunJson(value: unknown): string {
-  return toPgJson(value, (_key, node) => {
-    if (typeof node?.toolCallId !== 'string') return node;
-    const order = keyOrder(node.args);
-    return order ? { ...node, [ARGS_KEYS]: order } : node;
-  });
+/** The field of `node` that holds arguments: a tool call's `args`, or the `value` a state patch sets in them. */
+function argsField(node: any): 'args' | 'value' | undefined {
+  if (typeof node?.toolCallId === 'string') return 'args';
+  if (node?.op === 'set' && Array.isArray(node.path) && node.path.includes('args')) return 'value';
+  return undefined;
 }
 
-/** Undoes {@link toRunJson} on a parsed value, in place. Values saved without an order stay as they are. */
-export function fromRunJson<T>(value: T): T {
+/** A `JSON.stringify` replacer that saves the key order of tool call arguments beside them. */
+export function saveToolArgsOrder(_key: string, node: any): unknown {
+  const field = argsField(node);
+  const order = field && keyOrder(node[field]);
+  return order ? { ...node, [ARGS_KEYS]: order } : node;
+}
+
+/**
+ * Applies and removes, in place, the key order {@link saveToolArgsOrder} saved in a parsed value.
+ * Values saved without an order stay as they are.
+ */
+export function restoreToolArgsOrder<T>(value: T): T {
   if (!value || typeof value !== 'object') return value;
   const node = value as Record<string, unknown>;
   if (Object.hasOwn(node, ARGS_KEYS)) {
-    node.args = inKeyOrder(node.args, node[ARGS_KEYS]);
+    const field = argsField(node);
+    if (field) node[field] = inKeyOrder(node[field], node[ARGS_KEYS]);
     delete node[ARGS_KEYS];
   }
-  for (const child of Object.values(node)) fromRunJson(child);
+  for (const child of Object.values(node)) restoreToolArgsOrder(child);
   return value;
 }

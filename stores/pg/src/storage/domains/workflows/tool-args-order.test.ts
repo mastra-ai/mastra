@@ -114,6 +114,39 @@ describe('tool call arguments in saved workflow runs', () => {
     expect((await check()).context.llm.metadata.__continuationStarted).toBe(true);
   });
 
+  it('keeps the key order of arguments that a patch sets without their tool call', async () => {
+    const runId = randomUUID();
+    const pending = { toolCallId: 'a', toolName: 'weather' };
+    const edited = { zip: '1', city: 'Rome', options: { z: 1, a: 2 } };
+    await workflows.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId,
+      header: header(runId),
+      steps: { llm: step([pending, call('b')], 'success', { startedBy: 'e0' }) },
+      state: { calls: [pending] },
+    });
+    await workflows.appendWorkflowRunEntries({
+      workflowName,
+      runId,
+      steps: {},
+      stepPatches: {
+        llm: [
+          { op: 'set', path: ['output', 0, 'args'], value: args() },
+          { op: 'set', path: ['output', 1, 'args'], value: edited },
+          { op: 'set', path: ['output', 1, 'args', 'options'], value: { units: 'f', days: [] } },
+        ],
+      },
+      statePatch: [{ op: 'set', path: ['calls', 0, 'args'], value: args() }],
+    });
+
+    const run = (await workflows.loadWorkflowSnapshot({ workflowName, runId, storageVersion: 2 }))! as any;
+    const expected = [call('a'), call('b', { ...edited, options: { units: 'f', days: [] } })];
+    expect(run.context.llm.output).toStrictEqual(expected);
+    expect(text(run.context.llm.output.map((c: any) => c.args))).toBe(text(expected.map(c => c.args)));
+    expect(run.value.calls).toStrictEqual([call('a')]);
+    expect(text(run.value.calls[0].args)).toBe(text(args()));
+  });
+
   it('loads rows saved without the key order, and rows another version edited since', async () => {
     const table = `"${schemaName}".mastra_workflow_snapshot`;
     const save = async (calls: unknown[]) => {

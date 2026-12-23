@@ -1,3 +1,4 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   materializeState,
@@ -87,7 +88,9 @@ import {
 import type { Queryable } from '../../db/run-fencing';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
-import { fromRunJson, toRunJson } from './tool-args-order';
+
+/** A saved run as JSON. `jsonb` reorders keys, so tool call arguments are saved with their key order. */
+const toRunJson = (value: unknown) => toPgJson(value, saveToolArgsOrder);
 
 function getSchemaName(schema?: string) {
   return schema ? `"${schema}"` : '"public"';
@@ -514,7 +517,7 @@ function markedContinued(stored: StepResult<any, any, any, any>): StepResult<any
 /** The entries of {@link EntryRow} rows; an undefined payload reads back as undefined, as in v1. */
 function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
   return rows.map((row): WorkflowRunEntry => {
-    const payload = row.absent ? undefined : fromRunJson(row.payload);
+    const payload = row.absent ? undefined : restoreToolArgsOrder(row.payload);
     switch (row.kind) {
       case 'step':
         return {
@@ -657,7 +660,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     return {
       workflowName: row.workflow_name as string,
       runId: row.run_id as string,
-      snapshot: fromRunJson(parsedSnapshot),
+      snapshot: restoreToolArgsOrder(parsedSnapshot),
       resourceId: row.resourceId as string,
       createdAt: new Date(row.createdAtZ || (row.createdAt as string)),
       updatedAt: new Date(row.updatedAtZ || (row.updatedAt as string)),
@@ -2680,7 +2683,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         }
 
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot: WorkflowRunState = fromRunJson(
+        const snapshot: WorkflowRunState = restoreToolArgsOrder(
           typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
         );
         assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
@@ -2813,7 +2816,7 @@ export class WorkflowsPG extends WorkflowsStorage {
 
         // Parse existing snapshot
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot = fromRunJson(
+        const snapshot = restoreToolArgsOrder(
           typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
         );
 
@@ -3015,7 +3018,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         keys: { workflow_name: workflowName, run_id: runId },
       });
 
-      return result ? fromRunJson(result.snapshot) : null;
+      return result ? restoreToolArgsOrder(result.snapshot) : null;
     } catch (error) {
       throw new MastraError(
         {
