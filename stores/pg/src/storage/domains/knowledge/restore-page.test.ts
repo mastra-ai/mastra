@@ -1,4 +1,5 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import type { KnowledgeSchemaPredecessors } from '@mastra/core/knowledge';
 import { MastraCompositeStore } from '@mastra/core/storage';
 import type { KnowledgePage } from '@mastra/core/storage';
 import { Pool } from 'pg';
@@ -82,6 +83,56 @@ it('restores the original record, notes, both link directions and activity but n
     'page-restored',
   );
   await expect(restore(deleted)).rejects.toMatchObject({ reason: 'changed' });
+});
+
+it('restores a page bound to a listed earlier schema definition and refuses an unlisted one', async () => {
+  const open = (
+    extra: Record<string, { type: 'string' }>,
+    schemaPredecessors?: Record<string, KnowledgeSchemaPredecessors>,
+  ) =>
+    new Knowledge({
+      storage,
+      scopes,
+      propertySchemas: {
+        order: {
+          strict: true,
+          revision: 'v1',
+          types: {
+            sale: {
+              label: 'Sale',
+              propertiesSchema: {
+                type: 'object',
+                properties: { count: { type: 'number' }, ...extra },
+                required: ['count'],
+              },
+            },
+          },
+        },
+      },
+      ...(schemaPredecessors && { schemaPredecessors }),
+    });
+  const facts = { schema: 'order', type: 'sale', properties: { count: 1 } };
+  const added = { note: { type: 'string' as const } };
+  const { page } = await open({}).upsertPage({ scope, path: 'order', name: 'Order', ...facts });
+  const { page: later } = await open(added).upsertPage({ scope, path: 'later', name: 'Later', ...facts });
+  const current = later.schemaBinding!.fingerprint;
+  const binding = page.schemaBinding!;
+  expect(binding.fingerprint).not.toBe(current);
+  const deleted = await remove(page);
+
+  const unlisted = { order: { current, bindings: [{ ...binding, fingerprint: 'unlisted' }] } };
+  for (const predecessors of [undefined, unlisted])
+    await expect(open(added, predecessors).restoreDeletedPage(input(deleted))).rejects.toMatchObject({
+      reason: 'schema_invalid',
+    });
+
+  const listed = { order: { current, bindings: [binding] } };
+  expect(await open(added, listed).restoreDeletedPage(input(deleted))).toMatchObject({
+    id: page.id,
+    version: deleted.version + 1,
+    properties: { count: 1 },
+    schemaBinding: binding,
+  });
 });
 
 it('requires a live parent and restores a sequence child in place', async () => {
