@@ -57,6 +57,7 @@ const ACTIVITY_LABELS: Record<KnowledgeActivityAction, string> = {
   'page-moved': 'Page moved',
   'page-merged': 'Page merged',
   'page-deleted': 'Page deleted',
+  'page-restored': 'Page restored',
   'note-added': 'Note added',
   'note-restamped': 'Note restamped',
   'note-removed': 'Note removed',

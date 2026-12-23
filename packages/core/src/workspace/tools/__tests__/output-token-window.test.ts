@@ -9,11 +9,15 @@ import { applyTokenLimit, applyTokenLimitSandwich, truncateOutput } from '../out
 // Records the length of every string handed to tokenx, so a test can prove the
 // exact (slow) estimator never walks the whole of a huge output (#30951).
 // `cap` turns a synchronous runaway loop into a thrown error instead of a hung test.
-const scanned = vi.hoisted(() => ({ lengths: [] as number[], cap: Infinity }));
-const record = (length: number) => {
-  scanned.lengths.push(length);
-  if (scanned.lengths.length > scanned.cap) throw new Error(`tokenx called more than ${scanned.cap} times`);
-};
+// Hoisted because some modules count tokens while they are being imported.
+const { scanned, record } = vi.hoisted(() => {
+  const scanned = { lengths: [] as number[], cap: Infinity };
+  const record = (length: number) => {
+    scanned.lengths.push(length);
+    if (scanned.lengths.length > scanned.cap) throw new Error(`tokenx called more than ${scanned.cap} times`);
+  };
+  return { scanned, record };
+});
 vi.mock('tokenx', async importOriginal => {
   const actual = await importOriginal<typeof import('tokenx')>();
   return {

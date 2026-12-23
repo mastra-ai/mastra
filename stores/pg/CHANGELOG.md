@@ -1,5 +1,53 @@
 # @mastra/pg
 
+## 1.42.0-alpha.10
+
+### Minor Changes
+
+- Added transactional Knowledge page restoration in PostgreSQL. Restoring a deleted page preserves its ID and sequence placement without overwriting a replacement page or recreating pins. ([#34295](https://github.com/mastra-ai/mastra/pull/34295))
+
+  ```ts
+  const knowledge = new Knowledge({ storage: new PostgresStore({ id: 'app', connectionString }), scopes });
+  const restored = await knowledge.restoreDeletedPage({
+    id: deleted.id,
+    // The page's version after the deletion.
+    expectedVersion: deleted.version,
+
+    // Runs inside the write transaction. `canRestore` is your own access and ownership check.
+    check: async ({ page, parent }) => ((await canRestore(page, parent)) ? 'allow' : 'access_denied'),
+  });
+  ```
+
+### Patch Changes
+
+- Fixed `PostgresStore` startup hanging when a long-running transaction blocks an index build. A concurrent index build now waits up to 5 seconds on a lock, then logs a warning and is skipped; the next startup builds it. Unique indexes are never skipped, so they still wait. Time spent building the index is not limited. Connections through a transaction pooler such as PgBouncer still wait as before. ([#34333](https://github.com/mastra-ai/mastra/pull/34333))
+
+- Made `knowledge.reembed()` faster on databases with network latency. Pages, notes and timeline items embedded in one call are now stored together instead of one at a time, and index records are written in one statement per batch. ([#34336](https://github.com/mastra-ai/mastra/pull/34336))
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+
+## 1.42.0-alpha.9
+
+### Patch Changes
+
+- Fixed a notification summary being posted twice when two dispatches run over the same due notifications at once, for example two instances whose schedulers fire the same tick, or one dispatch step that is delivered twice. Each dispatch now claims a notification's due summary before sending it, and only the dispatch that claims it summarizes it. The summary signal id is now derived from the notifications it summarizes, so a summary that is still sent twice is written as one message. ([#34290](https://github.com/mastra-ai/mastra/pull/34290))
+
+  Notifications storage gains `claimNotificationSummary({ threadId, id, now })`, a conditional write that clears `summaryAt` only while the summary is due. The PostgreSQL, LibSQL and MongoDB adapters implement it natively. Other adapters fall back to a read then a write, which is not atomic.
+
+- Updated dependencies [[`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`d64f1d2`](https://github.com/mastra-ai/mastra/commit/d64f1d28d12a10213f8578a41e7a2fea09fe9927), [`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`4debf72`](https://github.com/mastra-ai/mastra/commit/4debf7240e7609c0058d2ea9844ba1e6edc963c4), [`2a8ae46`](https://github.com/mastra-ai/mastra/commit/2a8ae468cb90095a47698df079cb8af92235e0c5), [`4bf8b94`](https://github.com/mastra-ai/mastra/commit/4bf8b94578a3a795156750b0c6093c8a24b7f10d), [`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`98da857`](https://github.com/mastra-ai/mastra/commit/98da85750dc0885bb331920303765336713f4b94), [`1cb89da`](https://github.com/mastra-ai/mastra/commit/1cb89da68f489f90dff4b3ece06db84eb33228f7), [`e2ea225`](https://github.com/mastra-ai/mastra/commit/e2ea225fda3beeeb1d8cdd0ed254f75140c60fea), [`c22b6d1`](https://github.com/mastra-ai/mastra/commit/c22b6d11ba46e8ddc88de8cd206c91a9a66bf106), [`e9b5e3d`](https://github.com/mastra-ai/mastra/commit/e9b5e3d06e1286e6cb72ca24d58051032d7a1279), [`5aa7eae`](https://github.com/mastra-ai/mastra/commit/5aa7eae7b5def772acdc3e8977723b88e6d6b982), [`c6a2d0b`](https://github.com/mastra-ai/mastra/commit/c6a2d0b041fc76035066a62dea4924c59912be36), [`0353292`](https://github.com/mastra-ai/mastra/commit/0353292b7c5449f0724c58a7f2664ba1621d5233), [`d9b03c8`](https://github.com/mastra-ai/mastra/commit/d9b03c8310093b7c27c8f7733d20b96d6b590def), [`0396e4c`](https://github.com/mastra-ai/mastra/commit/0396e4cdf30e10c0539627ac25bb38faacdda81e), [`d376d00`](https://github.com/mastra-ai/mastra/commit/d376d0030cf66d6d0d0794ee51f955f06941faeb), [`791969d`](https://github.com/mastra-ai/mastra/commit/791969de57241cb4d04910e8fbbad91bb67321ca)]:
+  - @mastra/core@1.92.0-alpha.12
+
+## 1.42.0-alpha.8
+
+### Patch Changes
+
+- Fixed a race where a Knowledge note could be saved on a page or scope that was being deleted, leaving a saved note nobody could see. Adding, restamping, restoring and batch-adding notes now lock the page and stamp scopes they attach to, and check them again once the lock is held. When the delete wins, adding, restamping and batch-adding a note fail with `KnowledgeNotFoundError` instead of being saved, and restoring a note fails when its page or a stamp scope is a retired scope. A note that commits first is seen by the delete, so a scope that still has notes is never deleted from under them. Batch page deletes now lock the pages they delete. Concurrent notes on the same page still don't wait for each other. ([#34169](https://github.com/mastra-ai/mastra/pull/34169))
+
+  One exception is unchanged: a removed note on an ordinary page that has since been deleted can still be restored. It comes back hidden with that page, like the page's other notes, because deleting a page keeps its notes.
+
+- Updated dependencies [[`f55c398`](https://github.com/mastra-ai/mastra/commit/f55c3987a16b9d75bfa0937ed64620e90a05be14), [`cb4a429`](https://github.com/mastra-ai/mastra/commit/cb4a429b757b7349d036057c95bf3ff8cb8189a8), [`0b26a1e`](https://github.com/mastra-ai/mastra/commit/0b26a1e3ada112b0d392d5f1c58f1db6a30fd0ae), [`aacb80c`](https://github.com/mastra-ai/mastra/commit/aacb80ce0ceb96e62b42b3f423ca1b35be4b5dac), [`71fb150`](https://github.com/mastra-ai/mastra/commit/71fb150e360afa63e8741e573666dddffe82cea3), [`5301b2c`](https://github.com/mastra-ai/mastra/commit/5301b2cd5154c80e25ec961d7a5dacc240112609), [`f46b776`](https://github.com/mastra-ai/mastra/commit/f46b776087e68002bfcce5da3f443c58db0dc2b7), [`6fa174c`](https://github.com/mastra-ai/mastra/commit/6fa174c9e310aa9ec29c24717c75a994464b5a06), [`1d59fd5`](https://github.com/mastra-ai/mastra/commit/1d59fd5092900efc7f3211459f6581a9909c02b3), [`3ecac7a`](https://github.com/mastra-ai/mastra/commit/3ecac7a22287d88182c07d7cfdf99bca03d1e27a), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b)]:
+  - @mastra/core@1.92.0-alpha.11
+
 ## 1.42.0-alpha.7
 
 ### Patch Changes

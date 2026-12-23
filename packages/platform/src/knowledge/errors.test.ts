@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { MastraError } from '@mastra/core/error';
 import {
   KnowledgeConflictError,
   KnowledgeMoveTooLargeError,
@@ -167,4 +168,21 @@ it('still fails getScopeDeclarations for a missing instance, any other 404, or a
   await expect(elsewhere.getScopeDeclarations()).rejects.toThrow('Not Found');
   const broken = await storageAnswering(500, { title: 'Internal Server Error' });
   await expect(broken.getScopeDeclarations()).rejects.toThrow('Internal Server Error');
+});
+
+it('rebuilds a stable error ID from the service, and logs the ID instead of the message', async () => {
+  const code = 'KNOWLEDGE_PAGE_MOVE_CYCLE';
+  const storage = await storageAnswering(400, { code, detail: 'private refusal text' });
+  const error = await storage.listPages({ read: 'all' }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(MastraError);
+  expect(error).toMatchObject({ id: code, status: 400, message: 'private refusal text' });
+  expect(JSON.parse(JSON.stringify(error))).toMatchObject({ code, message: code });
+  expect(String(error)).not.toContain('private');
+});
+
+it('takes no ID from a code that is not a Knowledge one', async () => {
+  const storage = await storageAnswering(400, { code: 'SOMETHING_ELSE', detail: 'other failure' });
+  const error = await storage.listPages({ read: 'all' }).catch((e: unknown) => e);
+  expect(error).not.toHaveProperty('id');
+  expect(error).toMatchObject({ status: 400, message: 'other failure' });
 });

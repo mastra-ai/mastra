@@ -1,5 +1,74 @@
 # @mastra/playground-ui
 
+## 75.2.0-alpha.13
+
+### Patch Changes
+
+- Improved Knowledge hover cards. They show the page's name, where it lives in page names (Acme › Support), then its kind as a badge with its child and link counts, instead of the raw page address. This applies in the graph and on page links in chat. ([#34273](https://github.com/mastra-ai/mastra/pull/34273))
+
+  `KnowledgePageCard` no longer takes `pageRef`. Pass `path` instead:
+
+  ```tsx
+  // Before
+  <KnowledgePageCard name="Refunds" kind="Page" pageRef="org:acme#policies/refunds" />
+  // After
+  <KnowledgePageCard name="Refunds" kind="Page" path="Acme › Policies" />
+  ```
+
+- Added a "Page restored" entry to the page activity list in the Knowledge explorer. ([#34295](https://github.com/mastra-ai/mastra/pull/34295))
+
+- Fixed the Add filter menu so an open property keeps its chevron on the right, where every other row has it, instead of moving it before the label. ([#33548](https://github.com/mastra-ai/mastra/pull/33548))
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`fbaa984`](https://github.com/mastra-ai/mastra/commit/fbaa984e483e75b8286ce781b41e95a9e3a56e2b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`4bb2264`](https://github.com/mastra-ai/mastra/commit/4bb226480b53d250d40f2349ec8c86ea92333376), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+  - @mastra/ai-sdk@1.12.5-alpha.3
+  - @mastra/client-js@1.67.0-alpha.13
+  - @mastra/react@1.20.0-alpha.13
+
+## 75.2.0-alpha.12
+
+### Patch Changes
+
+- Improved Knowledge graph level changes. Circles now swing past each other on a gentle arc instead of sliding through each other, a second click mid-move continues from where the circle is, and the view keeps the focused page's parent and children on screen when they fit. ([#34275](https://github.com/mastra-ai/mastra/pull/34275))
+
+- Knowledge graph circles now look like our cards: the same raised surface, rim, hover and press. The focused page is marked by the card's focus rim instead of a heavy border. Scopes keep their blue through a light tint and a thin outline, without the uppercase "SCOPE" label; a custom scope label such as "Organization" still shows. Names and kinds use the regular text styles, and the link lines are thinner. ([#34272](https://github.com/mastra-ai/mastra/pull/34272))
+
+- Improved Knowledge graph transitions. Lines and arrowheads now fade in as the circles reach their places, instead of pointing at empty space while the circles move. Reduced motion turns the animation off. ([#34275](https://github.com/mastra-ai/mastra/pull/34275))
+
+- Clicking a node in the Knowledge graph no longer shifts the whole explorer up when the window is short. The open page panel's content was leaking into the page's height, and focusing the clicked node scrolled the page. ([#34274](https://github.com/mastra-ai/mastra/pull/34274))
+
+- Improved the Knowledge graph legend. It is shorter and has two groups: pages and lines. A row shows only while its page type or line is on screen. The legend no longer covers the zoom controls. ([#34275](https://github.com/mastra-ai/mastra/pull/34275))
+
+  Every parent-to-child line now uses one quiet dashed style with an arrowhead at the child. Pages linked from far away draw as ordinary circles with muted names.
+
+- Fixed circles vanishing and jumping when moving between levels in the Knowledge graph. Every circle now glides to its new place. ([#34275](https://github.com/mastra-ai/mastra/pull/34275))
+
+- Improved Knowledge graph zoom on large knowledge bases. Removed graph lines from keyboard navigation, and added page names, keyboard instructions and focus rings for screen reader and keyboard users. ([#34271](https://github.com/mastra-ai/mastra/pull/34271))
+
+- Pressing Escape on a Knowledge page you opened from a graph node now takes you back to the graph, with that page still selected and its node focused. Escape still goes first to anything open on top of the page, like a menu, a popover or a text field. ([#34274](https://github.com/mastra-ai/mastra/pull/34274))
+
+- Improved the Knowledge graph view. Plain pages no longer repeat "Page" inside every circle, and a parent page shows its up icon without a truncated "Parent" label. Hovering a circle shows its full name when the circle cuts it short or the graph is zoomed too far out to read it. Legend marks line up in one column, and Pinned appears only when a pinned page is drawn. Scopes keep their blue, now as a solid tint instead of a see-through one. The radial layout and the link and page colors are unchanged. ([#34272](https://github.com/mastra-ai/mastra/pull/34272))
+- Updated dependencies [[`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`d64f1d2`](https://github.com/mastra-ai/mastra/commit/d64f1d28d12a10213f8578a41e7a2fea09fe9927), [`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`4debf72`](https://github.com/mastra-ai/mastra/commit/4debf7240e7609c0058d2ea9844ba1e6edc963c4), [`2a8ae46`](https://github.com/mastra-ai/mastra/commit/2a8ae468cb90095a47698df079cb8af92235e0c5), [`4bf8b94`](https://github.com/mastra-ai/mastra/commit/4bf8b94578a3a795156750b0c6093c8a24b7f10d), [`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`98da857`](https://github.com/mastra-ai/mastra/commit/98da85750dc0885bb331920303765336713f4b94), [`1cb89da`](https://github.com/mastra-ai/mastra/commit/1cb89da68f489f90dff4b3ece06db84eb33228f7), [`e2ea225`](https://github.com/mastra-ai/mastra/commit/e2ea225fda3beeeb1d8cdd0ed254f75140c60fea), [`c22b6d1`](https://github.com/mastra-ai/mastra/commit/c22b6d11ba46e8ddc88de8cd206c91a9a66bf106), [`e9b5e3d`](https://github.com/mastra-ai/mastra/commit/e9b5e3d06e1286e6cb72ca24d58051032d7a1279), [`5aa7eae`](https://github.com/mastra-ai/mastra/commit/5aa7eae7b5def772acdc3e8977723b88e6d6b982), [`c6a2d0b`](https://github.com/mastra-ai/mastra/commit/c6a2d0b041fc76035066a62dea4924c59912be36), [`0353292`](https://github.com/mastra-ai/mastra/commit/0353292b7c5449f0724c58a7f2664ba1621d5233), [`d9b03c8`](https://github.com/mastra-ai/mastra/commit/d9b03c8310093b7c27c8f7733d20b96d6b590def), [`0396e4c`](https://github.com/mastra-ai/mastra/commit/0396e4cdf30e10c0539627ac25bb38faacdda81e), [`d376d00`](https://github.com/mastra-ai/mastra/commit/d376d0030cf66d6d0d0794ee51f955f06941faeb), [`791969d`](https://github.com/mastra-ai/mastra/commit/791969de57241cb4d04910e8fbbad91bb67321ca)]:
+  - @mastra/core@1.92.0-alpha.12
+  - @mastra/client-js@1.67.0-alpha.12
+  - @mastra/memory@1.45.1-alpha.5
+  - @mastra/ai-sdk@1.12.5-alpha.2
+  - @mastra/react@1.20.0-alpha.12
+
+## 75.2.0-alpha.11
+
+### Patch Changes
+
+- Fixed the model pickers recommending outdated models. When a release date is missing, they now compare the version in the model's name, so a new model is recommended even before its release date is known. Models listed under Alibaba now count as Qwen. ([#34208](https://github.com/mastra-ai/mastra/pull/34208))
+
+  The Factory model pickers also no longer offer deprecated models, such as Claude Opus 4.1. A deprecated model you already selected stays in the list and keeps working.
+
+- Updated dependencies [[`f55c398`](https://github.com/mastra-ai/mastra/commit/f55c3987a16b9d75bfa0937ed64620e90a05be14), [`cb4a429`](https://github.com/mastra-ai/mastra/commit/cb4a429b757b7349d036057c95bf3ff8cb8189a8), [`0b26a1e`](https://github.com/mastra-ai/mastra/commit/0b26a1e3ada112b0d392d5f1c58f1db6a30fd0ae), [`0b26a1e`](https://github.com/mastra-ai/mastra/commit/0b26a1e3ada112b0d392d5f1c58f1db6a30fd0ae), [`aacb80c`](https://github.com/mastra-ai/mastra/commit/aacb80ce0ceb96e62b42b3f423ca1b35be4b5dac), [`71fb150`](https://github.com/mastra-ai/mastra/commit/71fb150e360afa63e8741e573666dddffe82cea3), [`5301b2c`](https://github.com/mastra-ai/mastra/commit/5301b2cd5154c80e25ec961d7a5dacc240112609), [`f46b776`](https://github.com/mastra-ai/mastra/commit/f46b776087e68002bfcce5da3f443c58db0dc2b7), [`6fa174c`](https://github.com/mastra-ai/mastra/commit/6fa174c9e310aa9ec29c24717c75a994464b5a06), [`fcfac79`](https://github.com/mastra-ai/mastra/commit/fcfac7927dc7d04d550454b090aa72b33936eb94), [`1d59fd5`](https://github.com/mastra-ai/mastra/commit/1d59fd5092900efc7f3211459f6581a9909c02b3), [`3ecac7a`](https://github.com/mastra-ai/mastra/commit/3ecac7a22287d88182c07d7cfdf99bca03d1e27a), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b)]:
+  - @mastra/core@1.92.0-alpha.11
+  - @mastra/client-js@1.67.0-alpha.11
+  - @mastra/react@1.20.0-alpha.11
+  - @mastra/memory@1.45.1-alpha.4
+  - @mastra/ai-sdk@1.12.5-alpha.2
+
 ## 75.2.0-alpha.10
 
 ### Minor Changes
