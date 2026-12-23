@@ -556,6 +556,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
        * chunk (an error chunk without an Error) falls back too, since readers fail the step from it.
        * @returns The chunk to publish, and whether it is final here
        */
+      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
+      let processorRetryCount = 0;
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
         chunk: T,
         isValid: (processed: T) => boolean = () => true,
@@ -984,7 +986,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
       const runConstants = await readRunConstants();
-      let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
       }
