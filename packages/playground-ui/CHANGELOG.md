@@ -1,5 +1,29 @@
 # @mastra/playground-ui
 
+## 75.2.0-alpha.13
+
+### Patch Changes
+
+- Improved Knowledge hover cards. They show the page's name, where it lives in page names (Acme › Support), then its kind as a badge with its child and link counts, instead of the raw page address. This applies in the graph and on page links in chat. ([#34273](https://github.com/mastra-ai/mastra/pull/34273))
+
+  `KnowledgePageCard` no longer takes `pageRef`. Pass `path` instead:
+
+  ```tsx
+  // Before
+  <KnowledgePageCard name="Refunds" kind="Page" pageRef="org:acme#policies/refunds" />
+  // After
+  <KnowledgePageCard name="Refunds" kind="Page" path="Acme › Policies" />
+  ```
+
+- Added a "Page restored" entry to the page activity list in the Knowledge explorer. ([#34295](https://github.com/mastra-ai/mastra/pull/34295))
+
+- Fixed the Add filter menu so an open property keeps its chevron on the right, where every other row has it, instead of moving it before the label. ([#33548](https://github.com/mastra-ai/mastra/pull/33548))
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`fbaa984`](https://github.com/mastra-ai/mastra/commit/fbaa984e483e75b8286ce781b41e95a9e3a56e2b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`4bb2264`](https://github.com/mastra-ai/mastra/commit/4bb226480b53d250d40f2349ec8c86ea92333376), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+  - @mastra/ai-sdk@1.12.5-alpha.3
+  - @mastra/client-js@1.67.0-alpha.13
+  - @mastra/react@1.20.0-alpha.13
+
 ## 75.2.0-alpha.12
 
 ### Patch Changes
