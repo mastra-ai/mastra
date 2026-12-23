@@ -1,6 +1,6 @@
 /**
  * COR-1727: an evented run's later steps can run on a process that did not start it. A processor's
- * `durableState` keys travel with the run, so the processor continues where the last step left it.
+ * `durableState` travels with the run, so the processor continues where the last step left it.
  *
  * Two Mastra instances share one storage and one pubsub. To hand the run to the other process, the
  * one running a model step stops its workers while that step is still running.
@@ -13,7 +13,6 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import type { InputProcessor, OutputProcessor } from '../../../processors';
-import { TokenLimiter } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -74,12 +73,15 @@ describe("a processor's durableState on an evented run whose steps run on severa
     notes = 1,
     inputProcessors = () => [],
     outputProcessors = () => [],
+    starterRunsSteps = true,
   }: {
     hosts: Process[];
     finishOn?: Process;
     notes?: number;
     inputProcessors?: (process: Process) => InputProcessor[];
     outputProcessors?: (process: Process) => OutputProcessor[];
+    /** Whether process A, which starts the run, runs workers. Without them, every step runs on B. */
+    starterRunsSteps?: boolean;
   }) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
@@ -117,12 +119,20 @@ describe("a processor's durableState on an evented run whose steps run on severa
         outputProcessors: outputProcessors(process),
         durable: { executionEngine: 'evented' },
       });
-      const mastra = new Mastra({ agents: { 'limited-agent': agent }, storage, pubsub, cache, logger: false });
+      const mastra = new Mastra({
+        agents: { 'limited-agent': agent },
+        storage,
+        pubsub,
+        cache,
+        logger: false,
+        ...(process === 'A' && !starterRunsSteps ? { workers: false as const } : {}),
+      });
       cleanup.push(() => mastra.shutdown());
       return mastra;
     };
     const processes = { A: instance('A'), B: instance('B') };
-    await processes.A.startWorkers();
+    // Process A always starts the run; the first model step runs on hosts[0].
+    await processes[hosts[0]!].startWorkers();
 
     const output = await processes.A.getAgent('limited-agent').stream('Take a note.', { maxSteps: hosts.length });
     const chunks: any[] = [];
@@ -150,26 +160,57 @@ describe("a processor's durableState on an evented run whose steps run on severa
     return { chunks, modelCalls: calls() };
   }
 
+  const next = (value: unknown) => ((value as number | undefined) ?? 0) + 1;
+
+  /** Counts the answers it sees in `durableState`, logging each count and where it ran. */
+  const answerCounter = (process: Process, log: string[]): OutputProcessor => ({
+    id: 'answer-counter',
+    processOutputStream: async ({ part, durableState }) => {
+      if (part.type === 'text-delta') {
+        durableState.answers = next(durableState.answers);
+        log.push(`step:${durableState.answers}@${process}`);
+      }
+      return part;
+    },
+  });
+
   it.each([
     { where: 'on one process', hosts: ['A', 'A'] as Process[] },
     { where: 'on another process', hosts: ['A', 'B'] as Process[] },
-  ])("counts TokenLimiter's limit across the run's steps $where", async ({ hosts }) => {
-    // Ten tokens a step: the first step's text fits under the limit, the second's does not.
-    const result = await run({ hosts, outputProcessors: () => [new TokenLimiter({ limit: 15 })] });
+  ])("continues a processor's durableState across the run's steps $where", async ({ hosts }) => {
+    const log: string[] = [];
+
+    const result = await run({ hosts, outputProcessors: process => [answerCounter(process, log)] });
 
     expect(result.modelCalls).toBe(2);
-    expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([TEXT]);
-    expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
+    expect(log).toEqual([`step:1@${hosts[0]}`, `step:2@${hosts[1]}`]);
   });
 
-  it('carries the state of an input processor that only takes part in the model request', async () => {
+  it("keeps a processor's state to the process it ran in", async () => {
+    const log: string[] = [];
+    const counter = (process: Process): OutputProcessor => ({
+      id: 'answer-counter',
+      processOutputStream: async ({ part, state }) => {
+        if (part.type === 'text-delta') {
+          state.answers = next(state.answers);
+          log.push(`step:${state.answers}@${process}`);
+        }
+        return part;
+      },
+    });
+
+    await run({ hosts: ['A', 'B'], outputProcessors: process => [counter(process)] });
+
+    expect(log).toEqual(['step:1@A', 'step:1@B']);
+  });
+
+  it('continues the durableState of an input processor that only takes part in the model request', async () => {
     const log: string[] = [];
     const requests = (process: Process): InputProcessor => ({
       id: 'request-counter',
-      durableState: ['requests'],
-      processLLMRequest: async ({ state }) => {
-        state.requests = ((state.requests as number | undefined) ?? 0) + 1;
-        log.push(`request:${state.requests}@${process}`);
+      processLLMRequest: async ({ durableState }) => {
+        durableState.requests = next(durableState.requests);
+        log.push(`request:${durableState.requests}@${process}`);
       },
     });
 
@@ -179,23 +220,21 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(log).toEqual(['request:1@A', 'request:2@B']);
   });
 
-  it('carries the keys of every processor that shares an id', async () => {
+  it('gives processors that share an id one durableState', async () => {
     const log: string[] = [];
     const requests = (process: Process): InputProcessor => ({
       id: 'counter',
-      durableState: ['requests'],
-      processLLMRequest: async ({ state }) => {
-        state.requests = ((state.requests as number | undefined) ?? 0) + 1;
-        log.push(`request:${state.requests}@${process}`);
+      processLLMRequest: async ({ durableState }) => {
+        durableState.requests = next(durableState.requests);
+        log.push(`request:${durableState.requests}@${process}`);
       },
     });
     const answers = (process: Process): OutputProcessor => ({
       id: 'counter',
-      durableState: ['answers'],
-      processOutputStream: async ({ part, state }) => {
+      processOutputStream: async ({ part, durableState }) => {
         if (part.type === 'text-delta') {
-          state.answers = ((state.answers as number | undefined) ?? 0) + 1;
-          log.push(`answer:${state.answers}@${process}`);
+          durableState.answers = next(durableState.answers);
+          log.push(`answer:${durableState.answers}/${durableState.requests}@${process}`);
         }
         return part;
       },
@@ -208,24 +247,15 @@ describe("a processor's durableState on an evented run whose steps run on severa
     });
 
     expect(result.modelCalls).toBe(2);
-    expect(log).toEqual(['request:1@A', 'answer:1@A', 'request:2@B', 'answer:2@B']);
+    expect(log).toEqual(['request:1@A', 'answer:1/1@A', 'request:2@B', 'answer:2/2@B']);
   });
 
-  it('gives a process that ran an earlier step the carried state, not its own copy', async () => {
+  it('gives a process that ran an earlier step the saved values, not its own copy', async () => {
     const log: string[] = [];
-    // Counts the answers it sees; stream counts carry, and the final count is read at the end.
     const counter = (process: Process): OutputProcessor => ({
-      id: 'answer-counter',
-      durableState: ['answers'],
-      processOutputStream: async ({ part, state }) => {
-        if (part.type === 'text-delta') {
-          state.answers = ((state.answers as number | undefined) ?? 0) + 1;
-          log.push(`step:${state.answers}@${process}`);
-        }
-        return part;
-      },
-      processOutputResult: async ({ messages, state }) => {
-        log.push(`result:${state.answers}@${process}`);
+      ...answerCounter(process, log),
+      processOutputResult: async ({ messages, durableState }) => {
+        log.push(`result:${durableState.answers}@${process}`);
         return messages;
       },
     });
@@ -237,36 +267,71 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(log).toEqual(['step:1@A', 'step:2@B', 'result:2@A']);
   });
 
+  it('gives the first model step what processInput put in durableState when another process runs it', async () => {
+    const log: string[] = [];
+    const tagger = (process: Process): InputProcessor => ({
+      id: 'tagger',
+      processInput: async ({ messages, durableState }) => {
+        durableState.tag = `from-${process}`;
+        return messages;
+      },
+      processInputStep: async ({ durableState }) => {
+        log.push(`step:${durableState.tag}@${process}`);
+      },
+    });
+
+    // A starts the run and runs processInput; B runs both model steps.
+    const result = await run({
+      hosts: ['B', 'B'],
+      starterRunsSteps: false,
+      inputProcessors: process => [tagger(process)],
+    });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['step:from-A@B', 'step:from-A@B']);
+  });
+
   it.each([
-    { where: 'on one process', hosts: ['A', 'A'] as Process[], expected: ['step:1', 'tool:1', 'chunk:99', 'step:2'] },
+    {
+      where: 'on one process',
+      hosts: ['A', 'A'] as Process[],
+      expected: ['step:1', 'tool:1', 'refused', 'chunk:1', 'refused', 'step:2'],
+    },
     {
       where: 'when another process ran the last model step',
       hosts: ['A', 'B', 'A'] as Process[],
-      // B holds no copy of the conversation, so the first call's tool-result hook doesn't run there.
-      expected: ['step:1', 'chunk:1', 'step:2', 'tool:2', 'chunk:99', 'step:3'],
+      // B didn't run the first model step, so the first call's tool-result hook doesn't run there.
+      expected: ['step:1', 'chunk:1', 'refused', 'step:2', 'tool:2', 'refused', 'chunk:2', 'refused', 'step:3'],
     },
   ])(
-    "gives a tool call's processors the last model step's values and doesn't carry their edits $where",
+    "gives a tool call's processors the last model step's values and refuses their writes $where",
     async ({ hosts, expected }) => {
       const log: string[] = [];
-      // Keeps its count in a nested object, which the tool-result hook reads and then edits in place.
-      // The tool result's chunk comes after the hook, in the same step.
+      const write = (durableState: Record<string, unknown>) => {
+        try {
+          (durableState.tally as { answers: number }).answers = 99;
+        } catch (error) {
+          if (error instanceof TypeError) log.push('refused');
+          else throw error;
+        }
+      };
       const counter = (): OutputProcessor => ({
         id: 'answer-counter',
-        durableState: ['tally'],
-        processOutputStream: async ({ part, state }) => {
+        processOutputStream: async ({ part, durableState }) => {
           if (part.type === 'text-delta') {
-            const tally = (state.tally ??= { answers: 0 }) as { answers: number };
+            const tally = (durableState.tally ??= { answers: 0 }) as { answers: number };
             tally.answers += 1;
             log.push(`step:${tally.answers}`);
           }
-          if (part.type === 'tool-result') log.push(`chunk:${(state.tally as { answers: number }).answers}`);
+          if (part.type === 'tool-result') {
+            log.push(`chunk:${(durableState.tally as { answers: number }).answers}`);
+            write(durableState);
+          }
           return part;
         },
-        processToolResult: async ({ state }) => {
-          const tally = state.tally as { answers: number } | undefined;
-          log.push(`tool:${tally?.answers}`);
-          if (tally) tally.answers = 99;
+        processToolResult: async ({ durableState }) => {
+          log.push(`tool:${(durableState.tally as { answers: number }).answers}`);
+          write(durableState as Record<string, unknown>);
         },
       });
 
@@ -279,22 +344,10 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
   it("gives each of the tool calls that run side by side the last model step's values", async () => {
     const log: string[] = [];
-    // The tool-result hook reads the count, then edits it in place.
     const counter = (): OutputProcessor => ({
-      id: 'answer-counter',
-      durableState: ['tally'],
-      processOutputStream: async ({ part, state }) => {
-        if (part.type === 'text-delta') {
-          const tally = (state.tally ??= { answers: 0 }) as { answers: number };
-          tally.answers += 1;
-          log.push(`step:${tally.answers}`);
-        }
-        return part;
-      },
-      processToolResult: async ({ state }) => {
-        const tally = state.tally as { answers: number };
-        log.push(`tool:${tally.answers}`);
-        tally.answers = 99;
+      ...answerCounter('A', []),
+      processToolResult: async ({ durableState }) => {
+        log.push(`tool:${durableState.answers}`);
       },
     });
 
@@ -302,33 +355,22 @@ describe("a processor's durableState on an evented run whose steps run on severa
     const result = await run({ hosts: ['A', 'A'], notes: 2, outputProcessors: () => [counter()] });
 
     expect(result.modelCalls).toBe(2);
-    expect(log).toEqual(['step:1', 'tool:1', 'tool:1', 'step:2']);
+    expect(log).toEqual(['tool:1', 'tool:1']);
   });
 
-  it('keeps what tool calls that run side by side add to state no processor carries', async () => {
-    const log: string[] = [];
-    const counter: OutputProcessor = {
-      id: 'answer-counter',
-      durableState: ['tally'],
-      processOutputStream: async ({ part }) => part,
-    };
-    // Only tool-result hooks touch this processor's state, so the first one creates it.
-    const results: OutputProcessor = {
-      id: 'result-counter',
-      processToolResult: async ({ state }) => {
-        state.results = ((state.results as number | undefined) ?? 0) + 1;
-        log.push(`tool:${state.results}`);
-      },
-      processOutputResult: async ({ messages, state }) => {
-        log.push(`result:${state.results}`);
-        return messages;
+  it('fails the run when a processor puts a value storage cannot keep in durableState', async () => {
+    const dated: OutputProcessor = {
+      id: 'dated',
+      processOutputStream: async ({ part, durableState }) => {
+        durableState.at = new Date(0);
+        return part;
       },
     };
 
-    // The first model step calls `note` twice, and both calls run before either returns.
-    const result = await run({ hosts: ['A', 'A'], notes: 2, outputProcessors: () => [counter, results] });
+    const result = await run({ hosts: ['A'], outputProcessors: () => [dated] });
 
-    expect(result.modelCalls).toBe(2);
-    expect(log).toEqual(['tool:1', 'tool:2', 'result:2']);
+    expect(result.modelCalls).toBe(1);
+    const error = result.chunks.find(chunk => chunk.type === 'error');
+    expect(JSON.stringify(error?.payload)).toContain('PROCESSOR_DURABLE_STATE_NOT_JSON');
   });
 });

@@ -138,8 +138,19 @@ export type ProcessInputResult = MessageList | MastraDBMessage[] | ProcessInputR
 export interface ProcessInputArgs<TTripwireMetadata = unknown> extends ProcessorMessageContext<TTripwireMetadata> {
   /** Untagged system messages for read/modify access. Tagged processor-owned messages remain on messageList. */
   systemMessages: CoreMessageV4[];
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
 }
 
 /**
@@ -167,8 +178,19 @@ export interface OutputResult {
 export interface ProcessOutputResultArgs<
   TTripwireMetadata = unknown,
 > extends ProcessorMessageContext<TTripwireMetadata> {
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
   /** Resolved generation result with usage, text, steps, and finish reason */
   result: OutputResult;
 }
@@ -193,8 +215,19 @@ export interface ProcessInputStepArgs<TTripwireMetadata = unknown> extends Proce
 
   /** Untagged system messages for read/modify access. Tagged processor-owned messages remain on messageList. */
   systemMessages: CoreMessageV4[];
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
   /**
    * When true, this processor will also have processLLMRequest called after
    * processInputStep. Processors that implement both methods can skip
@@ -229,7 +262,14 @@ export interface ProcessInputStepArgs<TTripwireMetadata = unknown> extends Proce
 
 export type RunProcessInputStepArgs = Omit<
   ProcessInputStepArgs,
-  'messages' | 'systemMessages' | 'abort' | 'state' | 'messageId' | 'rotateResponseMessageId' | 'retryCount'
+  | 'messages'
+  | 'systemMessages'
+  | 'abort'
+  | 'state'
+  | 'durableState'
+  | 'messageId'
+  | 'rotateResponseMessageId'
+  | 'retryCount'
 > & {
   messageId?: string;
   rotateResponseMessageId?: () => string;
@@ -324,8 +364,19 @@ export interface ComputeStateSignalArgs<
   stepNumber: number;
   /** All completed steps so far. */
   steps: Array<StepResult<any>>;
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
   /** Memory resource id for the active thread. */
   resourceId: string;
   /** Memory thread id that scopes this processor's state signal identity. */
@@ -388,8 +439,19 @@ export interface ProcessLLMRequestArgs<TTripwireMetadata = unknown> extends Proc
   stepNumber: number;
   /** All completed steps so far. */
   steps: Array<StepResult<any>>;
-  /** Per-processor state that persists across all method calls within this request. */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
 }
 
 /**
@@ -476,8 +538,19 @@ export interface ProcessLLMResponseArgs<TTripwireMetadata = unknown> extends Pro
   stepNumber: number;
   /** All completed steps so far (including this step). */
   steps: Array<StepResult<any>>;
-  /** Per-processor state shared with `processLLMRequest`. */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
   /** Warnings reported by the language model call. */
   warnings?: LanguageModelV2CallWarning[];
   /** Provider request body, when available. */
@@ -506,8 +579,20 @@ export interface ProcessOutputStreamArgs<TTripwireMetadata = unknown> extends Pr
   part: ChunkType;
   /** All chunks seen so far */
   streamParts: ChunkType[];
-  /** Mutable state object that persists across chunks */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`. Read-only for a tool call's chunks: tool calls run side by side, possibly in
+   * different processes, so writing to it throws.
+   */
+  durableState: Record<string, unknown>;
   /** Optional MessageList instance for accessing conversation history */
   messageList?: MessageList;
 }
@@ -547,8 +632,19 @@ export interface ProcessOutputStepArgs<TTripwireMetadata = unknown> extends Proc
   systemMessages: CoreMessageV4[];
   /** All completed steps so far (including the current step) */
   steps: Array<StepResult<any>>;
-  /** Mutable state object that persists across steps */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
 }
 
 /**
@@ -591,8 +687,22 @@ export interface ProcessToolResultArgs<TTripwireMetadata = unknown> extends Proc
   systemMessages: CoreMessageV4[];
   /** All completed steps so far */
   steps: Array<StepResult<any>>;
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   *
+   * Read-only here: tool calls run side by side, possibly in different processes, so writing to it
+   * throws. Change it in the model step's methods instead.
+   */
+  durableState: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -611,8 +721,19 @@ export interface ProcessAPIErrorArgs<TTripwireMetadata = unknown> extends Proces
   messageId?: string;
   /** Mark the current assistant response message ID as complete and rotate to a fresh one, when supported by the caller */
   rotateResponseMessageId?: () => string;
-  /** Per-processor state that persists across all method calls within this request */
+  /**
+   * Scratch space for this processor in the current process. It isn't saved: a durable run that
+   * continues in another process, or a resumed run, starts with an empty one. Keep values later steps
+   * rely on in `durableState`.
+   */
   state: Record<string, unknown>;
+  /**
+   * This processor's values for the whole run, on every engine and in every process: a durable run saves
+   * them after each step and restores them wherever the next step runs. JSON values only, and they're
+   * saved in the run's workflow storage, so keep secrets and personal data out. Processors that share an
+   * id share one `durableState`.
+   */
+  durableState: Record<string, unknown>;
   /** The current retry count for this error handler */
   retryCount: number;
 }
@@ -713,19 +834,6 @@ export interface Processor<TId extends string = string, TTripwireMetadata = unkn
 
   /** When true, this processor will also receive `data-*` chunks in processOutputStream. Default: false. */
   processDataParts?: boolean;
-
-  /**
-   * Keys of `state` that a durable run carries to whichever process runs its next step.
-   *
-   * A durable run can run each step in another process, which gets a fresh `state`. The run stores
-   * copies of these keys after every model step and puts them back before the next model step, before
-   * each tool call's processors and before the final `processOutputResult`, so the processor continues
-   * where it left off. Their values must be JSON-serializable, and they're saved in the run's workflow
-   * storage, so don't put secrets or personal data in these keys. Other keys start empty in a process that
-   * hasn't run this processor before. Changes to these keys made while processing a tool call stay with
-   * that call: tool calls that run side by side don't see each other's, and they aren't carried.
-   */
-  readonly durableState?: readonly string[];
 
   /**
    * Optional callback invoked when this processor detects a violation, regardless of strategy.
@@ -1005,8 +1113,6 @@ export type ProcessorWorkflow = Workflow<any, any, string, any, ProcessorStepOut
    * workflows leave it undefined and always execute.
    */
   __processInput?: boolean;
-  /** @internal Processors in a combined workflow that declare `durableState`. */
-  __durableStateProcessors?: Processor[];
   /** @internal Whether a framework-generated workflow needs per-chunk execution. Unknown workflows always execute. */
   __processOutputStream?: boolean;
   /**
