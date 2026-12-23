@@ -153,6 +153,31 @@ function remapParams(rawParams: Record<string, string>, paramNames: string[]): R
   return result;
 }
 
+/**
+ * Reads each named param from its raw segment of the request path, decoded once, as the other adapters do.
+ * Elysia 1.4.32+ leaves an encoded slash as `%2F` in `ctx.params`, and gives `%2F` for a literal `%252F` too,
+ * so the params alone can no longer tell `a/b` from `a%2Fb`. Falls back to Elysia's value when the route
+ * has a wildcard or the path can't be lined up with the route.
+ */
+function decodePathParams(pathname: string, routePath: string, params: Record<string, string>): Record<string, string> {
+  const pattern = routePath.split('/');
+  const segments = pathname.split('/');
+  if (segments.length > pattern.length && segments.at(-1) === '') segments.pop();
+  if (pattern.includes('*') || segments.length < pattern.length) return params;
+  const offset = segments.length - pattern.length;
+  const decoded = { ...params };
+  for (let i = 0; i < pattern.length; i++) {
+    const name = /^:([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(pattern[i]!)?.[1];
+    if (!name || !(name in params)) continue;
+    try {
+      decoded[name] = decodeURIComponent(segments[offset + i]!);
+    } catch {
+      // A malformed escape keeps Elysia's value.
+    }
+  }
+  return decoded;
+}
+
 async function createForwardRequest(ctx: any): Promise<Request> {
   const request = ctx.request as Request;
   const method = request.method;
@@ -507,7 +532,11 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
     // Params may be normalized (p0, p1, ...) — remap back to original names from route path
     const { paramNames } = normalizeRouteParams(route.path);
     const rawUrlParams: Record<string, string> = (request as any).params || (request as any).ctx?.params || {};
-    const urlParams = paramNames.length > 0 ? remapParams(rawUrlParams, paramNames) : rawUrlParams;
+    const urlParams = decodePathParams(
+      url.pathname,
+      route.path,
+      paramNames.length > 0 ? remapParams(rawUrlParams, paramNames) : rawUrlParams,
+    );
 
     // Query params - parse from URL
     const queryParams = normalizeQueryParams(searchParamsToQuery(url.searchParams));
@@ -776,7 +805,11 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
 
       // Extract params - remap from normalized param names back to original
       const rawParams = ctx.params || {};
-      const urlParams = paramNames.length > 0 ? remapParams(rawParams, paramNames) : rawParams;
+      const urlParams = decodePathParams(
+        new URL(ctx.request.url).pathname,
+        fullPath,
+        paramNames.length > 0 ? remapParams(rawParams, paramNames) : rawParams,
+      );
       const queryParams = normalizeQueryParams(searchParamsToQuery(new URL(ctx.request.url).searchParams));
       let body: unknown;
       let bodyParseError: { message: string } | undefined;
