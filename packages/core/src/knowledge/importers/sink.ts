@@ -600,15 +600,22 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
     return false;
   });
+  // Core sends a batch page records only when the store says it saves them.
+  const batchedRecords = !!input.storage.getCapabilities().supportsBatchedPageRecords;
+  // Each typed item resolves its schema; the store's registrations are read once for the whole flush.
+  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  const schemas = input.schemas?.inTransaction({
+    getSchemas: () => (registrations ??= input.storage.getSchemas()),
+  });
   const validateRecord = async (
     item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
     parent?: KnowledgePage,
   ) => {
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
-    if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
+    if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
+      return await pageRecord(storage, schemas, item, { current, parent, expectedVersion: current?.version });
     } catch (error) {
       if (
         !(
@@ -1632,7 +1639,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
   };
 
-  const structured = ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
+  const structured = !batchedRecords && ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
   if (structured || !canBatchImportFlush(input.storage, input.importers)) {
     if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
     await runOps(ops);
@@ -1968,7 +1975,12 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;
-          const working = new ImportOverlay(rows, undefined, knowledgeLimits(input.storage));
+          const working = new ImportOverlay(
+            rows,
+            undefined,
+            knowledgeLimits(input.storage),
+            batchedRecords ? input.storage.getCapabilities() : undefined,
+          );
           reset();
           overlay = working;
           storage = working.storage;

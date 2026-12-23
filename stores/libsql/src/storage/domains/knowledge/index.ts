@@ -209,6 +209,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsBatchedPageRecords: true,
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
