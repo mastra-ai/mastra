@@ -569,6 +569,12 @@ function runAutoResumeSuspendPayload(
 
 const recalledThreadSaves = new Map<string, Promise<void>>();
 
+/** Tries before a recalled save leaves the result to the run's own fold. */
+const MAX_RECALLED_SAVE_ATTEMPTS = 3;
+
+/** A recalled message changed in storage after the recall, so saving the copy would undo that change. */
+class RecalledThreadChangedError extends Error {}
+
 /** Waits for earlier recalled saves on `threadId` in this process; call the returned function when done. */
 async function acquireRecalledThreadSave(threadId: string): Promise<() => void> {
   const previous = recalledThreadSaves.get(threadId) ?? Promise.resolve();
@@ -2917,66 +2923,43 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   return false;
                 }
               };
-              if (!list && info.disposition !== 'awaited' && memory && (await mayRecall())) {
+              // Recalled messages are saved whole, so the save first checks that none changed in storage
+              // since the recall; otherwise it would put back a copy missing what was saved meanwhile.
+              let recalledSnapshot: Map<string, string> | undefined;
+              const snapshotOf = (messages: any[]) =>
+                new Map(messages.map((m: any) => [m.id as string, JSON.stringify(m.content)]));
+              const assertRecalledUnchanged = async () => {
+                if (!recalledSnapshot || !memory || !state?.threadId) return;
                 const { messages } = await memory.recall({
                   threadId: state.threadId,
                   resourceId: state.resourceId,
                   perPage: false,
                 });
-                // Until the call is saved, the run that made it is still live and folds the result in
-                // itself; applying it here would save a second message for the same call.
-                // Providers reuse tool-call ids, so look for this task's placeholder, not just the id.
-                // An untagged call only counts while it is unsettled (same rule as updateToolInvocation).
-                const hasCall = messages.some((m: any) =>
-                  m.content?.parts?.some((p: any) => {
-                    if (p.toolInvocation?.toolCallId !== toolCallId) return false;
-                    const partTaskId = p.providerMetadata?.mastra?.backgroundTask?.taskId;
-                    if (partTaskId) return partTaskId === params.taskId;
-                    return p.toolInvocation.state === 'call' || p.toolInvocation.state === 'partial-call';
-                  }),
-                );
-                if (hasCall) {
-                  list = createRunMessageList({
-                    mastra,
-                    threadId: state.threadId,
-                    resourceId: state.resourceId,
-                  }).add(messages, 'memory');
-                  recalled = true;
+                const stored = snapshotOf(messages);
+                for (const [id, content] of recalledSnapshot) {
+                  if (stored.has(id) && stored.get(id) !== content) throw new RecalledThreadChangedError();
                 }
-              }
-              if (!list) {
-                if (info.disposition === 'awaited') {
-                  const error = new Error('Cannot reconcile an awaited background task without a message list');
-                  resolveReconciliation({ error });
-                  throw error;
-                }
-                resolveReconciliation({});
-                // The run's background check folds the stored result into its transcript; the thread still
-                // hears the task finished, as when the result is applied here.
-                notifyFinished();
-                return;
-              }
-
-              try {
-                // Resolve the mapping tool at completion time: the registry entry
-                // may have been rebuilt (or expired) if the task finished after a
-                // process restart.
-                const liveEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-                const applyTo = createBackgroundResultApplier({
-                  params,
-                  currentRunId: runId,
-                  hasResumeData: resumeData != null,
-                  args: cleanedArgs,
-                  providerMetadata: typedInput.providerMetadata,
-                  approvalGrant: approvalGrant as Record<string, unknown> | undefined,
-                  tool: liveEntry?.tools?.[toolName] ?? tool,
-                  toolPayloadTransform,
-                  tools: toolsForTransform,
-                  mastra: mastra as Mastra | undefined,
-                  logger: logger as any,
-                });
-                const target = list;
-                await applyTo(target, async () => {
+              };
+              const canRecall = !list && info.disposition !== 'awaited' && memory && (await mayRecall());
+              // Resolve the mapping tool at completion time: the registry entry
+              // may have been rebuilt (or expired) if the task finished after a
+              // process restart.
+              const liveEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+              const applyTo = createBackgroundResultApplier({
+                params,
+                currentRunId: runId,
+                hasResumeData: resumeData != null,
+                args: cleanedArgs,
+                providerMetadata: typedInput.providerMetadata,
+                approvalGrant: approvalGrant as Record<string, unknown> | undefined,
+                tool: liveEntry?.tools?.[toolName] ?? tool,
+                toolPayloadTransform,
+                tools: toolsForTransform,
+                mastra: mastra as Mastra | undefined,
+                logger: logger as any,
+              });
+              const applyAndSave = (target: MessageList) =>
+                applyTo(target, async () => {
                   const threadId = state?.threadId;
                   // Other tasks on the recalled messages may have finished in another process; save their
                   // stored results too rather than their placeholders.
@@ -2997,25 +2980,94 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                     // Like a late suspend, the result can land after the run settled: the write carries its claim.
                     await runFencedToClaim(claimFenceArgs, () =>
                       saveQueueManager.flushMessages(target, threadId, state.memoryConfig, {
-                        beforePersist: assertNotSuperseded,
+                        beforePersist: async () => {
+                          await assertNotSuperseded();
+                          await assertRecalledUnchanged();
+                        },
                       }),
                     );
                   }
                 });
-                if (info.disposition !== 'awaited' && liveEntry) {
-                  // Later steps rebuild the transcript from workflow state; they apply this result too.
-                  recordBackgroundResult(liveEntry, params.taskId, params.toolCallId, reconciliationComplete).apply =
-                    list => applyTo(list, async () => {});
+
+              let applied = false;
+              try {
+                if (list) {
+                  await applyAndSave(list);
+                  applied = true;
+                } else if (canRecall) {
+                  for (let attempt = 0; attempt < MAX_RECALLED_SAVE_ATTEMPTS; attempt++) {
+                    const { messages } = await memory.recall({
+                      threadId: state.threadId,
+                      resourceId: state.resourceId,
+                      perPage: false,
+                    });
+                    // Until the call is saved, the run that made it is still live and folds the result in
+                    // itself; applying it here would save a second message for the same call.
+                    // Providers reuse tool-call ids, so look for this task's placeholder, not just the id.
+                    // An untagged call only counts while it is unsettled (same rule as updateToolInvocation).
+                    const hasCall = messages.some((m: any) =>
+                      m.content?.parts?.some((p: any) => {
+                        if (p.toolInvocation?.toolCallId !== toolCallId) return false;
+                        const partTaskId = p.providerMetadata?.mastra?.backgroundTask?.taskId;
+                        if (partTaskId) return partTaskId === params.taskId;
+                        return p.toolInvocation.state === 'call' || p.toolInvocation.state === 'partial-call';
+                      }),
+                    );
+                    if (!hasCall) break;
+                    recalled = true;
+                    recalledSnapshot = snapshotOf(messages);
+                    try {
+                      await applyAndSave(
+                        createRunMessageList({
+                          mastra,
+                          threadId: state.threadId,
+                          resourceId: state.resourceId,
+                        }).add(messages, 'memory'),
+                      );
+                      applied = true;
+                      break;
+                    } catch (error) {
+                      if (!(error instanceof RecalledThreadChangedError)) throw error;
+                    }
+                  }
+                  if (!applied && recalled) {
+                    logger?.warn?.(
+                      'Not saving a background result: the stored thread kept changing while it was saved',
+                      {
+                        runId,
+                        taskId: params.taskId,
+                      },
+                    );
+                  }
                 }
-                resolveReconciliation({
-                  validationError:
-                    params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
-                });
-                notifyFinished();
               } catch (error) {
                 resolveReconciliation({ error });
                 throw error;
               }
+
+              if (!applied) {
+                if (info.disposition === 'awaited') {
+                  const error = new Error('Cannot reconcile an awaited background task without a message list');
+                  resolveReconciliation({ error });
+                  throw error;
+                }
+                resolveReconciliation({});
+                // The run's background check folds the stored result into its transcript; the thread still
+                // hears the task finished, as when the result is applied here.
+                notifyFinished();
+                return;
+              }
+
+              if (info.disposition !== 'awaited' && liveEntry) {
+                // Later steps rebuild the transcript from workflow state; they apply this result too.
+                recordBackgroundResult(liveEntry, params.taskId, params.toolCallId, reconciliationComplete).apply =
+                  list => applyTo(list, async () => {});
+              }
+              resolveReconciliation({
+                validationError:
+                  params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
+              });
+              notifyFinished();
             } finally {
               releaseThread?.();
             }

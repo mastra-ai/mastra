@@ -1684,7 +1684,8 @@ describe('background results applied on a worker that did not start the run', ()
     };
     const flushStarted: string[] = [];
     const saveQueueManager = {
-      flushMessages: vi.fn(async (list: any) => {
+      flushMessages: vi.fn(async (list: any, _threadId: string, _config: unknown, options?: any) => {
+        await options?.beforePersist?.();
         const messages = structuredClone(list.get.all.db());
         const applied = messages
           .flatMap((m: any) => m.content.parts)
@@ -1762,7 +1763,11 @@ describe('background results applied on a worker that did not start the run', ()
         completedAt: new Date(),
       });
     };
-    const storedResults = () => store.get('asst-1').content.parts.map((p: any) => p.toolInvocation.result);
+    const storedResults = () =>
+      store
+        .get('asst-1')
+        .content.parts.filter((p: any) => p.type === 'tool-invocation')
+        .map((p: any) => p.toolInvocation.result);
     return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager, runTask };
   }
 
@@ -1864,5 +1869,51 @@ describe('background results applied on a worker that did not start the run', ()
     await state.finish('t-a');
 
     expect(state.storedResults()).toEqual([{ from: 't-a' }, { from: 't-b' }]);
+  });
+
+  it("keeps the run's reply text saved to the message after this worker read it", async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let replied = false;
+    state = await setup({
+      // The run that made the call saves its reply into the same message after this worker read it.
+      duringRecall: () => {
+        if (replied) return;
+        replied = true;
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: { ...message.content, parts: [...message.content.parts, { type: 'text', text: 'dispatched' }] },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    const parts = state.store.get('asst-1').content.parts;
+    expect(parts.filter((p: any) => p.type === 'text').map((p: any) => p.text)).toEqual(['dispatched']);
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, 'Background task started']);
+  });
+
+  it('leaves the result to the run when the stored message keeps changing', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let saves = 0;
+    state = await setup({
+      duringRecall: () => {
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: {
+            ...message.content,
+            parts: [...message.content.parts, { type: 'text', text: `reply ${++saves}` }],
+          },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    const parts = state.store.get('asst-1').content.parts;
+    expect(parts.filter((p: any) => p.type === 'text')).toHaveLength(saves);
+    expect(state.storedResults()).toEqual(['Background task started', 'Background task started']);
   });
 });
