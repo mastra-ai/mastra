@@ -131,6 +131,8 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
  * the card answered, so this only bounds how long that state is reused.
  */
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
+/** Longest a tool's outcome waits for the Approve click's own card edit to land. */
+const APPROVAL_EDIT_WAIT_MS = 5_000;
 
 /**
  * Resume errors meaning the card's approval can no longer be applied: the run
@@ -318,6 +320,12 @@ export class AgentChannels {
    * cannot overwrite the card with a decision core is about to refuse.
    */
   private approvalsInFlight = new Set<string>();
+  /**
+   * Approve clicks whose own card edit hasn't landed yet, by card message ID.
+   * The resumed run can finish first; its outcome edit waits here so the
+   * click's "Approved by …" edit can't overwrite it.
+   */
+  private approvalEditsPending = new Map<string, Promise<void>>();
   /** Lookups in progress, so concurrent clicks on one card share one read. */
   private approvalLookupsInFlight = new Map<string, Promise<ApprovalLookupResult>>();
 
@@ -949,6 +957,7 @@ export class AgentChannels {
             let card: ApprovalCardKey | undefined;
             // Set while this click owns the card's in-flight mark.
             let inFlightKey: string | undefined;
+            let releaseApprovedCard: (() => void) | undefined;
             try {
               const approved = actionId.startsWith('tool_approve:');
               const toolCallId = actionEventContext.toolCallId;
@@ -1218,6 +1227,15 @@ export class AgentChannels {
               });
               setChannelRenderContext(requestContext, renderContext);
 
+              let releaseCard!: () => void;
+              const cardEdited = new Promise<void>(resolve => (releaseCard = resolve));
+              this.approvalEditsPending.set(messageId, cardEdited);
+              releaseApprovedCard = () => {
+                releaseCard();
+                if (this.approvalEditsPending.get(messageId) === cardEdited)
+                  this.approvalEditsPending.delete(messageId);
+              };
+
               await this.dispatchApproval({
                 runId,
                 toolCallId,
@@ -1286,6 +1304,7 @@ export class AgentChannels {
                 this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: err });
               }
             } finally {
+              releaseApprovedCard?.();
               if (inFlightKey) this.approvalsInFlight.delete(inFlightKey);
             }
           };
@@ -2637,6 +2656,17 @@ export class AgentChannels {
       onApprovalPosted,
       getPendingApproval,
       takePendingApproval,
+      beforeCardOutcome: async messageId => {
+        const edited = this.approvalEditsPending.get(messageId);
+        if (!edited) return;
+        // Bounded: a resume that waited on its own rendering must not hold the click's edit forever.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          edited,
+          new Promise<void>(resolve => (timer = setTimeout(resolve, APPROVAL_EDIT_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
+      },
       wrapStream: stream => this.withTypingStatus(stream, chatThread, platform, adapterConfig, typingGate),
       typingGate,
       formatError: adapterConfig?.formatError,
