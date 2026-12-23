@@ -31,6 +31,7 @@ import { idFor, owns, planDeleteCleanup } from './ownership';
 import type { DeleteCleanupPlan, OwnershipView } from './ownership';
 import {
   CREATE_TIMEOUT_MS,
+  DROP_WAIT_MS,
   ID_TIMESTAMP_MARGIN_MS,
   LEASE_MS,
   RECONCILE_BATCH,
@@ -540,13 +541,15 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     createSearchIndexesCommand?: (command: Document, run: () => Promise<Document>) => Promise<Document>;
     beforeDecisivePreList?: (indexName: string, name: string) => Promise<void>;
     /** Replaces a listing's result for a phase; undefined means the real listing. May throw. */
-    listSearchIndexesStub?: (name: string, phase: ListPhase) => SearchIndexRow[] | undefined;
+    listSearchIndexesStub?: (name: string | undefined, phase: ListPhase) => SearchIndexRow[] | undefined;
     /** Called right after the P2 intent insert. */
     afterProvisionIntent?: (indexName: string, name: string) => Promise<void>;
     /** Called after the decisive pre-list found the name absent, right before the P3b fence and the create. */
     beforeAtlasCreate?: (indexName: string, name: string) => Promise<void>;
     /** Called after a proven verdict, right before the P6 proof write. */
     beforeProof?: (indexName: string, name: string) => Promise<void>;
+    /** Overrides the wait for dropped search indexes (DROP_WAIT_MS). */
+    dropWaitMs?: number;
     /** Overrides the journal lease (LEASE_MS). */
     leaseMs?: number;
     /** Called after the create returned or failed. May throw. */
@@ -955,26 +958,27 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
   }
 
   /**
-   * List the search indexes named `name` on the primary with `readConcern: local` (I7a). The driver's
-   * listing cursor ignores the handle's and the client's settings, and takes a read preference only
-   * as a `ReadPreference` instance, so both are passed per call. A missing collection has none.
+   * List the search indexes named `name`, or all of them without one, on the primary with
+   * `readConcern: local` (I7a). The driver's listing cursor ignores the handle's and the client's
+   * settings, and takes a read preference only as a `ReadPreference` instance, so both are passed
+   * per call. A missing collection has none.
    */
   private async listSearchIndexRows(
     collection: Collection<MongoDBDocument>,
-    name: string,
+    name: string | undefined,
     phase: ListPhase,
   ): Promise<SearchIndexRow[]> {
     const stubbed = this.testHooks?.listSearchIndexesStub?.(name, phase);
     if (stubbed) return stubbed;
+    // The driver's type omits readConcern, but the cursor sends it; without it a client with
+    // readConcernLevel=majority would send none.
+    const options = {
+      readPreference: ReadPreference.primary,
+      readConcern: { level: 'local' },
+    } as ListSearchIndexesOptions;
+    const cursor = name ? collection.listSearchIndexes(name, options) : collection.listSearchIndexes(options);
     try {
-      return (await collection
-        // The driver's type omits readConcern, but the cursor sends it; without it a client with
-        // readConcernLevel=majority would send none.
-        .listSearchIndexes(name, {
-          readPreference: ReadPreference.primary,
-          readConcern: { level: 'local' },
-        } as ListSearchIndexesOptions)
-        .toArray()) as SearchIndexRow[];
+      return (await cursor.toArray()) as SearchIndexRow[];
     } catch (err: any) {
       if (err?.codeName === 'NamespaceNotFound' || err?.code === 26) return [];
       throw err;
@@ -2060,7 +2064,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
 
   /**
    * Delete a managed registration with recorded ownership (`ownsCollection: true`) by dropping
-   * its collection, which removes every search index on it. Refuses with `IN_USE` while any other
+   * its search indexes and then its collection. Refuses with `IN_USE` while any other
    * registration points at the collection. Same token protocol as `deleteKeepCollection`.
    */
   private async deleteManagedCollection(entry: RegistryDoc): Promise<void> {
@@ -2068,13 +2072,13 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     const collectionName = entry.collectionName;
     const registry = this.registry();
     const othersFilter = { collectionName, _id: { $ne: indexName } };
-    const inUse = (others: RegistryDoc[]) =>
+    const inUse = (others: RegistryDoc[], dropped = 'Nothing was dropped.') =>
       new MastraError({
         id: createVectorErrorId('MONGODB', 'DELETE_INDEX', 'IN_USE'),
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
         details: { indexName, collectionName, usedBy: others.map(o => o._id).join(', ') },
-        text: `Collection "${collectionName}" of index "${indexName}" is still used by ${others.map(o => `"${o._id}"`).join(', ')}. Nothing was dropped. Delete those indexes first, then retry deleteIndex({ indexName: "${indexName}" }).`,
+        text: `Collection "${collectionName}" of index "${indexName}" is still used by ${others.map(o => `"${o._id}"`).join(', ')}. ${dropped} Delete those indexes first, then retry deleteIndex({ indexName: "${indexName}" }).`,
       });
     let deleteToken = entry.deleting ? entry.deleteToken : undefined;
     if (!deleteToken) {
@@ -2104,12 +2108,19 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
 
     await this.testHooks?.afterDeleteStep1?.(indexName);
     await this.testHooks?.beforeDeleteDrop?.(indexName, collectionName);
-    // Re-check on every attempt: a resumed delete may run long after T1, once someone else has
-    // attached to the collection. The entry stays `deleting`, so a later retry can finish.
-    const others = await registry.find(othersFilter).toArray();
-    // Another call finished this attempt, and the collection may have been recreated since: leave it.
-    if (!(await registry.findOne({ _id: indexName, deleting: true, deleteToken }))) return;
-    if (others.length) throw inUse(others);
+    // Re-check before each drop: a resumed delete may run long after T1, and the wait below takes
+    // time, so someone else may have attached to the collection. The entry stays `deleting`, so a
+    // later retry can finish.
+    const stillOurs = async (dropped?: string) => {
+      const others = await registry.find(othersFilter).toArray();
+      // Another call finished this attempt, and the collection may have been recreated since: leave it.
+      if (!(await registry.findOne({ _id: indexName, deleting: true, deleteToken }))) return false;
+      if (others.length) throw inUse(others, dropped);
+      return true;
+    };
+    if (!(await stillOurs())) return;
+    await this.dropAllSearchIndexes(collectionName);
+    if (!(await stillOurs('Its search indexes were dropped, but its documents were not.'))) return;
     try {
       await this.db.collection(collectionName).drop();
     } catch (err: any) {
@@ -2827,6 +2838,41 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         code === 'NamespaceNotFound' ||
         code === 26;
       if (!missing) throw err;
+    }
+  }
+
+  /**
+   * Drop every search index on a collection that is about to be dropped, and wait until they are
+   * gone. A collection dropped with its search indexes leaves them behind for a while: a new
+   * collection with the same name gets them back, and then loses them.
+   */
+  private async dropAllSearchIndexes(collectionName: string): Promise<void> {
+    const collection = this.db.collection<MongoDBDocument>(collectionName);
+    let rows: SearchIndexRow[];
+    try {
+      rows = await this.listSearchIndexRows(collection, undefined, 'delete');
+    } catch (err: any) {
+      // A server without search (MongoDB 8 and 7 answer with different codes) has no search indexes.
+      if (err?.code === 31082 || err?.code === 6047401) return;
+      throw err;
+    }
+    const ids = new Set<string>();
+    for (const { name, id } of rows) {
+      if (!id) continue;
+      await this.dropSearchIndexById(collectionName, name, id);
+      ids.add(id);
+    }
+    const deadline = Date.now() + (this.testHooks?.dropWaitMs ?? DROP_WAIT_MS);
+    while (ids.size) {
+      const left = (await this.listSearchIndexRows(collection, undefined, 'delete')).filter(r => r.id && ids.has(r.id));
+      if (!left.length) return;
+      if (Date.now() >= deadline) {
+        this.logger.warn(
+          `search indexes ${left.map(r => `"${r.name}"`).join(', ')} of "${collectionName}" are still being removed; dropping the collection anyway. An index created under the same name now may lose its search indexes.`,
+        );
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
     }
   }
 
