@@ -6,7 +6,7 @@ import { isFrameworkCondition } from '../../framework-condition';
 import type { StepFlowEntry, StepResult } from '../../index';
 import type { RunStorage } from '../../run-storage';
 import { getEntryId, getEntryWorkflow } from '../../step-entry';
-import { resolveForeachConcurrency } from '../../utils';
+import { assertForeachInput, resolveForeachConcurrency } from '../../utils';
 import {
   isNonRedeliverable,
   markNonRedeliverable,
@@ -326,7 +326,17 @@ async function advanceForEach(
   ] as any;
 
   const idx = currentResult?.output?.length ?? 0;
-  const targetLen = (prevResult as any)?.output?.length ?? 0;
+  const foreachInput = (prevResult as any)?.output;
+  if (!currentResult?.output) {
+    try {
+      assertForeachInput(foreachInput);
+    } catch (error) {
+      throw userCallbackError(error);
+    }
+  }
+  const targetLen = foreachInput?.length ?? 0;
+  // Like the default engine, a value without a length has no items.
+  const hasNoItems = foreachInput !== null && foreachInput !== undefined && targetLen === 0;
 
   const publishSuspendedState = async (suspendedForEachIndex: number | undefined) => {
     const collectedResumeLabels: Record<string, { stepId: string; foreachIndex?: number }> = {};
@@ -732,12 +742,12 @@ async function advanceForEach(
     (idx >= targetLen &&
       currentResult?.output?.filter((r: any) => r !== null && r?.status !== 'suspended' && !isQueuedForeachIteration(r))
         ?.length >= targetLen) ||
-    (prevResult as any)?.output?.length === 0
+    hasNoItems
   ) {
-    // Foreach completed all iterations or the previous result is an empty array - advance to next step
-    // If the previous result is an empty array, we need to create a new result with an empty array output, save to stroage and stepResults
+    // Foreach completed all iterations or the previous result has no items - advance to next step
+    // If the previous result has no items, we need to create a new result with an empty array output, save to stroage and stepResults
     let result = currentResult;
-    if ((prevResult as any)?.output?.length === 0) {
+    if (hasNoItems) {
       result = {
         status: 'success',
         output: [],
