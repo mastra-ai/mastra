@@ -2682,6 +2682,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                         // visible here. The wrapper records whether anything inside it runs
                         // after the stream; a workflow that does not say is assumed to.
                         hasPostStreamProcessor:
+                          // `processOutputStream` can reject the response after this call and
+                          // ask for a retry, which would run the tool again.
+                          ((inputData.processorRetryCount || 0) < (maxProcessorRetries ?? 0) &&
+                            Boolean(
+                              outputProcessors?.some(processor =>
+                                isProcessorWorkflow(processor)
+                                  ? processor.__processOutputStream !== false
+                                  : 'processOutputStream' in processor,
+                              ),
+                            )) ||
                           Boolean(
                             outputProcessors?.some(processor =>
                               isProcessorWorkflow(processor)

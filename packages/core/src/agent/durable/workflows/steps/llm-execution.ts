@@ -3892,6 +3892,17 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            if (streamRetryTripwire) {
+              // Parts still held from the rejected draft must not be released with the retry's.
+              if (registryEntry?.processorStates) {
+                const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
+                if (pubsub) {
+                  for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
+                }
+              }
+              // The run goes on, so only this attempt's spans end.
+              endAttempt(agentLoopTermination({ tripwire: stepTripwire }));
+            }
             // The rejection cut the model stream off before its finish chunk.
             if (streamRetryTripwire && pubsub) {
               deferredStepFinishChunk ??= {

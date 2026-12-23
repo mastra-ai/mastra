@@ -5,6 +5,7 @@ import { SpanType } from '../../../../observability';
 import { captureOutcomeEvents } from '../outcome-test-utils';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
+import { BatchPartsProcessor } from '../../../../processors/processors/batch-parts';
 import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../../processors/stream-reprocess';
 import type { ChunkType } from '../../../../stream/types';
 import { createTool } from '../../../../tools';
@@ -1231,5 +1232,40 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(requests).toHaveLength(2);
     expect(chunks!.filter(c => c.type === 'tripwire')).toHaveLength(1);
     expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a rejected draft leaves nothing held for the rewrite and closes its spans (#31506)', async () => {
+    const { observability, ended } = captureOutcomeEvents();
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('STOP')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      observability,
+      // The batch still holds the draft's first words when the check rejects the rest.
+      outputProcessors: [toneCheck, new BatchPartsProcessor({ batchSize: 100 })],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever STOP' }, { chunkSize: 9 });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(await output.text).toBe('It was the Visa on file.');
+    const streamed = chunks!.flatMap(c => (c.type === 'text-delta' ? [c.payload.text] : [])).join('');
+    expect(streamed).toBe('It was the Visa on file.');
+    await vi.waitFor(() => expect(ended(SpanType.AGENT_RUN)).toHaveLength(1));
+    expect(ended(SpanType.MODEL_STEP)).toHaveLength(2);
+    expect(ended(SpanType.MODEL_INFERENCE)).toHaveLength(2);
+    expect(ended(SpanType.AGENT_RUN)[0]!.outcome).toBe('success');
   });
 });
