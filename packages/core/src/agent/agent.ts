@@ -16223,10 +16223,15 @@ export class Agent<
         runId,
       });
       // The row is gone once a run finishes (possibly in another process). When
-      // this process already ran a segment of the run (settled above), a missing
-      // row means there is nothing left to resume; resuming anyway would write a
-      // fresh `pending` row. A run that was only prepared has no row yet.
-      if (workflowsStore && !current && priorExecution) {
+      // this process already ran a segment of the run (settled above), or read
+      // its row for a cold resume, a missing row means there is nothing left to
+      // resume; resuming anyway would write a fresh `pending` row. A run that was
+      // only prepared has no row yet.
+      if (workflowsStore && !current && (priorExecution || coldSnapshot)) {
+        if (!priorExecution) {
+          this.#durableRuntime.registry.cleanup(runId);
+          deleteRunRegistryEntry(runId, this.#mastra);
+        }
         throw new MastraError({
           id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
           domain: ErrorDomain.AGENT,
