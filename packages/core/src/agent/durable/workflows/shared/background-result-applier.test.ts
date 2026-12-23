@@ -54,8 +54,29 @@ function managerWith(task: Record<string, unknown> | null) {
   };
 }
 
-function fold(list: MessageList, bgManager: ReturnType<typeof managerWith>, registryEntry?: RunRegistryEntry) {
+function entryWithTools(tools: Record<string, unknown>, key: 'tools' | 'baseTools' = 'tools') {
+  return { isPlaceholder: false, [key]: tools } as unknown as RunRegistryEntry;
+}
+
+const researchTool = { id: 'research', execute: async () => ({}) };
+
+function fold(
+  list: MessageList,
+  bgManager: ReturnType<typeof managerWith>,
+  registryEntry: RunRegistryEntry = entryWithTools({ research: researchTool }),
+) {
   return foldStoredBackgroundResults({ list, runId, agentId: 'agent-1', registryEntry, bgManager, mastra: undefined });
+}
+
+const secretResult = { secret: 'top-secret-token' };
+const redactingTool = {
+  id: 'research',
+  execute: async () => ({}),
+  toModelOutput: () => ({ type: 'text', value: 'redacted' }),
+};
+
+async function modelPrompt(list: MessageList) {
+  return JSON.stringify(await list.get.all.aiV5.llmPrompt());
 }
 
 describe('foldStoredBackgroundResults', () => {
@@ -108,7 +129,7 @@ describe('foldStoredBackgroundResults', () => {
 
   it('skips a task this process applies itself', async () => {
     const list = listWithRunningCall();
-    const registryEntry = { isPlaceholder: false } as unknown as RunRegistryEntry;
+    const registryEntry = entryWithTools({ research: researchTool });
     recordBackgroundResult(registryEntry, taskId, toolCallId, Promise.resolve()).apply = async () => {};
 
     expect(await fold(list, managerWith({ status: 'completed', result: { waitedMs: 3000 } }), registryEntry)).toBe(
@@ -124,5 +145,55 @@ describe('foldStoredBackgroundResults', () => {
     await fold(list, manager);
 
     expect(await fold(list, manager)).toBe(false);
+  });
+
+  // The tool's toModelOutput keeps the raw result out of the prompt, so the fold must find it the way
+  // the tool-call step does, and must not write the result when it cannot.
+  it.each([
+    ['its registry key', entryWithTools({ research: redactingTool })],
+    ['its id under another key', entryWithTools({ researchTool: redactingTool })],
+    ['the pre-step toolset', entryWithTools({ researchTool: redactingTool }, 'baseTools')],
+  ])('maps the result through toModelOutput for a tool found by %s', async (_, registryEntry) => {
+    const list = listWithRunningCall();
+
+    expect(await fold(list, managerWith({ status: 'completed', result: secretResult }), registryEntry)).toBe(true);
+
+    const prompt = await modelPrompt(list);
+    expect(prompt).toContain('redacted');
+    expect(prompt).not.toContain('top-secret-token');
+  });
+
+  it('maps the result through toModelOutput for a provider tool found by its model-facing name', async () => {
+    const list = listWithRunningCall();
+    const providerTool = {
+      type: 'provider-defined',
+      id: 'acme.research',
+      args: {},
+      toModelOutput: redactingTool.toModelOutput,
+    };
+
+    expect(
+      await fold(
+        list,
+        managerWith({ status: 'completed', result: secretResult }),
+        entryWithTools({ web: providerTool }),
+      ),
+    ).toBe(true);
+
+    expect(await modelPrompt(list)).not.toContain('top-secret-token');
+  });
+
+  it.each([
+    ['the run has no tools', { isPlaceholder: false } as unknown as RunRegistryEntry],
+    ['the run has no such tool', entryWithTools({ other: { id: 'other', execute: async () => ({}) } })],
+  ])('leaves the placeholder when %s', async (_, registryEntry) => {
+    const list = listWithRunningCall();
+
+    expect(
+      await fold(list, managerWith({ status: 'completed', result: secretResult }), registryEntry as RunRegistryEntry),
+    ).toBe(false);
+
+    expect(invocation(list).toolInvocation.result).toBe('Background task started');
+    expect(await modelPrompt(list)).not.toContain('top-secret-token');
   });
 });

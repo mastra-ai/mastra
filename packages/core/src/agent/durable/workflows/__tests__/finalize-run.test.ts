@@ -420,6 +420,7 @@ describe('runDurableFinishSideEffects', () => {
         isPlaceholder: false,
         outputProcessors: [],
         backgroundTaskManager: { getTask },
+        tools: { research: { id: 'research', execute: async () => ({}) } },
       } as unknown as RunRegistryEntry);
       resolveRuntimeDependencies.mockResolvedValue({ saveQueueManager: { flushMessages }, memory: {} });
       return { flushMessages, saved };

@@ -11,6 +11,7 @@ import {
   hasTransformedToolPayload,
   withToolPayloadTransformProviderMetadata,
 } from '../../../../tools/payload-transform';
+import { findProviderToolByName } from '../../../../tools/provider-tool-utils';
 import type { MessageList } from '../../../message-list';
 import type { RunRegistryEntry } from '../../types';
 import { appliesBackgroundResultLocally } from './background-results';
@@ -106,6 +107,16 @@ export function createBackgroundResultApplier(deps: {
 
 const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'timed_out']);
 
+// Same lookup as the tool-call step: registry key, then provider tool name, then tool id.
+function findRunTool(tools: Record<string, any> | undefined, toolName: string): unknown {
+  if (!tools) return undefined;
+  return (
+    tools[toolName] ??
+    findProviderToolByName(tools as any, toolName) ??
+    Object.values(tools).find(t => t && typeof t === 'object' && 'id' in t && t.id === toolName)
+  );
+}
+
 /**
  * Writes the stored result of each finished background task over its placeholder in `list`, for the
  * tasks whose tool-call step ran in another process (or an earlier run, when the task finished before
@@ -140,6 +151,11 @@ export async function foldStoredBackgroundResults({
       const { toolCallId, toolName, args, approval } = part.toolInvocation as typeof part.toolInvocation & {
         approval?: unknown;
       };
+      // Without the tool its toModelOutput and transforms are unknown, so the raw result could reach
+      // the model. Leave the placeholder for a run that has the tool.
+      const tools = registryEntry?.tools ?? registryEntry?.baseTools;
+      const tool = findRunTool(registryEntry?.tools, toolName) ?? findRunTool(registryEntry?.baseTools, toolName);
+      if (!tool) continue;
       const failed = task.status !== 'completed';
       const apply = createBackgroundResultApplier({
         params: {
@@ -158,14 +174,14 @@ export async function foldStoredBackgroundResults({
         args,
         providerMetadata: part.providerMetadata,
         approvalGrant: approval ? { approval } : undefined,
-        tool: registryEntry?.tools?.[toolName],
+        tool,
         toolPayloadTransform:
           registryEntry?.toolPayloadTransform ??
           Object.values(mastra?.listAgents?.() ?? {})
             .find(agent => agent.id === agentId)
             ?.getToolPayloadTransform?.() ??
           mastra?.getToolPayloadTransform?.(),
-        tools: registryEntry?.tools,
+        tools,
         mastra,
         logger: mastra?.getLogger?.(),
       });
