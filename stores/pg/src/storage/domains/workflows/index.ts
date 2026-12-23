@@ -87,6 +87,7 @@ import {
 import type { Queryable } from '../../db/run-fencing';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
+import { fromRunJson, toRunJson } from './tool-args-order';
 
 function getSchemaName(schema?: string) {
   return schema ? `"${schema}"` : '"public"';
@@ -513,7 +514,7 @@ function markedContinued(stored: StepResult<any, any, any, any>): StepResult<any
 /** The entries of {@link EntryRow} rows; an undefined payload reads back as undefined, as in v1. */
 function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
   return rows.map((row): WorkflowRunEntry => {
-    const payload = row.absent ? undefined : row.payload;
+    const payload = row.absent ? undefined : fromRunJson(row.payload);
     switch (row.kind) {
       case 'step':
         return {
@@ -656,7 +657,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     return {
       workflowName: row.workflow_name as string,
       runId: row.run_id as string,
-      snapshot: parsedSnapshot,
+      snapshot: fromRunJson(parsedSnapshot),
       resourceId: row.resourceId as string,
       createdAt: new Date(row.createdAtZ || (row.createdAt as string)),
       updatedAt: new Date(row.updatedAtZ || (row.updatedAt as string)),
@@ -1201,7 +1202,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       await q.none(
         `UPDATE ${this.#entriesTable()} SET kind = 'state', payload = $4::jsonb
          WHERE workflow_name = $1 AND run_id = $2 AND seq = $3`,
-        [child.workflow_name, child.run_id, child.seq, toPgJson(state)],
+        [child.workflow_name, child.run_id, child.seq, toRunJson(state)],
       );
     }
   }
@@ -1613,7 +1614,7 @@ export class WorkflowsPG extends WorkflowsStorage {
           }
         }
         const { lastSeq, stateShared, runToken } = header;
-        const entryValues = [run.workflowName, run.runId, lastSeq, entries.length, toPgJson(entries)];
+        const entryValues = [run.workflowName, run.runId, lastSeq, entries.length, toRunJson(entries)];
         // A new statement under READ COMMITTED: with the header locked above, it sees every
         // append that committed before this checkpoint, so none of their entries survive it.
         // The state entries do when another run's state builds on this one's, which can name
@@ -1689,7 +1690,7 @@ export class WorkflowsPG extends WorkflowsStorage {
           () => [
             ...this.#headerParams(run, entries.length, write),
             startStateSeq ?? null,
-            toPgJson(entries),
+            toRunJson(entries),
             ...(expected ? [expected] : []),
           ],
         );
@@ -2189,7 +2190,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       ...stateColumnsParams(write),
       now,
       now,
-      toPgJson(entries),
+      toRunJson(entries),
       expected ?? null,
       ...(patchedHeader ? [toPgJson(patchedHeader), patchedHeader.status] : []),
     ];
@@ -2325,7 +2326,7 @@ export class WorkflowsPG extends WorkflowsStorage {
        )
        INSERT INTO ${this.#entriesTable()} (workflow_name, run_id, seq, kind, step_id, payload)
        SELECT $1, $2, h."lastSeq", 'state', NULL, $8::jsonb FROM h`,
-      [workflowName, runId, stateSeq, ...stateColumnsParams(stateColumnsWrite({ state }, false)), toPgJson(state)],
+      [workflowName, runId, stateSeq, ...stateColumnsParams(stateColumnsWrite({ state }, false)), toRunJson(state)],
     );
   }
 
@@ -2356,7 +2357,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         this.#runOwnersTable(),
         fence,
         'appendWorkflowRunStateDraft',
-        () => [workflowName, runId, toPgJson(payload)],
+        () => [workflowName, runId, toRunJson(payload)],
       );
       row = fence
         ? await runFencedStatement<{ seq: number }>(
@@ -2679,8 +2680,9 @@ export class WorkflowsPG extends WorkflowsStorage {
         }
 
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot: WorkflowRunState =
-          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
+        const snapshot: WorkflowRunState = fromRunJson(
+          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
+        );
         assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
 
         if (completionGuard?.pruneOnly) {
@@ -2709,7 +2711,7 @@ export class WorkflowsPG extends WorkflowsStorage {
 
         // Upsert the snapshot within the same transaction
         const now = new Date();
-        const sanitizedSnapshot = toPgJson(snapshot);
+        const sanitizedSnapshot = toRunJson(snapshot);
         await t.none(
           `INSERT INTO ${tableName}
            (workflow_name, run_id, snapshot, "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
@@ -2811,7 +2813,9 @@ export class WorkflowsPG extends WorkflowsStorage {
 
         // Parse existing snapshot
         const existingSnapshot = existingSnapshotResult.snapshot;
-        const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
+        const snapshot = fromRunJson(
+          typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot,
+        );
 
         if (!snapshot || !snapshot?.context) {
           throw new Error(`Snapshot not found for runId ${runId}`);
@@ -2828,7 +2832,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         const updatedSnapshot = { ...snapshot, ...state };
 
         // Update the snapshot within the same transaction
-        const sanitizedSnapshot = toPgJson(updatedSnapshot);
+        const sanitizedSnapshot = toRunJson(updatedSnapshot);
         const now = new Date();
         await t.none(
           `UPDATE ${tableName}
@@ -2884,7 +2888,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       const createdAtValue = createdAt ? createdAt : now;
       const updatedAtValue = updatedAt ? updatedAt : now;
       // Sanitize the snapshot JSON to remove problematic Unicode sequences
-      const sanitizedSnapshot = toPgJson(snapshot);
+      const sanitizedSnapshot = toRunJson(snapshot);
       // The guards sit on the upsert itself, so a concurrent write can't land between the check and
       // this write. An empty status list matches no status.
       const values: unknown[] = [
@@ -3011,7 +3015,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         keys: { workflow_name: workflowName, run_id: runId },
       });
 
-      return result ? result.snapshot : null;
+      return result ? fromRunJson(result.snapshot) : null;
     } catch (error) {
       throw new MastraError(
         {
