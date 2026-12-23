@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../../../e2e/ui/render';
@@ -29,7 +29,6 @@ import {
 const ORG_SHARED_CAPTION = 'Shared with every Factory in your organization.';
 
 function enableAuth() {
-  window.__MASTRACODE_CONFIG__ = { authEnabled: true };
   server.use(
     http.get(`${TEST_BASE_URL}/auth/me`, () =>
       HttpResponse.json({ authenticated: true, user: { id: 'user-1', organizationId: 'org-1' } }),
@@ -53,10 +52,6 @@ function renderBothLists() {
     factory: () => screen.getByRole('region', { name: 'Factory' }),
   };
 }
-
-afterEach(() => {
-  delete window.__MASTRACODE_CONFIG__;
-});
 
 describe('ProviderList credential scopes', () => {
   describe('with auth enabled', () => {

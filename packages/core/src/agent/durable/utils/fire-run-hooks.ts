@@ -141,20 +141,33 @@ export async function fireDurableRunHooks<K extends RunHookName>(
 }
 
 const RUN_USAGE_KEY = 'mastraRunUsage';
+const FAILED_STEP_USAGE_KEY = 'mastraFailedStepUsage';
+
+/** The usage a failure that ends a durable run carries to `onError`: the run's total and the failed step's own. */
+export type RunUsage = { totalUsage?: RunHookUsage; usage?: RunHookUsage };
 
 /**
  * Sets the run's usage on a failure that ends a durable run, so `onError` reports it from whichever process
- * settles the run. Enumerable by default, so it survives the workflow engine copying the failed step's error.
+ * settles the run. `usage` is the usage of a step whose model call finished but no `onStepFinish` reported.
+ * Enumerable by default, so it survives the workflow engine copying the failed step's error.
  */
-export function withRunUsage<E extends Error>(error: E, usage: RunHookUsage | undefined, enumerable = true): E {
-  if (usage) Object.defineProperty(error, RUN_USAGE_KEY, { value: usage, enumerable, configurable: true });
+export function withRunUsage<E extends Error>(error: E, { totalUsage, usage }: RunUsage, enumerable = true): E {
+  for (const [key, value] of [
+    [RUN_USAGE_KEY, totalUsage],
+    [FAILED_STEP_USAGE_KEY, usage],
+  ] as const) {
+    if (value) Object.defineProperty(error, key, { value, enumerable, configurable: true });
+  }
   return error;
 }
 
-/** The run's usage a failure carries (see `withRunUsage`). */
-export function runUsageOf(error: unknown): RunHookUsage | undefined {
-  const usage = error && typeof error === 'object' ? (error as Record<string, unknown>)[RUN_USAGE_KEY] : undefined;
-  return usage && typeof usage === 'object' ? runHookUsage(usage as RunHookUsage) : undefined;
+/** The usage a failure carries (see `withRunUsage`). */
+export function runUsageOf(error: unknown): RunUsage {
+  const read = (key: string) => {
+    const usage = error && typeof error === 'object' ? (error as Record<string, unknown>)[key] : undefined;
+    return usage && typeof usage === 'object' ? runHookUsage(usage as RunHookUsage) : undefined;
+  };
+  return { totalUsage: read(RUN_USAGE_KEY), usage: read(FAILED_STEP_USAGE_KEY) };
 }
 
 /**
@@ -237,15 +250,19 @@ export async function fireDurableFinishHooks(
 
 /**
  * Keeps the usage of the run's completed steps on this process's run record. This process reports it in `onError` when
- * it ends the run outside a model step: at the run's deadline, or when its workflow fails.
+ * it ends the run outside a model step: at the run's deadline, or when its workflow fails. `failedStepUsage` is the
+ * usage of a completed step no `onStepFinish` reported, such as the one whose `stopWhen` threw.
  */
 export function recordCompletedStepsUsage(
   runId: string,
   mastra: Mastra | undefined,
   accumulatedUsage: AccumulatedUsage | undefined,
+  failedStepUsage?: RunHookUsage,
 ): void {
   const entry = getRunRegistryEntry(runId, mastra);
-  if (entry) entry.completedStepsUsage = runHookUsage(accumulatedUsage);
+  if (!entry) return;
+  entry.completedStepsUsage = runHookUsage(accumulatedUsage);
+  entry.failedStepUsage = failedStepUsage && runHookUsage(failedStepUsage);
 }
 
 /**
@@ -265,7 +282,7 @@ export async function fireDurableAbortHooks(
 /**
  * Reports a run that failed, to the run hooks and then to the defaults' `onError`. Every process that
  * reports the failure sends the same event id. The usage the failure carries (see `withRunUsage`) wins over
- * `totalUsage`.
+ * `totalUsage` and `failedStepUsage`.
  */
 export async function fireDurableErrorHooks(
   event: Omit<RunHookEvent, 'eventId'>,
@@ -275,14 +292,16 @@ export async function fireDurableErrorHooks(
   failedStepUsage?: RunHookUsage,
 ): Promise<void> {
   const eventId = runHookEventId(event.runId, 'error');
+  const carried = runUsageOf(error);
+  const usage = carried.usage ?? failedStepUsage;
   await fireDurableRunHooks(
     'onError',
     {
       eventId,
       ...event,
       error: runHookError(error),
-      ...(failedStepUsage && Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
-      totalUsage: runUsageOf(error) ?? runHookUsage(totalUsage),
+      ...(usage && Object.keys(usage).length ? { usage } : {}),
+      totalUsage: carried.totalUsage ?? runHookUsage(totalUsage),
     },
     lookup,
   );

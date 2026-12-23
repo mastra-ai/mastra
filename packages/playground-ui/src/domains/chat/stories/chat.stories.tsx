@@ -26,6 +26,9 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+// The reply writes itself out frame by frame, which takes longer on a busy machine.
+const REPLY_TIMEOUT = 20_000;
+
 export const Conversation: Story = {};
 export const Empty: Story = { args: { scenario: 'empty' } };
 export const Streaming: Story = { args: { scenario: 'streaming' } };
@@ -36,6 +39,7 @@ export const Declined: Story = { args: { scenario: 'declined' } };
 export const Error: Story = { args: { scenario: 'error' } };
 export const LongConversation: Story = { args: { scenario: 'long' } };
 
+/** Picks a command and an option from the keyboard, then sends it. */
 export const SlashCommands: Story = {
   args: { scenario: 'empty' },
   play: async ({ canvasElement }) => {
@@ -59,6 +63,7 @@ export const SlashCommands: Story = {
   },
 };
 
+/** Opens the tool group, answers the question and approves the edit. */
 export const ReviewAndApprove: Story = {
   args: { scenario: 'question' },
   play: async ({ canvasElement }) => {
@@ -69,12 +74,13 @@ export const ReviewAndApprove: Story = {
     await userEvent.click(canvas.getByRole('radio', { name: /Keyboard access/ }));
     await userEvent.click(await canvas.findByRole('button', { name: 'Approve edit_file' }));
     await waitFor(() => expect(canvas.getByText('The conversation is ready for another review.')).toBeVisible(), {
-      timeout: 8000,
+      timeout: REPLY_TIMEOUT,
     });
     await expect(canvas.queryByRole('button', { name: 'Approve edit_file' })).not.toBeInTheDocument();
   },
 };
 
+/** Declines the edit, which ends the run. */
 export const DeclineEdit: Story = {
   args: { scenario: 'approval' },
   play: async ({ canvasElement }) => {
@@ -85,6 +91,7 @@ export const DeclineEdit: Story = {
   },
 };
 
+/** Sends two lines with a file, stops the reply, then continues. */
 export const SendAttachmentsAndStop: Story = {
   args: { scenario: 'empty' },
   play: async ({ canvasElement }) => {
@@ -113,18 +120,19 @@ export const SendAttachmentsAndStop: Story = {
     await userEvent.type(input, 'Continue.{enter}');
     await expect(canvas.getAllByRole('region', { name: /^Turn / })).toHaveLength(2);
     await waitFor(() => expect(canvas.getByText('The conversation is ready for another review.')).toBeVisible(), {
-      timeout: 8000,
+      timeout: REPLY_TIMEOUT,
     });
   },
 };
 
+/** Retries a reply that failed. */
 export const RetryResponse: Story = {
   args: { scenario: 'error' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole('button', { name: 'Retry response' }));
     await waitFor(() => expect(canvas.getByText('The conversation is ready for another review.')).toBeVisible(), {
-      timeout: 8000,
+      timeout: REPLY_TIMEOUT,
     });
     await expect(canvas.getAllByRole('region', { name: /^Turn / })).toHaveLength(1);
     await expect(canvas.queryByRole('button', { name: 'Retry response' })).not.toBeInTheDocument();

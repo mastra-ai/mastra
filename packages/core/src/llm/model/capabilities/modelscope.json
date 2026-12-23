@@ -37,6 +37,15 @@
     "deepseek-ai/DeepSeek-V4.1-Flash-1214"
   ],
   "reasoning": {
+    "ZhipuAI/GLM-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
     "Qwen/Qwen3.8-Flash-Next": [
       {
         "type": "toggle"
@@ -48,35 +57,6 @@
       {
         "type": "budget_tokens",
         "max": 262144
-      }
-    ],
-    "Qwen/Qwen3.8-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens",
-        "max": 262144
-      }
-    ],
-    "Qwen/Qwen3.5-122B-A10B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "Qwen/Qwen3.5-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
       }
     ],
     "Qwen/Qwen4-35B-A3B": [
@@ -92,7 +72,28 @@
         "max": 262144
       }
     ],
-    "Qwen/Qwen3.5-35B-A3B": [
+    "Qwen/Qwen3.5-122B-A10B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "Qwen/Qwen3.8-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens",
+        "max": 262144
+      }
+    ],
+    "Qwen/Qwen3.5-27B": [
       {
         "type": "toggle"
       },
@@ -108,7 +109,15 @@
         "type": "budget_tokens"
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+    "Qwen/Qwen3.5-35B-A3B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4-Pro-0813": [
       {
         "type": "toggle"
       },
@@ -117,7 +126,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Pro-0813": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
       {
         "type": "toggle"
       },
@@ -133,15 +142,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "ZhipuAI/GLM-5.2": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ]
   }

@@ -26,6 +26,7 @@ import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { restoreRequestContext } from '../../request-context-snapshot';
+import { runHookUsage } from '../../run-hooks';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -83,6 +84,7 @@ import {
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,
   recordCompletedStepsUsage,
+  withRunUsage,
 } from '../utils/fire-run-hooks';
 import type { CapturedSuspendHooks } from '../utils/fire-run-hooks';
 import { restoreRunDefaults } from '../utils/run-defaults';
@@ -1179,8 +1181,10 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         if ((error as { id?: unknown })?.id !== DURABLE_STOP_WHEN_ERROR_ID) {
           await emitStepFinish(state.lastStepResult?.isContinued === true);
         } else {
-          // What onError reports when stopWhen throws: the step it was asked about completed.
+          // What onError reports when stopWhen throws: the step it was asked about completed, and no onStepFinish
+          // reported it.
           recordCompletedStepsUsage(rt.runId, rt.mastra, state.accumulatedUsage);
+          withRunUsage(error, { usage: runHookUsage(steps.at(-1)?.usage) });
         }
         throw error;
       });

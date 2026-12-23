@@ -10,6 +10,12 @@
     "MiniMax-M2.7-highspeed"
   ],
   "reasoning": {
+    "MiniMax-M4": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "DeepSeek-Flash": [
       {
         "type": "toggle"
@@ -24,19 +30,13 @@
         "type": "toggle"
       }
     ],
-    "MiniMax-M3.1-Flash-Preview": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "MiniMax-M4": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "MiniMax-M3.1-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "MiniMax-M3.1-Flash-Preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]

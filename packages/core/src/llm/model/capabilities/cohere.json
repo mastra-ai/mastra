@@ -42,7 +42,7 @@
         "min": 1
       }
     ],
-    "north-mini-code-1.0": [
+    "north-mini-code-1-0": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -57,7 +57,7 @@
         "min": 1
       }
     ],
-    "north-mini-code-1-0": [
+    "north-mini-code-1.0": [
       {
         "type": "effort",
         "values": ["none", "high"]

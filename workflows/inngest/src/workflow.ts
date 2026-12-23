@@ -790,6 +790,7 @@ export class InngestWorkflow<
                   },
                   error,
                   getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
+                  getRunRegistryEntry(durableAgentInput.runId, mastra)?.failedStepUsage,
                 );
               }
               try {

@@ -2,8 +2,11 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RequestContext } from '@mastra/core/di';
+import { Mastra } from '@mastra/core/mastra';
+import { SpanType } from '@mastra/core/observability';
 import { createStep } from '@mastra/core/workflows';
 import type { Step, Workflow } from '@mastra/core/workflows';
+import { Observability, TestExporter } from '@mastra/observability';
 import {
   ActivityFailure,
   ApplicationFailure,
@@ -78,6 +81,106 @@ describe('TemporalRun', () => {
     await (await workflow.createRun({ runId: 'run-2' })).startAsync({ inputData: {} });
 
     expect(start.mock.calls.map(([, options]) => options.args[0].validateInputs)).toEqual([false, false]);
+  });
+
+  it('asks the Worker for a trace only when the Mastra instance has observability', async () => {
+    const start = vi.fn().mockResolvedValue({
+      result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),
+    });
+    const workflow = createWorkflow(
+      { id: 'test-workflow', inputSchema: z.unknown(), outputSchema: z.unknown() },
+      { client: { workflow: { start } } as unknown as Client, taskQueue: 'test-queue' },
+    );
+
+    await (await workflow.createRun({ runId: 'run-1' })).start({ inputData: {} });
+    new Mastra({
+      logger: false,
+      workflows: { workflow },
+      observability: new Observability({
+        configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
+      }),
+    });
+    await (await workflow.createRun({ runId: 'run-2' })).start({ inputData: {} });
+
+    expect(start.mock.calls.map(([, options]) => options.args[0].tracing)).toEqual([undefined, {}]);
+  });
+
+  it('starts a run when observability throws', async () => {
+    const start = vi.fn().mockResolvedValue({
+      result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),
+    });
+    const workflow = createWorkflow(
+      { id: 'test-workflow', inputSchema: z.unknown(), outputSchema: z.unknown() },
+      { client: { workflow: { start } } as unknown as Client, taskQueue: 'test-queue' },
+    );
+    const mastra = new Mastra({
+      logger: false,
+      workflows: { workflow },
+      observability: new Observability({
+        configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
+      }),
+    });
+    vi.spyOn(mastra.observability, 'getSelectedInstance').mockImplementation(() => {
+      throw new Error('selector failed');
+    });
+
+    const result = await (await workflow.createRun({ runId: 'run-1' })).start({ inputData: {} });
+
+    expect(result.status).toBe('success');
+  });
+
+  it('puts the run under the span of its caller', async () => {
+    const start = vi.fn().mockResolvedValue({
+      result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),
+    });
+    const workflow = createWorkflow(
+      { id: 'test-workflow', inputSchema: z.unknown(), outputSchema: z.unknown() },
+      { client: { workflow: { start } } as unknown as Client, taskQueue: 'test-queue' },
+    );
+    const mastra = new Mastra({
+      logger: false,
+      workflows: { workflow },
+      observability: new Observability({
+        configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
+      }),
+    });
+    const caller = mastra.observability
+      .getSelectedInstance({})!
+      .startSpan({ type: SpanType.GENERIC, name: 'caller', input: { messages: ['a long conversation'] } });
+
+    await (
+      await workflow.createRun({ runId: 'run-1' })
+    ).start({
+      inputData: {},
+      tracingContext: { currentSpan: caller },
+    });
+
+    const { tracing } = start.mock.calls[0]![1].args[0];
+    expect(tracing.parent).toMatchObject({ traceId: caller.traceId, spanId: caller.id, sampled: true });
+    // The Worker rebuilds the caller's span as the run span's parent. Its data stays out of the history.
+    expect(tracing.parentSnapshot).toMatchObject({ id: caller.id, traceId: caller.traceId });
+    expect(tracing.parentSnapshot).not.toHaveProperty('input');
+  });
+
+  it('returns the traceId and spanId of a failed run', async () => {
+    const failure = new WorkflowFailedError(
+      'Workflow execution failed',
+      new ApplicationFailure('boom', 'Error', false, [
+        { error: { message: 'boom' }, steps: {}, traceId: 'trace-1', spanId: 'span-1' },
+      ]),
+      'RETRY_POLICY_NOT_SET',
+    );
+    const workflow = createWorkflow(
+      { id: 'test-workflow', inputSchema: z.unknown(), outputSchema: z.unknown() },
+      {
+        client: { workflow: { start: async () => ({ result: () => Promise.reject(failure) }) } } as unknown as Client,
+        taskQueue: 'test-queue',
+      },
+    );
+
+    const result = await (await workflow.createRun({ runId: 'run-1' })).start({ inputData: {} });
+
+    expect(result).toMatchObject({ status: 'failed', traceId: 'trace-1', spanId: 'span-1' });
   });
 
   it('does not execute stream runs with the local workflow engine', async () => {

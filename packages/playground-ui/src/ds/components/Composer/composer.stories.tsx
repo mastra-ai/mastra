@@ -14,7 +14,7 @@ const meta: Meta<typeof Composer> = {
     docs: {
       description: {
         component:
-          'ComposerRing owns the rim: it lights from the top on hover and focus, and while busy faint mono threads of light wander its top edge around the centre, so it always reads as working. ComposerInput grows with the draft up to maxHeight. Compose the shared surface, input, and actions with application-owned controls, draft state, attachments, and send/cancel callbacks. See [Composer Attachments](?path=/docs/ai-composer-attachments--docs) for the shared Studio and Factory attachment cards, previews, and removal controls. Changing mode never implies a running state. The interactive previews simulate sending and stopping; they do not call an agent.',
+          'ComposerRing owns the rim: it lights from the top on hover and focus, and while busy faint mono threads of light wander its top edge around the centre, so it always reads as working. ComposerInput grows with the draft up to maxHeight. Compose the shared surface, input, and actions with application-owned controls, draft state, attachments, and send/cancel callbacks. See [Attachments in the composer](?path=/docs/ai-attachments-in-the-composer--docs) for the shared Studio and Factory attachment cards, previews, and removal controls. Changing mode never implies a running state. The interactive previews simulate sending and stopping; they do not call an agent.',
       },
     },
   },
@@ -39,6 +39,7 @@ export const Empty: Story = {
   ),
 };
 
+/** Closed to typing until the current run ends. */
 export const DisabledAndRunning: Story = {
   render: () => (
     <Composer aria-label="Message composer">
@@ -71,23 +72,28 @@ const RingStory = ({ busy }: { busy: boolean }) => (
   </Composer>
 );
 
+/** At rest, the rim lights only on hover and focus. */
 export const RingIdle: Story = {
   render: () => <RingStory busy={false} />,
 };
 
+/** While a run is working, light keeps moving along the top edge. */
 export const RingBusy: Story = {
   render: () => <RingStory busy />,
 };
 
+/** Each mode, at rest and running. */
 export const ModeStates: Story = {
   render: () => <ComposerModeStates />,
 };
 
+/** The same in the light theme. */
 export const ModeStatesLight: Story = {
   ...ModeStates,
-  globals: { backgrounds: { value: 'light' } },
+  globals: { theme: 'light' },
 };
 
+/** Picks a mode, sends a draft of two lines, then stops the reply. */
 export const WithModeControls: Story = {
   render: () => <ComposerPreview />,
   play: async ({ canvasElement }) => {
@@ -114,6 +120,7 @@ export const Disabled: Story = {
   render: () => <ComposerPreview disabled />,
 };
 
+/** A mode the app defines itself keeps its own name. */
 export const CustomMode: Story = {
   render: () => <ComposerPreview mode="review" />,
 };

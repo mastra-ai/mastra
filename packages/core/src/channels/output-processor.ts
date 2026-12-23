@@ -193,7 +193,21 @@ export class ChatChannelOutputProcessor {
     requestContext,
   }: ProcessOutputStreamArgs): Promise<ChunkType | null | undefined> {
     const render = await this.#resolveRenderContext(state, requestContext);
-    if (!render) return part;
+    if (!render) {
+      // A channel agent's approval that resolves no thread would otherwise vanish:
+      // the run parks while the channel never shows a card.
+      if (part.type === 'tool-call-approval' && this.#agentChannels && !state.renderDropLogged) {
+        const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
+        if (!threadId) {
+          state.renderDropLogged = true;
+          this.#agentChannels.logDroppedRender('Tool approval not rendered: the run has no memory thread', {
+            runId: part.runId,
+            toolCallId: (part as any).payload?.toolCallId,
+          });
+        }
+      }
+      return part;
+    }
 
     let session = state.session as RenderSession | undefined;
 
