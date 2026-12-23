@@ -39,7 +39,10 @@ export type { DbClient } from '../client';
 
 /** Tables retention can prune: the core tables plus the run fencing and storage v2 run tables, which aren't in TABLE_NAMES. */
 export type PrunableTable =
-  TABLE_NAMES | typeof TABLE_WORKFLOW_RUN_OWNERS | typeof TABLE_WORKFLOW_RUNS | typeof TABLE_MEMORY_RUN_FENCES;
+  | TABLE_NAMES
+  | typeof TABLE_WORKFLOW_RUN_OWNERS
+  | typeof TABLE_WORKFLOW_RUNS
+  | typeof TABLE_MEMORY_RUN_FENCES;
 
 const POSTGRES_MAX_BIND_PARAMETERS = 65_535;
 
