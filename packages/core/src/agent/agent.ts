@@ -6,7 +6,7 @@ import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import type { JSONSchema7 } from 'json-schema';
 import { z } from 'zod/v4';
 import type { MastraPrimitives, MastraUnion } from '../action';
-import { controllerRunRequestContext } from '../agent-controller/worker-run-binding';
+import { controllerRunRequestContext, controllerWakeOptions } from '../agent-controller/worker-run-binding';
 import type { ActorSignal } from '../auth/ee';
 import { MastraFGAPermissions } from '../auth/ee';
 import type { AgentBackgroundConfig, ToolBackgroundConfig } from '../background-tasks';
@@ -10958,7 +10958,6 @@ export class Agent<
     const requestContext = params.requestContext
       ? new RequestContext((getRequestContextInputSource(params.requestContext) ?? params.requestContext).entries())
       : undefined;
-    const ifIdleStreamOptions = requestContext ? { streamOptions: { requestContext } } : {};
     const signal: AgentSignal = {
       type: 'notification',
       tagName: 'background-task',
@@ -10971,6 +10970,14 @@ export class Agent<
       attributes: { taskId, toolCallId, toolName, status },
     };
     try {
+      // On an AgentController thread the woken turn needs the tools, instructions and approval
+      // rules the controller gives each of its turns.
+      const streamOptions =
+        requestContext &&
+        ((await controllerWakeOptions(requestContext, { agentId: this.id, threadId, resourceId })) ?? {
+          requestContext,
+        });
+      const ifIdleStreamOptions = streamOptions ? { streamOptions } : {};
       const result = this.sendSignal<unknown>(signal, {
         threadId,
         resourceId,
@@ -10985,7 +10992,7 @@ export class Agent<
         const target = {
           threadId,
           resourceId,
-          ...(requestContext ? { ifIdle: { streamOptions: { requestContext } } } : {}),
+          ...(streamOptions ? { ifIdle: { streamOptions } } : {}),
         };
         // Queueing is refused too while the lease is held by a suspended run this process
         // evicted, or is mid-handover. Both clear within a lease TTL, and nothing else
