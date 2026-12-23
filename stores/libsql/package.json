@@ -22,7 +22,9 @@
     "build:lib": "tsdown --silent --config tsdown.config.ts",
     "prepack": "tsx ../../scripts/generate-package-docs.ts",
     "build:watch": "tsdown --watch --silent --config tsdown.config.ts",
-    "test": "vitest run && pnpm test:memory",
+    "pretest": "docker compose up -d --wait",
+    "test": "LIBSQL_REMOTE_TEST_URL=http://127.0.0.1:8087 vitest run && pnpm test:memory",
+    "posttest": "docker compose down -v",
     "test:memory": "LIBSQL_TEST_URL=:memory: vitest run src/storage/index.test.ts src/vector/index.test.ts",
     "lint": "oxlint --type-aware .",
     "lint:fix": "oxlint --type-aware --fix ."
