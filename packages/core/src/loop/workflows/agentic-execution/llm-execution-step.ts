@@ -33,6 +33,7 @@ import type {
 } from '../../../observability';
 import type { SpanTermination } from '../../../observability/types/outcome';
 import { executeWithContextSync, getRootExportSpan } from '../../../observability/utils';
+import { checkDurableStates } from '../../../processors/durable-state';
 import type {
   CachedLLMStepResponse,
   InputProcessorOrWorkflow,
@@ -3651,6 +3652,11 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const finishReason = runState?.state?.stepResult?.reason ?? outputStream._getImmediateFinishReason();
       const hasErrored = runState.state.hasErrored;
       const usage = outputStream._getImmediateUsage();
+      // The model call finished. A tool call or anything else that ends the run before the step finishes reports
+      // this usage to onError.
+      tracingScope?.set(FAILED_STEP_USAGE_KEY, usage);
+      // Durable runs save durableState here, so a value storage can't keep fails on every engine.
+      checkDurableStates(processorStates);
       const responseMetadata = runState.state.responseMetadata;
       const text = outputStream._getImmediateText();
       const object = outputStream._getImmediateObject();

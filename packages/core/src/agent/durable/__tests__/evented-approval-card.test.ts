@@ -12,7 +12,9 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
-import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../../../channels/output-processor';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY, setChannelRenderContext } from '../../../channels/output-processor';
+import { renderBuiltInToolEvent } from '../../../channels/stream-helpers';
+import type { ToolDisplayFn } from '../../../channels/types';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -36,6 +38,11 @@ class JsonEventEmitterPubSub extends EventEmitterPubSub {
 /** One chat thread both processes post to, as a Slack thread is. */
 function chatPlatform() {
   const posts: Array<{ host: string; content: unknown; id: string; edits?: string }> = [];
+  const deleted = new Set<string>();
+  /** Edits these reject, as Slack does once someone deletes the message. */
+  let refuseEdit: (id: string, content: unknown) => boolean = () => false;
+  /** Milliseconds an edit takes to land, as a slow platform call does. */
+  let editDelay: (id: string, content: unknown) => number = () => 0;
   const adapterFor = (host: string) =>
     ({
       name: PLATFORM,
@@ -45,10 +52,15 @@ function chatPlatform() {
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       }),
       editMessage: async (_threadId: string, id: string, content: unknown) => {
+        if (refuseEdit(id, content)) throw new Error('message_not_found');
+        const delay = editDelay(id, content);
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         posts.push({ host, content, id, edits: id });
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       },
-      deleteMessage: async () => {},
+      deleteMessage: async (_threadId: string, id: string) => {
+        deleted.add(id);
+      },
       addReaction: async () => {},
       removeReaction: async () => {},
       handleWebhook: async () => new Response('ok'),
@@ -64,7 +76,24 @@ function chatPlatform() {
       userName: 'Bot',
     }) as any;
   const cards = () => posts.filter(post => JSON.stringify(post.content).includes('tool_approve:'));
-  return { posts, adapterFor, cards };
+  /** Each message still in the thread, as its last edit left it. */
+  const shown = () =>
+    posts
+      .filter(post => !post.edits && !deleted.has(post.id))
+      .map(post => JSON.stringify(posts.filter(p => p.id === post.id).at(-1)!.content));
+  return {
+    posts,
+    adapterFor,
+    cards,
+    shown,
+    deleted,
+    refuseEdits: (fn: typeof refuseEdit) => {
+      refuseEdit = fn;
+    },
+    delayEdits: (fn: typeof editDelay) => {
+      editDelay = fn;
+    },
+  };
 }
 
 function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls') {
@@ -103,7 +132,22 @@ async function untilChatReady(agent: Agent) {
  * @param handOff - A stops taking steps during its model step, so B runs the tool step
  * @param liveRender - The run starts with the render context an inbound platform event stashes
  */
-async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveRender: boolean }) {
+async function runUntilParked({
+  handOff,
+  liveRender,
+  streaming = false,
+  toolFails = false,
+  toolDisplay,
+  requesterId,
+}: {
+  handOff: boolean;
+  liveRender: boolean;
+  streaming?: boolean;
+  toolFails?: boolean;
+  toolDisplay?: 'hidden' | 'timeline' | 'grouped' | ToolDisplayFn;
+  /** The user whose message started the run, as an inbound platform message sets it. */
+  requesterId?: string;
+}) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
   const cache = new InMemoryServerCache();
@@ -148,11 +192,12 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
           requireApproval: true,
           execute: async () => {
             deployedOn.push(host);
+            if (toolFails) throw new Error('deploy failed');
             return { deployed: host };
           },
         }),
       },
-      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming: false } } },
+      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming, toolDisplay } } },
       durable: { executionEngine: 'evented' },
     });
     const mastra = new Mastra({ agents: { 'approval-agent': agent }, storage, pubsub, cache, logger: false });
@@ -186,10 +231,9 @@ async function runUntilParked({ handOff, liveRender }: { handOff: boolean; liveR
   const requestContext = new RequestContext();
   if (liveRender) {
     const channels = a.agent.getChannels() as any;
-    requestContext.set(
-      CHAT_CHANNEL_RENDER_CONTEXT_KEY,
-      channels._buildRenderContext(channels.chat.thread(EXTERNAL_THREAD_ID), PLATFORM),
-    );
+    const render = channels._buildRenderContext(channels.chat.thread(EXTERNAL_THREAD_ID), PLATFORM, { requesterId });
+    if (requesterId) setChannelRenderContext(requestContext, render);
+    else requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
   }
 
   const output = await a.mastra.getAgent('approval-agent').stream('Deploy it.', {
@@ -258,5 +302,172 @@ describe('an evented run that asks for approval posts one approval card', () => 
       expect(platform.cards()).toHaveLength(1);
       expect(deployedOn).toHaveLength(action === 'tool_approve' ? 1 : 0);
     }, 30_000);
+  }
+});
+
+/**
+ * COR-1796: the run finishes, but the card someone answered stays on "Approved by alice" and the tool as
+ * running. With `handOff`, B posts the card and A, which reads the run's stream, renders the tool's outcome.
+ */
+describe('the approval card someone answered ends on what the tool did', () => {
+  const lastEditOf = (platform: ReturnType<typeof chatPlatform>, id: string) =>
+    JSON.stringify(platform.posts.filter(post => post.edits === id).at(-1)?.content ?? null);
+  /** Waits for the run's reply, so the run is over before the next test reuses its thread. */
+  const untilReplied = (platform: ReturnType<typeof chatPlatform>) =>
+    vi.waitFor(
+      () => expect(platform.posts.some(post => JSON.stringify(post.content).includes('All done.'))).toBe(true),
+      { timeout: 15_000 },
+    );
+
+  for (const handOff of [false, true]) {
+    for (const streaming of [false, true]) {
+      const where = `${handOff ? 'another process posted' : 'the reading process posted'}, ${streaming ? 'streaming' : 'static'} display`;
+
+      it(`approved and completed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_approve');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('deployed'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+        expect(lastEditOf(platform, card)).not.toContain('Approved by');
+      }, 30_000);
+
+      it(`approved and completed before the click's own edit landed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        // The tool finishes while the platform is still applying "Approved by alice".
+        platform.delayEdits((id, content) => (id === card && JSON.stringify(content).includes('Approved by') ? 50 : 0));
+        await click('tool_approve');
+        await untilReplied(platform);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(lastEditOf(platform, card)).toContain('deployed');
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+      }, 30_000);
+
+      it(`approved and failed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming, toolFails: true });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_approve');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('deploy failed'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+      }, 30_000);
+
+      it(`denied, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        await click('tool_deny');
+        await untilReplied(platform);
+        await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain('alice'));
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+        expect(platform.deleted.has(card)).toBe(false);
+        expect(lastEditOf(platform, card)).not.toContain('tool_approve:');
+      }, 30_000);
+    }
+  }
+
+  for (const toolDisplay of ['timeline', 'grouped'] as const) {
+    for (const handOff of [false, true]) {
+      for (const toolFails of [false, true]) {
+        const where = `${handOff ? 'another process posted' : 'the reading process posted'}, ${toolDisplay} display`;
+        it(`settles the card of an approved call that ${toolFails ? 'failed' : 'completed'}, when ${where}`, async () => {
+          const { platform, click } = await runUntilParked({
+            handOff,
+            liveRender: true,
+            streaming: true,
+            toolDisplay,
+            toolFails,
+          });
+          await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+          const card = platform.cards()[0]!.id;
+          await click('tool_approve');
+          await untilReplied(platform);
+          const settled = toolFails ? "It didn't complete" : '*deploy* ✓';
+          await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain(settled));
+          expect(lastEditOf(platform, card)).toContain('Approved by alice');
+        }, 30_000);
+      }
+    }
+  }
+
+  for (const streaming of [false, true]) {
+    it(`keeps a card of unknown audience's outcome out of the channel when that card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+      // The reading process didn't post the card, so it can't know whether everyone saw it.
+      const { platform, click } = await runUntilParked({ handOff: true, liveRender: true, streaming });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      const card = platform.cards()[0]!.id;
+      const running = platform.posts.find(post => !post.edits && post.id !== card)!.id;
+      let refused = 0;
+      platform.refuseEdits((id, content) => {
+        const refuse = id === card && JSON.stringify(content).includes('deployed');
+        if (refuse) refused++;
+        return refuse;
+      });
+      await click('tool_approve');
+      await untilReplied(platform);
+      expect(refused).toBeGreaterThan(0);
+      expect(platform.posts.filter(post => JSON.stringify(post.content).includes('deployed'))).toEqual([]);
+      expect(platform.deleted.has(running)).toBe(false);
+    }, 30_000);
+
+    it(`keeps a hidden-mode card's settlement out of the channel when that card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+      const { platform, click } = await runUntilParked({
+        handOff: true,
+        liveRender: true,
+        streaming,
+        toolDisplay: 'hidden',
+      });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      const card = platform.cards()[0]!.id;
+      // The click's own edit lands; the card is deleted before the tool's outcome settles it.
+      let refused = 0;
+      platform.refuseEdits(id => {
+        const refuse = id === card && platform.posts.some(post => post.edits === card);
+        if (refuse) refused++;
+        return refuse;
+      });
+      await click('tool_approve');
+      await untilReplied(platform);
+      expect(refused).toBeGreaterThan(0);
+      expect(platform.posts.filter(post => !post.edits && JSON.stringify(post.content).includes('alice'))).toEqual([]);
+    }, 30_000);
+  }
+
+  /** Shows each outcome to the requester alone; renders everything else as built-in cards. */
+  const requesterOutcomes: ToolDisplayFn = event => {
+    if (event.kind === 'result' || event.kind === 'error') {
+      return { kind: 'post', message: `secret ${event.kind}`, visibility: 'requester' };
+    }
+    if (event.kind === 'approved' || event.kind === 'denied') return undefined;
+    return { kind: 'post', message: renderBuiltInToolEvent(event, 'cards') };
+  };
+
+  for (const streaming of [false, true]) {
+    for (const toolFails of [false, true]) {
+      it(`keeps a requester-only ${toolFails ? 'error' : 'result'} out of the channel without ephemeral messages, ${streaming ? 'streaming' : 'static'} display`, async () => {
+        // The fake platform has no ephemeral messages, and the reading process can't tell who saw the card.
+        const renderer = vi.fn(requesterOutcomes);
+        const { platform, click } = await runUntilParked({
+          handOff: true,
+          liveRender: true,
+          streaming,
+          toolFails,
+          toolDisplay: renderer,
+          requesterId: 'U1',
+        });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        await click('tool_approve');
+        await untilReplied(platform);
+        expect(renderer.mock.calls.some(([event]) => event.kind === (toolFails ? 'error' : 'result'))).toBe(true);
+        expect(platform.posts.filter(post => JSON.stringify(post.content).includes('secret'))).toEqual([]);
+      }, 30_000);
+    }
   }
 });

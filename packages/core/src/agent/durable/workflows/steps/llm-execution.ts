@@ -55,6 +55,7 @@ import type { SpanTermination } from '../../../../observability/types/outcome';
 import { extractUsageMetrics } from '../../../../observability/usage';
 import { executeWithContextSync, getRootExportSpan } from '../../../../observability/utils';
 import type { CachedLLMStepResponse } from '../../../../processors';
+import { checkDurableStates } from '../../../../processors/durable-state';
 import { PrepareStepProcessor } from '../../../../processors/processors/prepare-step';
 import { resolveMaxProcessorRetries } from '../../../../processors/retry-budget';
 import type { ProcessorState } from '../../../../processors/runner';
@@ -128,6 +129,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { applyCarriedProcessorState, readCarriedProcessorState } from '../../utils/carried-processor-state';
 import { fireDurableErrorHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
@@ -187,6 +189,7 @@ const durableLLMInputSchema = z.object({
   agentVersionId: z.string().optional(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
   modelConfig: z.object({
@@ -323,6 +326,7 @@ type StepLifetime = {
   closed: boolean;
   onClose?: () => void;
   scopeGrant?: () => SerializableDurableState['scopeGrant'];
+  processorState?: () => SerializableDurableState['processorState'];
 };
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
@@ -333,8 +337,16 @@ function withStepLifetime<Params, Result extends { state?: SerializableDurableSt
     const lifetime: StepLifetime = { closed: false };
     try {
       const result = await execute(params, lifetime);
-      return lifetime.scopeGrant && result.state
-        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+      const processorState = lifetime.processorState?.();
+      return result.state && (lifetime.scopeGrant || processorState)
+        ? {
+            ...result,
+            state: {
+              ...result.state,
+              ...(lifetime.scopeGrant ? { scopeGrant: lifetime.scopeGrant() } : {}),
+              ...(processorState ? { processorState } : {}),
+            },
+          }
         : result;
     } finally {
       lifetime.closed = true;
@@ -417,6 +429,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               : undefined,
         },
       });
+      // Another process may have run the earlier steps. Their processors' durableState then replaces this process's.
+      applyCarriedProcessorState(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        typedInput.state?.processorState,
+      );
+      stepLifetime.processorState = () =>
+        readCarriedProcessorState(getRunRegistryEntry(runId, mastra as Mastra | undefined));
 
       const {
         messageList,
@@ -718,6 +737,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           Object.keys(failedUsage).length
             ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
             : typedInput.accumulatedUsage,
+          failedUsage,
         );
 
         return {
@@ -2512,7 +2532,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const validateAnswer = async (
               accumulator: StructuredOutputAccumulator<unknown>,
               reason: MastraFinishReason,
-            ) => (answerValidation ??= await accumulator.finalize(reason));
+            ) => {
+              const lastPartial = await accumulator.flushPartial();
+              if (pubsub && lastPartial) {
+                await emitChunkEvent(pubsub, runId, { ...lastPartial, runId } as ChunkType, true);
+              }
+              return (answerValidation ??= await accumulator.finalize(reason));
+            };
 
             /**
              * The model stream, except that tool calls it built from tool input the model never finished
@@ -3798,6 +3824,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
             }
+            // The step saves durableState, so a value storage can't keep fails here, as a step processor's error does.
+            checkDurableStates(registryEntry?.processorStates);
             // The step processors ran over the streamed text and it is in the list; a deadline no longer cuts it off.
             // Publish the accepted step first, in the same tick, so a deadline before the mapping step's snapshot
             // still saves it (and never both the snapshot and the cut-off text). A rejected response is rolled

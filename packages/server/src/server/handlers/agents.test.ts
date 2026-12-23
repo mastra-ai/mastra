@@ -5777,7 +5777,11 @@ describe('Agent Routes Authorization', () => {
         threadId: 'client-thread',
       } as any)) as ReadableStream;
 
-      expect(capturedTarget).toMatchObject({ resourceId: 'user-a', threadId: 'subscribe-thread-from-context' });
+      expect(capturedTarget).toMatchObject({
+        resourceId: 'user-a',
+        threadId: 'subscribe-thread-from-context',
+        requestContext,
+      });
       const reader = stream.getReader();
       await expect(reader.read()).resolves.toEqual({ value: chunk, done: false });
       expect(abort).not.toHaveBeenCalled();
@@ -6067,6 +6071,7 @@ describe('Agent Routes Authorization', () => {
           threadId: 'abort-thread-owned-by-context',
           ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
           expectedRunId: 'run-a',
+          requestContext,
         });
       },
     );
@@ -6091,6 +6096,7 @@ describe('Agent Routes Authorization', () => {
         resourceId: 'user-a',
         threadId: 'abort-remote-run',
         expectedRunId: 'run-elsewhere',
+        requestContext,
       });
       expect(abortThreadStream).not.toHaveBeenCalled();
     });
@@ -6117,6 +6123,7 @@ describe('Agent Routes Authorization', () => {
         resourceId: 'user-a',
         threadId: 'abort-finished-thread',
         expectedRunId: 'finished-thread-run',
+        requestContext,
       });
     });
 
