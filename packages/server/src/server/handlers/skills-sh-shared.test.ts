@@ -99,6 +99,13 @@ describe('skills.sh requests', () => {
   });
 
   describe('getPopularSkillsSh', () => {
+    it('rejects a workspace limit above one skills.sh page', () => {
+      const schema = WORKSPACE_SKILLS_SH_POPULAR_ROUTE.queryParamSchema!;
+      expect(schema.safeParse({ limit: '200', offset: '15' }).success).toBe(true);
+      expect(schema.safeParse({ limit: '201' }).success).toBe(false);
+      expect(schema.safeParse({ limit: '0' }).success).toBe(false);
+    });
+
     it('takes the requested slice of a page', async () => {
       mockFetch.mockResolvedValueOnce(json({ skills: range(200, 400).map(skill), total: 900, hasMore: true }));
 
