@@ -263,9 +263,16 @@ function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbo
     after;
   if (fits(inline)) return inline;
 
-  // Too long to repeat: define each stage once as a function that both branches call. Functions change
-  // what these Bash variables report, so leave commands that read them alone.
-  if (/BASH_SUBSHELL|FUNCNAME/.test(command)) return guard + command;
+  // Too long to repeat: define each stage once as a function that both branches call. These builtins and
+  // Bash variables behave differently inside a function, so leave commands that mention them alone. Quotes
+  // and backslashes are dropped first because the shell also ignores them in a command name.
+  if (
+    /BASH_(?:SUBSHELL|SOURCE|LINENO|ARGV|ARGC)|FUNCNAME|(?:^|[\s|&;!])(?:return|caller|local)(?=[\s|&;<>]|$)/.test(
+      command.replace(/\\\n|["'\\]/g, ''),
+    )
+  ) {
+    return guard + command;
+  }
   const calls = stageSources.map((_, index) => `__mastra_pf_stage${index} "$@"`);
   const shared =
     probe +
