@@ -33,6 +33,7 @@ import {
   branchColors,
   graphShape,
   crowdScale,
+  firstRingCircles,
   isChildPlaceholder,
   isRestCircle,
   isScopeGroup,
@@ -1405,7 +1406,7 @@ function KnowledgePageGraphInner({
     }
     // A page with dozens of children draws them smaller, so the ring stays a size that can be read and fitted.
     const ring = flow.nodes.filter(node => shape.depth.get(node.id) === 1 && shape.form.get(node.id) === 'full');
-    const crowd = crowdScale(ring.length);
+    const crowd = crowdScale(firstRingCircles(graphPages, shape));
     if (crowd < 1) for (const node of ring) node.data.size = Math.round(node.data.size * crowd);
     // An open timeline card takes the room of a circle as wide as the card, so pages around it keep clear.
     const card = openTimeline ? flow.nodes.find(node => node.id === openTimeline.id) : undefined;

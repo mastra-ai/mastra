@@ -5,6 +5,7 @@
  */
 
 import type { KnowledgePagePayload } from '../pageTypes';
+import { KNOWLEDGE_PAGE_SIZE } from './pageGraph';
 import { comparePagePosition } from './pageTree';
 
 /** Why a page far from the focus still draws as a labelled circle. */
@@ -266,6 +267,34 @@ function layoutLinkEnds(
 }
 
 /**
+ * How many circles the centre's children take on the first ring. Every one of them draws as a circle there, so
+ * the child count says how many before the level loads.
+ */
+function centerCircles(byId: ReadonlyMap<string, KnowledgePagePayload>, shape: GraphShape): number {
+  const count = shape.center ? (byId.get(shape.center)?.childCount ?? 0) : 0;
+  let drawn = 0;
+  let loading = false;
+  for (const id of shape.depth.keys()) {
+    const page = byId.get(id);
+    if (!page || page.parentId !== shape.center || id === shape.center) continue;
+    if (isChildPlaceholder(page)) loading = true;
+    else drawn++;
+  }
+  // Past the cap the rest wait on one circle of their own.
+  return loading ? Math.max(drawn, Math.min(count, GRAPH_CHILD_CAP + 1)) : drawn;
+}
+
+/** How many circles the first ring holds once the centre's children load, for {@link crowdScale}. */
+export function firstRingCircles(pages: readonly KnowledgePagePayload[], shape: GraphShape): number {
+  const byId = new Map(liveOnly(pages).map(page => [page.id, page]));
+  const others = [...shape.depth].filter(
+    ([id, at]) =>
+      at === 1 && shape.form.get(id) === 'full' && !(shape.center && byId.get(id)?.parentId === shape.center),
+  ).length;
+  return others + centerCircles(byId, shape);
+}
+
+/**
  * Places the focus at the centre and every other page on the ring for its depth, each page's children in
  * a slice of the circle taken out of its parent's slice, sized by how much hangs under each one (a full
  * circle counts for more than a dot). The focus's parent gets the slice at the top. Dots that don't fit
@@ -307,11 +336,27 @@ export function radialLayout(
   };
   const firstRing = shape.center ? (kids.get(shape.center) ?? []) : (kids.get(null) ?? []);
   firstRing.forEach(weigh);
+  // The same goes for the centre's own children: their share of the first ring comes from how many there are.
+  const isCenterChild = (id: string) => !!shape.center && byId.get(id)?.parentId === shape.center;
+  const centerKids = firstRing.filter(isCenterChild);
+  const besideKids = firstRing.filter(id => !isCenterChild(id));
+  const kidCircles = centerKids.length ? centerCircles(byId, shape) : 0;
+  const waiting = kidCircles - centerKids.filter(id => shape.form.get(id) === 'full').length;
 
   // Ring radii: the first fits its full circles side by side; dot rings sit beyond it.
   // Past the first, only the path up from the focus leaves room for its size: it is always drawn, where a
   // level that loads must not move the rings.
-  let firstWidth = 0;
+  const ringCircles = firstRingCircles(live, shape);
+  const ringSize = Math.round(KNOWLEDGE_PAGE_SIZE * crowdScale(ringCircles));
+  let firstWidth = waiting * (ringSize + 30);
+  const parentId = shape.center ? byId.get(shape.center)?.parentId : undefined;
+  const parent = parentId && besideKids[0] === parentId ? byId.get(parentId) : undefined;
+  // The focus's parent keeps clear of the children on both sides, so no level that loads there nudges it.
+  const parentWidth = parent && kidCircles ? 2 * (sizeOf(parent) + CIRCLE_GAP) : 0;
+  if (parent && kidCircles) firstWidth += Math.max(0, parentWidth - sizeOf(parent) - 30);
+  // So do the other roots, which sit on both sides of the first root's children.
+  const guardWidth = !parent && kidCircles && besideKids.length ? ringSize + CIRCLE_GAP : 0;
+  firstWidth += 2 * guardWidth;
   const pathRings = new Set<number>();
   for (const [id, at] of shape.depth) {
     const page = byId.get(id);
@@ -322,10 +367,7 @@ export function radialLayout(
   // Circles that would need a huge ring to sit side by side stagger over a few rows instead, so the
   // whole first level stays within reach of the centre at a readable zoom.
   const ringRows = Math.max(1, Math.ceil(firstWidth / (2 * Math.PI * MAX_CIRCLE_RING)));
-  const fullCount = [...shape.depth].filter(
-    ([id, at]) => at === 1 && id !== shape.center && shape.form.get(id) === 'full' && byId.has(id),
-  ).length;
-  const rowStep = fullCount ? firstWidth / fullCount : 0;
+  const rowStep = ringCircles ? firstWidth / ringCircles : 0;
   const radii = [0, Math.max(FIRST_RING, firstWidth / ringRows / (2 * Math.PI))];
   const radius = (at: number) => {
     while (radii.length <= at) {
@@ -402,8 +444,11 @@ export function radialLayout(
       const share = ((weight.get(id) ?? 1) / total) * span;
       const full = shape.form.get(id) === 'full';
       let r = radius(at);
-      if (!full) r = dotRows[dotIndex++ % dotRows.length] as number;
-      else if (at === 1) r += (circleIndex++ % ringRows) * rowStep;
+      if (!full) {
+        r = dotRows[dotIndex++ % dotRows.length] as number;
+        // The circles this dot stands in for keep their places in the rows.
+        if (at === 1) circleIndex += waiting;
+      } else if (at === 1) r += (circleIndex++ % ringRows) * rowStep;
       else r = clearOfLinks(r, step / 2);
       // A dot keeps half its spacing from the edges of the slice, so a crowded level never pushes the one beside it.
       const edge = full ? 0 : Math.min(span / 2, DOT_SPACING / 2 / r);
@@ -414,16 +459,30 @@ export function radialLayout(
     }
   };
   // The first slice is centred at the top, where the focus's parent (always first) lands.
-  const firstShare = firstRing.length
-    ? ((weight.get(firstRing[0] as string) ?? 1) / firstRing.reduce((s, id) => s + (weight.get(id) ?? 1), 0)) *
-      2 *
-      Math.PI
-    : 0;
+  const kidWeight = kidCircles * 4;
+  const besideWeight = besideKids.reduce((sum, id) => sum + (weight.get(id) ?? 1), 0);
+  const guard = guardWidth / radius(1);
+  const turn = 2 * Math.PI - 2 * guard;
+  const besideTurn = (besideWeight / (kidWeight + besideWeight || 1)) * turn;
+  const besideShare = kidCircles ? Math.max(besideTurn, Math.min(Math.PI, parentWidth / radius(1))) : turn;
+  const kidShare = turn - besideShare;
+  const firstShare =
+    parent || !kidCircles
+      ? (besideShare * (weight.get(besideKids[0] ?? '') ?? 1)) / (besideWeight || 1)
+      : kidShare / kidCircles;
   const run = () => {
     positions.clear();
     circleIndex = 0;
     if (shape.center) positions.set(shape.center, { x: 0, y: 0 });
-    place(firstRing, 1, -Math.PI / 2 - firstShare / 2, 2 * Math.PI);
+    let start = -Math.PI / 2 - firstShare / 2;
+    const slices: [string[], number][] = [
+      [besideKids, besideShare],
+      [centerKids, kidShare],
+    ];
+    for (const [ids, share] of parent ? slices : slices.reverse()) {
+      place(ids, 1, start, share);
+      start += share + guard;
+    }
   };
   run();
 
@@ -431,13 +490,13 @@ export function radialLayout(
   const close = unreached.filter(page => near.has(page.id) && shape.form.get(page.id) === 'full');
   const linkDots = unreached.filter(page => near.has(page.id) && shape.form.get(page.id) !== 'full');
   let linkRingReach = 0;
-  const parentId = shape.center ? byId.get(shape.center)?.parentId : undefined;
   const hasChildren = firstRing.some(id => id !== parentId);
   if (close.length && shape.center && hasChildren) {
     // A focus with children keeps its ring to them: pages in other branches go on a ring beyond the
     // children and the dots under them, a link from the centre crossing that band to reach each one.
     const half = Math.max(...close.map(page => sizeOf(page))) / 2;
-    let extent = 0;
+    // The first ring and one row of dots under it, whether or not they are drawn yet.
+    let extent = Math.max(radius(1) + (ringRows - 1) * rowStep + ringSize / 2, radius(2) + DOT_SPACING / 2);
     for (const [id, point] of positions) {
       const page = byId.get(id);
       if (!page) continue;

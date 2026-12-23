@@ -12,6 +12,7 @@ import {
   ROOT_CIRCLE_CAP,
   WANTED_CIRCLE_CAP,
   crowdScale,
+  firstRingCircles,
   graphShape,
   isChildPlaceholder,
   isRestCircle,
@@ -641,7 +642,7 @@ describe('readable framing', () => {
 function laidOut(pages: KnowledgePagePayload[], center: string | null, links: ReadonlySet<string> = new Set()) {
   const shape = graphShape(pages, center, links);
   const full = (id: string) => shape.form.get(id) === 'full';
-  const crowd = crowdScale(pages.filter(p => shape.depth.get(p.id) === 1 && full(p.id)).length);
+  const crowd = crowdScale(firstRingCircles(pages, shape));
   const sizeOf = (p: Pick<KnowledgePagePayload, 'id'>) => {
     if (!full(p.id)) return KNOWLEDGE_DOT_SIZE;
     if (p.id === shape.center) return Math.round(KNOWLEDGE_SCOPE_SIZE * 1.2);
