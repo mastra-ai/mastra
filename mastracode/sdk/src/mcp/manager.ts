@@ -371,9 +371,7 @@ export function createMcpManager(
     // a concrete URL.
     const redirectUrl = resolveOAuthRedirectUrl(oauth);
 
-    // Without a pre-registered clientId the client is identified by Mastra
-    // Code's Client ID Metadata Document: the document URL is the client_id and
-    // the authorization server fetches it, so nothing is registered per server.
+    // Prefer the hosted document when supported; otherwise register a public client.
     const clientInformation = oauth.clientId
       ? ({
           client_id: oauth.clientId,
@@ -386,7 +384,7 @@ export function createMcpManager(
     return new MCPOAuthClientProvider({
       redirectUrl,
       clientMetadata: {
-        ...(clientMetadataUrl ? { client_id: clientMetadataUrl } : {}),
+        ...(clientMetadataUrl ? { client_id: clientMetadataUrl, token_endpoint_auth_method: 'none' } : {}),
         redirect_uris: [redirectUrl],
         client_name: oauth.clientName ?? (clientMetadataUrl ? 'Mastra Code' : `Mastra Code MCP ${name}`),
         grant_types: ['authorization_code', 'refresh_token'],

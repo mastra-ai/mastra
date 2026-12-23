@@ -4,9 +4,8 @@
  * Provides a ready-to-use OAuthClientProvider implementation that can be used
  * with Mastra's MCPClient for connecting to OAuth-protected MCP servers.
  *
- * Client identity is configured, never registered at runtime: the provider is
- * given either pre-registered client information or a Client ID Metadata
- * Document URL (SEP-991), and it never performs dynamic client registration.
+ * Without a pre-registered client, the SDK selects a metadata document
+ * or dynamic registration based on authorization server discovery.
  */
 
 import { validateClientMetadataUrl } from '@modelcontextprotocol/client';
@@ -97,8 +96,7 @@ export interface MCPOAuthClientProviderOptions {
   /**
    * OAuth client metadata (name, redirect URIs, grant types, scope).
    *
-   * Used for scope selection and as the description of this client; it is
-   * never posted to a registration endpoint. With `clientMetadataUrl` it must
+   * Used for scope selection and dynamic registration. With `clientMetadataUrl` it must
    * mirror the hosted document: `client_name` and at least one redirect URI.
    */
   clientMetadata: MCPClientMetadata;
@@ -197,7 +195,7 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
   constructor(options: MCPOAuthClientProviderOptions) {
     if (!options.clientInformation && !options.clientMetadataUrl) {
       throw new Error(
-        'MCPOAuthClientProvider requires a client identity: pass clientInformation for a pre-registered client or clientMetadataUrl for a Client ID Metadata Document. Dynamic client registration is not supported.',
+        'MCPOAuthClientProvider requires a client identity: pass clientInformation for a pre-registered client or clientMetadataUrl for a Client ID Metadata Document. Provide clientMetadataUrl to enable registration fallback.',
       );
     }
     if (options.clientInformation && options.clientMetadataUrl) {
@@ -207,7 +205,10 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     }
     if (options.clientMetadataUrl) {
       validateClientMetadataUrl(options.clientMetadataUrl);
-      if (options.clientMetadata.client_id !== undefined && options.clientMetadata.client_id !== options.clientMetadataUrl) {
+      if (
+        options.clientMetadata.client_id !== undefined &&
+        options.clientMetadata.client_id !== options.clientMetadataUrl
+      ) {
         throw new Error('clientMetadataUrl must match clientMetadata.client_id');
       }
       if (!options.clientMetadata.client_name || options.clientMetadata.redirect_uris.length === 0) {
@@ -219,6 +220,15 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     this._clientMetadata = clientMetadata;
     this._clientMetadataUrl = options.clientMetadataUrl;
     this._clientInfo = options.clientInformation;
+    if (!this._clientInfo) {
+      this.saveClientInformation = (info, ctx) =>
+        this.enqueueCredentialMutation(async () => {
+          const issuer = ctx?.issuer ?? info.issuer;
+          if (!issuer || (info.issuer && info.issuer !== issuer)) throw new Error('Invalid OAuth client issuer');
+          await this.rememberIssuer(issuer);
+          await this.storage.set(this.clientKey(issuer), JSON.stringify({ ...info, issuer }));
+        });
+    }
     this.storage = options.storage ?? new InMemoryOAuthStorage();
     this.onRedirect = options.onRedirectToAuthorization;
     this.generateState = options.stateGenerator ?? (() => crypto.randomUUID());
@@ -300,12 +310,17 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     this._redirectUrl = redirectUrl;
   }
 
-  /**
-   * The client's identity: pre-registered information, or the metadata
-   * document URL used as `client_id`.
-   */
-  clientInformation(): OAuthClientInformation {
-    return this._clientInfo ?? { client_id: this._clientMetadataUrl! };
+  readonly saveClientInformation?: OAuthClientProvider['saveClientInformation'];
+
+  private clientKey(issuer: string): string {
+    return `client:${encodeURIComponent(issuer)}`;
+  }
+
+  async clientInformation(ctx?: OAuthClientInformationContext): Promise<OAuthClientInformation | undefined> {
+    if (this._clientInfo) return this._clientInfo;
+    // Returning the document URL before discovery would bypass SDK negotiation.
+    if (!ctx) return undefined;
+    return this.readStored<OAuthClientInformation>(this.clientKey(ctx.issuer), ctx.issuer);
   }
 
   private tokensKey(ctx?: OAuthClientInformationContext): string {
@@ -433,6 +448,10 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
         await Promise.all(issuers.map(issuer => this.storage.delete(this.tokensKey({ issuer }))));
       };
 
+      if (scope === 'all' || scope === 'client') {
+        const issuers = await this.readIssuerIndex();
+        await Promise.all(issuers.map(issuer => this.storage.delete(this.clientKey(issuer))));
+      }
       switch (scope) {
         case 'all':
           await deleteTokens();

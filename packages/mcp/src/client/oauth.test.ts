@@ -8,14 +8,14 @@
  * The MCP spec requires:
  * 1. OAuth 2.0 Protected Resource Metadata (RFC9728) on servers
  * 2. Authorization Server Discovery by clients
- * 3. Pre-registered or Client ID Metadata Document client identity (no dynamic registration)
+ * 3. Pre-registered or Client ID Metadata Document client identity
  * 4. Token validation on protected endpoints
  */
 
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Server as HttpServer, IncomingMessage, ServerResponse } from 'node:http';
-import { exchangeAuthorization, refreshAuthorization } from '@modelcontextprotocol/client';
+import { auth, exchangeAuthorization, refreshAuthorization } from '@modelcontextprotocol/client';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
@@ -156,7 +156,7 @@ describe('MCPOAuthClientProvider', () => {
 
   it('requires a configured client identity instead of registering dynamically', () => {
     expect(() => new MCPOAuthClientProvider({ redirectUrl: 'http://localhost:3000/callback', clientMetadata })).toThrow(
-      /Dynamic client registration is not supported/,
+      /requires a client identity/,
     );
     // No registration hook: the SDK cannot fall back to dynamic registration.
     const provider = new MCPOAuthClientProvider({
@@ -179,7 +179,7 @@ describe('MCPOAuthClientProvider', () => {
     ).toThrow(/either clientInformation or clientMetadataUrl, not both/);
   });
 
-  it('uses the Client ID Metadata Document URL as the client_id', () => {
+  it('defers client identity to SDK discovery', async () => {
     const clientMetadataUrl = 'https://client.example.com/oauth/client-metadata.json';
     const provider = new MCPOAuthClientProvider({
       redirectUrl: 'http://localhost:3000/callback',
@@ -187,7 +187,52 @@ describe('MCPOAuthClientProvider', () => {
       clientMetadataUrl,
     });
     expect(provider.clientMetadataUrl).toBe(clientMetadataUrl);
-    expect(provider.clientInformation()).toEqual({ client_id: clientMetadataUrl });
+    expect(await provider.clientInformation()).toBeUndefined();
+  });
+
+  it.each([true, false])('negotiates client identity with CIMD support: %s', async supportsDocument => {
+    const issuer = 'https://auth.example.com';
+    const clientMetadataUrl = 'https://client.example.com/oauth/client-metadata.json';
+    const storage = new InMemoryOAuthStorage();
+    const redirects: URL[] = [];
+    const create = () =>
+      new MCPOAuthClientProvider({
+        redirectUrl: clientMetadata.redirect_uris[0]!,
+        clientMetadata,
+        clientMetadataUrl,
+        storage,
+        onRedirectToAuthorization: url => {
+          redirects.push(url);
+        },
+      });
+    let registrations = 0;
+    const fetchFn: typeof fetch = async input => {
+      const url = String(input);
+      if (url.includes('oauth-protected-resource'))
+        return Response.json({ resource: issuer, authorization_servers: [issuer] });
+      if (url.includes('.well-known'))
+        return Response.json({
+          issuer,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          registration_endpoint: `${issuer}/register`,
+          response_types_supported: ['code'],
+          code_challenge_methods_supported: ['S256'],
+          ...(supportsDocument ? { client_id_metadata_document_supported: true } : {}),
+        });
+      if (url !== `${issuer}/register`) throw new Error(url);
+      registrations++;
+      return Response.json({ ...clientMetadata, client_id: 'registered' }, { status: 201 });
+    };
+    await auth(create(), { serverUrl: issuer, fetchFn });
+    const id = supportsDocument ? clientMetadataUrl : 'registered';
+    expect(redirects[0]?.searchParams.get('client_id')).toBe(id);
+    expect(registrations).toBe(supportsDocument ? 0 : 1);
+    const restored = create();
+    expect(await restored.clientInformation({ issuer })).toMatchObject({ client_id: id });
+    expect(await restored.clientInformation({ issuer: 'https://other.example.com' })).toBeUndefined();
+    await restored.invalidateCredentials('client');
+    expect(await restored.clientInformation({ issuer })).toBeUndefined();
   });
 
   it('rejects a metadata document URL that is not an HTTPS URL with a path', () => {
