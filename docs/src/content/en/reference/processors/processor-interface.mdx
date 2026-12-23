@@ -1171,7 +1171,8 @@ processOutputStream?(args: ProcessOutputStreamArgs): Promise<ChunkType | null | 
     {
       name: 'streamParts',
       type: 'ChunkType[]',
-      description: 'All chunks seen so far in the stream.',
+      description:
+        'All chunks seen so far in the stream. Agent `step-start`, `step-finish` and `finish` chunks are kept without their model requests, message history and earlier steps. Read those from `part`.',
       isOptional: false,
     },
     {
