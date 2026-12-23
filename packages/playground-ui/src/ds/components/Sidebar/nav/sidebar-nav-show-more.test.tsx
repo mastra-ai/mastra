@@ -66,12 +66,12 @@ describe('SidebarNavShowMore', () => {
 });
 
 describe('SidebarNavShowMore, loading more', () => {
-  it('loads the next page under its own label, with no fold to announce', async () => {
+  it('loads the next page, with no fold to announce', async () => {
     const user = userEvent.setup();
     const onLoadMore = vi.fn();
-    render(<SidebarNavShowMore variant="row" label="Show older threads" onLoadMore={onLoadMore} />);
+    render(<SidebarNavShowMore variant="row" onLoadMore={onLoadMore} />);
 
-    const button = screen.getByRole('button', { name: 'Show older threads' });
+    const button = screen.getByRole('button', { name: 'Show more' });
     expect(button.hasAttribute('aria-expanded')).toBe(false);
 
     await user.click(button);
@@ -81,9 +81,9 @@ describe('SidebarNavShowMore, loading more', () => {
   it('is busy and ignores clicks while the page loads', async () => {
     const user = userEvent.setup();
     const onLoadMore = vi.fn();
-    render(<SidebarNavShowMore variant="row" label="Show older threads" onLoadMore={onLoadMore} loading />);
+    render(<SidebarNavShowMore variant="row" onLoadMore={onLoadMore} loading />);
 
-    const button = screen.getByRole('button', { name: 'Show older threads' });
+    const button = screen.getByRole('button', { name: 'Show more' });
     expect(button.getAttribute('aria-busy')).toBe('true');
     expect(button.querySelector('.spinner')).not.toBeNull();
 
@@ -92,7 +92,7 @@ describe('SidebarNavShowMore, loading more', () => {
   });
 
   it('renders nothing on the collapsed rail', () => {
-    render(<SidebarNavShowMore variant="row" label="Show older threads" onLoadMore={() => {}} state="collapsed" />);
+    render(<SidebarNavShowMore variant="row" onLoadMore={() => {}} state="collapsed" />);
 
     expect(screen.queryByRole('button')).toBeNull();
   });

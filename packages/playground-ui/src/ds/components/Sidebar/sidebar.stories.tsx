@@ -576,7 +576,7 @@ function LoadMoreRowStory() {
             ))}
             {hasMore && (
               <li>
-                <Sidebar.NavShowMore variant="row" label="Show older threads" loading={loading} onLoadMore={loadMore} />
+                <Sidebar.NavShowMore variant="row" loading={loading} onLoadMore={loadMore} />
               </li>
             )}
           </Sidebar.NavList>
@@ -592,7 +592,7 @@ export const LoadMoreRow: Story = {
     docs: {
       description: {
         story:
-          "Given `label` and `onLoadMore` instead of a count, the `row` variant loads the next page of a list whose length isn't known yet. While `loading`, a loader takes the ellipsis's place after the same 150ms as Button's, and clicks do nothing.",
+          "Given `onLoadMore` instead of a count, the `row` variant's Show more loads the next page of a list whose length isn't known yet. While `loading`, a loader takes the ellipsis's place after the same 150ms as Button's, and clicks do nothing.",
       },
     },
   },

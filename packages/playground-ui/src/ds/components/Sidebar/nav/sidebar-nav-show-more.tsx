@@ -26,11 +26,9 @@ export type SidebarNavShowMoreProps = ShowMoreButtonProps & {
   controls?: string;
 };
 
-/** Loads the next page of a list whose length isn't known yet. Always a `row`. */
+/** Loads the next page of a list whose length isn't known yet, as a `row` that says "Show more". */
 export type SidebarNavLoadMoreProps = ShowMoreButtonProps & {
   variant: 'row';
-  /** What loads, e.g. "Show older threads". */
-  label: string;
   onLoadMore: () => void;
   /** Same as Button's `loading`: a loader takes the ellipsis's place and clicks do nothing. */
   loading?: boolean;
@@ -42,10 +40,10 @@ export function SidebarNavShowMore(props: SidebarNavShowMoreProps | SidebarNavLo
   if (state === 'collapsed') return null;
 
   if ('onLoadMore' in props) {
-    const { label, onLoadMore, loading, variant: _variant, state: _state, ...buttonProps } = props;
+    const { onLoadMore, loading, variant: _variant, state: _state, ...buttonProps } = props;
     return (
       <ShowMoreRow {...buttonProps} loading={loading} onClick={onLoadMore}>
-        {label}
+        Show more
       </ShowMoreRow>
     );
   }
