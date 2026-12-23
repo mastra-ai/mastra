@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { MockMemory } from '../../memory/mock';
 import type { Processor } from '../../processors';
-import { createSignal } from '../signals';
 import { Agent } from '../agent';
+import { createSignal } from '../signals';
 import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   ControlledLeasePubSub,
@@ -97,11 +97,18 @@ async function wakeThatTimesOut(name: string, attributes?: Record<string, string
   };
 }
 
+const peerIds = { messageId: 'message-1', sourcePeerId: 'peer-1' };
+
 describe('a signal whose first delivery timed out after its run started', () => {
-  it.each(['resendFromOwnerProcess', 'resendFromAnotherProcess'] as const)(
-    'is answered once when it is sent again: %s',
-    async resend => {
-      const thread = await wakeThatTimesOut(`once-${resend}`, { messageId: 'message-1', sourcePeerId: 'peer-1' });
+  it.each([
+    ['the owner process', 'resendFromOwnerProcess', peerIds],
+    ['another process', 'resendFromAnotherProcess', peerIds],
+    ['the owner process, without peer ids', 'resendFromOwnerProcess', undefined],
+    ['another process, without peer ids', 'resendFromAnotherProcess', undefined],
+  ] as const)(
+    'is answered once when it is sent again from %s',
+    async (from, resend, attributes) => {
+      const thread = await wakeThatTimesOut(`once-${from.replace(/\W+/g, '-')}`, attributes);
       try {
         // The sender is told the delivery failed, although the owner started the run for it.
         expect(thread.firstAttempt).toContain('Claimed thread owner did not accept signal');
@@ -120,4 +127,192 @@ describe('a signal whose first delivery timed out after its run started', () => 
     },
     20_000,
   );
+});
+
+/** An owner whose runs prepare and answer when the test lets them, and a sender in another process. */
+async function claimedThread(name: string, options: { prepare?: () => Promise<void> | void } = {}) {
+  const pubsub = new ControlledLeasePubSub();
+  const senderRuntime = new AgentThreadStreamRuntime();
+  const { model, releaseFirst, getStreamCount } = createBlockingFirstTextStreamModel('answer', 'later answer');
+  const id = `${name}-owner`;
+  const owner = new Agent({
+    id,
+    name: 'Owner',
+    instructions: 'Test',
+    model,
+    pubsub,
+    memory: new MockMemory(),
+    inputProcessors: [
+      {
+        id: 'prepare',
+        async processInput({ messages }) {
+          await options.prepare?.();
+          return messages;
+        },
+      },
+    ],
+  });
+  const sender = new Agent({
+    id,
+    name: 'Sender',
+    instructions: 'Test',
+    model: createTextStreamModel('unused'),
+    pubsub,
+  });
+  const target = { resourceId: `${name}-user`, threadId: `${name}-thread` };
+  const wake = { ...target, ifIdle: { behavior: 'wake' as const, requireClaimedOwner: true } };
+  const view = await agentThreadStreamRuntime.subscribeToThread(owner, target, pubsub);
+  const claim = await agentThreadStreamRuntime.claimThreadOwnership(owner, target, pubsub);
+  void (async () => {
+    for await (const _ of view.stream);
+  })();
+  type Signal = ReturnType<typeof createSignal>;
+  return {
+    owner,
+    target,
+    releaseFirst,
+    getStreamCount,
+    runId: () => view.activeRunId(),
+    sendFromOwner: (signal: Signal) => owner.sendSignal(signal, wake).accepted,
+    sendFromElsewhere: (signal: Signal) => senderRuntime.sendSignal(sender, signal, wake, pubsub).accepted,
+    async idle() {
+      await waitForCondition(() => view.activeRunId() === null, 5_000);
+      await pubsub.flush();
+    },
+    cleanup() {
+      releaseFirst();
+      claim.unsubscribe();
+      view.unsubscribe();
+    },
+  };
+}
+
+function buildSignal(name: string, contents = 'the build finished', attributes?: Record<string, string>) {
+  return createSignal({ id: `${name}-signal`, type: 'notification', tagName: 'notification', contents, attributes });
+}
+
+describe('a signal sent again under the same id', () => {
+  it.each([
+    ['sendFromOwner', peerIds],
+    ['sendFromElsewhere', peerIds],
+    ['sendFromOwner', undefined],
+    ['sendFromElsewhere', undefined],
+  ] as const)('gets the first run id while that run is still being prepared: %s', async (send, attributes) => {
+    const name = `preparing-${send}-${attributes ? 'peer' : 'plain'}`;
+    let finishPreparing!: () => void;
+    let preparing = false;
+    const prepared = new Promise<void>(resolve => (finishPreparing = resolve));
+    const thread = await claimedThread(name, {
+      prepare: () => {
+        preparing = true;
+        return prepared;
+      },
+    });
+    try {
+      const signal = buildSignal(name, undefined, attributes);
+      const first = thread.sendFromElsewhere(signal);
+      await waitForCondition(() => preparing, 2_000);
+
+      const repeat = await Promise.race([
+        thread[send](signal),
+        new Promise(resolve => setTimeout(() => resolve('still waiting'), 1_000)),
+      ]);
+      finishPreparing();
+      const { runId } = (await first) as { runId: string };
+      expect(repeat).toMatchObject({ action: 'deliver', runId });
+
+      thread.releaseFirst();
+      await thread.idle();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(thread.getStreamCount()).toBe(1);
+    } finally {
+      finishPreparing();
+      thread.cleanup();
+    }
+  });
+
+  it.each(['sendFromOwner', 'sendFromElsewhere'] as const)(
+    'is new input when a state signal has new content: %s',
+    async send => {
+      const name = `state-${send}`;
+      const thread = await claimedThread(name);
+      const state = (contents: string) =>
+        createSignal({ id: `${name}-signal`, type: 'state', tagName: 'browser', contents });
+      try {
+        await thread.sendFromElsewhere(state('page one'));
+        await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+
+        await expect(thread[send](state('page two'))).resolves.toMatchObject({ action: 'deliver' });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        thread.releaseFirst();
+
+        await waitForCondition(() => thread.getStreamCount() === 2, 5_000);
+        await thread.idle();
+      } finally {
+        thread.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    ['with peer ids', peerIds],
+    ['without peer ids', undefined],
+  ] as const)('starts a new run when the first failed before the model read it: %s', async (label, attributes) => {
+    const name = `failed-${label.replace(/ /g, '-')}`;
+    let failures = 1;
+    const thread = await claimedThread(name, {
+      prepare: () => {
+        if (failures-- > 0) throw new Error('could not prepare');
+      },
+    });
+    try {
+      const signal = buildSignal(name, undefined, attributes);
+      await thread.sendFromElsewhere(signal).catch(() => {});
+      await thread.idle();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(thread.getStreamCount()).toBe(0);
+
+      await thread.sendFromElsewhere(signal);
+      await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+    } finally {
+      thread.cleanup();
+    }
+  });
+
+  it('starts a new run when the first one completed and nothing marks it as a retry', async () => {
+    const thread = await claimedThread('completed');
+    try {
+      const signal = buildSignal('completed');
+      await thread.sendFromElsewhere(signal);
+      thread.releaseFirst();
+      await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+      await thread.idle();
+
+      await thread.sendFromOwner(signal);
+      await waitForCondition(() => thread.getStreamCount() === 2, 2_000);
+    } finally {
+      thread.cleanup();
+    }
+  });
+
+  it('is new input after it was cancelled in the queue of the same run', async () => {
+    const thread = await claimedThread('cancelled');
+    try {
+      await thread.sendFromElsewhere(createSignal({ type: 'user', contents: 'hold the thread' }));
+      await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+      const signal = buildSignal('cancelled');
+      await thread.sendFromOwner(signal);
+      const { cancelledSignalIds } = await thread.owner.cancelQueuedMessages({
+        ...thread.target,
+        signalIds: [signal.id],
+      });
+      expect(cancelledSignalIds).toEqual([signal.id]);
+
+      await thread.sendFromOwner(signal);
+      thread.releaseFirst();
+      await waitForCondition(() => thread.getStreamCount() === 2, 5_000);
+    } finally {
+      thread.cleanup();
+    }
+  });
 });
