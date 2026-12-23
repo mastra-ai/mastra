@@ -149,6 +149,26 @@ The `accepted` promise resolves with one of these actions:
 
 An evented agent on [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) stores input sent to its active run. When the process that receives the input writes it to storage, `accepted` resolves after the write and rejects when the write fails. A process that forwards the input to the process that holds the run resolves `deliver` before the input is stored. [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) lists the cases.
 
+### When another agent is running on the thread
+
+`ifActive` applies when the agent you call is running on the thread. If a different agent is running and you don't pass a `runId`, `ifIdle` applies instead:
+
+- `wake`: waits for the other agent's run to finish, then starts a run of the agent you called.
+- `persist`: saves the signal right away. The run in progress doesn't receive it, but later turns on the thread can read it from the message history.
+- `discard`: drops the signal.
+
+Give each agent its own thread when you can. Agents usually have different instructions and tools, so sharing a thread fills each agent's context with the other's messages and invalidates the prompt cache. To keep a pair of agents together, derive one thread ID from the other, such as `123` and `123:notifier-agent`. To let them communicate, give each agent a tool that calls [`sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) on the other agent's thread.
+
+### When another agent is running on the thread
+
+`ifActive` applies when the agent you call is running on the thread. If a different agent is running and you don't pass a `runId`, `ifIdle` applies instead:
+
+- `wake`: waits for the other agent's run to finish, then starts a run of the agent you called.
+- `persist`: saves the signal right away. The run in progress doesn't receive it, but later turns on the thread can read it from the message history.
+- `discard`: drops the signal.
+
+Give each agent its own thread when you can. Agents usually have different instructions and tools, so sharing a thread fills each agent's context with the other's messages and invalidates the prompt cache. To keep a pair of agents together, derive one thread ID from the other, such as `123` and `123:notifier-agent`. To let them communicate, give each agent a tool that calls [`sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) on the other agent's thread.
+
 ## When the agent sees your input
 
 When input arrives during a model request, Mastra can cancel that request and retry it with the new input. For an evented agent whose request runs in another process, this needs [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent). The interruption window stays open while the model produces only reasoning or metadata, or waits for its first token. It closes when the model produces text, a tool call, or other content. The replacement retries in the same run and step with the new input and keeps the discarded response out of history. It adds nothing to `maxSteps` and leaves `stepNumber` unchanged. There's no separate interruption limit, so repeated input can restart reasoning until the request completes, the run is cancelled, or its timeout expires.

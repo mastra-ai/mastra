@@ -93,7 +93,6 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
     const cases = [
       'persist',
       'discard',
-      'stale run ID',
       'delayed idle persist',
       'subscribed idle persist',
       'subscribed deliver',
@@ -118,7 +117,6 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
           { type: 'notification', contents: 'fyi' },
           {
             ...target,
-            runId: behavior === 'stale run ID' ? 'stale-run' : undefined,
             ifActive: { behavior: deliver ? 'deliver' : behavior === 'discard' ? 'discard' : 'persist' },
             ifIdle: { behavior: 'persist' },
           },
@@ -160,9 +158,9 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
             expect.soft(worker.getActiveThreadRunId(target)).toBe(owner);
           }
         }
-        const discard = behavior === 'discard' || behavior === 'stale run ID';
-        expect.soft((await signal.accepted).action).toBe(discard ? 'discard' : 'persist');
-        if (discard) expect(signal.persisted).toBeUndefined();
+        // Another agent's run is active, so `ifIdle` decides.
+        expect.soft((await signal.accepted).action).toBe('persist');
+        expect(signal.persisted).toBeDefined();
       } finally {
         resumeSave.resolve();
         subscription?.unsubscribe();

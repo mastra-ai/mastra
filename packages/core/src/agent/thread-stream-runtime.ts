@@ -11082,10 +11082,9 @@ export class AgentThreadStreamRuntime {
         activeRecord = undefined;
       }
 
-      // Resolve the active run for clients that know the thread/resource but not the run ID.
-      // Delivery must stay with the addressed agent, while persist and discard depend on
-      // thread activity regardless of which agent owns the active run.
-      if (activeRecord && (activeRecord.agent.id === agent.id || activeBehavior !== 'deliver')) {
+      // Prefer the active same-agent run for thread-targeted signals. This is the normal
+      // follow-up path used by clients that know the thread/resource but not the run id.
+      if (activeRecord && activeRecord.agent.id === agent.id) {
         runId = activeRecord.runId;
       } else if (activeRunId && !activeRecord) {
         if (
