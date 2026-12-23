@@ -148,9 +148,9 @@ describe('durable agent run recovered after the API and worker die together (COR
           `SELECT tool_call_id FROM "${schemaName}".tool_executions WHERE id > $1 AND completed`,
           [last],
         );
-        expect(followupTools.map(row => row.tool_call_id).sort()).toEqual(
-          Array.from({ length: TOOL_CALLS }, (_, i) => `sleep-${i}`),
-        );
+        // Its model reuses the first run's call ids, and a reused id gets a random suffix.
+        const followupCalls = followupTools.map(row => row.tool_call_id.replace(/_[0-9a-f]{8}$/, ''));
+        expect(followupCalls.sort()).toEqual(Array.from({ length: TOOL_CALLS }, (_, i) => `sleep-${i}`));
         // It follows the recovered run on the thread, whose answer is saved once before it.
         const memoryStore = (await storage.getStore('memory'))!;
         const { messages } = await memoryStore.listMessages({ threadId });
