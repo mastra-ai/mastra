@@ -2,7 +2,7 @@ import type { Adapter, Thread } from 'chat';
 
 import type { IMastraLogger } from '../logger/logger';
 import type { AgentChunkType } from '../stream/types';
-import type { PendingApprovalRecord } from './stream-helpers';
+import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import {
   ToolTracker,
   chunkToFallbackMessage,
@@ -39,6 +39,8 @@ export interface StaticDriverArgs {
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
   beforeCardOutcome?: (messageId: string) => Promise<void>;
+  /** Lets the process rendering a tool call's outcome retire a running card another process posted. */
+  runningToolCards?: RunningToolCards;
   /** Optional adapter-supplied formatter for `error` chunks; defaults to a plain prefix. */
   formatError?: (error: Error) => unknown;
   /**
@@ -78,6 +80,7 @@ export async function runStaticDriver({
   getPendingApproval,
   takePendingApproval,
   beforeCardOutcome,
+  runningToolCards,
   formatError,
   textFormat,
   onAbort,
@@ -191,6 +194,18 @@ export async function runStaticDriver({
   const retireCard = (messageId: string | undefined) =>
     retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
+  const shareRunningCard = async (toolCallId: string, messageId: string | undefined) => {
+    if (messageId) await runningToolCards?.remember(toolCallId, { messageId, private: privateIds.has(messageId) });
+  };
+  // A tool call's cards: this process's own, and a public running card another process posted.
+  const takeToolCards = async (toolCallId: string) => {
+    const own = toolMessageIds.get(toolCallId);
+    toolMessageIds.delete(toolCallId);
+    const shared = await runningToolCards?.take(toolCallId);
+    const leftover = shared && !shared.private && shared.messageId !== own ? shared.messageId : undefined;
+    return { own, leftover };
+  };
+
   // A tool's outcome goes to its answered card. This driver's own running card is retired only once
   // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
   // takes the outcome instead, unless the answered card may be private: then everyone could see it.
@@ -212,9 +227,12 @@ export async function runStaticDriver({
     content: PostableMessage,
     privateTo?: string,
     card?: PendingApprovalRecord,
+    /** Another process's leftover running card, retired once the outcome landed. */
+    alsoRetire?: string,
   ) => {
     if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
     const landed = await editOrPost(messageId, content, privateTo, card);
+    if (landed && alsoRetire && alsoRetire !== messageId) await retireCard(alsoRetire);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
     else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
@@ -320,6 +338,7 @@ export async function runStaticDriver({
       if (running != null) {
         const sent = await chatThread.post(running.message);
         toolMessageIds.set(enr.toolCallId, sent?.id);
+        await shareRunningCard(enr.toolCallId, sent?.id);
       } else {
         toolMessageIds.set(enr.toolCallId, undefined);
       }
@@ -345,9 +364,10 @@ export async function runStaticDriver({
       // `messageId` falls back to the approval card when the resumed run
       // arrives via the subscription stream without ever firing `tool-call`
       // for this consumer.
-      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const { own, leftover } = await takeToolCards(enr.toolCallId);
+      const toolMessageId = own ?? leftover;
       const messageId = outcomeCardId(toolMessageId, approvalStash);
-      toolMessageIds.delete(enr.toolCallId);
+      const alsoRetire = own ? leftover : undefined;
 
       const result = renderToolEvent({
         kind: 'result',
@@ -362,7 +382,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await settleOutcome(toolMessageId, messageId, result.message, result.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, result.message, result.privateTo, approvalStash, alsoRetire);
       }
       continue;
     }
@@ -381,9 +401,10 @@ export async function runStaticDriver({
         continue;
       }
 
-      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const { own, leftover } = await takeToolCards(enr.toolCallId);
+      const toolMessageId = own ?? leftover;
       const messageId = outcomeCardId(toolMessageId, approvalStash);
-      toolMessageIds.delete(enr.toolCallId);
+      const alsoRetire = own ? leftover : undefined;
 
       const errored = renderToolEvent({
         kind: 'error',
@@ -397,17 +418,17 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await settleOutcome(toolMessageId, messageId, errored.message, errored.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, errored.message, errored.privateTo, approvalStash, alsoRetire);
       }
       continue;
     }
 
     if (chunk.type === 'tool-output-denied') {
       const { toolCallId } = chunk.payload;
-      const toolMessageId = toolMessageIds.get(toolCallId);
-      toolMessageIds.delete(toolCallId);
-      // The click settled the approval card. When another process posted it, this running card is left over.
-      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
+      const { own, leftover } = await takeToolCards(toolCallId);
+      // The click settled the approval card. Running cards that weren't turned into it are left over.
+      await retireCard(leftover);
+      if (!approvalsShown.has(toolCallId)) await retireCard(own);
       continue;
     }
 
@@ -426,7 +447,10 @@ export async function runStaticDriver({
         toolCallId: enr.toolCallId,
       });
       approvalsShown.add(enr.toolCallId);
-      const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
+      const ownRunningCard = toolMessageIds.get(enr.toolCallId);
+      // This running card becomes the approval card, so it must not be retired as a leftover.
+      if (ownRunningCard) await runningToolCards?.take(enr.toolCallId);
+      const existingMessageId = ownRunningCard ?? getPendingApproval(enr.toolCallId)?.messageId;
       const finalMessageId =
         approvalMessage != null
           ? await editOrPost(existingMessageId, approvalMessage.message, approvalMessage.privateTo)

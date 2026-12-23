@@ -44,6 +44,16 @@ export interface PendingApprovalRecord {
 }
 
 /**
+ * A tool call's "running" card, shared between processes so that whichever one renders the call's
+ * outcome can retire the card another one posted.
+ */
+export interface RunningToolCards {
+  remember: (toolCallId: string, card: { messageId: string; private: boolean }) => Promise<void>;
+  /** The card's entry, removed. */
+  take: (toolCallId: string) => Promise<{ messageId: string; private: boolean } | undefined>;
+}
+
+/**
  * The approval card a tool display that shows no tool calls (`'hidden'`) ends
  * on when an approved call's result or error arrives, or `null` when the call
  * had no approved card to settle.

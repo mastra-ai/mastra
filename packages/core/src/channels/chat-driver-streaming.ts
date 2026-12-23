@@ -5,7 +5,7 @@ import type { AgentChunkType } from '../stream/types';
 import { chatModule } from './chat-lazy';
 import { formatTaskTitle, formatToolApproval } from './formatting';
 import { asOmChunk, formatTokens, renderOmTaskUpdate } from './om';
-import type { PendingApprovalRecord } from './stream-helpers';
+import type { PendingApprovalRecord, RunningToolCards } from './stream-helpers';
 import {
   ToolTracker,
   cleanBufferedText,
@@ -70,6 +70,8 @@ export interface StreamingDriverArgs {
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
   beforeCardOutcome?: (messageId: string) => Promise<void>;
+  /** Lets the process rendering a tool call's outcome retire a running card another process posted. */
+  runningToolCards?: RunningToolCards;
   /**
    * Shared mutable flag the typing-status wrapper reads. The driver flips
    * `active = true` while a `StreamingPlan` post is in flight so the wrapper
@@ -117,6 +119,7 @@ export async function runStreamingDriver({
   getPendingApproval,
   takePendingApproval,
   beforeCardOutcome,
+  runningToolCards,
   typingGate,
   formatError,
   textFormat,
@@ -415,6 +418,18 @@ export async function runStreamingDriver({
   const retireCard = (messageId: string | undefined) =>
     retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
+  const shareRunningCard = async (toolCallId: string, messageId: string | undefined) => {
+    if (messageId) await runningToolCards?.remember(toolCallId, { messageId, private: privateIds.has(messageId) });
+  };
+  // A tool call's cards: this process's own, and a public running card another process posted.
+  const takeToolCards = async (toolCallId: string) => {
+    const own = toolMessageIds.get(toolCallId);
+    toolMessageIds.delete(toolCallId);
+    const shared = await runningToolCards?.take(toolCallId);
+    const leftover = shared && !shared.private && shared.messageId !== own ? shared.messageId : undefined;
+    return { own, leftover };
+  };
+
   const editOrPost = async (
     messageId: string | undefined,
     message: PostableMessage,
@@ -470,9 +485,12 @@ export async function runStreamingDriver({
     content: PostableMessage,
     privateTo?: string,
     card?: PendingApprovalRecord,
+    /** Another process's leftover running card, retired once the outcome landed. */
+    alsoRetire?: string,
   ) => {
     if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
     const landed = await editOrPost(messageId, content, privateTo, card);
+    if (landed && alsoRetire && alsoRetire !== messageId) await retireCard(alsoRetire);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
     else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
@@ -645,6 +663,7 @@ export async function runStreamingDriver({
             args: enr.args,
           });
           if (messageId) toolMessageIds.set(enr.toolCallId, messageId);
+          await shareRunningCard(enr.toolCallId, messageId);
         } else {
           const { messageId } = await dispatchToolEvent({
             kind: 'running',
@@ -655,6 +674,7 @@ export async function runStreamingDriver({
             args: enr.args,
           });
           toolMessageIds.set(enr.toolCallId, messageId);
+          await shareRunningCard(enr.toolCallId, messageId);
         }
         continue;
       }
@@ -685,9 +705,10 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const { own, leftover } = await takeToolCards(enr.toolCallId);
+        const toolMessageId = own ?? leftover;
         const messageId = outcomeCardId(toolMessageId, approvalStash);
-        toolMessageIds.delete(enr.toolCallId);
+        const alsoRetire = own ? leftover : undefined;
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -716,6 +737,7 @@ export async function runStreamingDriver({
               result.message,
               privateRecipient(result, chatThread, requesterId),
               approvalStash,
+              alsoRetire,
             );
           continue;
         }
@@ -734,7 +756,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash, alsoRetire);
         continue;
       }
 
@@ -769,9 +791,10 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const { own, leftover } = await takeToolCards(enr.toolCallId);
+        const toolMessageId = own ?? leftover;
         const messageId = outcomeCardId(toolMessageId, approvalStash);
-        toolMessageIds.delete(enr.toolCallId);
+        const alsoRetire = own ? leftover : undefined;
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -799,6 +822,7 @@ export async function runStreamingDriver({
               result.message,
               privateRecipient(result, chatThread, requesterId),
               approvalStash,
+              alsoRetire,
             );
           continue;
         }
@@ -816,7 +840,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash, alsoRetire);
         continue;
       }
 
@@ -839,10 +863,10 @@ export async function runStreamingDriver({
 
     if (chunk.type === 'tool-output-denied') {
       const { toolCallId } = chunk.payload;
-      const toolMessageId = toolMessageIds.get(toolCallId);
-      toolMessageIds.delete(toolCallId);
-      // The click settled the approval card. When another process posted it, this running card is left over.
-      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
+      const { own, leftover } = await takeToolCards(toolCallId);
+      // The click settled the approval card. Running cards that weren't turned into it are left over.
+      await retireCard(leftover);
+      if (!approvalsShown.has(toolCallId)) await retireCard(own);
       continue;
     }
 
@@ -896,6 +920,8 @@ export async function runStreamingDriver({
       // the running card in-place. Fall back to a re-posted approval message
       // and finally to a fresh post when neither exists.
       const runningCardMessageId = toolMessageIds.get(enr.toolCallId);
+      // This running card becomes the approval card, so it must not be retired as a leftover.
+      if (runningCardMessageId) await runningToolCards?.take(enr.toolCallId);
       const existing = getPendingApproval(enr.toolCallId);
       let messageId = privateEditTarget(runningCardMessageId ?? existing?.messageId, privateTo, privateIds);
       // The card being replaced keeps its audience: a private one's repost goes to the requester alone.

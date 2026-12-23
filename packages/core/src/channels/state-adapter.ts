@@ -13,6 +13,8 @@ const SHARED_VALUE_PREFIXES = [
   'channel-state:',
   'chat:callback:',
   'chat:callback-receipt:',
+  // Mastra's: a tool call's running card, retired by whichever worker renders the call's outcome.
+  'tool-card:',
 ];
 
 /**
