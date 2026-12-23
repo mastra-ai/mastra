@@ -134,7 +134,7 @@ export function newestLogIndex(history: AgentStreamEvent[]): number | undefined 
   return newest;
 }
 
-function callbackToolCalls(records: unknown[], runId: string): ToolCallChunk[] {
+function callbackToolCalls(records: unknown[], runId: string, emittedArgs?: Record<string, unknown>): ToolCallChunk[] {
   return records.map(record => {
     if ((record as ToolCallChunk).type === 'tool-call') return record as ToolCallChunk;
     const call = record as DurableToolCallInput;
@@ -145,7 +145,9 @@ function callbackToolCalls(records: unknown[], runId: string): ToolCallChunk[] {
       payload: {
         toolCallId: call.toolCallId,
         toolName: call.toolName,
-        args: call.args,
+        args: (emittedArgs && Object.hasOwn(emittedArgs, call.toolCallId)
+          ? emittedArgs[call.toolCallId]
+          : call.args) as ToolCallChunk['payload']['args'],
         providerExecuted: call.providerExecuted,
         providerMetadata: call.providerMetadata as ToolCallChunk['payload']['providerMetadata'],
         output: call.output,
@@ -215,15 +217,15 @@ async function withBufferedStepResponses(
   runSteps: unknown[] | undefined,
   output: { steps: Promise<unknown[]> },
   toolContext?: Pick<DurableStreamAdapterOptions, 'runId' | 'initialToolCalls' | 'offset'> & {
-    /** Report each tool result as output processors emitted it, where no buffered chunk holds it. */
+    /** Report each tool call and result as output processors emitted them, where no buffered chunk holds them. */
     emitted?: boolean;
   },
 ): Promise<unknown[]> {
   const { runId, initialToolCalls = [], offset: streamOffset, emitted } = toolContext ?? {};
   const buffered = ((await output.steps.catch(() => undefined)) ?? []) as Record<string, unknown>[];
   if (!runSteps?.length) return buffered;
-  // Expanding drops the emitted results that only callbacks read.
-  const records = runSteps as { toolResults?: unknown[] }[];
+  // Expanding drops the emitted results and arguments that only callbacks read.
+  const records = runSteps as { toolResults?: unknown[]; emittedToolArgs?: Record<string, unknown> }[];
   runSteps = expandDurableSteps(runSteps);
   // An aborted run ends with a step that never finished, so it was never buffered.
   const trailingAborted =
@@ -249,7 +251,13 @@ async function withBufferedStepResponses(
       ...(runId
         ? {
             toolCalls: mergeCallbackToolChunks(
-              historical(callbackToolCalls((stored.toolCalls ?? []) as unknown[], runId)),
+              historical(
+                callbackToolCalls(
+                  (stored.toolCalls ?? []) as unknown[],
+                  runId,
+                  emitted ? records[i]?.emittedToolArgs : undefined,
+                ),
+              ),
               match?.toolCalls as ToolCallChunk[] | undefined,
             ),
             toolResults: mergeCallbackToolChunks(

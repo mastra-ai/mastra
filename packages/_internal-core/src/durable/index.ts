@@ -54,12 +54,19 @@ export function expandDurableStepContent(content: unknown[], toolResults: Durabl
 }
 
 /**
- * A step record without the reasoning and sources it keeps for report callbacks fired by another process.
- * Other readers get the step as they did before the record held them.
+ * A step record without the reasoning, sources and emitted tool arguments it keeps for report callbacks fired by
+ * another process. Other readers get the step as they did before the record held them.
  */
 export function withoutReportParts<T>(step: T): T {
-  if (!step || typeof step !== 'object' || !('reasoning' in step || 'sources' in step)) return step;
-  const { reasoning: _reasoning, sources: _sources, ...rest } = step as T & { reasoning?: unknown; sources?: unknown };
+  if (!step || typeof step !== 'object' || !('reasoning' in step || 'sources' in step || 'emittedToolArgs' in step)) {
+    return step;
+  }
+  const {
+    reasoning: _reasoning,
+    sources: _sources,
+    emittedToolArgs: _emittedToolArgs,
+    ...rest
+  } = step as T & { reasoning?: unknown; sources?: unknown; emittedToolArgs?: unknown };
   return rest as T;
 }
 

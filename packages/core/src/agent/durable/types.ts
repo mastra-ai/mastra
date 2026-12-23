@@ -470,6 +470,11 @@ export interface DurableLLMStepOutput {
   reasoning?: ReasoningChunk[];
   /** This step's sources; absent when it had none */
   sources?: SourceChunk[];
+  /**
+   * Arguments of this step's published tool calls, by tool call id, where an output processor changed them.
+   * Tools run with the model's arguments; report callbacks fired by another process report these.
+   */
+  emittedToolArgs?: Record<string, unknown>;
   /** Processor retry count */
   processorRetryCount?: number;
   /** Processor retry feedback message */
@@ -683,6 +688,7 @@ export interface DurableAgenticExecutionOutput {
     content?: unknown[];
     reasoning?: DurableLLMStepOutput['reasoning'];
     sources?: DurableLLMStepOutput['sources'];
+    emittedToolArgs?: DurableLLMStepOutput['emittedToolArgs'];
   };
   /** Updated state */
   state: SerializableDurableState;

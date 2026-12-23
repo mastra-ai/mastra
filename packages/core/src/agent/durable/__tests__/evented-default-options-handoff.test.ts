@@ -671,6 +671,54 @@ describe("an evented run's defaultOptions on a process that did not start it", (
       expect(finishes).toEqual(['Noting.Noting.@call']);
       expect(reports.map(({ name, host }) => `${name}@${host}`)).toEqual(['onStepFinish@B', 'onStepFinish@B']);
     });
+
+    it.each(where)(
+      "report the tool calls an output processor rewrote to the defaults' callbacks $where",
+      async ({ handOff, later }) => {
+        const reports: Array<{ name: string; host: string; event: any }> = [];
+        const noted: unknown[] = [];
+        const redact: OutputProcessor = {
+          id: 'redact',
+          processOutputStream: async ({ part }) =>
+            part.type === 'tool-call' ? { ...part, payload: { ...part.payload, args: { text: '[redacted]' } } } : part,
+        };
+        const { chunks } = await run({
+          handOff,
+          text: 'Noting.',
+          agentConfig: host => ({
+            outputProcessors: [redact],
+            onNote: context => noted.push(context?.agent?.toolCallId),
+            defaultOptions: {
+              maxSteps: 2,
+              onStepFinish: (event: any) => reports.push({ name: 'onStepFinish', host, event }),
+              onFinish: (event: any) => reports.push({ name: 'onFinish', host, event }),
+            },
+          }),
+          streamOptions: {},
+        });
+
+        const argsOf = (calls: any[]) => calls.map(call => call.payload.args);
+        expect(argsOf(chunks.filter(chunk => chunk.type === 'tool-call'))).toEqual([
+          { text: '[redacted]' },
+          { text: '[redacted]' },
+        ]);
+        expect(reports.map(({ name, host }) => `${name}@${host}`)).toEqual([
+          `onStepFinish@${later}`,
+          `onStepFinish@${later}`,
+          `onFinish@${later}`,
+        ]);
+        const [first, second, finish] = reports.map(({ event }) => event);
+        expect(argsOf(first.toolCalls)).toEqual([{ text: '[redacted]' }]);
+        expect(argsOf(second.toolCalls)).toEqual([{ text: '[redacted]' }]);
+        expect(finish.steps.map((step: any) => argsOf(step.toolCalls))).toEqual([
+          [{ text: '[redacted]' }],
+          [{ text: '[redacted]' }],
+        ]);
+        // The tool ran with the model's arguments.
+        expect(noted).toHaveLength(2);
+        expect(first.toolResults).toMatchObject([{ payload: { result: { noted: 'hi' } } }]);
+      },
+    );
   });
 
   describe("the built-in processors' run state", () => {

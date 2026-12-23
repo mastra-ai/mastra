@@ -65,6 +65,7 @@ const durableLLMMappingOutputSchema = z.object({
     content: z.array(z.any()).optional(),
     reasoning: z.array(z.any()).optional(),
     sources: z.array(z.any()).optional(),
+    emittedToolArgs: z.record(z.string(), z.any()).optional(),
   }),
   state: z.any(),
   delegationBailed: z.boolean().optional(),
@@ -530,6 +531,7 @@ export function createDurableLLMMappingStep() {
           ),
           reasoning: llmOutput.reasoning,
           sources: llmOutput.sources,
+          emittedToolArgs: llmOutput.emittedToolArgs,
         },
         state: {
           ...state,

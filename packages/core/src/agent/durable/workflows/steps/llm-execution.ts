@@ -285,6 +285,7 @@ const durableLLMOutputSchema = z.object({
   metadata: z.any(),
   reasoning: z.array(z.any()).optional(),
   sources: z.array(z.any()).optional(),
+  emittedToolArgs: z.record(z.string(), z.any()).optional(),
   processorRetryCount: z.number().optional(),
   processorRetryFeedback: z.string().optional(),
   releasedToolResultIds: z.array(z.string()).optional(),
@@ -355,6 +356,20 @@ function stepReportParts(chunks: CollectedChunk[], runId: string): Pick<DurableL
     ...(reasoning.size > 0 ? { reasoning: [...reasoning.values()] } : {}),
     ...(sources.length > 0 ? { sources } : {}),
   };
+}
+
+/** The arguments the step's tool-call chunks were published with, where an output processor changed the model's. */
+function emittedToolArgs(
+  chunks: CollectedChunk[],
+  toolCalls: DurableToolCallInput[],
+): Pick<DurableLLMStepOutput, 'emittedToolArgs'> {
+  const changed: Record<string, unknown> = {};
+  for (const { type, payload } of chunks) {
+    if (type !== 'tool-call') continue;
+    const call = toolCalls.find(toolCall => toolCall.toolCallId === payload.toolCallId);
+    if (call && JSON.stringify(payload.args) !== JSON.stringify(call.args)) changed[call.toolCallId] = payload.args;
+  }
+  return Object.keys(changed).length > 0 ? { emittedToolArgs: changed } : {};
 }
 
 type StepLifetime = {
@@ -3969,6 +3984,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               ...stepReportParts(collectedChunks, runId),
               // A rejected response's tool calls never run.
               toolCalls: processOutputStepTripwire ? [] : toolCalls,
+              ...(processOutputStepTripwire ? {} : emittedToolArgs(collectedChunks, toolCalls)),
               stepResult: {
                 reason: (shouldRetry ? 'retry' : processOutputStepTripwire ? 'tripwire' : finishReason) as any,
                 warnings,
