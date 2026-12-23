@@ -37,27 +37,16 @@
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "munito/deepseek-v4.1-flash-1017-abliterated": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "thinkingmachines/inkling-2-mini": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "google/gemma-4-12b": [
+    "deepseek-ai/deepseek-v4.1-flash-1214": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-ai/deepseek-v4.1-flash-1017": [
@@ -72,10 +61,9 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/deepseek-v4.1-flash-1214": [
+    "google/gemma-4-12b": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "aleph-alpha/kolibri-1": [
@@ -84,16 +72,28 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "qwen/qwen3.8-27b": [
+    "munito/deepseek-v4.1-flash-1017-abliterated": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "qwen/qwen4-35b-a3b": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "qwen/qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "zai-org/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

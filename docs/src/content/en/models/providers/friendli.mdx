@@ -7,7 +7,7 @@ description: "Browse Friendli model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/friendli.svg" alt="Friendli logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Friendli
 
-Access 5 Friendli models through Mastra's model router. Authentication is handled automatically using the `FRIENDLI_TOKEN` environment variable.
+Access 6 Friendli models through Mastra's model router. Authentication is handled automatically using the `FRIENDLI_TOKEN` environment variable.
 
 Learn more in the [Friendli documentation](https://friendli.ai/docs/guides/serverless_endpoints/introduction).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "friendli/google/gemma-4-31B-it"
+  model: "friendli/deepseek-ai/DeepSeek-V4.1-Flash-1214"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "friendli/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.25,
+    "outputCost": 1
+  },
   {
     "model": "friendli/google/gemma-4-31B-it",
     "imageInput": true,
@@ -123,7 +135,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.friendli.ai/serverless/v1",
-    id: "friendli/google/gemma-4-31B-it",
+    id: "friendli/deepseek-ai/DeepSeek-V4.1-Flash-1214",
     apiKey: process.env.FRIENDLI_TOKEN,
     headers: {
       "X-Custom-Header": "value"
@@ -145,7 +157,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "friendli/zai-org/GLM-5.4"
-      : "friendli/google/gemma-4-31B-it";
+      : "friendli/deepseek-ai/DeepSeek-V4.1-Flash-1214";
   }
 });
 ```

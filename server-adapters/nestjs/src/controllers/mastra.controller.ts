@@ -147,6 +147,9 @@ export class MastraController {
       pathParams,
       queryParams,
       body,
+      bodyOmitted:
+        (req as Request & { mastraRawBodySize?: number }).mastraRawBodySize === 0 ||
+        (req.body === undefined && !req.headers['content-type']?.includes('multipart/form-data')),
       requestContext: this.requestContext.requestContext,
       abortSignal: this.requestContext.abortSignal,
       request: toWebRequest(req),

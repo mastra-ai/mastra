@@ -224,6 +224,8 @@ export interface ToolCallPayload<TArgs = unknown, TOutput = unknown> {
   args?: TArgs & {
     __mastraMetadata?: MastraMetadata;
   };
+  /** Why `args` is missing, when the model's JSON could not be parsed. Never quotes the arguments. */
+  argsParseError?: string;
   /** True when the provider ran the tool itself (e.g. a provider-hosted search tool). */
   providerExecuted?: boolean;
   providerMetadata?: ProviderMetadata;
