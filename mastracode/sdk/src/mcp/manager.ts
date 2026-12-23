@@ -380,12 +380,14 @@ export function createMcpManager(
       : undefined;
     const clientMetadataUrl = clientInformation ? undefined : MASTRA_CODE_CLIENT_METADATA_URL;
 
-    const { MCPOAuthClientProvider } = loadedMcpModule();
+    const { MCPOAuthClientProvider, getCallbackUrlCandidates } = loadedMcpModule();
     return new MCPOAuthClientProvider({
       redirectUrl,
       clientMetadata: {
         ...(clientMetadataUrl ? { client_id: clientMetadataUrl, token_endpoint_auth_method: 'none' } : {}),
-        redirect_uris: [redirectUrl],
+        // The callback server may bind a fallback port, and registration only
+        // accepts the URLs listed here.
+        redirect_uris: getCallbackUrlCandidates(redirectUrl).map(String),
         client_name: oauth.clientName ?? (clientMetadataUrl ? 'Mastra Code' : `Mastra Code MCP ${name}`),
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],

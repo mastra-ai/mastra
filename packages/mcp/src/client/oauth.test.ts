@@ -235,6 +235,43 @@ describe('MCPOAuthClientProvider', () => {
     expect(await restored.clientInformation({ issuer })).toBeUndefined();
   });
 
+  it.each(['client', 'tokens'] as const)(
+    'finishes every %s delete before the next write when one fails',
+    async scope => {
+      const log: string[] = [];
+      class FlakyStorage extends InMemoryOAuthStorage {
+        override async delete(key: string) {
+          if (key.endsWith(encodeURIComponent('https://a.example.com'))) throw new Error('delete failed');
+          await new Promise(resolve => setTimeout(resolve, 10));
+          super.delete(key);
+          log.push(`delete ${key}`);
+        }
+        override set(key: string, value: string) {
+          super.set(key, value);
+          log.push(`set ${key}`);
+        }
+      }
+      const provider = new MCPOAuthClientProvider({
+        redirectUrl: 'http://localhost:3000/callback',
+        clientMetadata,
+        clientMetadataUrl: 'https://client.example.com/oauth/client-metadata.json',
+        storage: new FlakyStorage(),
+      });
+      for (const issuer of ['https://a.example.com', 'https://b.example.com']) {
+        await provider.saveClientInformation!({ client_id: 'registered' }, { issuer });
+        await provider.saveTokens({ access_token: 'token', token_type: 'Bearer' }, { issuer });
+      }
+      log.length = 0;
+      const invalidated = provider.invalidateCredentials(scope);
+      const written = provider.saveCodeVerifier('verifier');
+      await expect(invalidated).rejects.toThrow('delete failed');
+      await written;
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(log.at(-1)).toBe('set code_verifier');
+      expect(log).toContain(`delete ${scope}:${encodeURIComponent('https://b.example.com')}`);
+    },
+  );
+
   it('rejects a metadata document URL that is not an HTTPS URL with a path', () => {
     for (const clientMetadataUrl of ['http://client.example.com/metadata.json', 'https://client.example.com/']) {
       expect(

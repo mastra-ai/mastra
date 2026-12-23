@@ -72,7 +72,9 @@ export class InMemoryOAuthStorage implements OAuthStorage {
  *
  * Exactly one client identity source is required: `clientInformation` for a
  * client pre-registered with the authorization server, or `clientMetadataUrl`
- * for a Client ID Metadata Document the authorization server fetches.
+ * for a Client ID Metadata Document the authorization server fetches. With
+ * `clientMetadataUrl`, servers that don't support metadata documents get a
+ * dynamic registration when they offer one.
  */
 export interface MCPClientMetadata extends OAuthClientMetadata {
   /**
@@ -116,10 +118,10 @@ export interface MCPOAuthClientProviderOptions {
   clientMetadataUrl?: string;
 
   /**
-   * Storage for persisting OAuth data (tokens, discovery state and the PKCE
-   * verifier). Defaults to InMemoryOAuthStorage if not provided.
+   * Storage for persisting OAuth data (tokens, client registrations,
+   * discovery state and the PKCE verifier). Defaults to InMemoryOAuthStorage if not provided.
    *
-   * Tokens are keyed by the authorization server's validated `issuer`, and
+   * Tokens and registrations are keyed by the authorization server's validated `issuer`, and
    * mutation ordering is coordinated only within one provider instance, so
    * give each provider its own storage namespace.
    */
@@ -310,12 +312,20 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     this._redirectUrl = redirectUrl;
   }
 
+  /**
+   * Stores the client identity negotiated with an authorization server. Not set
+   * for pre-registered clients, which are never registered dynamically.
+   */
   readonly saveClientInformation?: OAuthClientProvider['saveClientInformation'];
 
   private clientKey(issuer: string): string {
     return `client:${encodeURIComponent(issuer)}`;
   }
 
+  /**
+   * The pre-registered client, or the identity stored for the issuer in `ctx`.
+   * Undefined until an identity has been negotiated with that issuer.
+   */
   async clientInformation(ctx?: OAuthClientInformationContext): Promise<OAuthClientInformation | undefined> {
     if (this._clientInfo) return this._clientInfo;
     // Returning the document URL before discovery would bypass SDK negotiation.
@@ -336,6 +346,13 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     const operation = this.credentialMutation.catch(() => {}).then(mutation);
     this.credentialMutation = operation;
     return operation;
+  }
+
+  /** Deletes every key before reporting a failure, so no delete outlives its queued mutation. */
+  private async deleteStored(keys: string[]): Promise<void> {
+    const results = await Promise.allSettled(keys.map(async key => this.storage.delete(key)));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   private async readStored<T>(key: string, expectedIssuer?: string): Promise<T | undefined> {
@@ -438,19 +455,19 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Invalidate stored credentials when the server indicates they're no longer valid.
-   * Client identity is configuration, so the `client` scope has nothing to discard.
+   * The `client` scope drops stored registrations; a pre-registered client is
+   * configuration and stays.
    */
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
     await this.enqueueCredentialMutation(async () => {
       const deleteTokens = async () => {
         const issuers = await this.readIssuerIndex();
-        await this.storage.delete('tokens');
-        await Promise.all(issuers.map(issuer => this.storage.delete(this.tokensKey({ issuer }))));
+        await this.deleteStored(['tokens', ...issuers.map(issuer => this.tokensKey({ issuer }))]);
       };
 
       if (scope === 'all' || scope === 'client') {
         const issuers = await this.readIssuerIndex();
-        await Promise.all(issuers.map(issuer => this.storage.delete(this.clientKey(issuer))));
+        await this.deleteStored(issuers.map(issuer => this.clientKey(issuer)));
       }
       switch (scope) {
         case 'all':
