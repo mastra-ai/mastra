@@ -330,7 +330,11 @@ export async function upsertKnowledgePage(
   await host.runtime.resolve();
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
-  if ('strict' in input) throw new Error('Strictness belongs to the property schema.');
+  if ('strict' in input)
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_STRICT_NOT_ALLOWED',
+      'Strictness belongs to the property schema.',
+    );
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
   if (hasPageFacts(input)) {
     const store = await host.getStorage();
@@ -571,8 +575,13 @@ export async function moveKnowledgePage(
   const [scope] = await storage.getScopesByAddress([input.scope]);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
   if (input.position !== undefined) {
-    if (!input.expected) throw new Error('An explicit position requires expected id and version.');
-    if (typeof input.position !== 'string') throw new Error('Invalid position.');
+    if (!input.expected)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_POSITION_EXPECTED_REQUIRED',
+        'An explicit position requires expected id and version.',
+      );
+    if (typeof input.position !== 'string')
+      throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_POSITION_INVALID', 'Invalid position.');
     checkKnowledgeSequencePagePosition(input.position);
   }
   const expected = input.expected;
@@ -614,7 +623,11 @@ export async function moveKnowledgePage(
     if (expected) await checkStillAt(store, scope.id, keys, page, parent.id, destinationRef);
     if (input.position !== undefined) {
       const sequence = await store.sequences?.getSequence({ pageId: parent.id });
-      if (sequence?.orderBy !== 'position') throw new Error('An explicit position requires a position sequence.');
+      if (sequence?.orderBy !== 'position')
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_POSITION_NOT_SEQUENCE',
+          'An explicit position requires a position sequence.',
+        );
     }
     return store.movePage({
       ...(input.position !== undefined && { position: input.position }),

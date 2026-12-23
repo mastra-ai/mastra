@@ -10,6 +10,7 @@ import {
   knowledgeSearchWords,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import { KnowledgeToolInputError } from '../../../knowledge/tool-input-error';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from './base';
 import {
   assertKnowledgeNoteTextWithinBound,
@@ -52,7 +53,6 @@ import type {
   KnowledgeReadScope,
 } from './pages';
 import { checkKnowledgeSearchProperties } from './sequences';
-import { KnowledgeToolInputError } from '../../../knowledge/tool-input-error';
 
 type Store = KnowledgePageStore;
 type Subtree = Array<{ page: KnowledgePage; relativeDepth: number }>;

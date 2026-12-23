@@ -7,7 +7,7 @@
 '@mastra/mongodb': patch
 ---
 
-Refused Knowledge page, note and sequence writes now carry a stable error ID, so you can tell them apart without matching message text. Messages are unchanged. Serialized errors carry the ID instead of the message, which keeps page text out of logs.
+Refused Knowledge page, note and sequence writes now carry a stable error ID, so you can tell them apart without matching message text. Messages are unchanged, so agents still read why a write was refused. The serialized error and the tracked exception carry the ID instead of the message, which keeps page text out of exported logs.
 
 ```ts
 import { MastraError } from '@mastra/core/error';
