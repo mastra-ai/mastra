@@ -62,58 +62,52 @@
     "openai/gpt-6.1-sol"
   ],
   "reasoning": {
-    "deepseek/deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      },
+    "openai/gpt-6.1-sol": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek/deepseek-flash": [
-      {
-        "type": "toggle"
-      },
+    "openai/gpt-6-sol": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-3.8-flash": [
+    "openai/gpt-5.6-sol": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-4-hydrogen": [
+    "openai/gpt-6-astra": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-4-argon": [
+    "openai/gpt-5.6-terra": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-4-carbon": [
+    "openai/gpt-5.6-luna": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-4-neon": [
+    "openai/gpt-6-luna": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "gemini/gemini-3.5-flash-lite": [
+    "anthropic/claude-fable-5-1": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "anthropic/claude-opus-5-5": [
@@ -128,12 +122,6 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "anthropic/claude-fable-5-1": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "anthropic/claude-haiku-5-5": [
       {
         "type": "toggle"
@@ -143,15 +131,22 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "alibaba/qwen4-35b-a3b": [
+    "deepseek/deepseek-flash": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "type": "toggle"
       },
       {
-        "type": "budget_tokens",
-        "min": 1,
-        "max": 262144
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek/deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "alibaba/qwen3.8-max": [
@@ -168,7 +163,7 @@
         "max": 262144
       }
     ],
-    "alibaba/qwen4-max": [
+    "alibaba/qwen4-35b-a3b": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh"]
@@ -192,46 +187,51 @@
         "max": 262144
       }
     ],
-    "openai/gpt-6-sol": [
+    "alibaba/qwen4-max": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "xhigh"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1,
+        "max": 262144
       }
     ],
-    "openai/gpt-5.6-luna": [
+    "gemini/gemini-4-hydrogen": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "openai/gpt-6.1-sol": [
+    "gemini/gemini-4-argon": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
-    "openai/gpt-5.6-terra": [
+    "gemini/gemini-3.5-flash-lite": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "openai/gpt-5.6-sol": [
+    "gemini/gemini-3.8-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
-    "openai/gpt-6-luna": [
+    "gemini/gemini-4-carbon": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
-    "openai/gpt-6-astra": [
+    "gemini/gemini-4-neon": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ]
   }

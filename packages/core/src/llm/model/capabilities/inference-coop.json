@@ -34,19 +34,35 @@
     "tinfoil/inkling-2-small"
   ],
   "reasoning": {
-    "greenpt/glm-5.3-flash": [
+    "regolo/gemma4-31b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
+        "type": "toggle"
       }
     ],
-    "greenpt/kimi-k3.1-pro": [
+    "regolo/qwen3.5-122b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
+        "type": "toggle"
       }
     ],
-    "greenpt/deepseek-v4.1-flash": [
+    "tinfoil/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "tinfoil/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "tinfoil/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "tinfoil/deepseek-v4-1-flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -58,38 +74,22 @@
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "tinfoil/deepseek-v4-1-flash": [
+    "greenpt/deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "tinfoil/gpt-oss-120b": [
+    "greenpt/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "tinfoil/glm-5.3": [
+    "greenpt/kimi-k3.1-pro": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "tinfoil/inkling-2-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "regolo/gemma4-31b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "regolo/qwen3.5-122b": [
-      {
-        "type": "toggle"
+        "values": ["none", "minimal", "low", "medium", "high"]
       }
     ]
   }

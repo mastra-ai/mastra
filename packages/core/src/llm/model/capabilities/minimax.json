@@ -16,6 +16,11 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "MiniMax-M4-Highspeed": [
       {
         "type": "effort",
@@ -29,11 +34,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
       }
     ],
     "MiniMax-M4": [
