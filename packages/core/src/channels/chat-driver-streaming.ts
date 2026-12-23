@@ -443,8 +443,8 @@ export async function runStreamingDriver({
   };
 
   // A tool's outcome goes to its answered card. This driver's own running card is retired only once
-  // the outcome landed there; if it couldn't (say the answered card was deleted), the running card
-  // takes the outcome instead.
+  // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead, unless the answered card may be private: then everyone could see it.
   const settleOutcome = async (
     toolMessageId: string | undefined,
     messageId: string | undefined,
@@ -455,7 +455,7 @@ export async function runStreamingDriver({
     const landed = await editOrPost(messageId, content, privateTo, card);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
-    else await editOrPost(toolMessageId, content, privateTo);
+    else if (!card || card.private === false || privateTo) await editOrPost(toolMessageId, content, privateTo);
   };
 
   for await (const chunk of stream) {
@@ -715,7 +715,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await settleOutcome(toolMessageId, messageId, message);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
         continue;
       }
 
@@ -797,7 +797,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await settleOutcome(toolMessageId, messageId, message);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
         continue;
       }
 

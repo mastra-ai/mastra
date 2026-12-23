@@ -27,10 +27,6 @@ import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './typ
  */
 /** The requester a render context restored from a JSON snapshot still names. */
 const restoredRequester = z.object({ requesterId: z.string().optional() });
-/** The approval card a click answered, as the resumed run's render context names it. */
-const answeredCard = z.object({
-  approvalContext: z.object({ toolCallId: z.string(), messageId: z.string(), byUser: z.string().optional() }),
-});
 
 export interface ChatChannelRenderContext {
   adapter: Adapter;
@@ -241,10 +237,11 @@ export class ChatChannelOutputProcessor {
 
     // A click resumes the run with the card it answered. A stream of the run already open here kept the
     // render context it started with, and the card may have been posted by another process, so mark the
-    // card for this stream or the tool's outcome never lands on it.
+    // card for this stream or the tool's outcome never lands on it. Only a live render context names the
+    // card: a plain value may have come from a request body, and would pick which message gets edited.
+    const fromRequest = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
     const answered =
-      answeredCard.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data?.approvalContext ??
-      render.approvalContext;
+      (isUsableRenderContext(fromRequest) ? fromRequest.approvalContext : undefined) ?? render.approvalContext;
     if (answered) {
       const marked = (state.markedApprovals as Set<string> | undefined) ?? new Set<string>();
       state.markedApprovals = marked;

@@ -348,18 +348,17 @@ describe('the approval card someone answered ends on what the tool did', () => {
   }
 
   for (const streaming of [false, true]) {
-    it(`still shows what the tool did when the answered card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+    it(`keeps a card of unknown audience's outcome out of the channel when that card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+      // The reading process didn't post the card, so it can't know whether everyone saw it.
       const { platform, click } = await runUntilParked({ handOff: true, liveRender: true, streaming });
       await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
       const card = platform.cards()[0]!.id;
+      const running = platform.posts.find(post => !post.edits && post.id !== card)!.id;
       platform.refuseEdits((id, content) => id === card && JSON.stringify(content).includes('deployed'));
       await click('tool_approve');
       await untilReplied(platform);
-      await vi.waitFor(() =>
-        expect(platform.shown().filter(message => message.includes('deployed') && !message.includes('⋯'))).toHaveLength(
-          1,
-        ),
-      );
+      expect(platform.posts.filter(post => JSON.stringify(post.content).includes('deployed'))).toEqual([]);
+      expect(platform.deleted.has(running)).toBe(false);
     }, 30_000);
   }
 });

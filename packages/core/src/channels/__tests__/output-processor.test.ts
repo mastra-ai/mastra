@@ -2441,6 +2441,34 @@ describe('ChatChannelOutputProcessor', () => {
       expect((edits[0] as Extract<Call, { kind: 'editMessage' }>).messageId).toBe('seeded-card');
     });
 
+    it('ignores an answered card named by a plain request context value, as a request body could supply', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false });
+      const render = (channels as any)._buildRenderContext(chatThread, 'test', {});
+      const requestContext = new Map<string, unknown>([[CHAT_CHANNEL_RENDER_CONTEXT_KEY, render]]);
+      const processor = new ChatChannelOutputProcessor();
+      const state: Record<string, unknown> = {};
+      const send = (part: any) =>
+        processor.processOutputStream({
+          part,
+          state,
+          requestContext: { get: (key: string) => requestContext.get(key) } as any,
+        } as any);
+
+      await send({ type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } });
+      requestContext.set(
+        CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+        JSON.parse(JSON.stringify({ approvalContext: { toolCallId: 't1', messageId: 'someone-elses-message' } })),
+      );
+      await send({
+        type: 'tool-result',
+        payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
+      });
+      await send({ type: 'step-finish', payload: { stepResult: { isContinued: false } } });
+
+      const edits = calls.filter((c): c is Extract<Call, { kind: 'editMessage' }> => c.kind === 'editMessage');
+      expect(edits.map(edit => edit.messageId)).toEqual(['m1']);
+    });
+
     it('skips channel-emitted tool reactions (add_reaction / remove_reaction)', async () => {
       const { channels, calls, chatThread } = makeChannels({ streaming: false });
       await drive(
