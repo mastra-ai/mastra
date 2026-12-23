@@ -25,7 +25,10 @@ function declaringProcessors(processor: AnyProcessor): Processor[] {
   return (processor as Processor).durableState?.length ? [processor as Processor] : [];
 }
 
-function carryingProcessors(entry: ProcessorEntry): Processor[] {
+/** A processor id and the `durableState` keys every processor with that id declares. */
+type CarriedKeys = { id: string; durableState: readonly string[] };
+
+function carryingProcessors(entry: ProcessorEntry): CarriedKeys[] {
   // Output processors passed with the call run only in this process, by a step here or by its reader
   // for a step that ran elsewhere, so the state this process holds for them is the newest. Processors
   // with the same id share a state, so that goes for every processor with one of their ids.
@@ -37,7 +40,7 @@ function carryingProcessors(entry: ProcessorEntry): Processor[] {
         ])
       : [],
   );
-  const byId = new Map<string, Processor>();
+  const byId = new Map<string, Set<string>>();
   for (const processor of [
     ...(entry.inputProcessors ?? []),
     // Holds the input processors that only take part in the model request, which the list above leaves out.
@@ -46,10 +49,13 @@ function carryingProcessors(entry: ProcessorEntry): Processor[] {
     ...(entry.errorProcessors ?? []),
   ]) {
     for (const each of declaringProcessors(processor)) {
-      if (!callOwned.has(each.id)) byId.set(each.id, each);
+      if (callOwned.has(each.id)) continue;
+      const keys = byId.get(each.id) ?? new Set<string>();
+      for (const key of each.durableState ?? []) keys.add(key);
+      byId.set(each.id, keys);
     }
   }
-  return [...byId.values()];
+  return [...byId].map(([id, keys]) => ({ id, durableState: [...keys] }));
 }
 
 /** Whether any of the run's processors declares `durableState`. */
@@ -68,9 +74,9 @@ function jsonCopy(value: unknown): unknown {
 }
 
 /** Copies of a processor's `durableState` keys from a state. */
-function declaredValues(processor: Processor, state: Record<string, unknown>): Record<string, unknown> {
+function declaredValues(processor: CarriedKeys, state: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
-    processor.durableState!.flatMap(key => {
+    processor.durableState.flatMap(key => {
       const value = jsonCopy(state[key]);
       return value === undefined ? [] : [[key, value]];
     }),
@@ -111,12 +117,32 @@ export function applyCarriedProcessorState(
       state = new ProcessorState();
       entry.processorStates.set(processor.id, state);
     }
-    for (const key of processor.durableState!) {
+    const custom = state.customState;
+    const refused = processor.durableState.flatMap(key => {
       const value = jsonCopy(values[key]);
-      if (value === undefined) delete state.customState[key];
-      else state.customState[key] = value;
-    }
+      const applied = value === undefined ? Reflect.deleteProperty(custom, key) : Reflect.set(custom, key, value);
+      return applied ? [] : [[key, value] as const];
+    });
+    if (refused.length > 0) state.customState = withCarriedValues(custom, refused);
   }
+}
+
+/**
+ * A copy of a state that refused carried values, because a processor sealed or froze it, holding
+ * those values. Its other keys and whether it takes new ones stay as they were.
+ */
+function withCarriedValues(
+  state: Record<string, unknown>,
+  values: ReadonlyArray<readonly [string, unknown]>,
+): Record<string, unknown> {
+  const descriptors = Object.getOwnPropertyDescriptors(state);
+  for (const [key, value] of values) {
+    if (value === undefined) delete descriptors[key];
+    else descriptors[key] = { value, writable: true, enumerable: true, configurable: true };
+  }
+  const copy = Object.create(Reflect.getPrototypeOf(state), descriptors) as Record<string, unknown>;
+  if (!Reflect.isExtensible(state)) Reflect.preventExtensions(copy);
+  return copy;
 }
 
 /**
@@ -282,7 +308,7 @@ export function toolStepProcessorStates(
       run.set(processor.id, state);
     }
     const own = declaredValues(processor, carried?.[processor.id] ?? state.customState);
-    views.set(processor.id, withOwnKeys(state, processor.durableState!, own));
+    views.set(processor.id, withOwnKeys(state, processor.durableState, own));
   }
   return new ToolStepProcessorStates(run, views);
 }
