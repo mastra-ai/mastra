@@ -505,7 +505,7 @@ try {
 | - | - | - |
 | `KNOWLEDGE_PAGE_PATH_INVALID` | `upsertPage()`, `removePage()`, `movePage()`, `addNote()`, `knowledge_page` | The path has no keys, is too deep or has a part that can't be a key. |
 | `KNOWLEDGE_PAGE_KEY_INVALID` | `upsertPage()`, `knowledge_page` | The key is empty or contains `/`, `#`, `%` or `\|`. |
-| `KNOWLEDGE_PAGE_NAME_REQUIRED` | `upsertPage()`, `knowledge_page` | The page name is blank. |
+| `KNOWLEDGE_PAGE_NAME_REQUIRED` | In-memory store page writes, importer writes | The page name is blank. |
 | `KNOWLEDGE_PAGE_STRICT_NOT_ALLOWED` | `upsertPage()` | The input has `strict`, which belongs to the property schema. |
 | `KNOWLEDGE_DECLARED_PAGE_FIXED` | `removePage()`, `movePage()`, `knowledge_page` | The page is a template page declared in config. |
 | `KNOWLEDGE_PAGE_HAS_CHILDREN` | `removePage()`, `knowledge_page` | The page has child pages. |
@@ -518,7 +518,7 @@ try {
 | `KNOWLEDGE_BULK_DELETE_COUNT_MISMATCH` | `removePage()`, `knowledge_page` | The subtree doesn't have `expectedPages` pages. Nothing was deleted. |
 | `KNOWLEDGE_BULK_DELETE_TOO_LARGE` | `removePage()`, `knowledge_page` | The page has over 10,000 pages with it, more than one delete takes. |
 | `KNOWLEDGE_BULK_DELETE_INCOMPLETE` | `removePage()`, `knowledge_page` | The delete stopped after removing some pages. |
-| `KNOWLEDGE_SCOPE_PAGE_FIXED` | `removePage()`, `knowledge_page`, store page writes | A scope page can't be moved, merged or deleted, and a delete with `withChildren` can't include one. |
+| `KNOWLEDGE_SCOPE_PAGE_FIXED` | `removePage()`, `knowledge_page`, store page writes, importer writes | A delete with `withChildren` has a scope under the page, a merge targets a scope page, or a store or importer write moves, merges or deletes one. |
 | `KNOWLEDGE_UNDECLARED_SCOPE` | `upsertPage()`, `movePage()`, `addNote()`, `updateNote()`, `explainAccess()`, `knowledge_page`, `knowledge_note`, `knowledge_pin` | The scope address matches no declared scope type. |
 | `KNOWLEDGE_INVALID_DECLARATION` | The constructor, `renameScopeDeclaration()`, and any method or tool that reads the declared scopes | The `scopes` option is invalid or doesn't match the stored scopes, or a run holds an undeclared scope. |
 | `KNOWLEDGE_PAGE_NOT_FOUND` | Any tool | The page or scope is missing, or the run can't read it. |
@@ -573,8 +573,8 @@ try {
 Some refusals have no `KNOWLEDGE_*` ID:
 
 - **Role refusals**: A tool call that needs a higher role, such as `Editing a page needs editor on "team:acme:support"; this run has viewer there.`, throws a plain `Error`. So does pinning for an audience the run neither holds nor can edit.
-- **Some argument checks**: `knowledge_search` and `knowledge_pin` throw a plain `Error` for some arguments that can't be combined. `deleteScope()` does the same for an invalid `expectedPages`, and returns its other refusals.
-- **Errors with their own class**: Check `error.name` for these. Examples are `KnowledgeConflictError`, `KnowledgePageKeyConflictError`, `KnowledgePageDepthError`, `KnowledgeTokenBoundError`, `KnowledgeUnsupportedCapabilityError`, `PageRecordInvalidError` and the `KnowledgeSequence*` errors.
+- **Some argument checks**: `knowledge_search` and `knowledge_pin` throw a plain `Error` for some arguments that can't be combined. `deleteScope()` does the same for an invalid `expectedPages`. It throws `KnowledgeScopeDeleteTooLargeError` past 10,000 pages, and returns its other refusals.
+- **Errors with their own class**: Check `error.name` for these. Examples are `KnowledgeConflictError`, `KnowledgePageKeyConflictError`, `KnowledgePageDepthError`, `KnowledgeTokenBoundError`, `KnowledgeUnsupportedCapabilityError`, `PageRecordInvalidError` and the `KnowledgeSequence*` errors. A `knowledge_page` move, merge or delete of a scope page throws `KnowledgeScopePageRefusedError`.
 
 `KnowledgeNotFoundError` differs by caller. From a tool it's a `MastraError` with the ID `KNOWLEDGE_PAGE_NOT_FOUND`. From a host write it's a plain `Error` whose `id` is the ID or reference that wasn't found.
 
