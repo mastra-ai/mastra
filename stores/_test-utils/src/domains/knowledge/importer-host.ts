@@ -19,7 +19,7 @@ import type {
   KnowledgeImporterPageOp,
 } from '@mastra/core/knowledge';
 import { KnowledgeUnsupportedCapabilityError, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
-import type { KnowledgeImporterRefusalRecord, MastraCompositeStore } from '@mastra/core/storage';
+import type { KnowledgeImporterRefusalRecord, KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 export interface KnowledgeImporterHostFixture {
@@ -41,9 +41,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     await fixture.cleanup();
   });
 
-  function setup(bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }]) {
+  function setup(
+    bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
+    propertySchemas?: KnowledgeConfig['propertySchemas'],
+  ) {
     let ops: KnowledgeImporterPageOp[] = [];
-    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+    class Notes extends KnowledgeImporter({
+      id: 'notes',
+      label: 'Notes',
+      ...(propertySchemas ? { propertySchemas } : {}),
+    }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
         for (const op of ops) {
           if (op.op === 'upsert') await ctx.items.upsert(op.item);
@@ -1879,6 +1886,10 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
               description: child.description,
               body: norm(child.body),
               version: child.version,
+              schema: child.schema,
+              type: child.type,
+              properties: child.properties,
+              schemaBinding: child.schemaBinding,
               notes: notes.notes.map(note => note.text),
               node: node && {
                 sourceId: node.sourceId,
@@ -2045,6 +2056,220 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(b1Single).toBe(0);
       expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    describe('pages with a type or properties', () => {
+      const tickets: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+        revision: '1',
+        strict: true,
+        types: {
+          issue: {
+            propertiesSchema: {
+              type: 'object',
+              properties: { count: { type: 'number' } },
+              required: ['count'],
+            },
+          },
+        },
+      };
+      const issue = (count: unknown) => ({ schema: 'tickets', type: 'issue', properties: { count } });
+
+      async function typedSetup() {
+        const context = setup(
+          [
+            { id: 'b1', target: 'docs:acme#notion' },
+            { id: 'b2', target: 'docs:acme#other' },
+          ],
+          { tickets },
+        );
+        const storage = await context.knowledge.getStorage();
+        const proto = Object.getPrototypeOf(storage) as Proto;
+        const batches = !!proto.applyPageWrites && !!(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes;
+        const singles = ['createPage', 'updatePage', 'movePage', 'deletePage'].map(name =>
+          vi.spyOn(proto as Record<string, () => Promise<void>>, name),
+        );
+        const single = () => singles.reduce((n, spy) => n + spy.mock.calls.length, 0);
+        // The in-memory store's batch calls its own single writes, so there the batch is what is counted.
+        const batched = proto.applyPageWrites
+          ? vi.spyOn(proto as { applyPageWrites: (input: PageWrites) => Promise<void> }, 'applyPageWrites')
+          : null;
+        const restore = () => {
+          for (const spy of singles) spy.mockRestore();
+          batched?.mockRestore();
+        };
+        return { ...context, storage, proto, batches, batched, single, restore };
+      }
+
+      it('are saved in one batched write with plain pages, leaving what saving op by op leaves', async () => {
+        const { knowledge, run, storage, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+        const both = async (ops: KnowledgeImporterPageOp[]) => {
+          const calls = pageWriteCalls(batched!).length;
+          const one = await run(ops, 'b1');
+          const writes = pageWriteCalls(batched!).length - calls;
+          const two = await perOp(knowledge, () => run(ops, 'b2'));
+          expect(one).toMatchObject({ outcome: 'succeeded' });
+          expect(two).toMatchObject({ outcome: 'succeeded' });
+          expect('counts' in one && one.counts).toEqual('counts' in two && two.counts);
+          expect('refused' in one && one.refused).toEqual('refused' in two && two.refused);
+          expect(writes).toBeGreaterThan(0);
+          return 'counts' in one ? one.counts : null;
+        };
+        const refs = async (folder: string) => {
+          const [scope] = await storage.getScopesByAddress(['docs:acme']);
+          const all = await storage.listPageActivity({ read: 'all', limit: 100 });
+          const own = new Set<string>();
+          const root = await storage.getPageByPath({ scopeId: scope!.id, path: [folder], read: 'all' });
+          const visit = async (id: string): Promise<void> => {
+            own.add(id);
+            for (const child of (await storage.listChildPages({ parentId: id, read: 'all', limit: 100 })).pages)
+              await visit(child.id);
+          };
+          await visit(root!.id);
+          return all.events.filter(event => event.pageId && own.has(event.pageId)).map(event => event.action);
+        };
+        try {
+          await both([upsert({ sourceId: 'folder' })]);
+          expect(
+            await both([
+              upsert({ sourceId: 'child', parent: 'typed', ...issue(1), links: [{ sourceId: 'plain' }] }),
+              upsert({ sourceId: 'typed', ...issue(1), links: [{ sourceId: 'child', rel: 'see' }] }),
+              upsert({ sourceId: 'plain', links: [{ sourceId: 'typed' }] }),
+              upsert({ sourceId: 'loose', properties: { any: [1, null] } }),
+              upsert({ sourceId: 'bad', ...issue('many') }),
+              upsert({ sourceId: 'unknown', schema: 'nothing', type: 'issue', properties: {} }),
+              upsert({ sourceId: 'again', ...issue(1) }),
+              upsert({ sourceId: 'gone', ...issue(1) }),
+              upsert({ sourceId: 'kept', parent: 'gone', ...issue(1) }),
+              upsert({ sourceId: 'leaf', ...issue(1) }),
+            ]),
+          ).toMatchObject({ created: 8, refused: 2 });
+          expect(
+            await both([
+              // New properties, new name, new place, all three.
+              upsert({ sourceId: 'child', parent: 'folder', title: 'Renamed', ...issue(2) }),
+              // A plain item updates a page that is already typed: its facts stay.
+              upsert({ sourceId: 'typed', body: 'plain edit' }),
+              { op: 'declare', item: { sourceId: 'again', title: 'Declared' } },
+              // A plain page takes properties; a typed one can't change type, or drop below its schema.
+              upsert({ sourceId: 'plain', properties: { now: true } }),
+              upsert({ sourceId: 'loose', type: 'issue' }),
+              upsert({ sourceId: 'leaf', ...issue('many') }),
+              // Its child stays, so this typed page is kept with a stub body.
+              { op: 'remove', sourceId: 'gone' },
+            ]),
+          ).toMatchObject({ refused: 2, stubbed: 1 });
+          await both([
+            upsert({ sourceId: 'child', parent: 'folder', title: 'Renamed', ...issue(2) }),
+            { op: 'remove', sourceId: 'leaf' },
+          ]);
+        } finally {
+          restore();
+        }
+        expect(warn.mock.calls.filter(([message]) => /instead of batched|structured/.test(String(message)))).toEqual(
+          [],
+        );
+        const left = await tree(knowledge, 'notion');
+        expect(left).toEqual(await tree(knowledge, 'other'));
+        expect(await refs('notion')).toEqual(await refs('other'));
+        const typed = JSON.stringify(left);
+        expect(typed).toContain('plain edit');
+        const page = async (path: string[]) => {
+          const [scope] = await storage.getScopesByAddress(['docs:acme']);
+          return storage.getPageByPath({ scopeId: scope!.id, path: ['notion', ...path], read: 'all' });
+        };
+        expect(await page(['typed'])).toMatchObject({
+          body: 'plain edit',
+          schema: 'notes/tickets',
+          type: 'issue',
+          properties: { count: 1 },
+        });
+        expect(await page(['folder', 'child'])).toMatchObject({ name: 'Renamed', properties: { count: 2 } });
+        expect(await page(['plain'])).toMatchObject({ properties: { now: true } });
+        expect(await page(['bad'])).toBeNull();
+      });
+
+      it('are saved in one batched write when more than 99 of them share a name', async () => {
+        const { knowledge, run, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+        const named = (from: number, to: number) =>
+          Array.from({ length: to - from }, (_, i) =>
+            upsert({ sourceId: `u${from + i}`, title: 'Untitled', ...issue(from + i) }),
+          );
+        try {
+          for (const ops of [[upsert({ sourceId: 'root' })], named(0, 60), named(60, 120), named(120, 130)]) {
+            const calls = pageWriteCalls(batched!).length;
+            expect(await run(ops, 'b1')).toMatchObject({ outcome: 'succeeded', counts: { created: ops.length } });
+            if (ops.length > 1) expect(pageWriteCalls(batched!).length - calls).toBe(1);
+          }
+        } finally {
+          restore();
+        }
+        expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      });
+
+      it('are saved in a batch under a collection that requires strict pages, which still refuses others', async () => {
+        const { knowledge, run, storage, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        for (const folder of ['notion', 'other']) {
+          await knowledge.upsertPage({ scope: 'docs:acme', path: folder, name: folder, requireStrictPages: true });
+        }
+        const ops = [
+          upsert({ sourceId: 'a', ...issue(1) }),
+          upsert({ sourceId: 'b', ...issue(2) }),
+          upsert({ sourceId: 'plain' }),
+        ];
+        try {
+          for (const next of [ops, [upsert({ sourceId: 'a', title: 'New name', ...issue(3) }), ops[2]!]]) {
+            const calls = pageWriteCalls(batched!).length;
+            const one = await run(next, 'b1');
+            const writes = pageWriteCalls(batched!).length - calls;
+            const two = await perOp(knowledge, () => run(next, 'b2'));
+            expect(one).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+            expect('counts' in one && one.counts).toEqual('counts' in two && two.counts);
+            expect('refused' in one && one.refused).toEqual('refused' in two && two.refused);
+            expect(writes).toBe(1);
+          }
+        } finally {
+          restore();
+        }
+        expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+        const [scope] = await storage.getScopesByAddress(['docs:acme']);
+        expect(await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'a'], read: 'all' })).toMatchObject({
+          name: 'New name',
+          properties: { count: 3 },
+        });
+      });
+
+      it('keep every property on a store that does not report batched page records', async () => {
+        const { knowledge, run, page, storage, proto, batched, single, restore } = await typedSetup();
+        const { supportsBatchedPageRecords: _, ...older } = storage.getCapabilities();
+        const capabilities = vi
+          .spyOn(proto as unknown as KnowledgeStorage, 'getCapabilities')
+          .mockReturnValue(older as ReturnType<KnowledgeStorage['getCapabilities']>);
+        try {
+          await run([upsert({ sourceId: 'root' })], 'b1');
+          const [calls, writes] = [single(), batched ? pageWriteCalls(batched).length : 0];
+          expect(await run([upsert({ sourceId: 'a', ...issue(1) }), upsert({ sourceId: 'b' })], 'b1')).toMatchObject({
+            outcome: 'succeeded',
+            counts: { created: 2, refused: 0 },
+          });
+          expect(single() - calls).toBeGreaterThanOrEqual(2);
+          if (batched) expect(pageWriteCalls(batched).length).toBe(writes);
+          // A plain item for a page that is already typed never reaches the store's batch either.
+          expect(await run([upsert({ sourceId: 'a', body: 'plain edit' })], 'b1')).toMatchObject({
+            outcome: 'succeeded',
+            counts: { updated: 1, refused: 0 },
+          });
+        } finally {
+          capabilities.mockRestore();
+          restore();
+        }
+        expect(await page('notion/a')).toMatchObject({ body: 'plain edit', type: 'issue', properties: { count: 1 } });
+        void knowledge;
+      });
     });
 
     it("places a new child where saving op by op does after its parent's last child moved away", async () => {
