@@ -118,7 +118,7 @@ describe.each(versions)('a finished run keeps its status (storage v%s)', storage
 
     expect((await started).status).toBe('success');
     expect(await status(run.runId)).toBe('success');
-    expect(remote.workflowRunStatus).not.toBe('canceled');
+    expect(remote.workflowRunStatus).toBe('success');
   });
 
   it.each(['plain', 'parallel', 'foreach'] as const)(
