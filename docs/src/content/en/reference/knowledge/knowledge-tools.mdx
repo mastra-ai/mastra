@@ -328,7 +328,7 @@ With `order: 'oldest'`, changes come in an order where none can land behind a cu
 
 For `op: "write"`, `schema` names the page definition, `type` selects a local type and `properties` holds a JSON object. Send the entire object and `expectedVersion` to replace it. Omitted fields keep their values. The schema declaration controls strictness. Only a host can set `requireStrictPages` when creating a collection.
 
-Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. An edit takes no `scope` or the page's own scope, by address or id; any other scope is refused, so use `op: 'move'` to change it. Merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
+Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. An edit takes no `scope` or the page's own scope, by address or id; any other scope is refused, so use `op: 'move'` to change it. An edit also accepts `parent` and `key`, but only with the page's current values. Merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
 
 <PropertiesTable
   content={[
@@ -461,7 +461,7 @@ Errors:
 ```text
 Creating a page needs scope and name.
 Editing a page needs at least one of name, description or body.
-Editing a page takes no parent or key; use op "move" to relocate it.
+Editing a page takes only its current parent and key, or neither; use op "move" to relocate it.
 "org:acme#policies/escalation" lives in scope "org:acme"; editing it takes that scope or none. Use op "move" to relocate it.
 Moving a page needs the destination scope.
 Merging needs into: the page that remains.

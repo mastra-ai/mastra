@@ -31,7 +31,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
+    "primalabs-ai/MiMo-V2.6-Pro": [
       {
         "type": "toggle"
       }
@@ -47,7 +47,7 @@
         "type": "toggle"
       }
     ],
-    "primalabs-ai/MiMo-V2.6-Pro": [
+    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
       {
         "type": "toggle"
       }

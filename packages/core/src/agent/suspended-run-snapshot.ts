@@ -1,5 +1,7 @@
+import { findLatestSuspendedAutoResume } from '../loop/suspended-run-auto-resume';
 import type { WorkflowRunState } from '../workflows/types';
-import type { AgentRunToolCall } from './agent';
+import type { Agent, AgentRunToolCall } from './agent';
+import { DurableStepIds } from './durable/constants';
 import { readPersistedRunScopes } from './scopes';
 
 // Readers for what a suspended run persisted in its workflow snapshot. They read
@@ -37,6 +39,19 @@ export function getSnapshotAgentVersionId(existingSnapshot: WorkflowRunState | n
   }
 
   return undefined;
+}
+
+/** Whether a parked durable run resumes with the thread's next message (`autoResumeSuspendedTools`). */
+export async function resumesWithNextMessage(agent: Agent<any, any, any, any>, runId: string): Promise<boolean> {
+  const workflowsStore = await agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+  const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+  const input = (snapshot?.context as Record<string, any> | undefined)?.input;
+
+  const autoResume = findLatestSuspendedAutoResume(snapshot) ?? input?.options?.autoResumeSuspendedTools;
+  if (!autoResume) return false;
+
+  const needsApproval = getSuspendedToolCalls(snapshot).some(call => call.requiresApproval);
+  return !needsApproval;
 }
 
 export function getSuspendedToolCalls(existingSnapshot: WorkflowRunState | null | undefined): AgentRunToolCall[] {

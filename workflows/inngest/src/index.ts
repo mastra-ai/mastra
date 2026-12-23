@@ -504,6 +504,7 @@ function createStepFromProcessor<TProcessorId extends string>(
       // Each processor's state lives in the map keyed by processor id, so mutations
       // persist across phases and across chained processor steps.
       let processorState: Record<string, unknown> = {};
+      let processorDurableState: Record<string, unknown> = {};
       if (processorStates) {
         let ps = processorStates.get(processor.id);
         if (!ps) {
@@ -511,6 +512,7 @@ function createStepFromProcessor<TProcessorId extends string>(
           processorStates.set(processor.id, ps);
         }
         processorState = ps.customState;
+        processorDurableState = ps.durableState;
       }
 
       // Base context for all processor methods - includes requestContext for memory processors
@@ -539,6 +541,7 @@ function createStepFromProcessor<TProcessorId extends string>(
         systemMessages,
         streamParts,
         state: processorState,
+        durableState: processorDurableState,
         processorStates,
         result,
         finishReason,
@@ -598,6 +601,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 messageList: passThrough.messageList,
                 systemMessages: (systemMessages ?? []) as CoreMessage[],
                 state: processorState,
+                durableState: processorDurableState,
               });
 
               if (result instanceof MessageList) {
@@ -678,6 +682,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 structuredOutput,
                 steps: steps ?? [],
                 state: processorState,
+                durableState: processorDurableState,
               });
 
               const validatedResult = await ProcessorRunner.validateAndFormatProcessInputStepResult(result, {
@@ -762,6 +767,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                   part: part as ChunkType,
                   streamParts: (streamParts ?? []) as ChunkType[],
                   state: mutableState,
+                  durableState: processorDurableState,
                   messageList: passThrough.messageList, // Optional for stream processing
                 });
 
@@ -813,6 +819,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 messages: messages as MastraDBMessage[],
                 messageList: passThrough.messageList,
                 state: processorState,
+                durableState: processorDurableState,
                 result: outputResult,
               });
 
@@ -895,6 +902,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 systemMessages: (systemMessages ?? []) as CoreMessage[],
                 steps: steps ?? [],
                 state: processorState,
+                durableState: processorDurableState,
               });
 
               if (result instanceof MessageList) {

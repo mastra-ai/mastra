@@ -1,3 +1,4 @@
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { Knowledge } from '@mastra/core/knowledge';
 import * as coreKnowledge from '@mastra/core/knowledge';
 import type { KnowledgeConfig, KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
@@ -271,6 +272,27 @@ function mapResult(value: unknown): Map<unknown, unknown> {
   return new Map(entries as [unknown, unknown][]);
 }
 
+const KNOWLEDGE_ERROR_ID = /^KNOWLEDGE_[A-Z][A-Z_]*$/;
+
+/** Input the service refused under a stable ID. Its message may quote page text, so logs get the ID instead. */
+class HostedKnowledgeInputError extends MastraError {
+  constructor(
+    id: Uppercase<string>,
+    text: string,
+    readonly status: number,
+  ) {
+    super({ id, domain: ErrorDomain.TOOL, category: ErrorCategory.USER, text });
+  }
+
+  override toJSON() {
+    return { ...super.toJSON(), message: this.id };
+  }
+
+  override toJSONDetails() {
+    return { ...super.toJSONDetails(), message: this.id };
+  }
+}
+
 function sequencePropertiesError({
   name,
   message,
@@ -462,6 +484,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     if (!response.ok) {
       let body: {
         name?: string;
+        code?: unknown;
         detail?: string;
         title?: string;
         error?: { name?: string; message?: string };
@@ -562,6 +585,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         const error = TooLarge ? new TooLarge(address) : Object.assign(new Error(message), { name, address });
         error.message = message;
         throw Object.assign(error, { status: response.status });
+      }
+      if (typeof body.code === 'string' && KNOWLEDGE_ERROR_ID.test(body.code)) {
+        throw new HostedKnowledgeInputError(body.code as Uppercase<string>, message, response.status);
       }
       throw Object.assign(new Error(message), { status: response.status });
     }

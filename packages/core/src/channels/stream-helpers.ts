@@ -60,6 +60,35 @@ export function settledApprovalCard(
 }
 
 /**
+ * Deletes the running card this process posted for a tool call whose approval card another process
+ * posted. The call's outcome lands on that card, so this one would otherwise stay on running.
+ */
+export async function retireToolCard(args: {
+  adapter: Pick<Adapter<any, any>, 'deleteMessage'>;
+  chatThread: Pick<Thread, 'id'>;
+  messageId: string | undefined;
+  /** A private message can't be deleted. */
+  privateIds?: Set<string>;
+  logger?: IMastraLogger;
+}): Promise<void> {
+  const { adapter, chatThread, messageId, privateIds, logger } = args;
+  if (!messageId || privateIds?.has(messageId)) return;
+  try {
+    await adapter.deleteMessage(chatThread.id, messageId);
+  } catch (e) {
+    logger?.warn?.('[CHANNEL] could not delete a superseded tool card', { error: e });
+  }
+}
+
+/**
+ * The message a tool's result or error edits. A card someone answered wins over the tool's own message:
+ * when another process posted the approval card, this process's message for the call is a different one.
+ */
+export function outcomeCardId(toolMessageId: string | undefined, record: PendingApprovalRecord | undefined) {
+  return (record?.approval && record.messageId) || toolMessageId || record?.messageId;
+}
+
+/**
  * Per-tool enrichment data both drivers compute identically:
  * display name (without `mastra_*_` prefix), human-readable args summary,
  * wall-clock start time, and (for terminal chunks) duration / result text.

@@ -1,5 +1,67 @@
 # @mastra/core
 
+## 1.92.0-alpha.13
+
+### Minor Changes
+
+- Added `invocation` to the options sandbox providers receive for commands run by the `execute_command` tool. It holds the `toolCallId` and, when known, the run, agent, thread and resource ids. Recovering a durable run repeats an interrupted tool call under the same `runId` and `toolCallId`, so a custom provider can now detect the repeat and reuse the earlier command. A `toolCallId` is only unique within its run, so always check both. Built-in providers ignore it. ([#34339](https://github.com/mastra-ai/mastra/pull/34339))
+
+  ```ts
+  async executeCommand(command, args, options) {
+    const { runId, toolCallId } = options?.invocation ?? {};
+    const key = runId && toolCallId ? JSON.stringify([runId, toolCallId]) : undefined;
+    const earlier = key ? this.commands.get(key) : undefined;
+    if (earlier) return earlier.wait();
+    // Start the command, and store it under `key` when there is one.
+  }
+  ```
+
+- Added the host-only `Knowledge.restoreDeletedPage()` method. It checks the deletion version and requires the host to confirm write access and ownership before restoring the original page ID. Stores without restore support refuse the operation. ([#34295](https://github.com/mastra-ai/mastra/pull/34295))
+
+  ```ts
+  const restored = await knowledge.restoreDeletedPage({
+    id: deleted.id,
+    // The page's version after the deletion.
+    expectedVersion: deleted.version,
+
+    // Runs inside the write transaction. `canRestore` is your own access and ownership check.
+    check: async ({ page, parent }) => ((await canRestore(page, parent)) ? 'allow' : 'access_denied'),
+  });
+  ```
+
+- Added `workloadId` to Vault so background code, such as an importer or a scheduled job, can hold its own credentials. A workload can use only the grants made to it, never those of a user, an agent or the environment. ([#34337](https://github.com/mastra-ai/mastra/pull/34337))
+
+  ```ts
+  await vault.grants.create({
+    orgId: 'acme',
+    workloadId: 'importer:linear-docs',
+    label: 'Linear',
+    hosts: ['api.linear.app'],
+    credential: { type: 'static', secret: process.env.LINEAR_API_KEY },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b))
+
+- Fixed durable agents continuing a parked run with no tools when it was resumed on another Mastra instance whose tools resolver threw. `approveToolCall()` and other cold resumes now reject with a `MastraError` whose id is `DURABLE_RESUME_TOOLS_REBUILD_FAILED` (the resolver's error is its `cause`) before any tool or model call, and the run stays parked so it can be resumed again once the resolver works. ([#34263](https://github.com/mastra-ai/mastra/pull/34263))
+
+- Fixed durable agents resuming in a new process with a partial request context: a tool approved after the resume read the value the run started with instead of the value an earlier tool had set. Keys you did not pass now take the values saved when the run suspended, both for rebuilding the agent and for the resumed tools. Values you pass still win. ([#34286](https://github.com/mastra-ai/mastra/pull/34286))
+
+- Fixed workflow runs hanging or staying `running` when the step before `.foreach()` does not return an array. If it returns `null` or `undefined`, the run now fails with an error that says so. If it returns an object or a number, evented workflows now finish with an empty result, as default workflows already did. See [#34090](https://github.com/mastra-ai/mastra/issues/34090). ([#34331](https://github.com/mastra-ai/mastra/pull/34331))
+
+- Fixed hosted `tool_search` calls from providers other than OpenAI being removed from the next prompt. Gemini's hosted tool search now stays in the conversation history, so stateless follow-up requests no longer lose the context they need. ([#34165](https://github.com/mastra-ai/mastra/pull/34165))
+
+- Fixed how agents handle tool calls whose arguments are not valid JSON. ([#34322](https://github.com/mastra-ai/mastra/pull/34322))
+
+  - The error the model gets now says why the arguments could not be read (cut off, or invalid at a given position), that the tool was not run, and that `{}` in the history is a placeholder. It never quotes the arguments, since they can hold secrets.
+  - A tool call whose streamed arguments were cut off, with no final call from the provider, no longer runs the tool with empty arguments. It is now reported as a `tool-error`.
+
+- Made `knowledge.reembed()` faster on databases with network latency. Pages, notes and timeline items embedded in one call are now stored together instead of one at a time, and index records are written in one statement per batch. ([#34336](https://github.com/mastra-ai/mastra/pull/34336))
+
+- Fixed background tools failing on a process with background-task workers turned off (`workers: false` or `MASTRA_WORKERS=false`). Regular agent runs now run the tool inline, as durable agents already did, instead of returning a dispatch error, and the model is no longer offered the `_background` override when no worker can pick up the task. ([#34298](https://github.com/mastra-ai/mastra/pull/34298))
+
 ## 1.92.0-alpha.12
 
 ### Minor Changes
