@@ -205,7 +205,7 @@ function second() {
 /** Rows by region, then project. Each project's rows exist only in the region it reports to. */
 export function observabilityRows(): Record<
   'us' | 'eu',
-  Record<string, { spans: ObservabilityRow[]; logs: ObservabilityRow[] }>
+  Record<string, { spans: ObservabilityRow[]; logs: ObservabilityRow[]; scores?: ObservabilityRow[] }>
 > {
   return {
     us: { 'local-project': local() },

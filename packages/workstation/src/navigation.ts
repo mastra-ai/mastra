@@ -7,6 +7,7 @@ export const domains = [
   { id: 'connections', label: 'Connect' },
   { id: 'development', label: 'Datasets' },
   { id: 'assistant', label: 'Workstation' },
+  { id: 'fleet', label: 'Fleet' },
 ] as const;
 
 export type DomainId = (typeof domains)[number]['id'];
@@ -38,6 +39,7 @@ export interface RailEntry {
 export const railEntries: readonly RailEntry[] = [
   { domain: 'assistant', label: 'Workstation' },
   { domain: 'agents', label: 'Agents' },
+  { domain: 'fleet', label: 'Fleet' },
   { domain: 'traces', label: 'Traces', group: 'Observability' },
   { domain: 'development', label: 'Datasets', group: 'Evaluation' },
   { domain: 'infrastructure', label: 'Deploys', group: 'Infrastructure', category: 'deploys' },
@@ -86,6 +88,8 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         : 'Memory instances are listed project-wide with their environment.';
     case 'connections':
       return 'Project, personal and agent-owned; environments do not filter them.';
+    case 'fleet':
+      return 'Managed agents are project-wide; requests and activity come from your threads with them.';
     case 'assistant':
       return 'Reads and changes this project with your credentials; every change asks first.';
   }

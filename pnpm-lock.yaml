@@ -6700,9 +6700,15 @@ importers:
       '@earendil-works/pi-tui':
         specifier: 0.80.6
         version: 0.80.6(patch_hash=143464b7be6f7b88d7fdecf41bbb2f10b48be0bb8b69fc378f27932d403e5e7c)
+      '@lydell/node-pty':
+        specifier: 1.2.0-beta.19
+        version: 1.2.0-beta.19
       '@mastra/platform':
         specifier: workspace:*
         version: link:../platform
+      '@xterm/headless':
+        specifier: 6.0.0
+        version: 6.0.0
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
@@ -6731,9 +6737,6 @@ importers:
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
-      '@xterm/headless':
-        specifier: 6.0.0
-        version: 6.0.0
       hono:
         specifier: 4.13.27
         version: 4.13.27
@@ -16291,8 +16294,18 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@lydell/node-pty-darwin-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-EZd2PIxyYyweMQvku/Q0FR2HJ704MSET/fmIjmNmlSJL79Fpw9ZuL1HZfTK+EKKxj4hHuPp1XrESRUZz5aO5aw==}
+    cpu: [arm64]
+    os: [darwin]
+
   '@lydell/node-pty-darwin-x64@1.2.0-beta.12':
     resolution: {integrity: sha512-4LrS5pCJwqHKDVf1zS2gyNV0m4hKAXch+XZNhbZ6LY8uwVL8BhchzQBO40Os5anuRxRCWzHpw4Sp64Ie8q7E4Q==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@lydell/node-pty-darwin-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-8ZLQfpZrLHWjER80OJRV4WYgoO5q/uCGnO7X8q2flcx3bGJ+3U30MjVsTwLB7xltlQ9J/q5m7qah0vDvvONOtg==}
     cpu: [x64]
     os: [darwin]
 
@@ -16301,8 +16314,18 @@ packages:
     cpu: [arm64]
     os: [linux]
 
+  '@lydell/node-pty-linux-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-tT0r1Po/VgbZk2wHyBX5dTJZ+LNa6lkCKBPUYVU9FTU0o7JVL6RCxkAqA6EW+m7w9gTwrZWkwSCjWxPnb9NGkw==}
+    cpu: [arm64]
+    os: [linux]
+
   '@lydell/node-pty-linux-x64@1.2.0-beta.12':
     resolution: {integrity: sha512-bJzs94njofYhGg/UDqW1nj0dtvvu+2OvxMY+RlLS1T17VgcktKoIR6PuenTwE5HJ/D6StCPADmXcT0nNsCKmIQ==}
+    cpu: [x64]
+    os: [linux]
+
+  '@lydell/node-pty-linux-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-b7S42RQA6Sh4TMu4gS7xqKngi0UyjV+MIyPKDOCEKGe7eaC7yeP+6pDM2mhg9pS7tp6KOkcl3849cQjZbR+60A==}
     cpu: [x64]
     os: [linux]
 
@@ -16311,13 +16334,26 @@ packages:
     cpu: [arm64]
     os: [win32]
 
+  '@lydell/node-pty-win32-arm64@1.2.0-beta.19':
+    resolution: {integrity: sha512-waEKwusRNjDhNaC4nEYcAjnCpcV/Z8rsXt1XHpLRUnMd5qdzhjiQTvFrBqy5oEpGjYFpILznfh0ktqQmNxf8xQ==}
+    cpu: [arm64]
+    os: [win32]
+
   '@lydell/node-pty-win32-x64@1.2.0-beta.12':
     resolution: {integrity: sha512-IDFa00g7qUDGUYgByrUBJtC+mOjYVt/8KYyWivCg5JjGOHbBUACUQZLl0jTWmnr+tld/UyTpX90a2PY6oTVtRw==}
     cpu: [x64]
     os: [win32]
 
+  '@lydell/node-pty-win32-x64@1.2.0-beta.19':
+    resolution: {integrity: sha512-Uwmuo/roPYPa5iSxuW4nQZlSgGYjF+td6oOOgtQvv29VU3BLyT7FiBfflirNbEVAoasy+kdpNkoe4rUbnbPX7Q==}
+    cpu: [x64]
+    os: [win32]
+
   '@lydell/node-pty@1.2.0-beta.12':
     resolution: {integrity: sha512-qIK890UwPupoj07osVvgOIa++1mxeHbcGry4PKRHhNVNs81V2SCG34eJr46GybiOmBtc8Sj5PB1/GGM5PL549g==}
+
+  '@lydell/node-pty@1.2.0-beta.19':
+    resolution: {integrity: sha512-/L5do6rkKDreqfWshbcVrb4U49hiGcl2NKe4wMn/XfukEqC209qLIcSdNdD76dZp3d++aHemO49TDIfBgUXsTQ==}
 
   '@manypkg/find-root@3.1.0':
     resolution: {integrity: sha512-BcSqCyKhBVZ5YkSzOiheMCV41kqAFptW6xGqYSTjkVTl9XQpr+pqHhwgGCOHQtjDCv7Is6EFyA14Sm5GVbVABA==}
@@ -40547,19 +40583,37 @@ snapshots:
   '@lydell/node-pty-darwin-arm64@1.2.0-beta.12':
     optional: true
 
+  '@lydell/node-pty-darwin-arm64@1.2.0-beta.19':
+    optional: true
+
   '@lydell/node-pty-darwin-x64@1.2.0-beta.12':
+    optional: true
+
+  '@lydell/node-pty-darwin-x64@1.2.0-beta.19':
     optional: true
 
   '@lydell/node-pty-linux-arm64@1.2.0-beta.12':
     optional: true
 
+  '@lydell/node-pty-linux-arm64@1.2.0-beta.19':
+    optional: true
+
   '@lydell/node-pty-linux-x64@1.2.0-beta.12':
+    optional: true
+
+  '@lydell/node-pty-linux-x64@1.2.0-beta.19':
     optional: true
 
   '@lydell/node-pty-win32-arm64@1.2.0-beta.12':
     optional: true
 
+  '@lydell/node-pty-win32-arm64@1.2.0-beta.19':
+    optional: true
+
   '@lydell/node-pty-win32-x64@1.2.0-beta.12':
+    optional: true
+
+  '@lydell/node-pty-win32-x64@1.2.0-beta.19':
     optional: true
 
   '@lydell/node-pty@1.2.0-beta.12':
@@ -40570,6 +40624,15 @@ snapshots:
       '@lydell/node-pty-linux-x64': 1.2.0-beta.12
       '@lydell/node-pty-win32-arm64': 1.2.0-beta.12
       '@lydell/node-pty-win32-x64': 1.2.0-beta.12
+
+  '@lydell/node-pty@1.2.0-beta.19':
+    optionalDependencies:
+      '@lydell/node-pty-darwin-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-darwin-x64': 1.2.0-beta.19
+      '@lydell/node-pty-linux-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-linux-x64': 1.2.0-beta.19
+      '@lydell/node-pty-win32-arm64': 1.2.0-beta.19
+      '@lydell/node-pty-win32-x64': 1.2.0-beta.19
 
   '@manypkg/find-root@3.1.0':
     dependencies:

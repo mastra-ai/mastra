@@ -1,4 +1,5 @@
 import type { MastraProject, WorkstationCodingHost, WorkstationCodingTask } from '@mastra/platform';
+import { EditedFiles } from '../editor/follow.js';
 import type { CodingEvent, CodingRun } from './run-bridge.js';
 import { CodingSession } from './session.js';
 import type { CodingGateway, CodingSandbox, CodingSessionOptions } from './session.js';
@@ -10,6 +11,9 @@ export interface CodingRunRecord {
   repoUrl?: string;
   autonomous: boolean;
   status: 'running' | 'ended';
+  /** Epoch milliseconds. */
+  startedAt: number;
+  endedAt?: number;
   /** The tail of what Mastra Code wrote, for the model and the transcript. */
   reported: string;
   /** Mastra Code's own verdict, once it gave one. */
@@ -41,7 +45,10 @@ export class CodingHost implements WorkstationCodingHost {
   /** Claimed before a start's first await, so a second start can't slip in during setup. */
   #starting = false;
   #active?: { record: CodingRunRecord; run: CodingRun };
+  /** Where the latest run worked. */
+  #cwd?: string;
   readonly #runs: CodingRunRecord[] = [];
+  readonly #edited = new Set<(path: string) => void>();
 
   constructor(private readonly options: CodingHostOptions) {}
 
@@ -49,9 +56,38 @@ export class CodingHost implements WorkstationCodingHost {
     return this.#active?.record;
   }
 
+  /** This session's runs, newest first. */
+  get runs(): readonly CodingRunRecord[] {
+    return this.#runs;
+  }
+
   /** The coding sandbox, once a run has created or found it. */
   get sandboxId(): string | undefined {
     return this.#sandbox?.sandboxId;
+  }
+
+  /** The directory the latest run worked in, if there was one. */
+  get runDirectory(): string | undefined {
+    return this.#cwd;
+  }
+
+  /**
+   * The coding sandbox, created and set up when needed (`onStep` says how far that got), and where to
+   * work in it: the latest run's directory, or the sandbox user's home.
+   */
+  async workspace(onStep?: (step: string) => void): Promise<{ sandboxId: string; cwd: string } | undefined> {
+    onStep?.(this.#sandbox ? 'Checking the coding sandbox…' : 'Preparing the coding sandbox and Mastra Code…');
+    const session = await this.#ensureSession();
+    if (!session) return undefined;
+    const sandbox = await session.ensure();
+    this.#sandbox = sandbox;
+    return { sandboxId: sandbox.sandboxId, cwd: this.#cwd ?? sandbox.home };
+  }
+
+  /** Calls `listener` with each file a run edits (an absolute path in the sandbox); returns the unsubscribe. */
+  onFileEdited(listener: (path: string) => void): () => void {
+    this.#edited.add(listener);
+    return () => this.#edited.delete(listener);
   }
 
   describe(): string {
@@ -94,17 +130,19 @@ export class CodingHost implements WorkstationCodingHost {
     }
     setup('Starting Mastra Code…');
     const run = await session.start({ prompt: task.task, cwd, autonomous: task.autonomous });
+    this.#cwd = cwd;
     const record: CodingRunRecord = {
       runId: run.runId,
       task: task.task,
       ...(task.repoUrl ? { repoUrl: task.repoUrl } : {}),
       autonomous: task.autonomous,
       status: 'running',
+      startedAt: Date.now(),
       reported: '',
     };
     this.#runs.unshift(record);
     this.#active = { record, run };
-    void this.#follow(record, run);
+    void this.#follow(record, run, new EditedFiles(cwd));
     return {
       started: true,
       runId: run.runId,
@@ -201,7 +239,7 @@ export class CodingHost implements WorkstationCodingHost {
     });
   }
 
-  async #follow(record: CodingRunRecord, run: CodingRun) {
+  async #follow(record: CodingRunRecord, run: CodingRun, edits: EditedFiles) {
     try {
       for await (const event of run) {
         // The run is only over once its directory is gone; until then a new one can't start.
@@ -216,8 +254,12 @@ export class CodingHost implements WorkstationCodingHost {
           if (!record.reported) record.reported = event.text.slice(-REPORTED_CHARACTERS);
         } else if (event.type === 'ended') {
           record.status = 'ended';
+          record.endedAt = Date.now();
           // The next task creates a new sandbox; until then there is none to name.
-          if (event.reason === 'sandbox_lost') this.#sandbox = undefined;
+          if (event.reason === 'sandbox_lost') {
+            this.#sandbox = undefined;
+            this.#cwd = undefined;
+          }
           record.ended = {
             reason: event.reason,
             exitCode: event.exitCode,
@@ -225,10 +267,15 @@ export class CodingHost implements WorkstationCodingHost {
           };
         }
         this.options.onEvent(record, event);
+        const edited = edits.next(event);
+        if (edited) for (const listener of this.#edited) listener(edited);
       }
     } finally {
       await run.ended.catch(() => undefined);
-      if (record.status !== 'ended') record.status = 'ended';
+      if (record.status !== 'ended') {
+        record.status = 'ended';
+        record.endedAt = Date.now();
+      }
       if (this.#active?.record === record) this.#active = undefined;
     }
   }

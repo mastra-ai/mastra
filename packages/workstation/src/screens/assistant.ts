@@ -10,6 +10,7 @@ import { block, fitLine } from '../components/style.js';
 import { TextField } from '../components/text-field.js';
 import { describeError, safeText, toolOutput } from '../conversation.js';
 import type { Entry } from '../conversation.js';
+import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import {
   approvalPrompt,
   assistantMessage,
@@ -48,6 +49,14 @@ export interface AssistantGatewayOptions {
       load(projectId: string): Promise<string | undefined> | string | undefined;
       save(projectId: string, sandboxId: string): Promise<void> | void;
     };
+    /**
+     * The editor (Neovim in the coding sandbox, over SSH): the directory holding the install's SSH key
+     * and the host keys it has seen (the `mastra workstation` launcher uses `~/.mastra/workstation-ssh`;
+     * without one, a per-user directory under the system temp directory), the Neovim release a
+     * sandbox without one installs (with each archive's SHA-256; the download must match), and a
+     * replacement for the SSH transport.
+     */
+    editor?: { sshDir?: string; nvim?: NvimRelease; connect?: EditorConnect };
   };
 }
 
@@ -58,6 +67,14 @@ const INTRO =
   'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections.\n' +
   'Operator reads this project with your credentials and asks before every change.\n' +
   'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
+
+/** How Operator's fleet tools reach the person's threads with managed agents. */
+export interface AssistantFleet {
+  /** The person's resource id, the one their conversations with agents are kept under. */
+  resourceId: string;
+  /** Shows one of those conversations. */
+  onOpenThread: (agentId: string, threadId: string) => void;
+}
 
 /** An approval waiting for y/n: Operator's own, or one a coding run asked for. */
 interface PendingApproval {
@@ -102,13 +119,20 @@ export class Assistant extends Screen {
   #viewport = 1;
   #maxScroll = 0;
   #ids = 0;
+  /** The thread the latest delegation went to; Ctrl+O opens it. */
+  #delegated?: { agentId: string; threadId: string };
   readonly #field: TextField;
+  /** The draft a prefilled prompt took the place of; it comes back once that prompt is sent. */
+  #setAside?: string;
+  /** The last prompt put in the field from outside, while it's still unsent and unedited. */
+  #prefilled?: string;
 
   constructor(
     env: Env,
     private readonly project: MastraProject,
     private readonly projectId: string,
     private readonly gateway: AssistantGatewayOptions = {},
+    private readonly fleet?: AssistantFleet,
   ) {
     super(env);
     this.#field = new TextField({
@@ -127,10 +151,11 @@ export class Assistant extends Screen {
   }
 
   #codingSession() {
-    const { sandboxStore, ...session } = this.gateway.coding ?? {};
+    const { sandboxStore, runnerVersion, pollMs } = this.gateway.coding ?? {};
     const { projectId } = this;
     return {
-      ...session,
+      ...(runnerVersion ? { runnerVersion } : {}),
+      ...(pollMs ? { pollMs } : {}),
       ...(sandboxStore
         ? {
             sandboxStore: {
@@ -140,6 +165,33 @@ export class Assistant extends Screen {
           }
         : {}),
     };
+  }
+
+  /**
+   * The project's coding host, shared by Operator's coding runs and the editor. Runs read the Gateway
+   * only when they start, which needs Operator; the editor only needs the sandbox.
+   */
+  /** This session's coding runs, newest first; none before the first coding task. */
+  get codingRuns(): readonly CodingRunRecord[] {
+    return this.#coding?.runs ?? [];
+  }
+
+  codingHost(): CodingHost {
+    this.#coding ??= new CodingHost({
+      project: this.project,
+      gateway: () => ({
+        url: this.#assistant!.gatewayUrl,
+        apiKey: this.#key!,
+        model: this.#assistant!.modelId,
+      }),
+      onEvent: (run, event) => this.#onCoding(run, event),
+      onSetup: step => {
+        this.#notice = step ?? '';
+        this.changed();
+      },
+      session: this.#codingSession(),
+    });
+    return this.#coding;
   }
 
   /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
@@ -167,25 +219,13 @@ export class Assistant extends Screen {
   #ensure(): WorkstationAssistant | undefined {
     if (this.#assistant) return this.#assistant;
     try {
-      this.#coding ??= new CodingHost({
-        project: this.project,
-        gateway: () => ({
-          url: this.#assistant!.gatewayUrl,
-          apiKey: this.#key!,
-          model: this.#assistant!.modelId,
-        }),
-        onEvent: (run, event) => this.#onCoding(run, event),
-        onSetup: step => {
-          this.#notice = step ?? '';
-          this.changed();
-        },
-        session: this.#codingSession(),
-      });
+      const coding = this.codingHost();
       this.#assistant = this.project.getAssistant({
         confirm: action => new Promise<boolean>(resolve => this.#ask({ action, resolve })),
         ...this.gateway,
         gatewayApiKey: this.#key,
-        coding: this.#coding,
+        coding,
+        ...(this.fleet ? { resourceId: this.fleet.resourceId } : {}),
       });
       this.#setup = undefined;
       return this.#assistant;
@@ -240,6 +280,29 @@ export class Assistant extends Screen {
     return entry;
   }
 
+  /**
+   * Puts `prompt` in the field for the person to send (or edit first). A draft already there is set
+   * aside rather than lost, and comes back after the prompt is sent.
+   */
+  prefill(prompt: string, notice: string): void {
+    // An earlier prompt still unsent is replaced; only the person's own draft is kept, and only one is.
+    const draft = this.#field.value;
+    const own = draft.trim() !== '' && draft !== this.#prefilled;
+    if (own && this.#setAside !== undefined) {
+      this.#notice = 'Send or clear the prompt in the field first; a draft of yours is already set aside.';
+      this.changed();
+      return;
+    }
+    if (own) this.#setAside = draft;
+    // Names in the prompt come from telemetry: one line, no terminal control sequences.
+    const line = safeText(prompt).replace(/\s+/g, ' ').trim();
+    this.#field.value = line;
+    this.#prefilled = line;
+    this.env.dirty.set('assistant', 'an assistant prompt');
+    this.#notice = this.#setAside ? `${notice} Your draft comes back after it's sent.` : notice;
+    this.changed();
+  }
+
   #submit(value: string) {
     const text = value.trim();
     if (!text) return;
@@ -248,8 +311,11 @@ export class Assistant extends Screen {
       this.changed();
       return;
     }
-    this.#field.value = '';
-    this.env.dirty.set('assistant', undefined);
+    const setAside = this.#setAside;
+    this.#setAside = undefined;
+    this.#prefilled = undefined;
+    this.#field.value = setAside ?? '';
+    this.env.dirty.set('assistant', setAside ? 'an assistant prompt' : undefined);
     this.#notice = '';
     this.#scroll = 0;
     void this.#run(text);
@@ -310,6 +376,15 @@ export class Assistant extends Screen {
           if (entry?.tool) {
             entry.tool.state = chunk.payload.isError ? 'error' : 'done';
             entry.tool.output = bound(toolOutput(chunk.payload.result));
+          }
+          const delegated = delegation(chunk.payload.result);
+          if (delegated && this.fleet) {
+            this.#delegated = delegated;
+            this.#push({
+              id: `note:${++this.#ids}`,
+              role: 'note',
+              text: `${delegated.agentName} has the task · Ctrl+O opens thread ${safeText(delegated.threadId)}`,
+            });
           }
         } else if (chunk.type === 'error') {
           throw chunk.payload.error instanceof Error ? chunk.payload.error : new Error(String(chunk.payload.error));
@@ -429,6 +504,10 @@ export class Assistant extends Screen {
   }
 
   handleKey(data: string): boolean {
+    if (isKey(data, 'ctrl+o') && this.#delegated && this.fleet) {
+      this.fleet.onOpenThread(this.#delegated.agentId, this.#delegated.threadId);
+      return true;
+    }
     const approval = this.#approvals[0];
     if (approval && !this.#field.value && (data === 'y' || data === 'n')) {
       this.#approvals.shift();
@@ -569,6 +648,18 @@ export class Assistant extends Screen {
       top,
     ].map(line => ` ${fitLine(line, inner)}`);
   }
+}
+
+/** A `delegate_task` result that went through: who has the task, and in which thread. */
+function delegation(result: unknown): { agentId: string; agentName: string; threadId: string } | undefined {
+  const value = result as { delegated?: unknown; agentId?: unknown; agentName?: unknown; threadId?: unknown };
+  if (value?.delegated !== true || typeof value.agentId !== 'string' || typeof value.threadId !== 'string')
+    return undefined;
+  return {
+    agentId: value.agentId,
+    agentName: safeText(typeof value.agentName === 'string' ? value.agentName : value.agentId),
+    threadId: value.threadId,
+  };
 }
 
 /** Model and tool text is unbounded; cap it before layout. */

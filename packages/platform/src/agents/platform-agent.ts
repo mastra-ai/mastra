@@ -1,5 +1,6 @@
 import type {
   ListMemoryThreadMessagesResponse,
+  ListMemoryThreadsResponse,
   MastraClient,
   MastraDBMessage,
   StreamParamsBaseWithoutMessages,
@@ -357,17 +358,54 @@ export class PlatformAgent extends Agent<string> {
     await this.#client.request(this.#path, { method: 'DELETE', stream: true });
   }
 
-  /** The end user's threads with this agent, most recently updated first. */
-  listThreads(params: { resourceId: string; page?: number; perPage?: number }) {
-    return this.#client.listMemoryThreads({ ...params, agentId: this.id });
+  /**
+   * The end user's threads with this agent, most recently updated first. `signal` cancels the
+   * request.
+   */
+  async listThreads(
+    params: { resourceId: string; page?: number; perPage?: number },
+    options: { signal?: AbortSignal } = {},
+  ): Promise<ListMemoryThreadsResponse> {
+    // The client's `listMemoryThreads` takes no signal; this is its request, with one.
+    const query = new URLSearchParams({ resourceId: params.resourceId, agentId: this.id });
+    if (params.page !== undefined) query.set('page', String(params.page));
+    if (params.perPage !== undefined) query.set('perPage', String(params.perPage));
+    const response = await this.#client.request<ListMemoryThreadsResponse | ListMemoryThreadsResponse['threads']>(
+      `/memory/threads?${query}`,
+      { signal: options.signal },
+    );
+    // Older servers answer with a bare array.
+    return 'threads' in response
+      ? response
+      : {
+          threads: response,
+          total: response.length,
+          page: params.page ?? 0,
+          perPage: params.perPage ?? 100,
+          hasMore: false,
+        };
   }
 
-  /** Messages in one of the end user's threads with this agent. */
+  /**
+   * Messages in one of the end user's threads with this agent; `orderBy` DESC reads the newest first.
+   * `signal` cancels the request.
+   */
   listMessages(
     threadId: string,
-    params: { resourceId: string; page?: number; perPage?: number },
+    params: {
+      resourceId: string;
+      page?: number;
+      perPage?: number;
+      orderBy?: { field: 'createdAt'; direction: 'ASC' | 'DESC' };
+    },
+    options: { signal?: AbortSignal } = {},
   ): Promise<Omit<ListMemoryThreadMessagesResponse, 'messages'> & { messages: MastraDBMessage[] }> {
-    return this.#client.listThreadMessages(threadId, { ...params, agentId: this.id });
+    // The client's `listThreadMessages` takes no signal; this is its request, with one.
+    const query = new URLSearchParams({ agentId: this.id, resourceId: params.resourceId });
+    if (params.page !== undefined) query.set('page', String(params.page));
+    if (params.perPage !== undefined) query.set('perPage', String(params.perPage));
+    if (params.orderBy) query.set('orderBy', JSON.stringify(params.orderBy));
+    return this.#client.request(`/memory/threads/${threadId}/messages?${query}`, { signal: options.signal });
   }
 
   /** Every message in one of the end user's threads with this agent, oldest first. */

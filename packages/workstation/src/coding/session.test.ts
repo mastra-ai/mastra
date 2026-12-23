@@ -62,7 +62,9 @@ function files(dir: string): string[] {
 
 const execsFor = (sandboxId: string) => server.sandboxes.state.execs.filter(exec => exec.sandboxId === sandboxId);
 
-describe('coding session', () => {
+// Each test starts real processes (sandbox setup, git, the runner); under a loaded full run the
+// first setup alone has taken over 3s, so 5s left no headroom.
+describe('coding session', { timeout: 30_000 }, () => {
   it('creates one sandbox, installs Mastra Code once, and reuses both', async () => {
     const coding = session();
     const creates = server.sandboxes.state.creates.length;

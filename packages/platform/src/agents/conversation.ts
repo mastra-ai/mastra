@@ -4,6 +4,7 @@ type ClientAgent = ReturnType<MastraClient['getAgent']>;
 
 export type PlatformThreadChunk = Parameters<ProcessAgentThreadStreamOptions<true>['onChunk']>[0];
 export type PlatformSendMessageInput = Parameters<ClientAgent['sendMessage']>[0];
+export type PlatformSendSignalInput = Parameters<ClientAgent['sendSignal']>[0];
 export type PlatformToolApprovalInput = Parameters<ClientAgent['sendToolApproval']>[0];
 export type PlatformAbortThreadInput = Parameters<ClientAgent['abortThread']>[0];
 export interface PlatformThreadSubscription extends Response {
@@ -23,6 +24,14 @@ export class PlatformAgentConversation {
   /** Starts a background turn. Disconnecting an observer does not stop the run. */
   sendMessage(input: PlatformSendMessageInput): ReturnType<ClientAgent['sendMessage']> {
     return this.#agent.sendMessage(input);
+  }
+
+  /**
+   * Sends a signal into one of the agent's threads: it reaches the run in progress, or follows
+   * `ifIdle` when the thread is idle (wake starts a turn, persist keeps it for the next one).
+   */
+  sendSignal(input: PlatformSendSignalInput): ReturnType<ClientAgent['sendSignal']> {
+    return this.#agent.sendSignal(input);
   }
 
   /**

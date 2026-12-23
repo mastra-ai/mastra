@@ -277,6 +277,22 @@ export interface PlatformLogRecord {
   environment: string | null;
 }
 
+/** One score a scorer gave a run or span. */
+export interface PlatformScoreRecord {
+  scoreId: string | null;
+  timestamp: string | null;
+  traceId: string | null;
+  spanId: string | null;
+  scorerId: string;
+  scorerName: string | null;
+  /** The scorer's value, or null when the service returned none. Scales are the scorer's own. */
+  score: number | null;
+  reason: string | null;
+  entityType: string | null;
+  entityName: string | null;
+  environment: string | null;
+}
+
 export interface PlatformObservabilityPage<T> {
   items: T[];
   /** Zero-based page. */
@@ -322,6 +338,34 @@ const listLogsSchema = z
     allEnvironments: z.boolean().optional(),
   })
   .strict();
+
+const listScoresSchema = z
+  .object({
+    ...pageFields,
+    traceId: idSchema.optional(),
+    scorerId: z.string().min(1).optional(),
+    entityName: z.string().min(1).optional(),
+    after: dateInput.optional(),
+    before: dateInput.optional(),
+    allEnvironments: z.boolean().optional(),
+  })
+  .strict();
+
+export interface ListPlatformScoresInput {
+  /** Zero-based page. */
+  page?: number;
+  /** 1–100, default 50. */
+  perPage?: number;
+  traceId?: string;
+  scorerId?: string;
+  /** The scored agent's or workflow's name, as its spans carry it. */
+  entityName?: string;
+  after?: Date | string;
+  before?: Date | string;
+  /** Include every environment even when the handle was opened for one. */
+  allEnvironments?: boolean;
+  signal?: AbortSignal;
+}
 
 export interface ListPlatformTracesInput {
   /** Zero-based page. */
@@ -641,6 +685,42 @@ export class PlatformObservability {
       data: row.data ?? null,
       traceId: text(row.traceId),
       spanId: text(row.spanId),
+      entityName: text(row.entityName),
+      environment: text(row.environment),
+    }));
+    return page(body, items, requested);
+  }
+
+  /** Lists scores, newest first, limited to this handle's environment unless `allEnvironments`. */
+  async listScores(input: ListPlatformScoresInput = {}): Promise<PlatformObservabilityPage<PlatformScoreRecord>> {
+    const { signal, ...query } = input;
+    const options = parse(listScoresSchema, query);
+    const requested = { page: options.page ?? 0, perPage: options.perPage ?? 50 };
+    const range = dateRange(options.after, options.before);
+    const filters = {
+      ...this.#environmentFilter(options.allEnvironments),
+      ...(options.traceId ? { traceId: options.traceId } : {}),
+      ...(options.scorerId ? { scorerId: options.scorerId } : {}),
+      ...(options.entityName ? { entityName: options.entityName } : {}),
+      ...(range ? { timestamp: range } : {}),
+    };
+    const body = await this.#call('List scores', signal, client =>
+      client.listScores({
+        filters,
+        pagination: requested,
+        orderBy: { field: 'timestamp', direction: 'DESC' },
+      }),
+    );
+    const items = rows(body, 'scores').map(row => ({
+      scoreId: text(row.scoreId),
+      timestamp: timestamp(row.timestamp),
+      traceId: text(row.traceId),
+      spanId: text(row.spanId),
+      scorerId: typeof row.scorerId === 'string' ? row.scorerId : '',
+      scorerName: text(row.scorerName),
+      score: typeof row.score === 'number' && Number.isFinite(row.score) ? row.score : null,
+      reason: text(row.reason),
+      entityType: text(row.entityType),
       entityName: text(row.entityName),
       environment: text(row.environment),
     }));

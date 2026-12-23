@@ -1,6 +1,11 @@
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { visibleWidth } from '@earendil-works/pi-tui';
+import { MastraPlatformError } from '@mastra/platform';
 import type { MastraProject, PlatformEnvironment } from '@mastra/platform';
 import { errorState, footer, header, sectionTitle, stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
+import type { DialogOptions } from './components/dialog.js';
 import { isKey } from './components/keys.js';
 import { Palette } from './components/palette.js';
 import type { PaletteItem } from './components/palette.js';
@@ -9,6 +14,8 @@ import type { ProjectList, RailTarget } from './components/rail.js';
 import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint, rule } from './components/style.js';
+import { describeError, safeText } from './conversation.js';
+import { sshEditorConnect } from './editor/ssh.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
@@ -17,6 +24,8 @@ import { Assistant } from './screens/assistant.js';
 import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
+import { EditorView } from './screens/editor.js';
+import { FAILURE_SCAN, FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
 import { Memory } from './screens/memory.js';
@@ -24,6 +33,9 @@ import { Traces } from './screens/traces.js';
 import { Workspace } from './workspace.js';
 
 type Focus = 'rail' | 'content';
+
+const EDITOR_ENTER = 'Ctrl+E editor';
+const EDITOR_LEAVE = 'Ctrl+\\ back to thread';
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -33,11 +45,16 @@ const keyHelp = [
   ['↑↓', 'Move through projects and sections in the rail'],
   ['Enter', 'Open the highlighted item'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
+  ['Ctrl+E', 'Editor: Neovim in the coding sandbox; Ctrl+\\ returns to the thread'],
+  ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Managed agents'],
-  ['Ctrl+N', 'New conversation in the open agent'],
+  ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
+  ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
+  ['Ctrl+O', 'In Workstation, open the thread of the latest delegation'],
+  ['f', 'In Traces or Fleet, have Operator diagnose the failed trace or agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
-  ['Ctrl+Q', 'Quit (runs keep going on Platform)'],
+  ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
 ];
 
 export interface ProjectWorkspaceHandlers {
@@ -52,6 +69,8 @@ export interface ProjectWorkspaceHandlers {
   onSwitchOrganization: () => void;
   /** Opens the shell's new-project dialog. */
   onNewProject: () => void;
+  /** Opens a dialog over the whole app; the returned function closes it. */
+  openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
 }
 
 /**
@@ -89,6 +108,10 @@ export class ProjectWorkspace extends Screen {
   #connections?: Connections;
   #memory?: Memory;
   #assistant?: Assistant;
+  #fleet?: FleetView;
+  #editor?: EditorView;
+  /** The Workstation section shows the editor instead of the thread. */
+  #editing = false;
   #memoryLinks = 0;
   #traceLinks = 0;
 
@@ -105,8 +128,18 @@ export class ProjectWorkspace extends Screen {
     super(env);
     this.#agents = this.#agentsView();
     // The Workstation section is the default view, so it exists before the first render.
-    this.#assistant = new Assistant(this.env, this.project, this.projectId, this.assistantGateway);
+    this.#assistant = this.#assistantView();
     this.changed();
+  }
+
+  #assistantView(): Assistant {
+    return new Assistant(this.env, this.project, this.projectId, this.assistantGateway, {
+      resourceId: this.resourceId,
+      onOpenThread: (agentId, threadId) => {
+        this.#choose('agents');
+        this.#openAgent(agentId, { threadId });
+      },
+    });
   }
 
   protected override effects(): void {
@@ -142,11 +175,17 @@ export class ProjectWorkspace extends Screen {
       }
   }
 
-  #agentsView(options: { configure?: boolean } = {}): View {
+  #agentsView(options: { configure?: boolean; threadId?: string } = {}): View {
     const agentId = this.#agentId;
     if (!agentId) {
       if (this.#agentList) this.#agentList.reload();
-      else this.#agentList = new Agents(this.env, this.project, (id, options) => this.#openAgent(id, options));
+      else
+        this.#agentList = new Agents(
+          this.env,
+          this.project,
+          (id, options) => this.#openAgent(id, options),
+          () => this.#newAgent(),
+        );
       return this.#agentList;
     }
     return new Workspace(
@@ -158,17 +197,61 @@ export class ProjectWorkspace extends Screen {
         onBack: () => this.#openAgent(undefined),
         onTrace: link => this.#openTrace(link),
         onMemory: link => this.#openMemory(link),
+        openDialog: options => this.handlers.openDialog(options),
       },
       options,
     );
   }
 
-  #openAgent(agentId: string | undefined, options: { configure?: boolean } = {}) {
-    if (agentId === this.#agentId) return;
+  #openAgent(agentId: string | undefined, options: { configure?: boolean; threadId?: string } = {}) {
+    if (agentId === this.#agentId) {
+      if (options.threadId && this.#agents instanceof Workspace) this.#agents.openThread(options.threadId);
+      return;
+    }
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentId = agentId;
     this.#agents = this.#agentsView(options);
     this.changed();
+  }
+
+  /** Creates a managed agent from a dialog and opens a conversation with it. */
+  #newAgent() {
+    const close = this.handlers.openDialog({
+      title: 'New managed agent',
+      note: `Created in ${safeText(this.projectName)}; it runs on the Platform.`,
+      fields: [
+        { id: 'name', label: 'Name', required: true, placeholder: 'release-notes' },
+        { id: 'instructions', label: 'Instructions', required: true, placeholder: 'What the agent does and how' },
+        { id: 'model', label: 'Model (optional)', placeholder: 'Platform default, or provider/model' },
+      ],
+      submitLabel: 'Create',
+      onSubmit: async ({ values }) => {
+        let agentId: string;
+        try {
+          const agent = await this.project.createAgent({
+            name: values.name!,
+            instructions: values.instructions!,
+            ...(values.model ? { model: values.model } : {}),
+          });
+          agentId = agent.id;
+        } catch (error) {
+          const created =
+            error instanceof MastraPlatformError ? (error.body as { id?: unknown } | undefined) : undefined;
+          // Created but unreadable: retrying the dialog would create a second agent.
+          if (typeof created?.id !== 'string') throw error;
+          close();
+          this.#choose('agents');
+          this.#openAgent(undefined);
+          this.#agentList?.reload();
+          this.#localNotice = `${describeError(error)} It is in the list once the Platform serves it.`;
+          this.changed();
+          return;
+        }
+        close();
+        this.#choose('agents');
+        this.#openAgent(agentId);
+      },
+    });
   }
 
   #openMemory(link: Omit<MemoryLink, 'id'>) {
@@ -224,6 +307,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#knowledge) this.#knowledge.visible = shown('knowledge');
     if (this.#memory) this.#memory.visible = shown('memory');
     if (this.#connections) this.#connections.visible = shown('connections');
+    if (this.#fleet) this.#fleet.visible = shown('fleet');
   }
 
   /** The infrastructure category on screen, used to highlight the matching rail entry. */
@@ -240,7 +324,15 @@ export class ProjectWorkspace extends Screen {
   #choose(next: DomainId, focusContent = true, category?: InfrastructureCategory) {
     this.#domain = next;
     this.#railPart = 'sections';
-    if (next === 'traces' && !this.#traces) this.#traces = new Traces(this.env, this.project, this.#scope);
+    if (next === 'traces' && !this.#traces)
+      this.#traces = new Traces(this.env, this.project, this.#scope, trace =>
+        this.#diagnose(
+          // The trace id alone: span names are telemetry, so they reach the model only through the
+          // diagnosis tools, which redact what they read.
+          `Diagnose trace ${trace.traceId}: why did it fail?`,
+          `Enter asks Operator to diagnose ${trace.traceId}; its diagnosis tools only read.`,
+        ),
+      );
     if (next === 'infrastructure' && !this.#infrastructure) {
       this.#infrastructure = new Infrastructure(this.env, this.project, this.#scope);
       this.#infrastructure.environments = this.#environments;
@@ -249,8 +341,28 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
-    if (next === 'assistant' && !this.#assistant)
-      this.#assistant = new Assistant(this.env, this.project, this.projectId, this.assistantGateway);
+    if (next === 'assistant' && !this.#assistant) this.#assistant = this.#assistantView();
+    if (next === 'fleet' && !this.#fleet)
+      this.#fleet = new FleetView(this.env, this.project, this.resourceId, {
+        onOpenAgent: agentId => {
+          this.#choose('agents');
+          this.#openAgent(agentId);
+        },
+        onOpenThread: (agentId, threadId) => {
+          this.#choose('agents');
+          this.#openAgent(agentId, { threadId });
+        },
+        onOpenOperator: () => this.#choose('assistant'),
+        onDiagnose: agent =>
+          this.#diagnose(
+            `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
+            agent.uncounted
+              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Operator to read its own. Its diagnosis tools only read.`
+              : `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
+          ),
+        openDialog: options => this.handlers.openDialog(options),
+        codingRuns: () => this.#assistant?.codingRuns ?? [],
+      });
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
@@ -298,6 +410,15 @@ export class ProjectWorkspace extends Screen {
         run: () => {
           close();
           this.handlers.onSwitchOrganization();
+        },
+      },
+      {
+        id: 'agent:new',
+        label: 'New managed agent…',
+        hint: 'agents',
+        run: () => {
+          close();
+          this.#newAgent();
         },
       },
       {
@@ -360,12 +481,83 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
-    if (this.#domain === 'assistant') return this.#assistant;
+    if (this.#domain === 'fleet') return this.#fleet;
+    if (this.#domain === 'assistant') return this.#editing ? this.#editor : this.#assistant;
     return undefined;
+  }
+
+  /** See `EditorView.settleUnsaved`. */
+  settleUnsaved(): Promise<void> | undefined {
+    return this.#editor?.settleUnsaved();
+  }
+
+  /** The editor has focus: every key but the one back to the thread goes to Neovim. */
+  get capturesKeys(): boolean {
+    return (
+      this.#domain === 'assistant' &&
+      this.#editing &&
+      this.#focus === 'content' &&
+      !this.#overlay &&
+      !this.env.shell.confirming
+    );
+  }
+
+  #editorView(): EditorView {
+    if (this.#editor) return this.#editor;
+    const host = (this.#assistant ??= new Assistant(
+      this.env,
+      this.project,
+      this.projectId,
+      this.assistantGateway,
+    )).codingHost();
+    const options = this.assistantGateway.coding?.editor ?? {};
+    const sandboxes = this.project.sandboxes;
+    this.#editor = new EditorView(this.env, {
+      workspace: onStep => host.workspace(onStep),
+      runDirectory: () => host.runDirectory,
+      onFileEdited: listener => host.onFileEdited(listener),
+      exec: sandboxId => async (command, execOptions) => {
+        const { exitCode, stdout, stderr } = await sandboxes.exec(sandboxId, command, execOptions);
+        return { exitCode, stdout, stderr };
+      },
+      connect:
+        options.connect ??
+        sshEditorConnect({
+          dir: options.sshDir ?? join(tmpdir(), `mastra-workstation-ssh-${userInfo().username}`),
+          lease: (sandboxId, publicKey, signal) =>
+            sandboxes.createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
+        }),
+      ...(options.nvim ? { nvim: options.nvim } : {}),
+    });
+    return this.#editor;
+  }
+
+  /** Opens the Workstation thread with a diagnosis prompt ready to send. */
+  #diagnose(prompt: string, notice: string) {
+    this.#editing = false;
+    this.#choose('assistant');
+    this.#assistant!.prefill(prompt, notice);
+  }
+
+  /** Shows the editor in the Workstation section (opening Neovim, or a diff, the first time) or the thread. */
+  #showEditor(show: boolean, diff = false) {
+    this.#choose('assistant');
+    this.#editing = show;
+    if (show) {
+      const editor = this.#editorView();
+      if (diff) void editor.diff();
+      else editor.open();
+    }
+    this.changed();
   }
 
   handleKey(data: string): boolean {
     const shell = this.env.shell;
+    if (this.capturesKeys) {
+      if (isKey(data, 'ctrl+\\')) this.#showEditor(false);
+      else this.#editor?.handleKey(data);
+      return true;
+    }
     // The guard owns confirmation, so Ctrl+A must reach it while one is pending.
     if (isKey(data, 'ctrl+a')) {
       const leave = () => {
@@ -377,6 +569,14 @@ export class ProjectWorkspace extends Screen {
       return true;
     }
     if (shell.confirming) return false;
+    if (isKey(data, 'ctrl+e') && this.#domain === 'assistant' && !this.#overlay) {
+      this.#showEditor(true);
+      return true;
+    }
+    if (isKey(data, 'ctrl+d') && this.#domain === 'assistant' && !this.#editing && !this.#overlay) {
+      this.#showEditor(true, true);
+      return true;
+    }
     if (isKey(data, 'ctrl+k')) {
       this.#overlay = this.#overlay === 'palette' ? undefined : 'palette';
       if (this.#overlay === 'palette') this.#palette = new Palette(() => this.#paletteItems());
@@ -462,18 +662,47 @@ export class ProjectWorkspace extends Screen {
       return '↑↓ move · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
       return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
+    if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
+      return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agentId)
-      return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to';
+      return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+    if (this.#domain === 'fleet')
+      return '↑↓ move · Tab agents/activity · Enter open · d delegate · f diagnose · Esc back · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
-    return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+    if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;
+    return `${EDITOR_ENTER} · Ctrl+D run diff · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit`;
+  }
+
+  /** A press on the footer's editor toggle; `col` is 1-based. */
+  #footerToggle(col: number): boolean {
+    if (this.#domain !== 'assistant' || this.#focus !== 'content') return false;
+    const label = this.#editing ? EDITOR_LEAVE : EDITOR_ENTER;
+    const hints = this.#hints();
+    const at = hints.indexOf(label);
+    if (at < 0) return false;
+    const notice = this.notice || this.#localNotice;
+    const start = 2 + (notice ? visibleWidth(`${safeText(notice)} · `) : 0) + visibleWidth(hints.slice(0, at));
+    if (col < start || col >= start + visibleWidth(label)) return false;
+    this.#showEditor(!this.#editing);
+    return true;
   }
 
   /** Routes a mouse event using the last render's geometry. Rows and columns are 1-based. */
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
+    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
+    if (this.#domain === 'assistant' && this.#editing && this.#editor && event.col > railWidth(width)) {
+      // As below: the body starts after the 3-line header, the editor after the section's title and rule.
+      const bodyRow = event.row - 3;
+      if (bodyRow < 0 || bodyRow >= height - 3) return;
+      if (event.kind === 'press') this.#focus = 'content';
+      this.#editor.mouse(event, bodyRow - 3, Math.max(0, event.col - railWidth(width) - 2));
+      this.changed();
+      return;
+    }
     const wheel = event.kind === 'wheelUp' ? -1 : event.kind === 'wheelDown' ? 1 : 0;
     const press = event.kind === 'press' && event.button === 0;
     if (!wheel && !press) return;
@@ -592,6 +821,7 @@ export class ProjectWorkspace extends Screen {
   }
 
   override dispose(): void {
+    this.#editor?.dispose();
     this.#assistant?.dispose();
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentList?.dispose();

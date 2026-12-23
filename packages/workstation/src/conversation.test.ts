@@ -51,4 +51,17 @@ describe('Terminal conversation text', () => {
     expect(describeError(readBack)).toContain(SIGN_IN_AGAIN);
     expect(describeError(new MastraPlatformError('Forbidden', 403, undefined))).not.toContain(SIGN_IN_AGAIN);
   });
+
+  it("puts the server's own words in place of the client's HTTP wrapper, and leaves worded errors alone", () => {
+    // The client's error: its message wraps the raw body, which it also keeps parsed.
+    const client = Object.assign(new Error('HTTP error! status: 400 - {"error":"Invalid cron expression"}'), {
+      status: 400,
+      body: { error: 'Invalid cron expression' },
+    });
+    expect(describeError(client)).toBe('Invalid cron expression (400)');
+    const worded = new MastraPlatformError('GET /resources failed (503): Resource service unavailable', 503, {
+      error: 'Resource service unavailable',
+    });
+    expect(describeError(worded)).toBe('GET /resources failed (503): Resource service unavailable');
+  });
 });

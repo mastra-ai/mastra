@@ -9,6 +9,8 @@ import { block, columns, fitLine, paint } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
 import type { MemoryLink, TraceLink } from './navigation.js';
 import { AgentConfig } from './screens/agent-config.js';
+import { Schedules } from './screens/schedules.js';
+import type { SchedulesHandlers } from './screens/schedules.js';
 import { Thread } from './thread.js';
 
 type Threads = Awaited<ReturnType<PlatformAgent['listThreads']>>['threads'];
@@ -17,6 +19,7 @@ export interface WorkspaceHandlers {
   onBack: () => void;
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
   onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
+  openDialog: SchedulesHandlers['openDialog'];
 }
 
 /**
@@ -39,6 +42,8 @@ export class Workspace extends Screen {
   /** Kept while the agent is open, so an unsaved draft survives going back to the chat. */
   #config?: AgentConfig;
   #configOpen: boolean;
+  /** The agent's schedules in place of the conversation; read again each time they are opened. */
+  #schedules?: Schedules;
 
   constructor(
     env: Env,
@@ -46,10 +51,11 @@ export class Workspace extends Screen {
     readonly agentId: string,
     private readonly resourceId: string,
     private readonly handlers: WorkspaceHandlers,
-    options: { configure?: boolean } = {},
+    options: { configure?: boolean; threadId?: string } = {},
   ) {
     super(env);
     this.#configOpen = options.configure ?? false;
+    if (options.threadId) this.#threadId = options.threadId;
     this.changed();
   }
 
@@ -125,9 +131,29 @@ export class Workspace extends Screen {
     return this.#configOpen;
   }
 
+  /** Whether the agent's schedules, rather than the conversation, have the content area. */
+  get scheduling(): boolean {
+    return Boolean(this.#schedules);
+  }
+
   #openConfig() {
+    this.#closeSchedules();
     this.#configOpen = true;
     this.changed();
+  }
+
+  #openSchedules(agent: PlatformAgent) {
+    this.#configOpen = false;
+    this.#schedules ??= new Schedules(this.env, this.project, agent, this.resourceId, {
+      openDialog: this.handlers.openDialog,
+      onThread: threadId => this.openThread(threadId),
+    });
+    this.changed();
+  }
+
+  #closeSchedules() {
+    this.#schedules?.dispose();
+    this.#schedules = undefined;
   }
 
   #configScreen(agent: PlatformAgent): AgentConfig {
@@ -144,6 +170,15 @@ export class Workspace extends Screen {
     return [{ id: '', title: '+ New conversation' as string | undefined }, ...this.#threads];
   }
 
+  /** Shows one of the agent's threads with the person, in the conversation rather than the configuration. */
+  openThread(threadId: string) {
+    this.#configOpen = false;
+    this.#closeSchedules();
+    // It may be newer than the list: a delegation just made it.
+    this.#revision++;
+    this.#open(threadId);
+  }
+
   #open(threadId: string) {
     this.#threadId = threadId;
     this.#sidebar = false;
@@ -152,6 +187,13 @@ export class Workspace extends Screen {
 
   handleKey(data: string): boolean {
     if (!this.#agent) return false;
+    if (this.#schedules) {
+      if (this.#schedules.handleKey(data)) return true;
+      if (!isKey(data, 'escape')) return false;
+      this.#closeSchedules();
+      this.changed();
+      return true;
+    }
     if (this.#configOpen) {
       if (this.#configScreen(this.#agent).handleKey(data)) return true;
       if (!isKey(data, 'escape')) return false;
@@ -160,6 +202,7 @@ export class Workspace extends Screen {
       return true;
     }
     if (isKey(data, 'ctrl+e')) return (this.#openConfig(), true);
+    if (isKey(data, 'ctrl+t')) return (this.#openSchedules(this.#agent), true);
     if (isKey(data, 'ctrl+n')) {
       this.#open(randomUUID());
       return true;
@@ -188,6 +231,7 @@ export class Workspace extends Screen {
     const { theme } = this.env;
     const agent = this.#agent;
     if (!agent || !this.#thread) return stateView(theme, width, this.#state);
+    if (this.#schedules) return this.#schedules.render(width, height, focused);
     if (this.#configOpen) return this.#configScreen(agent).render(width, height, focused);
     const choices = this.#choices();
     const selected = Math.min(this.#cursor, choices.length - 1);
@@ -230,6 +274,7 @@ export class Workspace extends Screen {
     if (this.#agent) this.env.dirty.set(`drafts:${this.#agent.id}`, undefined);
     if (this.#agent) this.env.dirty.set(`config:${this.#agent.id}`, undefined);
     this.#config?.dispose();
+    this.#closeSchedules();
     super.dispose();
   }
 }

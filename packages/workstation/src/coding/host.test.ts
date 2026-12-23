@@ -31,7 +31,8 @@ function host() {
   return { coding, events };
 }
 
-describe('coding host', () => {
+// Each test sets up a sandbox with real processes; under a loaded machine that has taken past 5s.
+describe('coding host', { timeout: 30_000 }, () => {
   it('starts one run when two tasks arrive while the first is still setting up', async () => {
     server.sandboxes.state.scenario = 'hang';
     const { coding } = host();
@@ -52,6 +53,19 @@ describe('coding host', () => {
     // The one run is the one Esc stops.
     expect(await coding.stop()).toMatchObject({ stopped: first.runId });
     expect(coding.active).toBeUndefined();
+  });
+
+  it('gives the editor and a run starting beside it one sandbox', async () => {
+    server.sandboxes.state.scenario = 'hang';
+    const { coding } = host();
+    const creates = server.sandboxes.state.creates.length;
+
+    const [workspace, started] = await Promise.all([
+      coding.workspace(),
+      coding.start({ task: 'one', repoUrl: `${apiUrl}/git/demo`, autonomous: false }),
+    ]);
+    expect(started).toMatchObject({ started: true, sandboxId: workspace?.sandboxId });
+    expect(server.sandboxes.state.creates.length).toBe(creates + 1);
   });
 
   it('frees the slot when a start fails, so the next one can run', async () => {
