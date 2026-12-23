@@ -1176,7 +1176,11 @@ export class AgentChannels {
                 const { requestContext } = handlerContext;
                 requestContext.set('channel', channelContext);
 
-                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
+                // Names the answered card so the renderer never retires it as a leftover running card.
+                const renderContext = this._buildRenderContext(chatThread, platform, {
+                  approvalContext: { toolCallId, messageId, byUser },
+                  requesterId: resumedFor,
+                });
                 setChannelRenderContext(requestContext, renderContext);
 
                 try {
@@ -1190,9 +1194,10 @@ export class AgentChannels {
                     },
                   });
                 } finally {
-                  // Stash entry is no longer needed; the resumed decline stream
-                  // won't emit a tool-result for this call.
-                  this.pendingApprovalCards.delete(toolCallId);
+                  // The resumed decline stream won't emit a tool-result for this call. An entry the
+                  // renderer marked answered is left for its `tool-output-denied`, which takes it.
+                  if (!this.pendingApprovalCards.get(toolCallId)?.approval)
+                    this.pendingApprovalCards.delete(toolCallId);
                 }
                 // Edited once core takes the answer, so a refused click leaves the card as it was.
                 try {
@@ -2636,7 +2641,8 @@ export class AgentChannels {
 
     const typingGate = { active: false };
 
-    const runningCardKey = (toolCallId: string) => `tool-card:${platform}:${chatThread.id}:${toolCallId}`;
+    const runningCardKey = (runId: string, toolCallId: string) =>
+      `tool-card:${platform}:${chatThread.id}:${runId}:${toolCallId}`;
 
     const onApprovalPosted = (toolCallId: string, record: PendingApprovalRecord) => {
       this.pendingApprovalCards.set(toolCallId, { ...record, requesterId: record.requesterId ?? requesterId });
@@ -2672,16 +2678,16 @@ export class AgentChannels {
         clearTimeout(timer);
       },
       runningToolCards: {
-        remember: async (toolCallId, card) => {
+        remember: async (runId, toolCallId, card) => {
           try {
-            await this.stateAdapter?.set(runningCardKey(toolCallId), card, RUNNING_TOOL_CARD_TTL_MS);
+            await this.stateAdapter?.set(runningCardKey(runId, toolCallId), card, RUNNING_TOOL_CARD_TTL_MS);
           } catch (error) {
             this.log('debug', 'Could not share a running tool card', { toolCallId, error });
           }
         },
-        take: async toolCallId => {
+        take: async (runId, toolCallId) => {
           try {
-            const key = runningCardKey(toolCallId);
+            const key = runningCardKey(runId, toolCallId);
             const card = await this.stateAdapter?.get<{ messageId: string; private: boolean }>(key);
             if (card) await this.stateAdapter.delete(key);
             return card ?? undefined;

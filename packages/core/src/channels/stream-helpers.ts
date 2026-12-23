@@ -48,9 +48,10 @@ export interface PendingApprovalRecord {
  * outcome can retire the card another one posted.
  */
 export interface RunningToolCards {
-  remember: (toolCallId: string, card: { messageId: string; private: boolean }) => Promise<void>;
+  /** Keyed by run too: tool-call IDs can repeat across runs, and a run keeps its ID across processes. */
+  remember: (runId: string, toolCallId: string, card: { messageId: string; private: boolean }) => Promise<void>;
   /** The card's entry, removed. */
-  take: (toolCallId: string) => Promise<{ messageId: string; private: boolean } | undefined>;
+  take: (runId: string, toolCallId: string) => Promise<{ messageId: string; private: boolean } | undefined>;
 }
 
 /**

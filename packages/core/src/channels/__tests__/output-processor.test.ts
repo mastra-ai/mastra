@@ -3420,3 +3420,113 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
     expect(calls.filter(c => c.kind === 'post')).toEqual([{ kind: 'post', arg: { markdown: 'live path' } }]);
   });
 });
+
+describe('running tool cards another process posted', () => {
+  beforeAll(async () => {
+    await getChatModule();
+  });
+
+  /** A state store processes share, as Redis is. Its first `failDeletes` deletes fail. */
+  function sharedState(failDeletes = 0) {
+    const values = new Map<string, unknown>();
+    return {
+      values,
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: unknown) => void values.set(key, value),
+      delete: async (key: string) => {
+        if (failDeletes-- > 0) throw new Error('cache unavailable');
+        values.delete(key);
+      },
+    };
+  }
+  const toolCall = (runId: string) => ({
+    type: 'tool-call',
+    runId,
+    payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} },
+  });
+  // Each `drive` renders with a fresh driver, as another process would.
+  for (const streaming of [false, true]) {
+    const display = streaming ? 'streaming' : 'static';
+
+    it(`a denial never deletes the card it answered, even when a shared entry still names it (${display})`, async () => {
+      const { channels, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState(1);
+      // This process turns its running card into the approval card but can't clear the shared entry.
+      await drive(
+        channels,
+        [
+          toolCall('run-1'),
+          {
+            type: 'tool-call-approval',
+            runId: 'run-1',
+            payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} },
+          },
+        ],
+        chatThread,
+      );
+      const card = (adapter.editMessage.mock.calls.at(-1) ?? [])[1] as string;
+      expect(card).toBeTruthy();
+
+      await drive(
+        channels,
+        [{ type: 'tool-output-denied', runId: 'run-1', payload: { toolCallId: 'call-1' } }],
+        chatThread,
+        {
+          toolCallId: 'call-1',
+          messageId: card,
+        },
+      );
+
+      expect(adapter.deleteMessage).not.toHaveBeenCalled();
+    });
+
+    it(`a denial deletes a running card another process left (${display})`, async () => {
+      const { channels, calls, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState();
+      await drive(channels, [toolCall('run-1')], chatThread);
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(1);
+
+      await drive(
+        channels,
+        [{ type: 'tool-output-denied', runId: 'run-1', payload: { toolCallId: 'call-1' } }],
+        chatThread,
+        {
+          toolCallId: 'call-1',
+          messageId: 'm9',
+        },
+      );
+
+      expect(adapter.deleteMessage).toHaveBeenCalledWith('test:c1:t1', 'm1');
+      expect(adapter.deleteMessage).not.toHaveBeenCalledWith('test:c1:t1', 'm9');
+    });
+
+    it(`a run's outcome leaves alone a running card an earlier run posted under the same tool-call ID (${display})`, async () => {
+      const { channels, calls, adapter, chatThread } = makeChannels({ streaming });
+      (channels as any).stateAdapter = sharedState();
+      // An aborted run posted this card and never settled it.
+      await drive(channels, [toolCall('run-1')], chatThread);
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(1);
+      const editsBefore = calls.filter(c => c.kind === 'editMessage').length;
+
+      await drive(
+        channels,
+        [
+          {
+            type: 'tool-result',
+            runId: 'run-2',
+            payload: { toolCallId: 'call-1', toolName: 'deploy', args: {}, result: { deployed: true } },
+          },
+        ],
+        chatThread,
+      );
+
+      expect(
+        calls
+          .filter(c => c.kind === 'editMessage')
+          .slice(editsBefore)
+          .some(c => (c as any).messageId === 'm1'),
+      ).toBe(false);
+      expect(adapter.deleteMessage).not.toHaveBeenCalled();
+    });
+  }
+});

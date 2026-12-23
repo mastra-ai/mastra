@@ -418,14 +418,15 @@ export async function runStreamingDriver({
   const retireCard = (messageId: string | undefined) =>
     retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
-  const shareRunningCard = async (toolCallId: string, messageId: string | undefined) => {
-    if (messageId) await runningToolCards?.remember(toolCallId, { messageId, private: privateIds.has(messageId) });
+  const shareRunningCard = async (runId: string, toolCallId: string, messageId: string | undefined) => {
+    if (messageId)
+      await runningToolCards?.remember(runId, toolCallId, { messageId, private: privateIds.has(messageId) });
   };
   // A tool call's cards: this process's own, and a public running card another process posted.
-  const takeToolCards = async (toolCallId: string) => {
+  const takeToolCards = async (runId: string, toolCallId: string) => {
     const own = toolMessageIds.get(toolCallId);
     toolMessageIds.delete(toolCallId);
-    const shared = await runningToolCards?.take(toolCallId);
+    const shared = await runningToolCards?.take(runId, toolCallId);
     const leftover = shared && !shared.private && shared.messageId !== own ? shared.messageId : undefined;
     return { own, leftover };
   };
@@ -663,7 +664,7 @@ export async function runStreamingDriver({
             args: enr.args,
           });
           if (messageId) toolMessageIds.set(enr.toolCallId, messageId);
-          await shareRunningCard(enr.toolCallId, messageId);
+          await shareRunningCard(chunk.runId, enr.toolCallId, messageId);
         } else {
           const { messageId } = await dispatchToolEvent({
             kind: 'running',
@@ -674,7 +675,7 @@ export async function runStreamingDriver({
             args: enr.args,
           });
           toolMessageIds.set(enr.toolCallId, messageId);
-          await shareRunningCard(enr.toolCallId, messageId);
+          await shareRunningCard(chunk.runId, enr.toolCallId, messageId);
         }
         continue;
       }
@@ -705,7 +706,7 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const { own, leftover } = await takeToolCards(enr.toolCallId);
+        const { own, leftover } = await takeToolCards(chunk.runId, enr.toolCallId);
         const toolMessageId = own ?? leftover;
         const messageId = outcomeCardId(toolMessageId, approvalStash);
         const alsoRetire = own ? leftover : undefined;
@@ -791,7 +792,7 @@ export async function runStreamingDriver({
       }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const { own, leftover } = await takeToolCards(enr.toolCallId);
+        const { own, leftover } = await takeToolCards(chunk.runId, enr.toolCallId);
         const toolMessageId = own ?? leftover;
         const messageId = outcomeCardId(toolMessageId, approvalStash);
         const alsoRetire = own ? leftover : undefined;
@@ -863,10 +864,12 @@ export async function runStreamingDriver({
 
     if (chunk.type === 'tool-output-denied') {
       const { toolCallId } = chunk.payload;
-      const { own, leftover } = await takeToolCards(toolCallId);
-      // The click settled the approval card. Running cards that weren't turned into it are left over.
-      await retireCard(leftover);
-      if (!approvalsShown.has(toolCallId)) await retireCard(own);
+      // The click settled the card it answered; never retire that one. A shared entry can still name it
+      // when the process that turned its running card into the approval card couldn't clear the entry.
+      const answered = takePendingApproval(toolCallId)?.messageId;
+      const { own, leftover } = await takeToolCards(chunk.runId, toolCallId);
+      if (answered && leftover !== answered) await retireCard(leftover);
+      if (!approvalsShown.has(toolCallId) && own !== answered) await retireCard(own);
       continue;
     }
 
@@ -921,7 +924,7 @@ export async function runStreamingDriver({
       // and finally to a fresh post when neither exists.
       const runningCardMessageId = toolMessageIds.get(enr.toolCallId);
       // This running card becomes the approval card, so it must not be retired as a leftover.
-      if (runningCardMessageId) await runningToolCards?.take(enr.toolCallId);
+      if (runningCardMessageId) await runningToolCards?.take(chunk.runId, enr.toolCallId);
       const existing = getPendingApproval(enr.toolCallId);
       let messageId = privateEditTarget(runningCardMessageId ?? existing?.messageId, privateTo, privateIds);
       // The card being replaced keeps its audience: a private one's repost goes to the requester alone.
