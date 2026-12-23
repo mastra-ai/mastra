@@ -24,7 +24,6 @@ import { parseRecordSegments } from '../lib/recordText';
 import {
   KNOWLEDGE_LABEL_PROPERTY,
   KNOWLEDGE_REF_PROPERTY,
-  KNOWLEDGE_WHOLE_REF_PROPERTY,
   remarkKeepLineBreaks,
   remarkKnowledgeLinks,
 } from '../lib/remarkKnowledgeLinks';
@@ -120,7 +119,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof rawRef !== 'string' || !links) return <span {...props} />;
   const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
-  const rawWhole = node?.properties[KNOWLEDGE_WHOLE_REF_PROPERTY];
   const {
     ref,
     label,
@@ -129,7 +127,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   } = resolveKnowledgeBodyLink(links.index, {
     ref: rawRef,
     label: typeof rawLabel === 'string' ? rawLabel : undefined,
-    whole: typeof rawWhole === 'string' ? rawWhole : undefined,
   });
   return target ? (
     <KnowledgeTooltip label={ref}>
@@ -252,7 +249,7 @@ function PageLink({
   return (
     <button
       type="button"
-      className="text-left font-medium text-info-indicator hover:underline"
+      className="inline text-left font-medium wrap-anywhere text-info-indicator hover:underline"
       onClick={() => onPageClick(page)}
     >
       {page.name}
@@ -309,18 +306,21 @@ export function KnowledgeNoteItem({
     >
       {compact ? null : <AuthorMark author={note.provenance.author} />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <Txt as="span" variant="label" tone="ink">
-            {authorName(note.provenance.author)}
-          </Txt>
-          <Txt as="span" variant="caption" tone="muted">
-            <RelativeTimestamp value={note.updatedAt} />
-          </Txt>
-          {onPage ? (
-            <Txt as="span" variant="caption" tone="muted">
-              on <PageLink page={onPage} onPageClick={onPageClick} />
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <KnowledgeTooltip label={note.provenance.author}>
+            <Txt as="span" variant="label" tone="ink" truncate className="max-w-full min-w-0">
+              {authorName(note.provenance.author)}
             </Txt>
-          ) : null}
+          </KnowledgeTooltip>
+          <Txt as="span" variant="caption" tone="muted" className="min-w-0">
+            <RelativeTimestamp value={note.updatedAt} />
+            {onPage ? (
+              <>
+                {' '}
+                on <PageLink page={onPage} onPageClick={onPageClick} />
+              </>
+            ) : null}
+          </Txt>
         </div>
         <p className="text-body wrap-anywhere text-foreground">
           {parseRecordSegments(note.text).map((segment, index) => {

@@ -58,6 +58,14 @@ const server = setupServer(
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+// The transcriber loads each voice SDK lazily; loading them here keeps a cold import (Mistral's takes seconds on CI) out of the 5s test timeout.
+beforeAll(async () => {
+  await Promise.all([
+    import('@mastra/voice-openai'),
+    import('@mastra/voice-mistral'),
+    import('@mastra/voice-deepgram'),
+  ]);
+}, 60_000);
 afterAll(() => server.close());
 afterEach(() => {
   requests.length = 0;

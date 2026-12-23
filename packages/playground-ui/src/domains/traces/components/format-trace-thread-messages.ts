@@ -34,8 +34,12 @@ const toTextParts = (content: unknown): MastraMessagePart[] => {
     if (part.type === 'text' && typeof part.text === 'string') {
       return [{ type: 'text' as const, text: part.text }];
     }
-    if (part.type === 'file' && typeof part.mimeType === 'string' && typeof part.data === 'string') {
-      return [{ type: 'file' as const, mimeType: part.mimeType, data: part.data }];
+    if (part.type === 'file') {
+      const mimeType = typeof part.mimeType === 'string' ? part.mimeType : part.mediaType;
+      const data = typeof part.data === 'string' ? part.data : part.url;
+      if (typeof mimeType === 'string' && typeof data === 'string') {
+        return [{ type: 'file' as const, mimeType, data }];
+      }
     }
     return [];
   });
@@ -55,7 +59,7 @@ const getUserParts = (input: unknown): MastraMessagePart[] => {
 
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (isRecord(message) && message.role === 'user') return toTextParts(message.content);
+    if (isRecord(message) && message.role === 'user') return toTextParts(message.parts ?? message.content);
   }
 
   return [];

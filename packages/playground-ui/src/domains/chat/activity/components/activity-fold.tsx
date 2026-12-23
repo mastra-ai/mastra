@@ -27,7 +27,7 @@ import {
   ActivityTrigger,
   useRelativePaths,
 } from '@/ds/components/ai/activity';
-import type { ActivityAppearance, ActivityStatus } from '@/ds/components/ai/activity';
+import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { Unwatched } from '@/ds/components/Arrival';
 import { Shimmer } from '@/ds/components/Shimmer';
 import { Txt } from '@/ds/components/Txt';
@@ -46,28 +46,14 @@ export interface ActivityFoldProps {
   prominent?: boolean;
   slot?: string;
   /**
-   * A line that stays still while its words change: no glyph, only the changed part rolls, the latest call named
-   * between calls, and the chevron on hover. Shorthand for the four props below; any of them set on its own wins.
+   * A line that stays still while its words change. By default the line starts with a glyph, rolls whole on any
+   * change, says "Thinking" between calls and always shows its chevron. Calm leaves the glyph out, rolls only the part
+   * that changed (the file in "Reading a.ts" → "Reading b.ts"), keeps naming the latest call between calls so the
+   * verb stays put, and shows the chevron only while the line is open, hovered or focused.
    */
   calm?: boolean;
-  /** The glyph before the words. `false` leaves it out, so the words start the line. Defaults to `true`. */
-  glyph?: boolean;
-  /**
-   * Rolls only the part of the words that changed: the file in "Reading a.ts" → "Reading b.ts". By default the whole
-   * line rolls on any change.
-   */
-  rollChangedPart?: boolean;
-  /**
-   * What a live line says between calls: `thinking` (the default) "Thinking"; `latest-call` keeps naming the latest
-   * call, so the verb stays put until the next one starts.
-   */
-  betweenCalls?: 'thinking' | 'latest-call';
-  /** When the chevron shows: `always` (the default), or `hover` while the line is open, hovered or focused. */
-  disclosure?: 'always' | 'hover';
   /** Names the integration a call comes from, so the line reads "Using Slack" rather than the tool's name. */
   source?: ToolSource;
-  /** `inline` (the default) reads as text beside the reply; `row` sits on a hover surface like other activity rows. */
-  appearance?: ActivityAppearance;
   children: ReactNode;
 }
 
@@ -117,22 +103,22 @@ function RollingPart({
   );
 }
 
-/** What the line says: what a live run is doing (keeping the latest call between calls, if asked), or what it did. */
+/** What the line says: what a live run is doing (a calm line keeps the latest call between calls), or what it did. */
 function lineWords({
   calls,
   live,
   elapsedMs,
-  betweenCalls,
+  calm,
   source,
 }: {
   calls: readonly ActivityCallState[];
   live: boolean;
   elapsedMs?: number;
-  betweenCalls: 'thinking' | 'latest-call';
+  calm: boolean;
   source?: ToolSource;
 }): ActivityWords {
   if (!live) return settledWords(calls, elapsedMs, source);
-  if (betweenCalls === 'latest-call') return currentWords(calls, source);
+  if (calm) return currentWords(calls, source);
   return liveWords(calls, source);
 }
 
@@ -153,16 +139,11 @@ export function ActivityFold({
   prominent = false,
   slot,
   calm = false,
-  glyph = !calm,
-  rollChangedPart = calm,
-  betweenCalls = calm ? 'latest-call' : 'thinking',
-  disclosure = calm ? 'hover' : 'always',
   source,
-  appearance = 'inline',
   children,
 }: ActivityFoldProps) {
   const [animates] = useState(live);
-  const words = lineWords({ calls, live, elapsedMs, betweenCalls, source });
+  const words = lineWords({ calls, live, elapsedMs, calm, source });
   const outcome = callsOutcome(calls);
   const failed = !live && outcome.failed > 0;
   const outcomeLabel = live ? '' : outcomeText(outcome, calls.length);
@@ -172,12 +153,11 @@ export function ActivityFold({
   const said = useRef<HTMLSpanElement>(null);
   const relative = useRelativePaths();
   useFadingEdge(said, spoken);
-  useRollingWords(box, said, spoken, animates && !rollChangedPart);
+  useRollingWords(box, said, spoken, animates && !calm);
 
   return (
     <Activity
       data-slot={slot}
-      appearance={appearance}
       prominent={prominent}
       status={foldStatus(live, failed)}
       open={foldable && open}
@@ -187,7 +167,7 @@ export function ActivityFold({
     >
       <ActivityTrigger>
         <ActivityHeader>
-          {glyph && (
+          {!calm && (
             <ActivityIcon>
               <FoldIcon pose={pose} animates={animates} live={live} fallback={words.icon} />
             </ActivityIcon>
@@ -201,7 +181,7 @@ export function ActivityFold({
               <Shimmer active={live} className="-my-1">
                 <span className="flex items-center gap-2 py-1">
                   <Unwatched>
-                    {rollChangedPart ? (
+                    {calm ? (
                       // A new verb rolls the whole phrase; a new file under the same verb rolls only the file.
                       <RollingPart text={words.label} animates={animates}>
                         <ActivityLabel clip>{words.label}</ActivityLabel>
@@ -238,7 +218,7 @@ export function ActivityFold({
               </Shimmer>
             </span>
           </span>
-          {disclosure === 'hover' ? (
+          {calm ? (
             <span
               className={cn(
                 'flex transition-opacity motion-reduce:transition-none',

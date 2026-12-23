@@ -28,36 +28,36 @@ new MastraEditor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'Unique provider identifier (for example, `"stagehand"`). Must match `StorageBrowserConfig.provider` on every stored agent that uses this provider.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Human-readable name for UI display.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description shown in the Agent Builder browser picker.',
-    isOptional: true,
-  },
-  {
-    name: 'configSchema',
-    type: 'Record<string, unknown>',
-    description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
-    isOptional: true,
-  },
-  {
-    name: 'createBrowser',
-    type: '(config: TConfig) => MastraBrowser | Promise<MastraBrowser>',
-    description:
-      'Create a runtime `MastraBrowser` instance from the stored config. For a static browser config, it is called once per agent hydration and the resulting instance is cached alongside the agent.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'Unique provider identifier (for example, `"stagehand"`). Must match `StorageBrowserConfig.provider` on every stored agent that uses this provider.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Human-readable name for UI display.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description shown in the Agent Builder browser picker.',
+      isOptional: true,
+    },
+    {
+      name: 'configSchema',
+      type: 'Record<string, unknown>',
+      description: 'JSON Schema describing provider-specific configuration. Used by the UI to render config forms.',
+      isOptional: true,
+    },
+    {
+      name: 'createBrowser',
+      type: '(config: TConfig) => MastraBrowser | Promise<MastraBrowser>',
+      description:
+        'Create a runtime `MastraBrowser` instance from the stored config. For a static browser config, it is called once per agent hydration and the resulting instance is cached alongside the agent.',
+    },
+  ]}
 />
 
 ## Implementing a provider

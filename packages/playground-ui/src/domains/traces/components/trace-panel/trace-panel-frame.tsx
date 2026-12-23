@@ -14,6 +14,8 @@ export interface TracePanelFrameProps {
   title?: string;
   /** Drawer width; defaults to `wide` since the panel lays out several columns. */
   size?: DataPanelDrawerProps['size'];
+  /** Drawer width as CSS, in place of `size`'s, e.g. to fit the header row (see `DataPanel`). */
+  width?: DataPanelDrawerProps['width'];
   /** Drawer elevation when opened next to sibling drawers. */
   depth?: DataPanelDrawerProps['depth'];
   className?: string;
@@ -40,6 +42,7 @@ export function TracePanelFrame({
   variant = 'drawer',
   title,
   size = 'wide',
+  width,
   depth,
   className,
   banner,
@@ -72,7 +75,15 @@ export function TracePanelFrame({
   }
   return (
     <>
-      <DataPanel open={!!traceId} onClose={onClose} title={name} size={size} depth={depth} className={className}>
+      <DataPanel
+        open={!!traceId}
+        onClose={onClose}
+        title={name}
+        size={size}
+        width={width}
+        depth={depth}
+        className={className}
+      >
         {rows}
       </DataPanel>
       {dialogs}

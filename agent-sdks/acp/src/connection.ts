@@ -15,6 +15,8 @@ import type {
   ReadTextFileResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionConfigOption,
+  SessionConfigSelectOption,
   SessionNotification,
   SessionUpdate,
   WriteTextFileRequest,
@@ -36,9 +38,14 @@ class ACPClient implements Client {
     private readonly getPromptState: () => PromptState | undefined,
     private readonly workspace: Workspace,
     private readonly onPermissionRequest?: CreateACPToolOptions['onPermissionRequest'],
+    private readonly onConfigOptionUpdate?: (sessionId: string, configOptions: SessionConfigOption[]) => void,
   ) {}
 
   async sessionUpdate(notification: SessionNotification): Promise<void> {
+    if (notification.update.sessionUpdate === 'config_option_update') {
+      this.onConfigOptionUpdate?.(notification.sessionId, notification.update.configOptions);
+    }
+
     const state = this.getPromptState();
 
     if (!state || notification.sessionId !== state.sessionId) {
@@ -101,6 +108,7 @@ export class ACPConnection {
   private agentProcess?: ChildProcessWithoutNullStreams;
   private connection?: ClientSideConnection;
   private session?: NewSessionResponse;
+  private configOptions: SessionConfigOption[] = [];
   private initializePromise?: Promise<void>;
   private currentPrompt?: PromptState;
   private stderr = '';
@@ -113,25 +121,48 @@ export class ACPConnection {
     return this.session?.sessionId;
   }
 
+  /**
+   * Returns the session config options advertised by the agent. Kept up to date
+   * from `session/new`, `session/set_config_option` responses, and
+   * `config_option_update` notifications.
+   */
+  async getConfigOptions(): Promise<SessionConfigOption[]> {
+    await this.ensureConnected();
+    return this.configOptions;
+  }
+
+  /**
+   * Sets a session config option by its advertised ID via `session/set_config_option`
+   * and returns the full updated option list reported by the agent.
+   */
+  async setConfigOption(configId: string, value: string | boolean): Promise<SessionConfigOption[]> {
+    await this.ensureConnected();
+    return this.applyConfigOption(configId, value);
+  }
+
+  /**
+   * Returns the models the agent can switch to. Prefers a `model` category config
+   * option (flattening grouped choices) and falls back to the legacy `session.models` field.
+   */
   async getAvailableModels(): Promise<ModelInfo[]> {
     await this.ensureConnected();
+
+    const modelOption = this.getModelConfigOption();
+
+    if (modelOption) {
+      return flattenSelectOptions(modelOption).map(choice => ({
+        modelId: choice.value,
+        name: choice.name,
+        ...(choice.description != null ? { description: choice.description } : {}),
+      }));
+    }
+
     return this.session?.models?.availableModels ?? [];
   }
 
   async setModel(modelId: string): Promise<void> {
     await this.ensureConnected();
-
-    const available = this.session?.models?.availableModels;
-
-    if (available && !available.some(m => m.modelId === modelId)) {
-      const ids = available.map(m => m.modelId).join(', ') || '(none)';
-      throw new Error(`Model "${modelId}" is not available. Available models: ${ids}`);
-    }
-
-    await this.connection!.unstable_setSessionModel({
-      sessionId: this.session!.sessionId,
-      modelId,
-    });
+    await this.applyModel(modelId);
   }
 
   async prompt(task: string, signal?: AbortSignal): Promise<string> {
@@ -228,6 +259,7 @@ export class ACPConnection {
   disconnect(): void {
     this.connection = undefined;
     this.session = undefined;
+    this.configOptions = [];
     this.initializePromise = undefined;
     this.currentPrompt = undefined;
 
@@ -285,7 +317,16 @@ export class ACPConnection {
 
     try {
       this.connection = new ClientSideConnection(() => {
-        const defaultClient = new ACPClient(() => this.currentPrompt, workspace, this.options.onPermissionRequest);
+        const defaultClient = new ACPClient(
+          () => this.currentPrompt,
+          workspace,
+          this.options.onPermissionRequest,
+          (sessionId, configOptions) => {
+            if (sessionId === this.session?.sessionId) {
+              this.configOptions = configOptions;
+            }
+          },
+        );
         return this.options.createClient?.(defaultClient) ?? defaultClient;
       }, stream);
 
@@ -305,19 +346,67 @@ export class ACPConnection {
 
     this.session = await this.connection!.newSession(this.getNewSessionRequest());
 
+    this.configOptions = this.session.configOptions ?? [];
+
     if (this.options.model) {
-      const available = this.session.models?.availableModels;
-
-      if (available && !available.some(m => m.modelId === this.options.model)) {
-        const ids = available.map(m => m.modelId).join(', ') || '(none)';
-        throw new Error(`Model "${this.options.model}" is not available. Available models: ${ids}`);
-      }
-
-      await this.connection!.unstable_setSessionModel({
-        sessionId: this.session.sessionId,
-        modelId: this.options.model,
-      });
+      await this.applyModel(this.options.model);
     }
+  }
+
+  private getModelConfigOption(): SessionConfigOption | undefined {
+    return this.configOptions.find(option => option.category === 'model' && option.type === 'select');
+  }
+
+  private async applyModel(modelId: string): Promise<void> {
+    const modelOption = this.getModelConfigOption();
+
+    if (modelOption) {
+      await this.applyConfigOption(modelOption.id, modelId);
+      return;
+    }
+
+    const available = this.session?.models?.availableModels;
+
+    if (available && !available.some(m => m.modelId === modelId)) {
+      const ids = available.map(m => m.modelId).join(', ') || '(none)';
+      throw new Error(`Model "${modelId}" is not available. Available models: ${ids}`);
+    }
+
+    await this.connection!.unstable_setSessionModel({
+      sessionId: this.session!.sessionId,
+      modelId,
+    });
+  }
+
+  private async applyConfigOption(configId: string, value: string | boolean): Promise<SessionConfigOption[]> {
+    const option = this.configOptions.find(o => o.id === configId);
+
+    if (!option) {
+      const ids = this.configOptions.map(o => o.id).join(', ') || '(none)';
+      throw new Error(`Config option "${configId}" is not available. Available config options: ${ids}`);
+    }
+
+    if (option.type === 'boolean') {
+      if (typeof value !== 'boolean') {
+        throw new Error(`Config option "${configId}" expects a boolean value`);
+      }
+    } else {
+      const values = flattenSelectOptions(option).map(choice => choice.value);
+
+      if (typeof value !== 'string' || !values.includes(value)) {
+        throw new Error(
+          `Value "${String(value)}" is not valid for config option "${configId}". Available values: ${values.join(', ') || '(none)'}`,
+        );
+      }
+    }
+
+    const sessionId = this.session!.sessionId;
+    const response = await this.connection!.setSessionConfigOption(
+      typeof value === 'boolean' ? { sessionId, configId, type: 'boolean', value } : { sessionId, configId, value },
+    );
+
+    this.configOptions = response.configOptions;
+    return this.configOptions;
   }
 
   private getInitializeRequest(): InitializeRequest {
@@ -428,4 +517,12 @@ function createAsyncQueue<T>(): AsyncQueue<T> {
 
 function selectedPermissionOutcome(option: PermissionOption): RequestPermissionResponse['outcome'] {
   return { outcome: 'selected', optionId: option.optionId };
+}
+
+function flattenSelectOptions(option: SessionConfigOption): SessionConfigSelectOption[] {
+  if (option.type !== 'select') {
+    return [];
+  }
+
+  return option.options.flatMap(entry => ('group' in entry ? entry.options : [entry]));
 }

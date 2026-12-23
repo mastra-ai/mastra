@@ -986,6 +986,12 @@ export type ProcessorStepExecutor<TInput = ProcessorStepOutput> = (args: {
 export type ProcessorWorkflow = Workflow<any, any, string, any, ProcessorStepOutput, ProcessorStepOutput, any> & {
   /** @internal Processors in a combined workflow that compute state signals after input-step execution. */
   __stateSignalProcessors?: Processor[];
+  /**
+   * @internal Whether any wrapped processor implements `processInput`. Lets the initial
+   * input phase skip a generated chain whose processors only run per step. Unknown
+   * workflows leave it undefined and always execute.
+   */
+  __processInput?: boolean;
   /** @internal Whether a framework-generated workflow needs per-chunk execution. Unknown workflows always execute. */
   __processOutputStream?: boolean;
   /**

@@ -247,7 +247,7 @@ export const CodeEditor = forwardRef<ReactCodeMirrorRef, CodeEditorProps>(
           // the editor's one scrolling box, rather than spilling past the wrapper.
           className="flex min-h-0 grow flex-col [&>.cm-editor]:min-h-0"
           autoFocus={autoFocus}
-          basicSetup={{ lineNumbers, foldGutter: false }}
+          basicSetup={{ lineNumbers, foldGutter: false, highlightActiveLine: false }}
         />
       </div>
     );

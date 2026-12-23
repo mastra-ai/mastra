@@ -1,6 +1,6 @@
 import type { InferUIMessageChunk as InferUIMessageChunkV5, UIMessage as UIMessageV5 } from '@internal/ai-sdk-v5';
 import type { InferUIMessageChunk as InferUIMessageChunkV6, UIMessage as UIMessageV6 } from '@internal/ai-v6';
-import type { InferUIMessageChunk as InferUIMessageChunkV7, UIMessage as UIMessageV7 } from '@internal/ai-v7';
+import type { UIMessageChunk as UIMessageChunkV7, UIMessage as UIMessageV7 } from '@internal/ai-v7';
 
 /**
  * Adds the run's `traceId` to the options an AI SDK `messageMetadata` callback receives, so the callback can put it
@@ -48,6 +48,9 @@ export type V5UIMessageStream<UI_MESSAGE extends V5UIMessage = V5UIMessage> = Re
 export type V6UIMessageStream<UI_MESSAGE extends V6UIMessage = V6UIMessage> = ReadableStream<
   InferUIMessageChunkV6<UI_MESSAGE>
 >;
+// Derive v7 chunks structurally. `InferUIMessageChunk` infers data types through the pinned `UIMessage` alias, which
+// silently falls back to `data-${string}` for an equivalent UIMessage declared by the consumer's own `ai` copy.
+type V7MetadataOf<UI_MESSAGE> = UI_MESSAGE extends { metadata?: infer Metadata } ? Metadata : unknown;
 export type V7UIMessageStream<UI_MESSAGE extends V7UIMessage = V7UIMessage> = ReadableStream<
-  InferUIMessageChunkV7<UI_MESSAGE>
+  UIMessageChunkV7<V7MetadataOf<UI_MESSAGE>, V7DataOf<UI_MESSAGE['parts'][number]>>
 >;

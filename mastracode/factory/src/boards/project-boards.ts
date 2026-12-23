@@ -24,7 +24,7 @@ import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
 import { boardForWorkItem } from './semantics.js';
 import { boardDefinitionOf, compileStoredBoard, mergeCodeBehaviour } from './stored-board.js';
-import { BOARD_MIGRATIONS } from './work-migrations.js';
+import { AUTO_RUN_MIGRATION, BOARD_MIGRATIONS, SELF_REVIEW_MIGRATION } from './work-migrations.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
@@ -339,6 +339,13 @@ export class ProjectBoardCache implements ProjectBoardSource {
         intoEmpty: [...this.#appBoards.values()],
       });
     }
+    // The project never had the retired automation switches: their columns only hold defaults, which
+    // would otherwise read as an older project's choice and rewrite its boards.
+    await this.#storage.applyBoardMigrations(
+      scope,
+      [SELF_REVIEW_MIGRATION, AUTO_RUN_MIGRATION].map(migration => ({ ...migration, migrate: () => undefined })),
+      ops => this.#migrationContext(scope, ops),
+    );
     return this.describe(scope);
   }
 

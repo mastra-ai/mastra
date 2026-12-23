@@ -276,12 +276,8 @@ describe('importer item keys', () => {
       { op: 'upsert', item: item({ sourceId: 'q', path: ['f|g', 'leaf'] }) },
       { op: 'upsert', item: item({ sourceId: 'old|key', title: 'Old|name' }) },
       { op: 'upsert', item: item({ sourceId: 'c', path: ['old|key', 'child'] }) },
-      { op: 'upsert', item: item({ sourceId: 't', title: 'A | B' }) },
-      { op: 'upsert', item: item({ sourceId: 'plain', title: 'Plain | renamed' }) },
     ]);
-    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 5 } });
-    expect(await page('crm/t')).toBeNull();
-    expect((await page('crm/plain'))?.name).not.toContain('|');
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 3 } });
     expect(await page('crm/a|b')).toBeNull();
     expect(await page('crm/folder/x|y')).toBeNull();
     expect(await page('crm/f|g')).toBeNull();
@@ -303,6 +299,48 @@ describe('importer item keys', () => {
     expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
     expect(await page('crm/a|b')).toBeNull();
     expect(await page('crm/old')).not.toBeNull();
+  });
+
+  it('imports a title holding "|" and links to it with the "|" escaped', async () => {
+    const { knowledge, run, page } = setup();
+    const storage = await knowledge.getStorage();
+    await run([{ op: 'upsert', item: item({ sourceId: 'plain' }) }]);
+    await storage.createPage({
+      parentId: (await page('crm'))!.id,
+      key: 'old|key',
+      name: 'Old',
+      body: '',
+      provenance: { author: 'test' },
+    });
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'plan', title: 'Q3 | Q4 plan' }) },
+      { op: 'upsert', item: item({ sourceId: 'plain', title: 'Plain | renamed' }) },
+      { op: 'upsert', item: item({ sourceId: 'old|key' }) },
+      {
+        op: 'upsert',
+        item: item({ sourceId: 'hub', links: [{ sourceId: 'plan', rel: 'plan' }, { sourceId: 'old|key' }] }),
+      },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
+    const plan = (await page('crm/plan'))!;
+    expect(plan.name).toBe('Q3 | Q4 plan');
+    expect((await page('crm/plain'))?.name).toBe('Plain | renamed');
+    const legacy = (await page('crm/old|key'))!;
+    const hub = (await page('crm/hub'))!;
+    expect(hub.body).toContain('- plan: [[docs:acme#crm/plan]]');
+    expect(hub.body).toContain('- [[docs:acme#crm/old\\|key]]');
+    const out = async (pageId: string) =>
+      (await storage.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'out' }))
+        .map(link => link.toPageId)
+        .sort();
+    expect(await out(hub.id)).toEqual([plan.id, legacy.id].sort());
+
+    // A person's link to the imported title, with its "|" escaped, reaches it and keeps its text.
+    const note = (
+      await knowledge.upsertPage({ scope: 'docs:acme', path: 'note', name: 'Note', body: 'see [[Q3 \\| Q4 plan]]' })
+    ).page;
+    expect(await out(note.id)).toEqual([plan.id]);
+    expect((await storage.getPage({ id: note.id, read: 'all' }))?.body).toBe('see [[Q3 \\| Q4 plan]]');
   });
 
   it('refuses keyed items on a store without page re-key', async () => {

@@ -123,8 +123,11 @@ export interface ChannelStaleToolApprovalContext {
  */
 export type ChannelStaleToolApproval = (ctx: ChannelStaleToolApprovalContext) => void | Promise<void>;
 
-/** Configuration for {@link AgentControllerChannels}. */
-export interface AgentControllerChannelsConfig extends ChannelConfig {
+/**
+ * Configuration for {@link AgentControllerChannels}. `dispatchAgent` is not supported: controller
+ * channels run every message on the controller session.
+ */
+export interface AgentControllerChannelsConfig extends Omit<ChannelConfig, 'dispatchAgent'> {
   /**
    * Called once per session per process, after the session is bound to its
    * thread and before the first message dispatches. Concurrent messages on a
@@ -197,6 +200,8 @@ export class AgentControllerChannels extends AgentChannels {
 
   constructor(config: AgentControllerChannelsConfig) {
     super(config);
+    // Messages run on the controller session, so a dispatch target would only redirect attachment saving.
+    this.resolveDispatchAgent = undefined;
     this.onSessionStart = config.onSessionStart;
     this.resolveSession = config.resolveSession;
     this.onStaleToolApproval = config.onStaleToolApproval;

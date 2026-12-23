@@ -4,12 +4,13 @@ import { z } from 'zod';
 import { createLocalStorageStore, useLocalStorageStore } from '@/hooks/use-local-storage-store';
 
 /** Toggleable metrics of the compare page. Scorers use `scorer:<id>`. */
-export type CompareMetricKey = 'cost' | 'duration' | 'average' | 'tokens' | 'errors' | `scorer:${string}`;
+export type CompareMetricKey = 'cost' | 'judgeCost' | 'duration' | 'average' | 'tokens' | 'errors' | `scorer:${string}`;
 
 // Summary rows and item rows name the same metric differently.
 const METRIC_KEY_BY_ID: Record<string, CompareMetricKey> = {
   cost: 'cost',
   'total-cost': 'cost',
+  'judge-cost': 'judgeCost',
   duration: 'duration',
   'avg-duration': 'duration',
   'avg-score': 'average',

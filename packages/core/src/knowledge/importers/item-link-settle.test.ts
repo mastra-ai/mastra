@@ -150,10 +150,12 @@ describe('importer settle re-resolves timeline item links', () => {
         .sort();
     expect(await linksTo(rota.id)).toEqual([hub.id, timeline.id].sort());
 
-    const refused = await flush([{ op: 'upsert', item: { sourceId: 'oncall', title: 'Rota|On call', body: 'x' } }]);
-    expect(refused).toMatchObject({ created: 0, refused: [{ sourceId: 'oncall' }], pending: false });
-    expect(await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'oncall'], read: 'all' })).toBeNull();
+    const made = await flush([{ op: 'upsert', item: { sourceId: 'oncall', title: 'Rota|On call', body: 'x' } }]);
+    expect(made).toMatchObject({ created: 1, refused: [], pending: false });
+    const oncall = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'oncall'], read: 'all' });
+    expect(oncall?.name).toBe('Rota|On call');
     expect(await linksTo(rota.id)).toEqual([hub.id, timeline.id].sort());
+    expect(await linksTo(oncall!.id)).toEqual([]);
   });
 
   it('resolves item lookups an earlier flush left waiting in host state, then clears them', async () => {

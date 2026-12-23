@@ -9,6 +9,7 @@ import { browserCliHandler } from '../../../browser/cli-handler';
 import { RequestContext } from '../../../request-context';
 import type { ToolExecutionContext } from '../../../tools/types';
 import type { WorkspaceFilesystem } from '../../filesystem';
+import { SandboxError, SandboxNotReadyError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import type { LocalSandboxOptions } from '../../sandbox/local-sandbox';
 import type { CommandResult, ExecuteCommandOptions } from '../../sandbox/types';
@@ -100,8 +101,103 @@ describe('executeCommandTool data chunks', () => {
         executionTimeMs: 50,
         killed: true,
         timedOut: true,
+        reason: 'timed_out',
         toolCallId: 'call-terminated',
       });
+    });
+  });
+
+  describe('failure reasons', () => {
+    it.each([
+      ['SANDBOX_UNRESPONSIVE', 'sandbox_unresponsive', 'Run fewer jobs at once'],
+      ['SANDBOX_GONE', 'sandbox_gone', 'Restart the sandbox'],
+      ['SANDBOX_CONNECTION_LOST', 'connection_lost', 'may still be running'],
+    ])('records %s as %s and tells the agent what to do', async (code, reason, advice) => {
+      const { context, writerCustom } = createMockContext({
+        toolCallId: 'call-failed',
+        executeCommand: async () => {
+          throw new SandboxError('the sandbox did not answer', code);
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ exitCode: -1, reason });
+      expect(result).toContain(advice);
+      expect(result).toContain('Error: the sandbox did not answer');
+    });
+
+    it("records a sandbox whose setup fails as sandbox_start_failed and keeps setup's error", async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'exec-start-failed-'));
+      const sandbox = new LocalSandbox({
+        workingDirectory: directory,
+        isolation: 'none',
+        onStart: async () => {
+          throw new Error('git pull failed');
+        },
+      });
+      const chunks: { type: string; data: any }[] = [];
+      try {
+        const result = await execute(
+          { command: 'echo ok', timeout: 10, cwd: null },
+          {
+            workspace: new Workspace({ sandbox }),
+            writer: { custom: async (chunk: any) => void chunks.push(chunk) } as ToolExecutionContext['writer'],
+          },
+        );
+
+        expect(chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data).toMatchObject({
+          exitCode: -1,
+          reason: 'sandbox_start_failed',
+        });
+        expect(result).toContain('The sandbox failed to start, so this command did not run.');
+        expect(result).toContain('onStart hook failed: git pull failed');
+      } finally {
+        await sandbox.destroy().catch(() => {});
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it("doesn't call a sandbox that isn't ready a failed start, since it may have been destroyed", async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxNotReadyError('destroyed');
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+      expect(result).not.toContain('failed to start');
+    });
+
+    it('records a code that only matches an inherited property name as unknown', async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxError('provider failure', 'toString');
+        },
+      });
+
+      await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+    });
+
+    it('records an error without a known code as unknown and keeps the raw error', async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new Error('something new broke');
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({
+        exitCode: -1,
+        error: 'something new broke',
+        reason: 'unknown',
+      });
+      expect(result).toBe('Error: something new broke\nExit code: -1');
     });
   });
 
@@ -996,6 +1092,24 @@ describe('executeCommandTool data chunks', () => {
         exitCode: 0,
         success: true,
       });
+    });
+
+    it('records a command stopped by its own limit as timed out, and a plain failure with no reason', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
+      const sandbox = new LocalSandbox({ workingDirectory: directory, isolation: 'none' });
+      resources.push({ sandbox, directory });
+      const exits: any[] = [];
+      const context = {
+        workspace: new Workspace({ sandbox }),
+        writer: { custom: async (chunk: any) => chunk.type === 'data-sandbox-exit' && exits.push(chunk.data) },
+      } as unknown as ToolExecutionContext;
+
+      await execute({ command: 'sleep 5', tail: 0, timeout: 1 }, context);
+      await execute({ command: 'exit 3', tail: 0, timeout: 10 }, context);
+
+      expect(exits[0]).toMatchObject({ timedOut: true, reason: 'timed_out' });
+      expect(exits[1]).toMatchObject({ exitCode: 3, success: false });
+      expect(exits[1]).not.toHaveProperty('reason');
     });
 
     it('preserves quoted pipe characters in a command', async () => {

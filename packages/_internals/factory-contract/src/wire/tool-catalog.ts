@@ -1,7 +1,8 @@
 // Browser-safe: part of @internal/factory-contract, which Factory's server and UIs share.
 
 /** Where a session tool comes from, as the tool catalog groups it. */
-export type FactoryToolGroup = 'source_control' | 'factory' | 'integration' | 'custom' | 'connect';
+export const FACTORY_TOOL_GROUPS = ['source_control', 'factory', 'integration', 'custom', 'connect'] as const;
+export type FactoryToolGroup = (typeof FACTORY_TOOL_GROUPS)[number];
 
 /** One tool Factory sessions get, as the tool catalog lists it for phases to grant. */
 export interface FactoryCatalogTool {

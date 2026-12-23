@@ -10,21 +10,17 @@ export const KNOWLEDGE_REF_PROPERTY = 'dataKnowledgeRef';
 export const KNOWLEDGE_LABEL_PROPERTY = 'dataKnowledgeLabel';
 /** Set to `'bare'` on a ref written without `[[ ]]`: it only looks like an address, so a host links it once the page resolves. */
 export const KNOWLEDGE_BARE_PROPERTY = 'dataKnowledgeBare';
-/** On a `[[a|b]]` link: its whole text, which wins over `ref` and `label` when a page answers to it. */
-export const KNOWLEDGE_WHOLE_REF_PROPERTY = 'dataKnowledgeWholeRef';
-
 /**
  * The parts of a `[[…]]` link's text. `\|` is a literal `|`. An unescaped `|` ends the ref and starts the label,
- * unless a page answers to the whole text (`whole`): a page saved with `|` in its key or name keeps its links.
+ * so a page whose key or name holds `|` is linked with each `|` escaped.
  */
-export function knowledgeLinkParts(raw: string): { ref: string; label?: string; whole?: string } {
+export function knowledgeLinkParts(raw: string): { ref: string; label?: string } {
   const separator = raw.search(/(?<!\\)\|/);
   const unescape = (text: string) => text.replace(/\\\|/g, '|');
   if (separator < 0) return { ref: unescape(raw).trim() };
   return {
     ref: unescape(raw.slice(0, separator)).trim(),
     label: unescape(raw.slice(separator + 1)),
-    whole: unescape(raw).trim(),
   };
 }
 
@@ -138,7 +134,7 @@ function splitText(node: Text, pattern: RegExp, source: string | undefined): Phr
   let last = 0;
   for (const match of value.matchAll(pattern)) {
     const raw = (match[1] ?? match[2] ?? '').replaceAll(ESCAPED_PIPE, '\\|');
-    const { ref, label, whole } = knowledgeLinkParts(raw);
+    const { ref, label } = knowledgeLinkParts(raw);
     const bare = match[1] === undefined;
     if (match.index > last) parts.push({ type: 'text', value: restorePipes(value.slice(last, match.index)) });
     parts.push({
@@ -148,7 +144,6 @@ function splitText(node: Text, pattern: RegExp, source: string | undefined): Phr
         hProperties: {
           [KNOWLEDGE_REF_PROPERTY]: ref,
           ...(label === undefined ? {} : { [KNOWLEDGE_LABEL_PROPERTY]: label }),
-          ...(whole === undefined ? {} : { [KNOWLEDGE_WHOLE_REF_PROPERTY]: whole }),
           ...(bare ? { [KNOWLEDGE_BARE_PROPERTY]: 'bare' } : {}),
         },
       },

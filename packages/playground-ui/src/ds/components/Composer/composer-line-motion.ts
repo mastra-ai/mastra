@@ -103,14 +103,16 @@ function glideTiming(element: HTMLElement) {
 
 const styleHolders = new WeakMap<HTMLElement, Animation>();
 
-/** Drops a style held for a glide once it ends. Cancel fires a task later, so a newer glide's hold is left alone. */
+/**
+ * Drops a style held for a glide once it ends. Waits on `finished`, not the `finish` event, which fires after
+ * callers waiting on `finished` have measured. A cancel settles late too, so a newer glide's hold is left alone.
+ */
 function releaseWhenDone(element: HTMLElement, property: string, animation: Animation) {
   styleHolders.set(element, animation);
   const release = () => {
     if (styleHolders.get(element) === animation) element.style.removeProperty(property);
   };
-  animation.addEventListener('finish', release);
-  animation.addEventListener('cancel', release);
+  animation.finished.then(release, release);
 }
 
 function animateStatus(

@@ -33,30 +33,30 @@ console.log(experiment.name)
 
 <PropertiesTable
   content={[
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'ID of the experiment to update. Must belong to this dataset.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    description: 'New display name for the experiment.',
-  },
-  {
-    name: 'description',
-    type: 'string',
-    isOptional: true,
-    description: 'New description for the experiment.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    isOptional: true,
-    description: 'Replacement metadata for the experiment.',
-  },
-]}
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'ID of the experiment to update. Must belong to this dataset.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      description: 'New display name for the experiment.',
+    },
+    {
+      name: 'description',
+      type: 'string',
+      isOptional: true,
+      description: 'New description for the experiment.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      isOptional: true,
+      description: 'Replacement metadata for the experiment.',
+    },
+  ]}
 />
 
 Omitted fields are left unchanged.
@@ -65,12 +65,12 @@ Omitted fields are left unchanged.
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<Experiment>',
-    description: 'The updated experiment record. See dataset.listExperiments() for the full shape.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<Experiment>',
+      description: 'The updated experiment record. See dataset.listExperiments() for the full shape.',
+    },
+  ]}
 />
 
 ## Related

@@ -314,6 +314,7 @@ async function apiToolsFor(
       tenant: { orgId: tenant.orgId, userId: tenant.userId },
       // MCP callers always sign in.
       authEnabled: true,
+      surface: 'mcp',
       // The caller acts in their org alone.
       isAdmin: async organizationId => admin && organizationId === tenant.orgId,
       audit: (emitter, input) =>

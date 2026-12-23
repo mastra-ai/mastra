@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ChatProvider } from '@/domains/agents/chat/chat-provider';
 import { useChatMessages, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
+import { MessageRowView } from '@/domains/chat/messages/message-row-view';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -261,7 +262,7 @@ describe('an interface an agent composes in Studio chat', () => {
       <MastraReactProvider baseUrl={BASE_URL}>
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
-            <MessageRow message={message} readOnly />
+            <MessageRowView message={message} readOnly renderToolCard={() => null} />
           </MemoryRouter>
         </QueryClientProvider>
       </MastraReactProvider>,

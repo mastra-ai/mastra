@@ -220,6 +220,13 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    */
   resolveThreadId?: ChannelConfig['resolveThreadId'];
 
+  /**
+   * Pick the agent that runs each Slack thread after it is mapped to a Mastra
+   * thread. Same signature as {@link ChannelConfig.dispatchAgent}. Agents only;
+   * agent controllers ignore it.
+   */
+  dispatchAgent?: ChannelConfig['dispatchAgent'];
+
   // ---------------------------------------------------------------------------
   // Slack-specific
   // ---------------------------------------------------------------------------
@@ -229,6 +236,19 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    * reporting. Defaults to the adapter's `ConsoleLogger`.
    */
   logger?: SlackAdapterConfig['logger'];
+
+  /**
+   * Post cards that fit as Slack's native `card` block: a bordered card with a
+   * title, subtitle, body and up to three buttons, like tool approval cards
+   * and cards from `render_card`. Other cards, and native cards Slack refuses,
+   * are posted as header and section blocks. Button action ids and the
+   * notification text are the same either way. Set `false` to post every card
+   * as header and section blocks. An approval card saved with the
+   * `setApprovalCard` tool from `createSlackBlockKitTools()` is used either way.
+   *
+   * @default true
+   */
+  nativeCards?: boolean;
 
   /**
    * Base URL for webhook callbacks.

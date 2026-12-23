@@ -49,6 +49,10 @@ export interface KnowledgeImportSequenceSinkInput {
 export interface KnowledgeImportSequenceSinkResult {
   items: KnowledgeImportItemCounts;
   refused: KnowledgeImportRefusal[];
+  /** Only markSequence success can resolve a refused declaration. */
+  declared: Set<string>;
+  /** Items whose upsert or remove landed, written or found unchanged. */
+  accepted: { sourceId: string; externalId: string }[];
   /** Whether anything was written: a declaration or an item. */
   applied: boolean;
   /** Items each sequence's flush created, updated or removed, to (re)index after commit. */
@@ -100,6 +104,8 @@ export async function applyKnowledgeImportSequenceOps(
   const result: KnowledgeImportSequenceSinkResult = {
     items: { created: 0, updated: 0, unchanged: 0, removed: 0, refused: 0 },
     refused: [],
+    accepted: [],
+    declared: new Set(),
     applied: false,
     embeds: [],
   };
@@ -143,18 +149,24 @@ export async function applyKnowledgeImportSequenceOps(
         );
       }
       const { status } = await sequences.markSequence({ pageId, ...marked });
+      result.declared.add(declaration.sourceId);
       if (status !== 'unchanged') result.applied = true;
     } catch (error) {
       if (!declarationRefused(error)) throw error;
       // The page sink skips the upsert of a page someone merged away; its declaration goes with it,
       // whatever it was refused for (the schema is checked before the page is looked up).
       if ((await storage.getPage({ id: pageId, read: 'all' }))?.mergedInto) continue;
-      result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid' });
+      result.refused.push({ sourceId: declaration.sourceId, reason: 'invalid', field: 'sequence' });
     }
   }
 
-  const refuse = (sequence: string, externalId: string, reason: KnowledgeImportRefusal['reason'] = 'invalid') => {
-    result.refused.push({ sourceId: sequence, externalId, reason });
+  const refuse = (
+    sequence: string,
+    externalId: string,
+    reason: KnowledgeImportRefusal['reason'] = 'invalid',
+    field?: string,
+  ) => {
+    result.refused.push({ sourceId: sequence, externalId, reason, ...(field ? { field } : {}) });
     result.items.refused++;
   };
   const bySequence = new Map<string, KnowledgeImporterSequenceOp[]>();
@@ -225,7 +237,9 @@ export async function applyKnowledgeImportSequenceOps(
           refusals: 'report',
         });
         results.forEach((written, i) => {
-          if (written.status === 'refused') return refuse(sequence, upserts[i]!.externalId);
+          if (written.status === 'refused')
+            return refuse(sequence, upserts[i]!.externalId, 'invalid', refusedField(written.error));
+          result.accepted.push({ sourceId: sequence, externalId: upserts[i]!.externalId });
           if (written.status === 'created' || written.status === 'updated') {
             result.items[written.status]++;
             result.applied = true;
@@ -239,6 +253,7 @@ export async function applyKnowledgeImportSequenceOps(
     if (removes.length > 0) {
       try {
         for (const [i, removed] of (await sequences.removeItems({ sequenceId: pageId, items: removes })).entries()) {
+          result.accepted.push({ sourceId: sequence, externalId: removes[i]!.externalId });
           if (removed.status === 'removed') {
             result.items.removed++;
             result.applied = true;
@@ -252,4 +267,18 @@ export async function applyKnowledgeImportSequenceOps(
     if (changed.size > 0) result.embeds.push({ sequenceId: pageId, externalIds: [...changed] });
   }
   return result;
+}
+
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/**
+ * The field a refused item names, bounded so an error from any store can't carry item text: a plain
+ * field name, or `properties.<key>` for a key the property schema declares. Never the message.
+ */
+function refusedField(error: unknown): string | undefined {
+  const e = error as { name?: unknown; field?: unknown; key?: unknown } | undefined;
+  if (e?.name === 'KnowledgeSequenceItemPropertiesError' && typeof e.key === 'string') {
+    const key = e.key.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 64);
+    return key ? `properties.${key}` : 'properties';
+  }
+  return typeof e?.field === 'string' && FIELD_NAME.test(e.field) ? e.field : undefined;
 }

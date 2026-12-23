@@ -106,19 +106,19 @@ function buildFieldExpression(path: string, value: unknown, collector: BindColle
 function buildOperatorExpression(path: string, operator: string, value: unknown, collector: BindCollector): string {
   switch (operator) {
     case '$eq':
-      if (value === null) return `${jsonValue(path, value)} IS NULL`;
-      return `${jsonValue(path, value)} = ${bind(collector, value)}`;
+      return typedComparison(path, '=', value, collector);
     case '$ne':
-      if (value === null) return `${jsonValue(path, value)} IS NOT NULL`;
-      return `${jsonValue(path, value)} <> ${bind(collector, value)}`;
+      // Missing keys and stored nulls never satisfy $ne, matching the other SQL vector stores.
+      if (value === null) return `${jsonType(path)} <> 'null'`;
+      return `${jsonType(path)} <> 'null' AND NOT (${typedComparison(path, '=', value, collector)})`;
     case '$gt':
-      return `${jsonValue(path, value)} > ${bind(collector, value)}`;
+      return typedComparison(path, '>', value, collector);
     case '$gte':
-      return `${jsonValue(path, value)} >= ${bind(collector, value)}`;
+      return typedComparison(path, '>=', value, collector);
     case '$lt':
-      return `${jsonValue(path, value)} < ${bind(collector, value)}`;
+      return typedComparison(path, '<', value, collector);
     case '$lte':
-      return `${jsonValue(path, value)} <= ${bind(collector, value)}`;
+      return typedComparison(path, '<=', value, collector);
     case '$in':
       return buildInExpression(path, value, collector, false);
     case '$nin':
@@ -160,17 +160,18 @@ function buildNestedNotExpression(path: string, value: unknown, collector: BindC
 }
 
 // Scalar IN checks are paired with array containment to match document-store semantics.
+// Each operand is compared against stored values of its own JSON type.
 function buildInExpression(path: string, value: unknown, collector: BindCollector, negate: boolean): string {
   const values = Array.isArray(value) ? value : [value];
   if (values.length === 0) {
     return negate ? '1 = 1' : '1 = 0';
   }
 
-  const placeholders = values.map(item => bind(collector, item)).join(', ');
-  const scalarExpression = `${jsonValue(path, values[0])} ${negate ? 'NOT ' : ''}IN (${placeholders})`;
-  const arrayExpressions = values.map(item => jsonArrayContains(path, item, collector));
-  const arrayExpression = arrayExpressions.length ? arrayExpressions.join(' OR ') : '1 = 0';
-  return negate ? `(${scalarExpression} AND NOT (${arrayExpression}))` : `(${scalarExpression} OR ${arrayExpression})`;
+  const scalarExpression = values.map(item => typedComparison(path, '=', item, collector)).join(' OR ');
+  const arrayExpression = values.map(item => jsonArrayContains(path, item, collector)).join(' OR ');
+  return negate
+    ? `(${jsonType(path)} <> 'null' AND NOT (${scalarExpression}) AND NOT (${arrayExpression}))`
+    : `(${scalarExpression} OR ${arrayExpression})`;
 }
 
 function buildAllExpression(path: string, value: unknown, collector: BindCollector): string {
@@ -290,9 +291,42 @@ function jsonValue(path: string, comparisonValue: unknown): string {
   return `JSON_VALUE(metadata, '${jsonPath}' RETURNING VARCHAR2(4000) NULL ON ERROR)`;
 }
 
+// JSON type() names per operand type; Oracle reports binary floating-point numbers as double or float.
+function jsonTypeNames(value: unknown): string[] {
+  if (value === null) return ['null'];
+  if (typeof value === 'number' || typeof value === 'bigint') return ['number', 'double', 'float'];
+  if (typeof value === 'boolean') return ['boolean'];
+  return ['string'];
+}
+
+function jsonType(path: string): string {
+  return `JSON_VALUE(metadata, '${assertJsonPath(path)}.type()' RETURNING VARCHAR2(64) NULL ON ERROR)`;
+}
+
+// Guards scalar comparisons with the stored JSON type so lax conversions ("1" vs 1, "false" vs false) never match.
+function typedComparison(path: string, operator: string, value: unknown, collector: BindCollector): string {
+  const types = jsonTypeNames(value);
+  if (value === null) return `${jsonType(path)} = 'null'`;
+  const guard =
+    types.length === 1
+      ? `${jsonType(path)} = '${types[0]}'`
+      : `${jsonType(path)} IN (${types.map(type => `'${type}'`).join(', ')})`;
+  return `(${guard} AND ${jsonValue(path, value)} ${operator} ${bind(collector, value)})`;
+}
+
 function jsonArrayContains(path: string, value: unknown, collector: BindCollector): string {
+  const types = jsonTypeNames(value);
+  const typeCheck = types.map(type => `@.type() == "${type}"`).join(' || ');
+  if (value === null) {
+    return `JSON_EXISTS(metadata, '${assertJsonPath(path)}[*]?(${typeCheck})')`;
+  }
+  // Boolean PASSING binds are not portable across Oracle releases, so the literal is inlined.
+  if (typeof value === 'boolean') {
+    return `JSON_EXISTS(metadata, '${assertJsonPath(path)}[*]?(${typeCheck} && @ == ${value})')`;
+  }
   const variable = collector.add(value);
-  return `JSON_EXISTS(metadata, '${assertJsonPath(path)}[*]?(@ == $${variable})' PASSING :${variable} AS "${variable}")`;
+  const guard = types.length === 1 ? typeCheck : `(${typeCheck})`;
+  return `JSON_EXISTS(metadata, '${assertJsonPath(path)}[*]?(${guard} && @ == $${variable})' PASSING :${variable} AS "${variable}")`;
 }
 
 function bind(collector: BindCollector, value: unknown): string {

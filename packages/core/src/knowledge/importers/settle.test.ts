@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { KnowledgeTransactionDeadlineError } from '../../storage/domains/knowledge/base';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 import { knowledgeImporterFlushDigest } from './host';
+import * as overlay from './overlay';
 import { applyKnowledgeImportFlush } from './sink';
 import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 
@@ -19,11 +20,16 @@ const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): Know
   item: { title: item.sourceId.toUpperCase(), body: `body of ${item.sourceId}`, ...item },
 });
 
-function setup() {
-  const store = new InMemoryStore();
+function setup(store = new InMemoryStore(), revision = 'v1') {
   let passes: KnowledgeImporterOp[][] = [];
-  const knowledge = new Knowledge({
+  class TestKnowledge extends Knowledge {
+    readonly warn = vi.spyOn(this.logger, 'warn');
+  }
+  const knowledge = new TestKnowledge({
     storage: store,
+    propertySchemas: {
+      records: { revision, types: { note: { propertiesSchema: { type: 'object', properties: {} } } } },
+    },
     scopes: { 'docs:$orgId': {} },
     importers: [
       new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
@@ -78,6 +84,142 @@ const children = (n: number) =>
   Array.from({ length: n }, (_, i) => upsert({ sourceId: `c${String(i).padStart(3, '0')}`, parent: 'p' }));
 
 describe('importer settle', () => {
+  it('rolls back a new target when the last write for a repeated source is invalid', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    const receipt = await flush([upsert({ sourceId: 'a' }), upsert({ sourceId: 'a', schema: 'missing' })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'a', reason: 'invalid' }]);
+    expect(await page('notion')).toBeFalsy();
+    expect((await (await knowledge.getStorage()).importers!.getBinding('b1'))!.anchorPageId).toBeFalsy();
+  });
+  it('does not create an anchor for a missing removal alongside a refused write', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    const receipt = await flush([upsert({ sourceId: 'a', schema: 'missing' }), { op: 'remove', sourceId: 'absent' }]);
+    expect(receipt.refused).toEqual([{ sourceId: 'a', reason: 'invalid' }]);
+    expect(await page('notion')).toBeFalsy();
+    expect((await (await knowledge.getStorage()).importers!.getBinding('b1'))!.anchorPageId).toBeFalsy();
+  });
+  it('keeps a real removal when the only write is refused without an anchor', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([upsert({ sourceId: 'old' })]);
+    const storage = await knowledge.getStorage();
+    const anchor = (await page('notion'))!;
+    expect(await storage.importers!.setBindingAnchor({ bindingId: 'b1', expected: anchor.id, pageId: null })).toBe(
+      true,
+    );
+    const receipt = await flush([upsert({ sourceId: 'a', schema: 'missing' }), { op: 'remove', sourceId: 'old' }]);
+    expect(receipt).toMatchObject({ removed: 1, refused: [{ sourceId: 'a', reason: 'invalid' }] });
+    expect(await page('notion/old')).toBeFalsy();
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeNull();
+  });
+  it('isolates schema drift during removal and settlement from valid siblings', async () => {
+    const store = new InMemoryStore();
+    const first = await setup(store).start();
+    const facts = { schema: 'records', type: 'note', properties: {} };
+    expect(
+      await first.flush([
+        upsert({ sourceId: 'p', ...facts }),
+        upsert({ sourceId: 'child', parent: 'p' }),
+        upsert({ sourceId: 'waiting', parent: 'later', ...facts }),
+      ]),
+    ).toMatchObject({ created: 3 });
+    await first.finish();
+    const { page, start } = setup(store, 'v2');
+    const parent = await page('notion/p');
+    const waiting = await page('notion/waiting');
+    const { flush } = await start();
+    const receipt = await flush([{ op: 'remove', sourceId: 'p' }, upsert({ sourceId: 'later' })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'p', reason: 'invalid' }]);
+    expect(await page('notion/p')).toEqual(parent);
+    expect(await page('notion/waiting')).toEqual(waiting);
+    expect(await page('notion/later')).toBeTruthy();
+  });
+  it('counts both folder absorption moves in timeout counters before the final move', async () => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child', path: ['folder', 'child'] }),
+      upsert({ sourceId: 'item', path: ['folder', 'old'] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const stop = vi.spyOn(storage, 'deletePage').mockRejectedValueOnce(new KnowledgeTransactionDeadlineError());
+    try {
+      await expect(flush([upsert({ sourceId: 'item', path: ['folder'], properties: {} })])).rejects.toThrow();
+      expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('moves=2 linkingVisits=0'));
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it.each(['regather', 'persist'])('keeps timeout counters only for a completed plan: %s', async phase => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child' }),
+      upsert({ sourceId: 'parent' }),
+      upsert({ sourceId: 'ref', links: [{ sourceId: 'child' }] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const timeout = new KnowledgeTransactionDeadlineError();
+    const save = vi.spyOn(storage, 'applyPageWrites').mockRejectedValueOnce(timeout);
+    const gather = vi.spyOn(overlay, 'gatherImportRows');
+    const defer = vi.spyOn(overlay.ImportOverlay.prototype, 'deferLinks');
+    if (phase === 'regather')
+      defer.mockImplementationOnce(() => {
+        gather.mockRejectedValueOnce(timeout);
+        throw new overlay.KnowledgeImportNotGatheredError('late link');
+      });
+    try {
+      await expect(flush([upsert({ sourceId: 'child', parent: 'parent' })])).rejects.toThrow();
+      expect(save).toHaveBeenCalledTimes(phase === 'persist' ? 1 : 0);
+      expect(knowledge.warn).toHaveBeenCalledWith(
+        expect.stringContaining(phase === 'persist' ? 'moves=1 linkingVisits=1' : 'moves=0 linkingVisits=0'),
+      );
+    } finally {
+      save.mockRestore();
+      gather.mockRestore();
+      defer.mockRestore();
+    }
+  });
+
+  it('refuses to absorb a folder with structured facts when moving an item', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child', path: ['folder', 'child'] }),
+      upsert({ sourceId: 'item', path: ['old'] }),
+    ]);
+    const folder = (await page('notion/folder'))!;
+    await knowledge.upsertPage({
+      scope: 'docs:acme',
+      path: 'notion/folder',
+      name: folder.name,
+      expected: folder,
+      properties: { retain: true },
+    });
+    const snapshot = () => Promise.all(['notion/folder', 'notion/folder/child', 'notion/old'].map(page));
+    const before = await snapshot();
+    expect(before[0]?.properties).toEqual({ retain: true });
+    expect(before.every(Boolean)).toBe(true);
+    const receipt = await flush([upsert({ sourceId: 'item', path: ['folder'] })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'item', reason: 'occupied' }]);
+    expect(await snapshot()).toEqual(before);
+  });
+  it('settles an empty flush after the target was deleted', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([upsert({ sourceId: 'a' })]);
+    const storage = await knowledge.getStorage();
+    for (const path of ['notion/a', 'notion']) {
+      const current = (await page(path))!;
+      await storage.deletePage({ id: current.id, expectedVersion: current.version, deletedBy: 'user:alex' });
+    }
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeTruthy();
+    await flush([]);
+    expect((await storage.importers!.getBinding('b1'))!.anchorPageId).toBeNull();
+  });
   it('moves a page under its parent and writes its link once they arrive in a later flush', async () => {
     const { page, start } = setup();
     const { flush } = await start();
@@ -252,6 +394,7 @@ describe('importer settle', () => {
       await expect(resend()).rejects.toMatchObject({ status: 503 });
       timeouts.push((await storage.importers!.getState('b1'))['mastra:settle:timeouts']!);
     }
+    expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('stage=receipt'));
     expect(timeouts).toEqual([1, 2, 3].map(n => `${started.runId}:${n}`));
     expect(await page('notion/c119')).not.toBeNull();
 
@@ -287,6 +430,9 @@ describe('importer settle', () => {
       knowledge.importers!.host.flush({ runId: started.runId, generation: started.generation, seq: 2, digest, ops });
     for (let i = 0; i < 3; i++) await expect(send()).rejects.toMatchObject({ status: 503 });
     expect((await storage.importers!.getState('b1'))['mastra:settle:timeouts']).toBeUndefined();
+    expect(knowledge.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/seq=2 stage=begin beginMs=\d+ locksMs=0 checksMs=0 pagesMs=0 itemsMs=0 receiptMs=0$/),
+    );
     failing = false;
     expect(await send()).toMatchObject({ created: 1, moved: 50, pending: true });
   });

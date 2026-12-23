@@ -477,12 +477,39 @@ export class ScoresStorageMongoDB extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const { page, perPage: perPageInput } = pagination;
       const perPage = normalizePerPage(perPageInput, 100);
       const { offset: start, perPage: perPageForResponse } = calculatePagination(page, perPageInput, perPage);
 
-      const query: any = { traceId, spanId };
+      const query: any = { traceId };
+      if (spanId !== undefined) query.spanId = spanId;
       applyTenancyFilters(query, filters);
       const collection = await this.getCollection(TABLE_SCORERS);
       const total = await collection.countDocuments(query);
@@ -523,10 +550,19 @@ export class ScoresStorageMongoDB extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('MONGODB', 'LIST_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'MONGODB',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          details: { traceId, spanId, page: pagination.page, perPage: pagination.perPage },
+          details: {
+            traceId,
+            ...(spanId !== undefined && { spanId }),
+            page: pagination.page,
+            perPage: pagination.perPage,
+          },
         },
         error,
       );

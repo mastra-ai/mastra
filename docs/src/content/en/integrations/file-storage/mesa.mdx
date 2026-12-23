@@ -105,89 +105,89 @@ The script prints `Filesystem works`. If it throws, check `MESA_PRIVATE_KEY` and
 
 <PropertiesTable
   content={[
-  {
-    name: 'privateKey',
-    type: 'string',
-    description: 'Mesa private key. Falls back to `MESA_PRIVATE_KEY` when omitted.',
-    isOptional: true,
-  },
-  {
-    name: 'authors',
-    type: '[Author, ...Author[]]',
-    description: 'Commit authors attributed to writes made through this filesystem.',
-  },
-  {
-    name: 'layout',
-    type: 'Layout',
-    description: 'Mesa mount layout mapping absolute paths to repos, built with `repo()`.',
-  },
-  {
-    name: 'cache',
-    type: '{ diskCache?: { path: string; maxSizeBytes?: number } }',
-    description: 'Mesa filesystem cache configuration.',
-    isOptional: true,
-  },
-  {
-    name: 'ttl',
-    type: 'number',
-    description: 'Mesa mount token lifetime in seconds.',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'Mount every repo in the layout as read-only.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'privateKey',
+      type: 'string',
+      description: 'Mesa private key. Falls back to `MESA_PRIVATE_KEY` when omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'authors',
+      type: '[Author, ...Author[]]',
+      description: 'Commit authors attributed to writes made through this filesystem.',
+    },
+    {
+      name: 'layout',
+      type: 'Layout',
+      description: 'Mesa mount layout mapping absolute paths to repos, built with `repo()`.',
+    },
+    {
+      name: 'cache',
+      type: '{ diskCache?: { path: string; maxSizeBytes?: number } }',
+      description: 'Mesa filesystem cache configuration.',
+      isOptional: true,
+    },
+    {
+      name: 'ttl',
+      type: 'number',
+      description: 'Mesa mount token lifetime in seconds.',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'Mount every repo in the layout as read-only.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name (`'MesaFilesystem'`).",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier (`'mesa'`).",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether write operations are blocked.',
-  },
-  {
-    name: 'client',
-    type: 'Mesa | undefined',
-    description: 'Mesa SDK client created by this provider. Undefined before initialization.',
-  },
-  {
-    name: 'filesystem',
-    type: 'MesaFileSystem',
-    description: 'Active Mesa filesystem. Access this after initialization when you need the raw Mesa SDK filesystem.',
-  },
-  {
-    name: 'change',
-    type: 'MesaFileSystem["change"]',
-    description: 'Mesa change management operations for the mounted filesystem.',
-  },
-  {
-    name: 'bookmark',
-    type: 'MesaFileSystem["bookmark"]',
-    description: 'Mesa bookmark management operations for the mounted filesystem.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name (`'MesaFilesystem'`).",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier (`'mesa'`).",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether write operations are blocked.',
+    },
+    {
+      name: 'client',
+      type: 'Mesa | undefined',
+      description: 'Mesa SDK client created by this provider. Undefined before initialization.',
+    },
+    {
+      name: 'filesystem',
+      type: 'MesaFileSystem',
+      description: 'Active Mesa filesystem. Access this after initialization when you need the raw Mesa SDK filesystem.',
+    },
+    {
+      name: 'change',
+      type: 'MesaFileSystem["change"]',
+      description: 'Mesa change management operations for the mounted filesystem.',
+    },
+    {
+      name: 'bookmark',
+      type: 'MesaFileSystem["bookmark"]',
+      description: 'Mesa bookmark management operations for the mounted filesystem.',
+    },
+  ]}
 />
 
 ## Methods
@@ -341,18 +341,13 @@ Returns: `Promise<Bash>`
 
 ## Path semantics
 
-Methods expect absolute paths. For `MesaFilesystem`, paths are rooted at the Mesa mount and start with a path from the layout:
+For `MesaFilesystem`, paths are rooted at the Mesa mount. Prefer absolute paths that start with a path from the layout:
 
 ```typescript
 await filesystem.readFile('/docs/README.md')
 ```
 
-Don't omit the leading slash:
-
-```typescript
-await filesystem.readFile('docs/README.md') // Incorrect
-await filesystem.readFile('/docs/README.md') // Correct
-```
+A path without a leading slash is resolved from the mount root, so `readFile('docs/README.md')` reads the same file as `readFile('/docs/README.md')`.
 
 When you mount multiple repos, each repo is available under its layout path:
 

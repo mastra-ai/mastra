@@ -14,6 +14,7 @@ import {
   createClientAcceptanceTests,
   createConfigValidationTests,
   createDomainDirectTests,
+  createSampleScore,
 } from '@internal/storage-test-utils';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -433,6 +434,31 @@ describe('DynamoDBStore', () => {
 
       // Clean up
       await memoryDomain.deleteThread({ threadId });
+    });
+  });
+
+  describe('listScoresByTrace', () => {
+    it('reads every DynamoDB query page of the trace', async () => {
+      const scores = new ScoresStorageDynamoDB({
+        tableName: TEST_TABLE_NAME,
+        endpoint: LOCAL_ENDPOINT,
+        region: LOCAL_REGION,
+        credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+      });
+      const traceId = `trace-pages-${Date.now()}`;
+      // Six ~300 KB scores need two 1 MB query pages.
+      const spanIds = ['span-0', 'span-1', 'span-2', 'span-3', 'span-4', 'span-5'];
+      for (const spanId of spanIds) {
+        await scores.saveScore({
+          ...createSampleScore({ scorerId: 'scorer', traceId, spanId }),
+          input: 'x'.repeat(300_000),
+        });
+      }
+
+      const result = await scores.listScoresByTrace({ traceId, pagination: { page: 0, perPage: 10 } });
+
+      expect(result.scores.map(score => score.spanId).sort()).toEqual(spanIds);
+      expect(result.pagination).toMatchObject({ total: 6, hasMore: false });
     });
   });
 });

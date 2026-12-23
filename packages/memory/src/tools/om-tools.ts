@@ -927,7 +927,11 @@ function recallAttachmentToModelOutput(output: unknown): unknown {
   };
 }
 
-export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): FormattedPart[] {
+export function formatMessageParts(
+  msg: MastraDBMessage,
+  detail: RecallDetail,
+  maxToolResultTokens = HIGH_DETAIL_TOOL_RESULT_TOKENS,
+): FormattedPart[] {
   const parts: FormattedPart[] = [];
 
   if (typeof msg.content === 'string') {
@@ -970,7 +974,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
               inv.result,
             );
             const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(resultValue), {
-              maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+              maxTokens: maxToolResultTokens,
             });
             const fullText = `[Tool Result: ${inv.toolName}]\n${resultStr}`;
             parts.push(makePart(msg, i, 'tool-result', fullText, detail, inv.toolName));
@@ -1000,7 +1004,7 @@ export function formatMessageParts(msg: MastraDBMessage, detail: RecallDetail): 
         if (toolName) {
           const rawResult = (part as any).output ?? (part as any).result;
           const resultStr = formatToolResultForObserver(omitInlineMediaPayloads(rawResult), {
-            maxTokens: HIGH_DETAIL_TOOL_RESULT_TOKENS,
+            maxTokens: maxToolResultTokens,
           });
           const fullText = `[Tool Result: ${toolName}]\n${resultStr}`;
           parts.push(makePart(msg, i, 'tool-result', fullText, detail, toolName));
@@ -1236,7 +1240,8 @@ export async function recallPart({
     throw new Error(resolved.hint);
   }
 
-  const allParts = formatMessageParts(resolved, 'high');
+  // Paging needs the whole tool result: chunkTextByTokens applies the token budget.
+  const allParts = formatMessageParts(resolved, 'high', Infinity);
 
   if (allParts.length === 0) {
     throw new Error(
@@ -1247,7 +1252,7 @@ export async function recallPart({
   const target = [...allParts].reverse().find(p => p.partIndex === partIndex);
 
   if (!target) {
-    const availableIndices = allParts.map(p => p.partIndex).join(', ');
+    const availableIndices = [...new Set(allParts.map(p => p.partIndex))].join(', ');
     const highestVisiblePartIndex = Math.max(...allParts.map(p => p.partIndex));
 
     if (partIndex > highestVisiblePartIndex) {
@@ -1259,7 +1264,7 @@ export async function recallPart({
       });
 
       if (nextMessage) {
-        const nextParts = formatMessageParts(nextMessage, 'high');
+        const nextParts = formatMessageParts(nextMessage, 'high', Infinity);
         const firstNextPart = nextParts[0];
 
         if (firstNextPart) {

@@ -41,6 +41,7 @@ export const isolatedTestFiles = [
   'src/agent/__tests__/thread-lease-loss-parked.test.ts', // env
   'src/agent/__tests__/thread-lease-loss-tool-scope.test.ts', // env
   'src/agent/__tests__/thread-shutdown-lease-release.test.ts', // env
+  'src/agent/__tests__/thread-stream-ended-run-fencing-probe.test.ts', // env
   'src/agent/__tests__/thread-stream-generation.test.ts', // env
   'src/agent/__tests__/thread-stream-initial-history.test.ts', // timers
   'src/agent/__tests__/thread-stream-late-generation.test.ts', // env
@@ -89,6 +90,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/workflows/steps/tool-call-keep-alive.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-nested-approval.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-executed.test.ts', // vi.mock
+  'src/agent/durable/workflows/steps/tool-call-segment-rebuild.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-fallback.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-result-processors.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-shared-build-stop.test.ts', // vi.mock

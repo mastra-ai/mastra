@@ -135,8 +135,9 @@ describe('resolveKnowledgeBodyLink', () => {
     });
   });
 
-  it('still opens a page whose saved key holds "|" from its whole text', () => {
-    expect(resolve('docs:mastra#a|b')).toMatchObject({ ref: 'docs:mastra#a|b', page: 'legacy' });
+  it('opens a page whose saved key holds "|" only through an escaped link', () => {
+    expect(resolve('docs:mastra#a\\|b')).toMatchObject({ ref: 'docs:mastra#a|b', page: 'legacy' });
+    expect(resolve('docs:mastra#a|b')).toEqual({ ref: 'docs:mastra#a', label: 'b' });
   });
 });
 
@@ -233,15 +234,15 @@ describe('bodyLinkEdges', () => {
     ]);
   });
 
-  it('links a page whose key holds a pipe by its whole text, and a labeled link by its ref', () => {
+  it('links a page whose key holds a pipe only when the link escapes it, and a labeled link by its ref', () => {
     const a = page('a', 'docs', { key: 'a' });
     const piped = page('piped', 'docs', { key: 'a|b', name: 'Piped' });
     const overview = page('overview', 'docs', {
       body: '[[docs:mastra#a|b]] [[docs:mastra#a\\|b]] [[docs:mastra#a|details]]',
     });
     expect(bodyLinkEdges([docs, a, piped, overview])).toEqual([
-      { source: 'overview', target: 'piped', kind: 'link', count: 2 },
-      { source: 'overview', target: 'a', kind: 'link', count: 1 },
+      { source: 'overview', target: 'a', kind: 'link', count: 2 },
+      { source: 'overview', target: 'piped', kind: 'link', count: 1 },
     ]);
   });
 

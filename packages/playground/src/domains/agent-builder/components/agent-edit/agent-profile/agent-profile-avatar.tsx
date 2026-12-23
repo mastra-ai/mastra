@@ -23,8 +23,7 @@ export const AgentProfileAvatar = ({ disabled = false }: AgentProfileAvatarProps
       avatarUrl={draftAvatarUrl}
       disabled={disabled}
       onChange={features.avatarUpload ? dataUrl => setValue('avatarUrl', dataUrl, { shouldDirty: true }) : undefined}
-      color={agentColor.background}
-      textColor={agentColor.foreground}
+      hue={agentColor.hue}
     />
   );
 };

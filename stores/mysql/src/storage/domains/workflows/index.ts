@@ -42,6 +42,20 @@ import type { StoreOperationsMySQL } from '../operations';
 import { generateTableSQL } from '../operations';
 import { formatTableName, parseDateTime, quoteIdentifier, transformToSqlValue } from '../utils';
 
+const WORKFLOW_SNAPSHOT_STATUS_INDEX = 'mastra_workflow_snapshot_name_status_createdat_idx';
+const WORKFLOW_SNAPSHOT_STATUS_COLUMN = 'snapshot_status';
+
+/**
+ * Column and index for the status filter in `listWorkflowRuns()`, which run recovery repeats on a timer.
+ * MySQL matches that filter to the column's expression, so keep the two in step.
+ *
+ * An index directly on the expression would block every write to the table while it builds. Adding the
+ * column first avoids that, and `LOCK=NONE` makes MySQL refuse rather than block. `INVISIBLE` keeps the
+ * column out of `SELECT *` and needs MySQL 8.0.23+.
+ */
+const WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL = `ALTER TABLE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} ADD COLUMN ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_COLUMN, 'column name')} VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CAST(${quoteIdentifier('snapshot', 'column name')}->>'$.status' AS CHAR(32) CHARACTER SET utf8mb4) COLLATE utf8mb4_bin) VIRTUAL INVISIBLE, ALGORITHM=INSTANT`;
+const WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL = `CREATE INDEX ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_INDEX, 'index name')} ON ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} (${quoteIdentifier('workflow_name', 'column name')}, ${quoteIdentifier(WORKFLOW_SNAPSHOT_STATUS_COLUMN, 'column name')}, ${quoteIdentifier('createdAt', 'column name')}) ALGORITHM=INPLACE LOCK=NONE`;
+
 const DUPLICATE_KEY_ERROR_CODES = new Set([1062, 'ER_DUP_ENTRY']);
 
 interface WorkflowRow {
@@ -135,12 +149,13 @@ export class WorkflowsMySQL extends WorkflowsStorage {
    * older than its renew interval.
    */
   static override readonly retentionTables: RetentionTablesDescriptor = {
+    workflowSnapshot: { table: TABLE_WORKFLOW_SNAPSHOT, column: 'updatedAt', indexed: true },
     runOwnership: { table: TABLE_WORKFLOW_RUN_OWNERS, column: 'updatedAt', indexed: false, anchorType: 'epoch-ms' },
   };
 
   /**
    * Returns default index definitions for the workflows domain tables.
-   * Currently no default indexes are defined for workflows.
+   * The status index is on an expression, which these can't describe, so it is created separately.
    */
   static getDefaultIndexDefs(_prefix: string = ''): CreateIndexOptions[] {
     return [];
@@ -156,6 +171,8 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         schema: TABLE_SCHEMAS[TABLE_WORKFLOW_SNAPSHOT],
         compositePrimaryKey: ['workflow_name', 'run_id'],
       }),
+      `${WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL};`,
+      `${WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL};`,
       generateTableSQL({
         tableName: TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES,
         schema: RUN_FENCING_TABLE_SCHEMAS[TABLE_WORKFLOW_RUN_OWNERS],
@@ -198,12 +215,15 @@ export class WorkflowsMySQL extends WorkflowsStorage {
 
   /**
    * Creates default indexes for optimal query performance.
-   * Currently no default indexes are defined for workflows.
    */
   async createDefaultIndexes(): Promise<void> {
-    // oxlint-disable-next-line no-useless-return -- Preserve the explicit skip-index guard and its property read.
     if (this.#skipDefaultIndexes) return;
-    // No default indexes for workflows domain
+    await this.operations.createIndexOnGeneratedColumn({
+      name: WORKFLOW_SNAPSHOT_STATUS_INDEX,
+      table: TABLE_WORKFLOW_SNAPSHOT,
+      columnSql: WORKFLOW_SNAPSHOT_STATUS_COLUMN_SQL,
+      indexSql: WORKFLOW_SNAPSHOT_STATUS_INDEX_SQL,
+    });
   }
 
   /**
@@ -232,17 +252,42 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     await this.createCustomIndexes();
   }
 
+  /**
+   * Creates the updatedAt index each pruned table needs so a bounded delete can find its rows
+   * without a full scan. Built on the prune path, not init, so only deployments that set
+   * retention pay for it. Best effort: a failure is logged and pruning proceeds.
+   */
+  private async ensureRetentionIndexes(policies: Record<string, TableRetentionPolicy>): Promise<void> {
+    for (const [key, entry] of Object.entries(WorkflowsMySQL.retentionTables)) {
+      if (!entry.indexed || !policies[key]) continue;
+      try {
+        await this.operations.createIndex({
+          name: `mastra_${key}_retention_idx`,
+          table: entry.table as TABLE_NAMES,
+          columns: [entry.column],
+        });
+      } catch (error) {
+        this.logger?.warn?.(`Failed to create retention index for ${entry.table}:`, error);
+      }
+    }
+  }
+
   async prune(policies: Record<string, TableRetentionPolicy>, options?: PruneOptions): Promise<PruneResult[]> {
+    await this.ensureRetentionIndexes(policies);
     const targets = resolveRetentionTargets({
       policies,
       descriptor: WorkflowsMySQL.retentionTables,
-      order: ['runOwnership'],
+      order: ['workflowSnapshot', 'runOwnership'],
     });
     return executeRetentionPrune({
       domain: 'workflows',
       targets,
       options,
-      cutoffFor: (target, now) => retentionCutoffMs(target.policy, now),
+      // Snapshot updatedAt holds UTC DATETIME strings; run ownership holds epoch ms.
+      cutoffFor: (target, now) => {
+        const cutoff = retentionCutoffMs(target.policy, now);
+        return target.anchorType === 'epoch-ms' ? cutoff : (transformToSqlValue(new Date(cutoff)) as string);
+      },
       deleteBatch: (target, cutoff, limit) =>
         this.operations.pruneBatch({ tableName: target.table as TABLE_NAMES, column: target.column, cutoff, limit }),
     });

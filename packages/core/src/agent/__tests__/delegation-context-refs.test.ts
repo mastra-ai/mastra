@@ -2,7 +2,13 @@ import type { LanguageModelV2Prompt } from '@internal/ai-sdk-v5/provider';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../agent';
-import { createDelegationRefRegistry, resolveDelegationRefs } from '../delegation-refs';
+import {
+  createDelegationRefRegistry,
+  formatDelegationRefTrailer,
+  PENDING_SUB_AGENT_TOOL_CALLS_PREFIX,
+  resolveDelegationRefs,
+  restoreDelegationRefs,
+} from '../delegation-refs';
 
 const EXPLORER_FINDING = 'Token refresh bug is in src/auth/refresh.ts:88 — the expiry check uses `<` instead of `<=`.';
 
@@ -195,6 +201,120 @@ describe('delegation result references — helpers', () => {
   });
 });
 
+describe('delegation result references — restoring from the conversation', () => {
+  const toolResult = (toolName: string, output: unknown) => ({
+    role: 'tool',
+    content: [{ type: 'tool-result', toolCallId: `${toolName}-call`, toolName, output }],
+  });
+
+  it('restores refs and continues numbering past the highest one', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      { role: 'user', content: [{ type: 'text', text: 'go' }] },
+      toolResult('agent-explorer', { type: 'text', value: `first${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `third${formatDelegationRefTrailer('explorer-3')}` }),
+    ]);
+
+    expect(registry.get('explorer-1')).toEqual({ text: 'first', agentName: 'explorer' });
+    expect(registry.get('explorer-3')).toEqual({ text: 'third', agentName: 'explorer' });
+    expect(registry.register('explorer', 'next')).toBe('explorer-4');
+    expect(registry.register('implementer', 'other')).toBe('implementer-1');
+  });
+
+  it('strips the pending tool-call note and reads raw results', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', {
+        type: 'text',
+        value: `partial${PENDING_SUB_AGENT_TOOL_CALLS_PREFIX}clientTool({}).]${formatDelegationRefTrailer('explorer-1')}`,
+      }),
+      toolResult('agent-implementer', { type: 'json', value: { text: 'raw', ref: 'implementer-2' } }),
+    ]);
+
+    expect(registry.get('explorer-1')?.text).toBe('partial');
+    expect(registry.get('implementer-2')).toEqual({ text: 'raw', agentName: 'implementer' });
+  });
+
+  it('keeps a quoted pending tool-call prefix that the framework did not append', () => {
+    const registry = createDelegationRefRegistry();
+    const quoted = `The note reads:${PENDING_SUB_AGENT_TOOL_CALLS_PREFIX}foo.]\nThat was all.`;
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `${quoted}${formatDelegationRefTrailer('explorer-1')}` }),
+    ]);
+    expect(registry.get('explorer-1')?.text).toBe(quoted);
+  });
+
+  it('restores refs for agent keys the tool name had to reformat', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-research_agent', {
+        type: 'text',
+        value: `found${formatDelegationRefTrailer('research agent-2')}`,
+      }),
+    ]);
+    expect(registry.get('research agent-2')).toEqual({ text: 'found', agentName: 'research agent' });
+    expect(registry.register('research agent', 'next')).toBe('research agent-3');
+  });
+
+  it('ignores results without a ref, from other tools, or with a ref for another agent', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: 'no ref here' }),
+      toolResult('search', { type: 'text', value: `x${formatDelegationRefTrailer('search-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `x${formatDelegationRefTrailer('implementer-5')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `x${formatDelegationRefTrailer('explorer-0')}` }),
+    ]);
+
+    expect(registry.get('search-1')).toBeUndefined();
+    expect(registry.get('implementer-5')).toBeUndefined();
+    expect(registry.get('explorer-0')).toBeUndefined();
+    expect(registry.register('explorer', 'a')).toBe('explorer-1');
+    expect(registry.register('implementer', 'b')).toBe('implementer-1');
+  });
+
+  it('keeps a result already in the registry', () => {
+    const registry = createDelegationRefRegistry();
+    registry.register('explorer', 'live');
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `stale${formatDelegationRefTrailer('explorer-1')}` }),
+    ]);
+    expect(registry.get('explorer-1')?.text).toBe('live');
+  });
+
+  it('leaves an ID that history gives two different results unresolvable but still skips past it', () => {
+    const registry = createDelegationRefRegistry();
+    restoreDelegationRefs(registry, [
+      toolResult('agent-explorer', { type: 'text', value: `turn one${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `turn two${formatDelegationRefTrailer('explorer-1')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `same${formatDelegationRefTrailer('explorer-2')}` }),
+      toolResult('agent-explorer', { type: 'text', value: `same${formatDelegationRefTrailer('explorer-2')}` }),
+    ]);
+
+    expect(registry.get('explorer-1')).toBeUndefined();
+    expect(registry.get('explorer-2')?.text).toBe('same');
+    expect(registry.register('explorer', 'next')).toBe('explorer-3');
+  });
+
+  it('changes nothing when reading the conversation fails partway', () => {
+    const registry = createDelegationRefRegistry();
+    const broken = {
+      role: 'tool',
+      get content(): unknown {
+        throw new Error('unreadable message');
+      },
+    };
+    expect(() =>
+      restoreDelegationRefs(registry, [
+        toolResult('agent-explorer', { type: 'text', value: `first${formatDelegationRefTrailer('explorer-4')}` }),
+        broken,
+      ]),
+    ).toThrow('unreadable message');
+
+    expect(registry.get('explorer-4')).toBeUndefined();
+    expect(registry.register('explorer', 'next')).toBe('explorer-1');
+  });
+});
+
 describe('delegation result references — agent integration', () => {
   it('is off by default: no contextFromRefs in the schema and no [ref:] trailer', async () => {
     const { supervisor, supervisorPrompts } = buildAgents([
@@ -245,6 +365,25 @@ describe('delegation result references — agent integration', () => {
       messages: [],
     } as any)) as { text: string; ref?: string };
     expect(fg.ref).toBe('explorer-1');
+  });
+
+  it('runs the delegation as before when the conversation cannot be read for restoring', async () => {
+    const { supervisor, implementerPrompts } = buildAgents([]);
+    const tools = await supervisor.getToolsForExecution({ delegation: { enableResultReferences: true } });
+    const result = (await tools['agent-implementer']!.execute!({ prompt: 'Fix it', contextFromRefs: ['explorer-1'] }, {
+      toolCallId: 'fg-1',
+      messages: [
+        {
+          role: 'tool',
+          get content(): unknown {
+            throw new Error('unreadable message');
+          },
+        },
+      ],
+    } as any)) as { text: string; ref?: string };
+
+    expect(userText(implementerPrompts[0]!)).toContain('Fix it');
+    expect(result.ref).toBe('implementer-1');
   });
 
   it('supports the { ref, as, note } form', async () => {

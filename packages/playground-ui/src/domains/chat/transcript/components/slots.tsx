@@ -140,7 +140,6 @@ export function DefaultSuspension({ prompt }: { prompt: SuspensionPrompt }) {
   const { icon: ToolIcon, label, detail } = presentTool(prompt.toolName, prompt.suspendPayload ?? prompt.args);
   return (
     <ActivityItem
-      appearance="inline"
       className="my-2"
       icon={<ToolIcon aria-hidden />}
       label={label}

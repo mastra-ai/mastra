@@ -35,6 +35,6 @@ describe('standalone resumable Agent — only `@mastra/core/agent` imported', ()
     await observer.output.consumeStream();
     expect(await observer.output.text).toBe('hi');
     observer.detach();
-    await expect(agent.prepare('hi')).rejects.toThrow('createDurableAgent');
+    await expect(agent.prepare('hi')).rejects.toThrow('durable.executionEngine');
   });
 });

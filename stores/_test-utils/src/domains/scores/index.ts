@@ -418,6 +418,34 @@ export function createScoresTest({
           expect(page.scores.every(s => s.traceId === traceId && s.spanId === spanId)).toBe(true);
         }
       });
+
+      it('should retrieve scores across all spans of a trace, newest first', async () => {
+        const scorerId = `scorer-${randomUUID()}`;
+        const traceId = randomUUID();
+
+        const { score: rootScore } = await scoresStorage.saveScore(
+          createSampleScore({ scorerId, traceId, spanId: 'root' }),
+        );
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const { score: childScore } = await scoresStorage.saveScore(
+          createSampleScore({ scorerId, traceId, spanId: 'child' }),
+        );
+        await scoresStorage.saveScore(createSampleScore({ scorerId, traceId: randomUUID(), spanId: 'root' }));
+
+        const result = await scoresStorage.listScoresByTrace({
+          traceId,
+          pagination: { page: 0, perPage: 10 },
+        });
+
+        const ids = result.scores.map(score => score.id);
+        if (capabilities.deterministicScorePagination === true) {
+          expect(ids).toEqual([childScore.id, rootScore.id]);
+        } else {
+          expect(ids.sort()).toEqual([childScore.id, rootScore.id].sort());
+        }
+        expect(result.pagination.total).toBe(2);
+        expect(result.pagination.hasMore).toBe(false);
+      });
     }
 
     describe('multi-tenant filters', () => {

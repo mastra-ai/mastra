@@ -1,3 +1,4 @@
+import { resolveRouteBodyParseError } from '@mastra/server/server-adapter';
 import { Inject, Injectable } from '@nestjs/common';
 import type { NestMiddleware } from '@nestjs/common';
 import type { Request, Response, NextFunction } from 'express';
@@ -5,7 +6,9 @@ import express from 'express';
 
 import { MASTRA_OPTIONS } from '../constants';
 import type { MastraModuleOptions } from '../mastra.module';
+import { RouteHandlerService } from '../services/route-handler.service';
 import { DEFAULT_MAX_BODY_SIZE } from '../utils/constants';
+import { getMastraRoutePath } from '../utils/route-path';
 
 /**
  * Middleware that parses JSON request bodies.
@@ -18,7 +21,10 @@ import { DEFAULT_MAX_BODY_SIZE } from '../utils/constants';
 export class JsonBodyMiddleware implements NestMiddleware {
   private readonly jsonParser: ReturnType<typeof express.json>;
 
-  constructor(@Inject(MASTRA_OPTIONS) private readonly options: MastraModuleOptions) {
+  constructor(
+    @Inject(MASTRA_OPTIONS) private readonly options: MastraModuleOptions,
+    @Inject(RouteHandlerService) private readonly routeHandler: RouteHandlerService,
+  ) {
     const maxSize = options.bodyLimitOptions?.maxSize ?? DEFAULT_MAX_BODY_SIZE;
 
     this.jsonParser = express.json({
@@ -49,6 +55,17 @@ export class JsonBodyMiddleware implements NestMiddleware {
       return;
     }
 
-    this.jsonParser(req, res, next);
+    this.jsonParser(req, res, (error?: any) => {
+      if (error?.type === 'entity.parse.failed') {
+        const routePath = getMastraRoutePath(req.originalUrl.split('?')[0]!, this.options.prefix);
+        const route = routePath ? this.routeHandler.matchRoute(req.method.toUpperCase(), routePath)?.route : undefined;
+        if (route?.onBodyParseError) {
+          const { status, body } = resolveRouteBodyParseError(route, error);
+          res.status(status).json(body);
+          return;
+        }
+      }
+      next(error);
+    });
   }
 }

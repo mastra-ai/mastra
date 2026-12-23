@@ -16,7 +16,7 @@ import type {
 import { MastraVector, validateUpsert, validateTopK } from '@mastra/core/vector';
 
 import packageJson from '../../package.json';
-import { ElasticSearchFilterTranslator } from './filter';
+import { matchesEveryDocument, ElasticSearchFilterTranslator } from './filter';
 import type { ElasticSearchVectorFilter } from './filter';
 
 const METRIC_MAPPING = {
@@ -627,6 +627,15 @@ export class ElasticSearchVector extends MastraVector<ElasticSearchVectorFilter>
     try {
       const translator = new ElasticSearchFilterTranslator();
       const translatedFilter = translator.translate(filter);
+      if (matchesEveryDocument(translatedFilter)) {
+        throw new MastraError({
+          id: createVectorErrorId('ELASTICSEARCH', 'UPDATE_VECTOR_BY_FILTER', 'MATCH_ALL_FILTER'),
+          text: 'Cannot update with a filter that matches every vector',
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          details: { indexName, filter: JSON.stringify(filter) },
+        });
+      }
 
       // Build the update script
       const scriptSource: string[] = [];
@@ -645,7 +654,7 @@ export class ElasticSearchVector extends MastraVector<ElasticSearchVectorFilter>
       // Use update_by_query to update all matching documents
       await this.client.updateByQuery({
         index: indexName,
-        query: (translatedFilter as any) || { match_all: {} },
+        query: translatedFilter as any,
         script: {
           source: scriptSource.join('; '),
           params: scriptParams,
@@ -654,6 +663,7 @@ export class ElasticSearchVector extends MastraVector<ElasticSearchVectorFilter>
         refresh: true,
       });
     } catch (error) {
+      if (error instanceof MastraError) throw error;
       throw new MastraError(
         {
           id: createVectorErrorId('ELASTICSEARCH', 'UPDATE_VECTOR_BY_FILTER', 'FAILED'),
@@ -826,10 +836,19 @@ export class ElasticSearchVector extends MastraVector<ElasticSearchVectorFilter>
         // Delete by filter using delete_by_query
         const translator = new ElasticSearchFilterTranslator();
         const translatedFilter = translator.translate(filter);
+        if (matchesEveryDocument(translatedFilter)) {
+          throw new MastraError({
+            id: createVectorErrorId('ELASTICSEARCH', 'DELETE_VECTORS', 'MATCH_ALL_FILTER'),
+            text: 'Cannot delete with a filter that matches every vector',
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            details: { indexName, filter: JSON.stringify(filter) },
+          });
+        }
 
         await this.client.deleteByQuery({
           index: indexName,
-          query: (translatedFilter as any) || { match_all: {} },
+          query: translatedFilter as any,
           refresh: true,
         });
       }

@@ -7,7 +7,7 @@ description: "Browse StepFun (China) model IDs, capabilities, context windows, a
 
 # <img src="https://models.dev/logos/stepfun.svg" alt="StepFun (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />StepFun (China)
 
-Access 10 StepFun (China) models through Mastra's model router. Authentication is handled automatically using the `STEPFUN_API_KEY` environment variable.
+Access 11 StepFun (China) models through Mastra's model router. Authentication is handled automatically using the `STEPFUN_API_KEY` environment variable.
 
 Learn more in the [StepFun (China) documentation](https://platform.stepfun.com/docs/zh/overview/concept).
 
@@ -152,6 +152,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": null,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "stepfun/stepaudio-3-chat",
+    "imageInput": false,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": null,
+    "maxOutput": null,
+    "inputCost": 0.4022,
+    "outputCost": 3.2772
   }
 ]}
 />
@@ -192,7 +204,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "stepfun/stepaudio-2.5-tts"
+      ? "stepfun/stepaudio-3-chat"
       : "stepfun/step-1o-turbo-vision";
   }
 });

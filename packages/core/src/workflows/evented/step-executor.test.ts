@@ -265,6 +265,36 @@ describe('StepExecutor', () => {
     },
   );
 
+  it('records a value the step changed in place before spreading the state (#34091)', async () => {
+    const step = createStep({
+      id: 'in-place',
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      stateSchema: z.any(),
+      execute: async ({ state, setState }) => {
+        state.nested.items.push('added');
+        await setState({ ...state, flagged: true });
+        return {};
+      },
+    });
+
+    const result = await stepExecutor.execute({
+      workflowId: 'test-workflow',
+      entry: { type: 'step', step },
+      runId: 'test-run',
+      input: {},
+      stepResults: {},
+      state: { nested: { items: [] }, untouched: { count: 1 } },
+      requestContext,
+    });
+
+    expect(result.status).toBe('success');
+    const delta = JSON.stringify((result as any).__stateDelta);
+    expect(delta).toContain('"added"');
+    expect(delta).toContain('"flagged"');
+    expect(delta).not.toContain('"untouched"');
+  });
+
   it('should save only error message without stack trace when step fails', async () => {
     const errorMessage = 'Test error: step execution failed.';
     const thrownError = new Error(errorMessage);

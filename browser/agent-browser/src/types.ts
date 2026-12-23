@@ -39,7 +39,7 @@ export interface AgentBrowserConfigExtensions {
   storageState?: string;
 
   /**
-   * Alpha: opt into browser recording tools.
+   * Beta: opt into browser recording tools.
    *
    * Recording tools are disabled by default. Provide an output directory to add
    * `browser_record` and `browser_record_caption` to this browser's toolset.

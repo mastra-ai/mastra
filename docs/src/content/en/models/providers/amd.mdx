@@ -7,7 +7,7 @@ description: "Browse AMD Token Factory (China) model IDs, capabilities, and cont
 
 # <img src="https://models.dev/logos/amd.svg" alt="AMD Token Factory (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AMD Token Factory (China)
 
-Access 12 AMD Token Factory (China) models through Mastra's model router. Authentication is handled automatically using the `AMD_API_KEY` environment variable.
+Access 13 AMD Token Factory (China) models through Mastra's model router. Authentication is handled automatically using the `AMD_API_KEY` environment variable.
 
 Learn more in the [AMD Token Factory (China) documentation](https://developer.amd.com.cn/radeon/tokenfactory).
 
@@ -176,6 +176,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "amd/Qwen4-35B-A3B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
   }
 ]}
 />
@@ -216,7 +228,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "amd/Qwen3.8-Flash-Next"
+      ? "amd/Qwen4-35B-A3B"
       : "amd/DeepSeek-V4-Flash";
   }
 });

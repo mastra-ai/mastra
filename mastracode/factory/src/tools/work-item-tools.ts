@@ -50,7 +50,7 @@ export interface FactoryWorkItemToolDependencies {
   /** The project's intake routes, which place a filed card. */
   intakeRoutes?: IntakeRoutesReader;
   /** The board engine every stage move goes through; filing and moving items refuse while it is unavailable. */
-  boardEngine: Pick<FactoryBoardEngine, 'requestMove'> | undefined;
+  boardEngine: Pick<FactoryBoardEngine, 'requestMove' | 'runRetried'> | undefined;
   /** Writes audit rows with an explicit actor; tool calls have no HTTP request to read one from. */
   auditRecorder: AuditRecorder;
   /** Finds the caller session's source-control provider, whose linked repositories a card can name. */
@@ -465,6 +465,7 @@ export function createFactoryWorkItemTools(
           settled(
             await retryFactoryDecision({
               workItems: deps.workItems,
+              boardEngine: deps.boardEngine,
               boards: await toBoardSource(deps.boards).load(project),
               ...project,
               decisionId,

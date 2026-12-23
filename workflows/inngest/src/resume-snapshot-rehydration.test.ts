@@ -104,7 +104,7 @@ describe('Inngest workflow resume snapshot rehydration', () => {
         resume: expect.objectContaining({ stepResults: persistedStepResults }),
       }),
     );
-    expect(stepRun.mock.calls.map(([id]) => id)).not.toContain(expect.stringContaining('snapshot'));
+    expect(stepRun.mock.calls.filter(([id]) => /snapshot|resume-foreach/.test(id))).toEqual([]);
   });
 
   it('preserves state carried by legacy resume events', async () => {

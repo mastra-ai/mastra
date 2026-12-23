@@ -17,6 +17,9 @@
   "prConcurrentLimit": 30,
   "labels": ["automation"],
   "postUpdateOptions": ["pnpmDedupe"],
+  "toolSettings": {
+    "minimumReleaseAgeExcludeSecurityUpdates": true
+  },
   "rebaseWhen": "conflicted",
   "major": {
     "dependencyDashboardApproval": true

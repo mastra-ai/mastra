@@ -329,6 +329,38 @@ export class ScoresUpstash extends ScoresStorage {
     scores: ScoreRowData[];
     pagination: PaginationInfo;
   }> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination = { page: 0, perPage: 20 },
+    filters,
+  }: {
+    traceId: string;
+    pagination?: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<{
+    scores: ScoreRowData[];
+    pagination: PaginationInfo;
+  }> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<{
+    scores: ScoreRowData[];
+    pagination: PaginationInfo;
+  }> {
     const pattern = `${TABLE_SCORERS}:*`;
     const keys = await this.#db.scanKeys(pattern);
     const { page, perPage: perPageInput } = pagination;
@@ -357,7 +389,7 @@ export class ScoresUpstash extends ScoresStorage {
       .filter((row): row is Record<string, any> => {
         if (!row || typeof row !== 'object') return false;
         if (row.traceId !== traceId) return false;
-        if (row.spanId !== spanId) return false;
+        if (spanId !== undefined && row.spanId !== spanId) return false;
         if (!matchesTenancy(row, filters)) return false;
         return true;
       });

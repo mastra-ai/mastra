@@ -13,6 +13,13 @@ export const baselineBreakdown: MetricBreakdownResponse = {
     { dimensions: { traceId: 'trace-b1', name: INPUT }, value: 100, estimatedCost: 0.001, costUnit: 'usd' },
     { dimensions: { traceId: 'trace-b1', name: OUTPUT }, value: 40, estimatedCost: 0.002, costUnit: 'usd' },
     { dimensions: { traceId: 'trace-b2', name: INPUT }, value: 70, estimatedCost: null, costUnit: null },
+    // The LLM judge's calls, in its own scorer trace.
+    {
+      dimensions: { traceId: 'judge-b1', name: INPUT, rootEntityType: 'scorer' },
+      value: 500,
+      estimatedCost: 0.005,
+      costUnit: 'usd',
+    },
   ],
 };
 

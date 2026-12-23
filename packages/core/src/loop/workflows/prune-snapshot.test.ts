@@ -520,6 +520,17 @@ describe('pruneAgentLoopSnapshot stepResult.request strip', () => {
     expect(foreachOutput[1].suspendPayload).toEqual({ approval: { toolCallId: 'tool-1' } });
   });
 
+  it('keeps a successful run output that looks like a step record intact', () => {
+    const output = { status: 'done', resumePayload: { keep: true }, suspendPayload: { __streamState: 'user data' } };
+    const snapshot = {
+      status: 'success',
+      context: { input: {}, last: { status: 'success', output, startedAt: 1, endedAt: 2 } },
+      result: output,
+    } as unknown as WorkflowRunState;
+
+    expect(pruneAgentLoopSnapshot({ snapshot }).result).toEqual(output);
+  });
+
   it('is copy-on-write and does not mutate the caller snapshot', () => {
     const original = snapshotWith({
       step: { status: 'success', output: { stepResult: stepResult() } },

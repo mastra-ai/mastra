@@ -93,6 +93,7 @@ export const INITIAL_SIGNAL_ECHOES_KEY = createRunScopeKey<CreatedAgentSignal[]>
 // --- Tool payload transform ------------------------------------------------
 
 export const TOOL_PAYLOAD_TRANSFORM_KEY = createRunScopeKey<ToolPayloadTransformPolicy>('loop:toolPayloadTransform');
+export const TOOL_SCHEMA_COMPAT_KEY = createRunScopeKey<boolean>('loop:toolSchemaCompat');
 
 export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
   import('./shared/continuation-core').ContinuationStopCause | undefined
@@ -100,3 +101,9 @@ export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
 
 export const DELEGATION_FAILURE_KEY =
   createRunScopeKey<import('../observability/types').SpanTermination>('loop:delegationFailure');
+
+/**
+ * Usage of the step whose error ends the run, set before `onError` is called: that step's usage
+ * reaches the run's total only after `onError` returns.
+ */
+export const FAILED_STEP_USAGE_KEY = createRunScopeKey<LanguageModelUsage>('loop:failedStepUsage');

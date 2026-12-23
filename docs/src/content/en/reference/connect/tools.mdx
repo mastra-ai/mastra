@@ -30,68 +30,68 @@ See [Connect](/docs/mastra-platform/connect#add-tools-to-an-agent) to get starte
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'ToolsOptions | ((ctx?: ToolsResolverContext) => ToolsOptions | Promise<ToolsOptions>)',
-    description:
-      'Optional discovery and client configuration, or a callback returning it per request. See Per-request options below.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ToolsOptions',
-        parameters: [
-          {
-            name: 'projectId',
-            type: 'string',
-            description: 'Platform project whose connections to discover. Falls back to MASTRA_PROJECT_ID.',
-            isOptional: true,
-          },
-          {
-            name: 'providers',
-            type: 'string[] | Record<string, boolean | ToolsProviderOptions>',
-            description:
-              'Providers to resolve, keyed by provider ID. The array form is an allowlist: only the listed providers resolve, with default options. The record form leaves unlisted providers enabled and configures listed providers individually: true (or {}) enables one with defaults, false excludes it even when connected, and an options object adds per-provider settings. An enabled ID that matches no provider fails resolution with an invalid_options error. See Per-provider options below.',
-            isOptional: true,
-          },
-          {
-            name: 'allowTools',
-            type: 'string[]',
-            description:
-              'Default allowlist of tool keys or * globs applied to every provider without its own allowTools or disallowTools. Applied leniently per provider; an entry that matches nothing anywhere logs a warning. Mutually exclusive with the top-level disallowTools.',
-            isOptional: true,
-          },
-          {
-            name: 'disallowTools',
-            type: 'string[]',
-            description:
-              'Default denylist of tool keys or * globs applied to every provider without its own filter. Applied leniently per provider; an entry that matches nothing anywhere logs a warning. Mutually exclusive with the top-level allowTools.',
-            isOptional: true,
-          },
-          {
-            name: 'requireApproval',
-            type: 'boolean | string[]',
-            description:
-              'Default tool-approval policy applied to every provider without its own requireApproval. true gates every provider tool except the synthetic <provider>__list_connections helper; an array of keys or * globs gates matching provider tools, with the same exception. A provider opts out with requireApproval: false.',
-            isOptional: true,
-          },
-          {
-            name: 'client',
-            type: 'ConnectClientOptions',
-            description: 'Platform client overrides. See ConnectClientOptions below.',
-            isOptional: true,
-          },
-          {
-            name: 'ttlMs',
-            type: 'number',
-            description:
-              'How long a resolved snapshot stays fresh, in milliseconds. Default 30000. 0 revalidates on every resolution.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'ToolsOptions | ((ctx?: ToolsResolverContext) => ToolsOptions | Promise<ToolsOptions>)',
+      description:
+        'Optional discovery and client configuration, or a callback returning it per request. See Per-request options below.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ToolsOptions',
+          parameters: [
+            {
+              name: 'projectId',
+              type: 'string',
+              description: 'Platform project whose connections to discover. Falls back to MASTRA_PROJECT_ID.',
+              isOptional: true,
+            },
+            {
+              name: 'providers',
+              type: 'string[] | Record<string, boolean | ToolsProviderOptions>',
+              description:
+                'Providers to resolve, keyed by provider ID. The array form is an allowlist: only the listed providers resolve, with default options. The record form leaves unlisted providers enabled and configures listed providers individually: true (or {}) enables one with defaults, false excludes it even when connected, and an options object adds per-provider settings. An enabled ID that matches no provider fails resolution with an invalid_options error. See Per-provider options below.',
+              isOptional: true,
+            },
+            {
+              name: 'allowTools',
+              type: 'string[]',
+              description:
+                'Default allowlist of tool keys or * globs applied to every provider without its own allowTools or disallowTools. Applied leniently per provider; an entry that matches nothing anywhere logs a warning. Mutually exclusive with the top-level disallowTools.',
+              isOptional: true,
+            },
+            {
+              name: 'disallowTools',
+              type: 'string[]',
+              description:
+                'Default denylist of tool keys or * globs applied to every provider without its own filter. Applied leniently per provider; an entry that matches nothing anywhere logs a warning. Mutually exclusive with the top-level allowTools.',
+              isOptional: true,
+            },
+            {
+              name: 'requireApproval',
+              type: 'boolean | string[]',
+              description:
+                'Default tool-approval policy applied to every provider without its own requireApproval. true gates every provider tool except the synthetic <provider>__list_connections helper; an array of keys or * globs gates matching provider tools, with the same exception. A provider opts out with requireApproval: false.',
+              isOptional: true,
+            },
+            {
+              name: 'client',
+              type: 'ConnectClientOptions',
+              description: 'Platform client overrides. See ConnectClientOptions below.',
+              isOptional: true,
+            },
+            {
+              name: 'ttlMs',
+              type: 'number',
+              description:
+                'How long a resolved snapshot stays fresh, in milliseconds. Default 30000. 0 revalidates on every resolution.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### Per-request options
@@ -119,34 +119,34 @@ Each value in the `providers` record form is `true`, `false`, or a `ToolsProvide
 
 <PropertiesTable
   content={[
-  {
-    name: 'connectionId',
-    type: 'string',
-    description: 'Pin a specific connection ID, bypassing single-active-connection resolution.',
-    isOptional: true,
-  },
-  {
-    name: 'allowTools',
-    type: 'string[]',
-    description:
-      'Restrict the returned toolset to these tool keys or * globs (for example linear_get_*). An unknown key, or a glob matching nothing, fails resolution with an invalid_options error. Mutually exclusive with disallowTools. Setting it opts the provider out of the top-level defaults.',
-    isOptional: true,
-  },
-  {
-    name: 'disallowTools',
-    type: 'string[]',
-    description:
-      'Remove these tool keys or * globs from the returned toolset. An unknown key, or a glob matching nothing, fails resolution with an invalid_options error. Mutually exclusive with allowTools. Setting it opts the provider out of the top-level defaults.',
-    isOptional: true,
-  },
-  {
-    name: 'requireApproval',
-    type: 'boolean | string[]',
-    description:
-      'Tool-approval policy for this provider, applied to discovered MCP tools and generated HTTP tools alike. Tools require no approval by default. Pass true to require approval for every provider tool except the synthetic <provider>__list_connections helper, or an array of tool keys or * globs to require approval only for matching provider tools. An unknown name, or a glob matching nothing, fails resolution with an invalid_options error, so a typo never silently widens access. Setting it (including false) opts the provider out of the top-level requireApproval default.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'connectionId',
+      type: 'string',
+      description: 'Pin a specific connection ID, bypassing single-active-connection resolution.',
+      isOptional: true,
+    },
+    {
+      name: 'allowTools',
+      type: 'string[]',
+      description:
+        'Restrict the returned toolset to these tool keys or * globs (for example linear_get_*). An unknown key, or a glob matching nothing, fails resolution with an invalid_options error. Mutually exclusive with disallowTools. Setting it opts the provider out of the top-level defaults.',
+      isOptional: true,
+    },
+    {
+      name: 'disallowTools',
+      type: 'string[]',
+      description:
+        'Remove these tool keys or * globs from the returned toolset. An unknown key, or a glob matching nothing, fails resolution with an invalid_options error. Mutually exclusive with allowTools. Setting it opts the provider out of the top-level defaults.',
+      isOptional: true,
+    },
+    {
+      name: 'requireApproval',
+      type: 'boolean | string[]',
+      description:
+        'Tool-approval policy for this provider, applied to discovered MCP tools and generated HTTP tools alike. Tools require no approval by default. Pass true to require approval for every provider tool except the synthetic <provider>__list_connections helper, or an array of tool keys or * globs to require approval only for matching provider tools. An unknown name, or a glob matching nothing, fails resolution with an invalid_options error, so a typo never silently widens access. Setting it (including false) opts the provider out of the top-level requireApproval default.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### ConnectClientOptions
@@ -155,46 +155,46 @@ Every field except `fetch` and `resourceId` falls back to an environment variabl
 
 <PropertiesTable
   content={[
-  {
-    name: 'accessToken',
-    type: 'string',
-    description: 'Platform access token. Falls back to MASTRA_PLATFORM_ACCESS_TOKEN, then MASTRA_PLATFORM_SECRET_KEY.',
-    isOptional: true,
-  },
-  {
-    name: 'orgId',
-    type: 'string',
-    description: 'Organization ID. Falls back to MASTRA_ORG_ID; sent as the x-organization-id header when present.',
-    isOptional: true,
-  },
-  {
-    name: 'projectId',
-    type: 'string',
-    description:
-      'Project ID, sent as the x-mastra-project-id header so the platform can attribute proxy activity to the project. Falls back to MASTRA_PROJECT_ID; the header is omitted when absent.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description:
-      "End-user resource key the client acts for, sent as the x-mastra-resource-id header. Connection listings are scoped to global connections plus that resource's connections. Has no environment variable fallback.",
-    isOptional: true,
-  },
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description:
-      'Connect API base URL. Falls back to MASTRA_INTEGRATIONS_API_URL, then the regional default from MASTRA_PLATFORM_REGION (us or eu), then https://integrations.mastra.ai.',
-    isOptional: true,
-  },
-  {
-    name: 'fetch',
-    type: 'typeof globalThis.fetch',
-    description: 'Fetch implementation, for testing or custom transports. Defaults to globalThis.fetch.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'accessToken',
+      type: 'string',
+      description: 'Platform access token. Falls back to MASTRA_PLATFORM_ACCESS_TOKEN, then MASTRA_PLATFORM_SECRET_KEY.',
+      isOptional: true,
+    },
+    {
+      name: 'orgId',
+      type: 'string',
+      description: 'Organization ID. Falls back to MASTRA_ORG_ID; sent as the x-organization-id header when present.',
+      isOptional: true,
+    },
+    {
+      name: 'projectId',
+      type: 'string',
+      description:
+        'Project ID, sent as the x-mastra-project-id header so the platform can attribute proxy activity to the project. Falls back to MASTRA_PROJECT_ID; the header is omitted when absent.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description:
+        "End-user resource key the client acts for, sent as the x-mastra-resource-id header. Connection listings are scoped to global connections plus that resource's connections. Has no environment variable fallback.",
+      isOptional: true,
+    },
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description:
+        'Connect API base URL. Falls back to MASTRA_INTEGRATIONS_API_URL, then the regional default from MASTRA_PLATFORM_REGION (us or eu), then https://integrations.mastra.ai.',
+      isOptional: true,
+    },
+    {
+      name: 'fetch',
+      type: 'typeof globalThis.fetch',
+      description: 'Fetch implementation, for testing or custom transports. Defaults to globalThis.fetch.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## The resolver

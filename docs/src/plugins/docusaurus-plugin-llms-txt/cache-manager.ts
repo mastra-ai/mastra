@@ -98,3 +98,17 @@ export class CacheManager {
 export function computeHash(content: string): string {
   return crypto.createHash('md5').update(content).digest('hex')
 }
+
+/**
+ * Hash the page content without scripts, styles, and `<link>` tags.
+ * Docusaurus asset bundle hashes change whenever app code changes, even though the rendered
+ * page content is unchanged; hashing the raw HTML would invalidate every cached page.
+ */
+export function computePageHash(html: string): string {
+  return computeHash(
+    html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<link\b[^>]*>/gi, ''),
+  )
+}

@@ -117,12 +117,12 @@ describe('platform entry (src/mastra/index.ts)', () => {
   });
 
   it(
-    'keeps the default board engine when FACTORY_BOARD_ENGINE is unset or dispatcher',
+    'keeps the default workflow board engine when FACTORY_BOARD_ENGINE is unset or workflow',
     { timeout: 60_000 },
     async () => {
       await import('./index.js');
       vi.resetModules();
-      vi.stubEnv('FACTORY_BOARD_ENGINE', 'dispatcher');
+      vi.stubEnv('FACTORY_BOARD_ENGINE', ' workflow ');
       await import('./index.js');
 
       expect(factoryConfigs).toHaveLength(2);
@@ -131,14 +131,18 @@ describe('platform entry (src/mastra/index.ts)', () => {
     },
   );
 
-  it('runs boards on the workflow engine when FACTORY_BOARD_ENGINE is workflow', { timeout: 60_000 }, async () => {
-    vi.stubEnv('FACTORY_BOARD_ENGINE', ' workflow ');
-    const { createWorkflowBoardEngine } = await import('@mastra/factory');
-    await import('./index.js');
+  it(
+    'runs boards on the deprecated dispatcher engine when FACTORY_BOARD_ENGINE is dispatcher',
+    { timeout: 60_000 },
+    async () => {
+      vi.stubEnv('FACTORY_BOARD_ENGINE', 'dispatcher');
+      const { createDispatcherBoardEngine } = await import('@mastra/factory');
+      await import('./index.js');
 
-    expect(factoryConfigs).toHaveLength(1);
-    expect(factoryConfigs[0]?.boardEngine).toBe(createWorkflowBoardEngine);
-  });
+      expect(factoryConfigs).toHaveLength(1);
+      expect(factoryConfigs[0]?.boardEngine).toBe(createDispatcherBoardEngine);
+    },
+  );
 
   it('refuses to boot on an unknown FACTORY_BOARD_ENGINE', { timeout: 60_000 }, async () => {
     vi.stubEnv('FACTORY_BOARD_ENGINE', 'workflows');

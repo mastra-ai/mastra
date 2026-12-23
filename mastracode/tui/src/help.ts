@@ -1,4 +1,4 @@
-import { formatHeadlessUsageSections } from '@mastra/code-sdk/headless/index';
+import { formatHeadlessUsageSections } from '@mastra/code-sdk/headless/flags';
 import { ACP_OPTIONS, optionFlag, TUI_OPTIONS } from './cli-options.js';
 import type { CliOption } from './cli-options.js';
 import { COMMANDS, describeCommand, isHelpArg } from './commands.js';

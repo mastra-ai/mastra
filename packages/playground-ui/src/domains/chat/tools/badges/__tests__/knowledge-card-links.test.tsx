@@ -26,13 +26,6 @@ const renderBody = (markdown: string) =>
   );
 
 describe('Knowledge tool card body links', () => {
-  it('opens the page named by the whole [[a|b]] text when the result resolves it', () => {
-    renderBody('See [[org:acme#Holder/a|b]].');
-    expect(screen.getByRole('link', { name: 'org:acme#Holder/a|b' }).getAttribute('href')).toBe(
-      '/k?page=page-a-pipe-b',
-    );
-  });
-
   it('keeps an escaped \\| as part of the page it names, through markdown', () => {
     renderBody('See [[org:acme#Holder/a\\|b]].');
     expect(screen.getByRole('link', { name: 'org:acme#Holder/a|b' }).getAttribute('href')).toBe(
@@ -40,9 +33,10 @@ describe('Knowledge tool card body links', () => {
     );
   });
 
-  it('opens page a under its label when no page answers to the whole text', () => {
-    renderBody('See [[org:acme#Holder/a|the holder]].');
+  it('opens page a under its label from an unescaped |, even when a page answers to the whole text', () => {
+    renderBody('See [[org:acme#Holder/a|the holder]] and [[org:acme#Holder/a|b]].');
     expect(screen.getByRole('link', { name: 'the holder' }).getAttribute('href')).toBe('/k?page=page-a');
+    expect(screen.getByRole('link', { name: 'b' }).getAttribute('href')).toBe('/k?page=page-a');
   });
 
   it('keeps an escaped \\| as part of the page it names even when no page answers to it', () => {

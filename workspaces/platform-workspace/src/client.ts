@@ -56,7 +56,7 @@ function resolveProxyUrl(): string {
  * when the caller doesn't already pass an `AbortSignal`. Long-running routes
  * (e.g. `POST /sandbox/:id/exec`) pass their own longer signal.
  */
-const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export function requireOption<T>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${name} is required`);
@@ -114,8 +114,10 @@ export class PlatformApiError extends Error {
   readonly code: string | undefined;
   /** Human-readable proxy error message, when the response body matches `{ error: { message, type } }`. */
   readonly proxyMessage: string | undefined;
+  /** Delay the proxy asked for via `Retry-After` (delta-seconds form), in milliseconds. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, body: string) {
+  constructor(status: number, body: string, headers?: Headers) {
     const parsed = parseProxyError(body);
     const summary = parsed ? `${parsed.type}: ${parsed.message}` : body;
     super(`Platform proxy request failed with ${status}${summary ? `: ${summary}` : ''}`);
@@ -124,6 +126,10 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.type;
     this.proxyMessage = parsed?.message;
+    // Only delta-seconds (RFC 9110); HTTP-dates and malformed values fall back to the caller's default.
+    const retryAfter = headers?.get('retry-after')?.trim();
+    const retryAfterMs = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : NaN;
+    this.retryAfterMs = Number.isSafeInteger(retryAfterMs) ? retryAfterMs : undefined;
   }
 }
 
@@ -196,7 +202,7 @@ export class PlatformClient {
     const { query: _query, ...fetchOptions } = options;
     const response = await this.fetch(url, { ...fetchOptions, headers, signal });
     if (!response.ok) {
-      throw new PlatformApiError(response.status, await response.text());
+      throw new PlatformApiError(response.status, await response.text(), response.headers);
     }
     return response;
   }

@@ -1,10 +1,13 @@
+import { matchesKnowledgeProperties } from '@internal/core/knowledge-compat';
 import type {
+  SearchKnowledgePagesInput,
   KnowledgePage,
   KnowledgePageSearchHit,
   KnowledgePageStore,
   KnowledgeReadScope,
   KnowledgeSequenceItemRecord,
 } from '../storage';
+import { pageDigest, noteDigest } from './semantic';
 import type { KnowledgeSemanticCandidate } from './semantic';
 
 export type SearchHit =
@@ -41,15 +44,19 @@ export async function readSemanticPageHit(
   candidate: KnowledgeSemanticCandidate,
   read: KnowledgeReadScope,
   scopeIds?: string[],
+  properties?: SearchKnowledgePagesInput['properties'],
 ): Promise<KnowledgePageSearchHit | null> {
   if (candidate.kind === 'item') return null;
-  const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+  const inScope = (page: KnowledgePage) =>
+    (!scopeIds || scopeIds.includes(page.scopeId)) && matchesKnowledgeProperties(page.properties, properties);
   if (candidate.kind === 'page') {
     const page = await store.getPage({ id: candidate.id, read });
-    return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
+    return page && !page.deletedAt && !page.isScope && inScope(page) && pageDigest(page) === candidate.digest
+      ? { type: 'page', page }
+      : null;
   }
   const note = await store.getNote({ id: candidate.id, read });
-  if (!note || note.deletedAt) return null;
+  if (!note || note.deletedAt || noteDigest(note) !== candidate.digest) return null;
   const page = await store.getPage({ id: note.pageId, read });
   return page && !page.deletedAt && inScope(page) ? { type: 'note', page, note } : null;
 }

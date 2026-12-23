@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 35 providers (1263 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 37 providers (1335 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -21,6 +21,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | - | - | - |
 | <ProviderLogo slug="anthropic" mono /> [Anthropic](#anthropic) | `anthropic` | 12 |
 | <ProviderLogo slug="clerk" mono /> [Clerk](#clerk) | `clerk` | 42 |
+| <ProviderLogo slug="confluence" /> [Confluence](#confluence) | `confluence` | 36 |
 | <ProviderLogo slug="discord" /> [Discord](#discord) | `discord` | 34 |
 | <ProviderLogo slug="elevenlabs" mono /> [ElevenLabs](#elevenlabs) | `elevenlabs` | 35 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/exa.svg" /> [Exa](#exa) | `exa` | 3 |
@@ -54,6 +55,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo slug="snowflake" /> [Snowflake](#snowflake) | `snowflake` | 15 |
 | <ProviderLogo slug="supabase" /> [Supabase](#supabase) | `supabase` | 27 |
 | <ProviderLogo src="https://svgl.app/library/workos.svg" /> [WorkOS](#workos) | `workos` | 40 |
+| <ProviderLogo slug="zendesk" mono /> [Zendesk](#zendesk) | `zendesk` | 36 |
 
 ## Anthropic
 
@@ -122,6 +124,49 @@ Provider ID: `clerk` · 42 tools
 | `clerk_update_phone_number` | Update a Clerk phone number. |
 | `clerk_update_user` | Update a Clerk user. |
 | `clerk_verify_organization_domain` | Verify ownership of a Clerk organization domain. |
+
+## Confluence
+
+Provider ID: `confluence` · 36 tools
+
+| Tool | Description |
+| - | - |
+| `confluence_create_blog_post` | Create a Confluence blog post in a space. |
+| `confluence_create_footer_comment` | Create a footer comment on a page, blog post, attachment, or comment thread. |
+| `confluence_create_inline_comment` | Create an inline comment on a page or blog post selection. |
+| `confluence_create_page` | Create a Confluence page in a space. |
+| `confluence_create_page_property` | Create a content property on a Confluence page. |
+| `confluence_delete_attachment` | Delete a Confluence attachment by id. |
+| `confluence_delete_blog_post` | Delete a Confluence blog post by id. |
+| `confluence_delete_footer_comment` | Permanently delete a Confluence footer comment. |
+| `confluence_delete_inline_comment` | Permanently delete a Confluence inline comment. |
+| `confluence_delete_page` | Delete a Confluence page by id. |
+| `confluence_delete_page_property` | Delete a content property from a Confluence page. |
+| `confluence_get_attachment` | Retrieve a Confluence attachment by id. |
+| `confluence_get_blog_post` | Retrieve a Confluence blog post by id. |
+| `confluence_get_footer_comment` | Retrieve a Confluence footer comment by id. |
+| `confluence_get_inline_comment` | Retrieve a Confluence inline comment by id. |
+| `confluence_get_page` | Retrieve a Confluence page by id. |
+| `confluence_get_page_property` | Retrieve a content property from a Confluence page. |
+| `confluence_get_space` | Retrieve a Confluence space by id. |
+| `confluence_list_attachments` | List Confluence attachments across accessible content. |
+| `confluence_list_blog_posts` | List Confluence blog posts with pagination. |
+| `confluence_list_blog_posts_for_label` | List Confluence blog posts attached to a label. |
+| `confluence_list_page_attachments` | List attachments for a specific Confluence page. |
+| `confluence_list_page_footer_comments` | List footer comments for a Confluence page. |
+| `confluence_list_page_inline_comments` | List inline comments for a Confluence page. |
+| `confluence_list_page_properties` | List content properties for a Confluence page. |
+| `confluence_list_pages` | List Confluence pages with pagination |
+| `confluence_list_pages_for_label` | List Confluence pages attached to a label |
+| `confluence_list_space_blog_posts` | List blog posts in a specific Confluence space. |
+| `confluence_list_space_pages` | List pages in a specific Confluence space. |
+| `confluence_list_spaces` | List accessible Confluence spaces. |
+| `confluence_search_content` | Search Confluence content with CQL |
+| `confluence_update_blog_post` | Update a Confluence blog post by id. |
+| `confluence_update_footer_comment` | Update the body of a Confluence footer comment. |
+| `confluence_update_inline_comment` | Update the body or resolution state of a Confluence inline comment. |
+| `confluence_update_page` | Update a Confluence page by id |
+| `confluence_update_page_property` | Update a content property on a Confluence page. |
 
 ## Discord
 
@@ -1586,3 +1631,46 @@ Provider ID: `workos` · 40 tools
 | `workos_update_organization_membership` | Update roles for a WorkOS organization membership. |
 | `workos_update_user` | Update a WorkOS user. |
 | `workos_verify_organization_domain` | Verify a WorkOS organization domain. |
+
+## Zendesk
+
+Provider ID: `zendesk` · 36 tools
+
+| Tool | Description |
+| - | - |
+| `zendesk_archive_article` | Archive a Help Center article. Archived articles leave the Help Center and can be restored from the Guide admin archive. |
+| `zendesk_create_article` | Create a Help Center article in a section. |
+| `zendesk_create_category` | Create a Zendesk Help Center category |
+| `zendesk_create_organization` | Create an organization in Zendesk Support |
+| `zendesk_create_section` | Create a Zendesk Help Center section |
+| `zendesk_create_ticket` | Create a support ticket in Zendesk |
+| `zendesk_create_user` | Create a user in Zendesk Support. |
+| `zendesk_delete_category` | Delete a Help Center category and every section and article in it. This cannot be undone. |
+| `zendesk_delete_organization` | Delete an organization. Its users and tickets stay, but lose the organization. |
+| `zendesk_delete_section` | Delete a Help Center section and every article and subsection in it. This cannot be undone. |
+| `zendesk_delete_ticket` | Delete a ticket. Zendesk moves it to deleted tickets, where an admin can restore it for 30 days. |
+| `zendesk_delete_user` | Delete a Zendesk user |
+| `zendesk_get_article` | Retrieve a Zendesk Help Center article by ID. |
+| `zendesk_get_group` | Retrieve a group by ID. |
+| `zendesk_get_organization` | Retrieve an organization by ID. |
+| `zendesk_get_ticket` | Retrieve a ticket by ID. |
+| `zendesk_get_ticket_comments` | List comments for a ticket. |
+| `zendesk_get_ticket_field` | Retrieve a ticket field by ID. |
+| `zendesk_get_ticket_form` | Retrieve a ticket form by ID. |
+| `zendesk_get_user` | Retrieve a user by ID. |
+| `zendesk_list_articles` | List Zendesk Help Center articles with pagination |
+| `zendesk_list_groups` | List support groups |
+| `zendesk_list_macros` | List ticket macros available to the account |
+| `zendesk_list_organizations` | List organizations in Zendesk Support. |
+| `zendesk_list_permission_groups` | List Help Center permission groups, which decide who can edit and publish articles. Creating an article needs one. |
+| `zendesk_list_ticket_fields` | List ticket fields for the account. |
+| `zendesk_list_ticket_forms` | List ticket forms for the account. |
+| `zendesk_list_tickets` | List tickets in Zendesk Support |
+| `zendesk_list_users` | List users in Zendesk Support. |
+| `zendesk_list_views` | List ticket views for the account |
+| `zendesk_search_tickets` | Search tickets with Zendesk search syntax. |
+| `zendesk_update_article` | Change a Help Center article's section, visibility, labels, or placement. To change its title or body, use zendesk_update_article_translation. |
+| `zendesk_update_article_translation` | Change the title, body, or published state of one language of a Help Center article. Use the article's own locale to edit the original. |
+| `zendesk_update_organization` | Update an existing organization in Zendesk. |
+| `zendesk_update_ticket` | Update an existing ticket and optionally add a comment |
+| `zendesk_update_user` | Update an existing user. |

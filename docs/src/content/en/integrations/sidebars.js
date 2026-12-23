@@ -110,6 +110,15 @@ const sidebars = {
       items: [
         {
           type: 'doc',
+          id: 'documents/confluence',
+          label: 'Confluence',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/confluence?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/confluence/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'documents/google-docs',
           label: 'Google Docs',
           customProps: {
@@ -1334,6 +1343,15 @@ const sidebars = {
           label: 'HubSpot',
           customProps: {
             icon: 'https://cdn.simpleicons.org/hubspot?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'crm/zendesk',
+          label: 'Zendesk',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/zendesk?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/zendesk/white?viewbox=auto&size=28',
           },
         },
       ],

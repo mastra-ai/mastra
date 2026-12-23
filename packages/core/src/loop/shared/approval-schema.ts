@@ -28,3 +28,21 @@ const approvalSchema = toStandardSchema(
  * publishes byte-identical JSON.
  */
 export const approvalResumeSchema = JSON.stringify(standardSchemaToJSONSchema(approvalSchema));
+
+/**
+ * A suspension's `resumeSchema` (JSON string, JSON Schema object or Standard Schema)
+ * as a plain JSON Schema object that can be stored in the run snapshot.
+ */
+export function toResumeJsonSchema(schema: unknown): Record<string, unknown> | undefined {
+  if (typeof schema === 'string') {
+    try {
+      return JSON.parse(schema);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!schema || typeof schema !== 'object') return undefined;
+  if ('~standard' in schema)
+    return standardSchemaToJSONSchema(toStandardSchema(schema as any)) as Record<string, unknown>;
+  return schema as Record<string, unknown>;
+}

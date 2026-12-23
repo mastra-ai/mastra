@@ -1,22 +1,13 @@
-import { createPool } from 'mysql2/promise';
 import type { Pool } from 'mysql2/promise';
-import { afterAll, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
+import { useDisposableDatabase } from './test-database';
 import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-const database = process.env.MYSQL_DB || 'mastra';
-const pool = createPool({
-  host: process.env.MYSQL_HOST || 'localhost',
-  port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
-  database,
-  connectionLimit: 10,
-});
-afterAll(() => pool.end());
+const { database, pool } = await useDisposableDatabase('knowledge_search');
 
 /** Runs `between` once, right after the ranked note query and before anything reads the note's parent. */
 let between: (() => Promise<void>) | undefined;

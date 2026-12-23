@@ -321,54 +321,54 @@ const results = await store.query({
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'string',
-    description:
-      'Voyage AI model to embed with, for example `voyage-4`. MongoDB rejects a name it does not support and lists the ones it does.',
-  },
-  {
-    name: 'path',
-    type: 'string',
-    isOptional: true,
-    defaultValue: 'document',
-    description:
-      'Text field to embed. Defaults to the managed `document` field that `upsert({ documents })` writes. Point it at a field of your own to index an existing collection in place.',
-  },
-  {
-    name: 'similarity',
-    type: "'cosine' | 'dotProduct' | 'euclidean'",
-    isOptional: true,
-    description: "Vector similarity function. Defaults to MongoDB's own default when omitted.",
-  },
-  {
-    name: 'numDimensions',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1024',
-    description: 'Length of the generated embeddings. Common values are 256, 512, 1024, and 2048.',
-  },
-  {
-    name: 'quantization',
-    type: "'float' | 'scalar' | 'binary' | 'binaryNoRescore'",
-    isOptional: true,
-    defaultValue: 'scalar',
-    description: 'Storage format for the generated vectors.',
-  },
-  {
-    name: 'indexingMethod',
-    type: "'hnsw' | 'flat'",
-    isOptional: true,
-    defaultValue: 'hnsw',
-    description: 'Index structure for the vector field.',
-  },
-  {
-    name: 'hnswOptions',
-    type: '{ maxEdges?: number; numEdgeCandidates?: number }',
-    isOptional: true,
-    description: "Tuning for the HNSW graph. MongoDB's defaults suit most workloads.",
-  },
-]}
+    {
+      name: 'model',
+      type: 'string',
+      description:
+        'Voyage AI model to embed with, for example `voyage-4`. MongoDB rejects a name it does not support and lists the ones it does.',
+    },
+    {
+      name: 'path',
+      type: 'string',
+      isOptional: true,
+      defaultValue: 'document',
+      description:
+        'Text field to embed. Defaults to the managed `document` field that `upsert({ documents })` writes. Point it at a field of your own to index an existing collection in place.',
+    },
+    {
+      name: 'similarity',
+      type: "'cosine' | 'dotProduct' | 'euclidean'",
+      isOptional: true,
+      description: "Vector similarity function. Defaults to MongoDB's own default when omitted.",
+    },
+    {
+      name: 'numDimensions',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1024',
+      description: 'Length of the generated embeddings. Common values are 256, 512, 1024, and 2048.',
+    },
+    {
+      name: 'quantization',
+      type: "'float' | 'scalar' | 'binary' | 'binaryNoRescore'",
+      isOptional: true,
+      defaultValue: 'scalar',
+      description: 'Storage format for the generated vectors.',
+    },
+    {
+      name: 'indexingMethod',
+      type: "'hnsw' | 'flat'",
+      isOptional: true,
+      defaultValue: 'hnsw',
+      description: 'Index structure for the vector field.',
+    },
+    {
+      name: 'hnswOptions',
+      type: '{ maxEdges?: number; numEdgeCandidates?: number }',
+      isOptional: true,
+      description: "Tuning for the HNSW graph. MongoDB's defaults suit most workloads.",
+    },
+  ]}
 />
 
 Any other field the `autoEmbed` index definition accepts is forwarded to MongoDB as given, so options added after this release work without a package update. Anything omitted keeps MongoDB's default.
@@ -471,43 +471,43 @@ The diagram shows what `MongoDBVector` reads, writes, and drops in a bring-your-
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'uri',
-    type: 'string',
-    description: 'MongoDB connection string',
-  },
-  {
-    name: 'dbName',
-    type: 'string',
-    description: 'Name of the MongoDB database to use',
-  },
-  {
-    name: 'options',
-    type: 'MongoClientOptions',
-    isOptional: true,
-    description: 'Optional MongoDB client options',
-  },
-  {
-    name: 'embeddingFieldPath',
-    type: 'string',
-    isOptional: true,
-    defaultValue: 'embedding',
-    description:
-      "Path to the field that stores vector embeddings. Supports nested paths using dot notation (e.g., 'text.contentEmbedding').",
-  },
-  {
-    name: 'autoEmbed',
-    type: 'MongoDBAutoEmbedConfig',
-    isOptional: true,
-    description:
-      "Automated Embedding defaults for indexes this store creates, such as `{ model: 'voyage-4' }`. An index created without its own `autoEmbed` or `dimension` uses these settings, which makes the store embed text server-side instead of receiving vectors.",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance',
+    },
+    {
+      name: 'uri',
+      type: 'string',
+      description: 'MongoDB connection string',
+    },
+    {
+      name: 'dbName',
+      type: 'string',
+      description: 'Name of the MongoDB database to use',
+    },
+    {
+      name: 'options',
+      type: 'MongoClientOptions',
+      isOptional: true,
+      description: 'Optional MongoDB client options',
+    },
+    {
+      name: 'embeddingFieldPath',
+      type: 'string',
+      isOptional: true,
+      defaultValue: 'embedding',
+      description:
+        "Path to the field that stores vector embeddings. Supports nested paths using dot notation (e.g., 'text.contentEmbedding').",
+    },
+    {
+      name: 'autoEmbed',
+      type: 'MongoDBAutoEmbedConfig',
+      isOptional: true,
+      description:
+        "Automated Embedding defaults for indexes this store creates, such as `{ model: 'voyage-4' }`. An index created without its own `autoEmbed` or `dimension` uses these settings, which makes the store embed text server-side instead of receiving vectors.",
+    },
+  ]}
 />
 
 ## Methods
@@ -526,62 +526,62 @@ Creates a new vector index (collection) in MongoDB. When calls for the same new 
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Vector dimension (must match your embedding model). Required unless `autoEmbed` is set, where the embedding model determines the dimension. Passing both is an error.',
-  },
-  {
-    name: 'autoEmbed',
-    type: 'MongoDBAutoEmbedConfig',
-    isOptional: true,
-    description:
-      'Generate the embeddings in MongoDB instead of supplying vectors. See [Automated Embedding](#automated-embedding) for the supported fields.',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    isOptional: true,
-    defaultValue: 'cosine',
-    description: 'Distance metric for similarity search',
-  },
-  {
-    name: 'filterFields',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      "Metadata field names to declare as filter fields in the MongoDB vectorSearch index (registered as `metadata.<field>`). Queries that filter only on declared fields are pushed directly into `$vectorSearch` instead of pre-filtering candidate `_id`s, avoiding the 16 MB BSON limit on large result sets. Filters that reference an undeclared field, or use an operator `$vectorSearch` does not support, fall back to the pre-filter automatically. On a bring-your-own index, names are declared as written (for example, `lane` or `specs.gpu`), so `metadataMode: 'document'` filters can use them.",
-  },
-  {
-    name: 'collectionName',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Store the vectors on an existing (operational) collection instead of a managed collection named after the index. The collection is never created or dropped by this store when set. Defaults to `indexName`. A managed collection is created with `validationLevel: 'off'`, which has no effect without a validator. It lets Mastra tell a collection it created from one another client created at the same moment with other options, which Mastra adopts and never drops.",
-  },
-  {
-    name: 'searchIndexName',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Name for the MongoDB vectorSearch index created on the collection. Defaults to `${indexName}_vector_index`.',
-  },
-  {
-    name: 'allowWrites',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Deprecated, and removed in the next major version. Opts in to `upsert`, `updateVector`, `deleteVector`, and `deleteVectors` on a bring-your-own collection, which is read-only by default. Ignored for managed collections, which are always writable. The policy is persisted with the index registration and survives restarts. See the warning under [Indexing an existing collection](#indexing-an-existing-collection).',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Vector dimension (must match your embedding model). Required unless `autoEmbed` is set, where the embedding model determines the dimension. Passing both is an error.',
+    },
+    {
+      name: 'autoEmbed',
+      type: 'MongoDBAutoEmbedConfig',
+      isOptional: true,
+      description:
+        'Generate the embeddings in MongoDB instead of supplying vectors. See [Automated Embedding](#automated-embedding) for the supported fields.',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      isOptional: true,
+      defaultValue: 'cosine',
+      description: 'Distance metric for similarity search',
+    },
+    {
+      name: 'filterFields',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        "Metadata field names to declare as filter fields in the MongoDB vectorSearch index (registered as `metadata.<field>`). Queries that filter only on declared fields are pushed directly into `$vectorSearch` instead of pre-filtering candidate `_id`s, avoiding the 16 MB BSON limit on large result sets. Filters that reference an undeclared field, or use an operator `$vectorSearch` does not support, fall back to the pre-filter automatically. On a bring-your-own index, names are declared as written (for example, `lane` or `specs.gpu`), so `metadataMode: 'document'` filters can use them.",
+    },
+    {
+      name: 'collectionName',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Store the vectors on an existing (operational) collection instead of a managed collection named after the index. The collection is never created or dropped by this store when set. Defaults to `indexName`. A managed collection is created with `validationLevel: 'off'`, which has no effect without a validator. It lets Mastra tell a collection it created from one another client created at the same moment with other options, which Mastra adopts and never drops.",
+    },
+    {
+      name: 'searchIndexName',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Name for the MongoDB vectorSearch index created on the collection. Defaults to `${indexName}_vector_index`.',
+    },
+    {
+      name: 'allowWrites',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Deprecated, and removed in the next major version. Opts in to `upsert`, `updateVector`, `deleteVector`, and `deleteVectors` on a bring-your-own collection, which is read-only by default. Ignored for managed collections, which are always writable. The policy is persisted with the index registration and survives restarts. See the warning under [Indexing an existing collection](#indexing-an-existing-collection).',
+    },
+  ]}
 />
 
 ### `waitForIndexReady()`
@@ -590,26 +590,26 @@ Waits for an index to become ready after creation. Useful when you need to ensur
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to wait for',
-  },
-  {
-    name: 'timeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description: 'Maximum time to wait in milliseconds',
-  },
-  {
-    name: 'checkIntervalMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '2000',
-    description: 'Interval between status checks in milliseconds',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to wait for',
+    },
+    {
+      name: 'timeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description: 'Maximum time to wait in milliseconds',
+    },
+    {
+      name: 'checkIntervalMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '2000',
+      description: 'Interval between status checks in milliseconds',
+    },
+  ]}
 />
 
 ### `upsert()`
@@ -618,38 +618,38 @@ Adds or updates vectors and their metadata in the collection. On a bring-your-ow
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to insert into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    isOptional: true,
-    description:
-      'Array of embedding vectors. Required unless the index was created with `autoEmbed`, where MongoDB generates them from `documents` and supplying vectors is an error.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs (auto-generated if not provided)',
-  },
-  {
-    name: 'documents',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'Document text content to store alongside vectors. On an `autoEmbed` index this is the text MongoDB embeds, and it is required.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to insert into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      isOptional: true,
+      description:
+        'Array of embedding vectors. Required unless the index was created with `autoEmbed`, where MongoDB generates them from `documents` and supplying vectors is an error.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs (auto-generated if not provided)',
+    },
+    {
+      name: 'documents',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'Document text content to store alongside vectors. On an `autoEmbed` index this is the text MongoDB embeds, and it is required.',
+    },
+  ]}
 />
 
 ### `query()`
@@ -658,74 +658,74 @@ Searches for similar vectors with optional metadata filtering.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to search in',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    isOptional: true,
-    description: 'Query vector to find similar vectors for. Supply this or `queryText`, not both.',
-  },
-  {
-    name: 'queryText',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Text for MongoDB to embed at query time. `autoEmbed` indexes only, and mutually exclusive with `queryVector`. For full-text matching use `textQuery()` instead.',
-  },
-  {
-    name: 'model',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Embedding model for this query, overriding the index's. Requires `queryText`, and must be compatible with the index's model.",
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filters (applies to the `metadata` field)',
-  },
-  {
-    name: 'documentFilter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Filters on original document fields (not just metadata)',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include vector data in results',
-  },
-  {
-    name: 'numCandidates',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '20 * topK (capped at 10000)',
-    description:
-      'Number of candidates the HNSW graph considers before selecting top-K results. Higher values improve recall at the cost of latency. See: https://www.mongodb.com/docs/atlas/atlas-vector-search/vector-search-stage/',
-  },
-  {
-    name: 'metadataMode',
-    type: "'field' | 'document'",
-    isOptional: true,
-    defaultValue: 'field',
-    description:
-      "`'field'` (default) projects the managed `metadata`/`document` fields, and `filter` fields are matched against the `metadata` subdocument. `'document'` returns the full source document as `metadata` — use for bring-your-own operational collections whose documents have their own shape — and `filter` fields are matched against the **root** document (no `metadata.` prefix). The embedding field is omitted from `metadata` by default (to avoid payload bloat); set `includeVector: true` to retain it in `metadata` and also expose it as a top-level `vector`.",
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to search in',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      isOptional: true,
+      description: 'Query vector to find similar vectors for. Supply this or `queryText`, not both.',
+    },
+    {
+      name: 'queryText',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Text for MongoDB to embed at query time. `autoEmbed` indexes only, and mutually exclusive with `queryVector`. For full-text matching use `textQuery()` instead.',
+    },
+    {
+      name: 'model',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Embedding model for this query, overriding the index's. Requires `queryText`, and must be compatible with the index's model.",
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filters (applies to the `metadata` field)',
+    },
+    {
+      name: 'documentFilter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Filters on original document fields (not just metadata)',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include vector data in results',
+    },
+    {
+      name: 'numCandidates',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '20 * topK (capped at 10000)',
+      description:
+        'Number of candidates the HNSW graph considers before selecting top-K results. Higher values improve recall at the cost of latency. See: https://www.mongodb.com/docs/atlas/atlas-vector-search/vector-search-stage/',
+    },
+    {
+      name: 'metadataMode',
+      type: "'field' | 'document'",
+      isOptional: true,
+      defaultValue: 'field',
+      description:
+        "`'field'` (default) projects the managed `metadata`/`document` fields, and `filter` fields are matched against the `metadata` subdocument. `'document'` returns the full source document as `metadata` — use for bring-your-own operational collections whose documents have their own shape — and `filter` fields are matched against the **root** document (no `metadata.` prefix). The embedding field is omitted from `metadata` by default (to avoid payload bloat); set `includeVector: true` to retain it in `metadata` and also expose it as a top-level `vector`.",
+    },
+  ]}
 />
 
 #### BYO filter declarations after upgrading
@@ -756,36 +756,36 @@ Naming:
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the Mastra index whose collection will have the search index',
-  },
-  {
-    name: 'fields',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'Field names to index for full-text search. Use dot notation for nested fields, for example `metadata.name`. Omit for dynamic mapping (all string fields).',
-  },
-  {
-    name: 'searchIndexName',
-    type: 'string',
-    isOptional: true,
-    defaultValue:
-      '${collectionName}_search_index (or ${collectionName}_${indexName}_search_fields_index when `fields` is given)',
-    description:
-      'Name for the MongoDB Search index. When `fields` is provided and this is omitted, a distinct default name that is unique per logical index is used, so the field mapping is not shadowed by the auto-created dynamic index and two logical indexes on the same collection do not collide.',
-  },
-  {
-    name: 'waitUntilReady',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'When true, block until the provisioned full-text index reports READY before resolving. Defaults to false to avoid surprising latency; call `waitForSearchIndexReady()` explicitly if you prefer to await separately.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the Mastra index whose collection will have the search index',
+    },
+    {
+      name: 'fields',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'Field names to index for full-text search. Use dot notation for nested fields, for example `metadata.name`. Omit for dynamic mapping (all string fields).',
+    },
+    {
+      name: 'searchIndexName',
+      type: 'string',
+      isOptional: true,
+      defaultValue:
+        '${collectionName}_search_index (or ${collectionName}_${indexName}_search_fields_index when `fields` is given)',
+      description:
+        'Name for the MongoDB Search index. When `fields` is provided and this is omitted, a distinct default name that is unique per logical index is used, so the field mapping is not shadowed by the auto-created dynamic index and two logical indexes on the same collection do not collide.',
+    },
+    {
+      name: 'waitUntilReady',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'When true, block until the provisioned full-text index reports READY before resolving. Defaults to false to avoid surprising latency; call `waitForSearchIndexReady()` explicitly if you prefer to await separately.',
+    },
+  ]}
 />
 
 ```typescript
@@ -803,32 +803,32 @@ Waits for the full-text (BM25) search index of an index to become READY. `waitFo
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Logical name of the index whose text index to wait for',
-  },
-  {
-    name: 'searchIndexName',
-    type: 'string',
-    isOptional: true,
-    description: 'Override the resolved text-search index name',
-  },
-  {
-    name: 'timeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description: 'Maximum time to wait in milliseconds',
-  },
-  {
-    name: 'checkIntervalMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '2000',
-    description: 'Interval between status checks in milliseconds',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Logical name of the index whose text index to wait for',
+    },
+    {
+      name: 'searchIndexName',
+      type: 'string',
+      isOptional: true,
+      description: 'Override the resolved text-search index name',
+    },
+    {
+      name: 'timeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description: 'Maximum time to wait in milliseconds',
+    },
+    {
+      name: 'checkIntervalMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '2000',
+      description: 'Interval between status checks in milliseconds',
+    },
+  ]}
 />
 
 ```typescript
@@ -844,50 +844,50 @@ Metadata filters here (like `hybridQuery()`) are applied via a `$match` stage. F
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the Mastra index to search',
-  },
-  {
-    name: 'query',
-    type: 'string',
-    description: 'Full-text search query string',
-  },
-  {
-    name: 'paths',
-    type: 'string[]',
-    description: 'Field paths to search in (e.g., ["note", "description"])',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filters (applies to the `metadata` field)',
-  },
-  {
-    name: 'metadataMode',
-    type: "'field' | 'document'",
-    isOptional: true,
-    defaultValue: 'field',
-    description:
-      "`'field'` (default) projects the managed `metadata`/`document` fields. `'document'` returns the full source document as `metadata`.",
-  },
-  {
-    name: 'searchIndexName',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Override the resolved full-text search index name for this call. Defaults to the index persisted by `createSearchIndex()` / `createIndex()`.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the Mastra index to search',
+    },
+    {
+      name: 'query',
+      type: 'string',
+      description: 'Full-text search query string',
+    },
+    {
+      name: 'paths',
+      type: 'string[]',
+      description: 'Field paths to search in (e.g., ["note", "description"])',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filters (applies to the `metadata` field)',
+    },
+    {
+      name: 'metadataMode',
+      type: "'field' | 'document'",
+      isOptional: true,
+      defaultValue: 'field',
+      description:
+        "`'field'` (default) projects the managed `metadata`/`document` fields. `'document'` returns the full source document as `metadata`.",
+    },
+    {
+      name: 'searchIndexName',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Override the resolved full-text search index name for this call. Defaults to the index persisted by `createSearchIndex()` / `createIndex()`.',
+    },
+  ]}
 />
 
 ```typescript
@@ -905,82 +905,82 @@ Runs a hybrid search that fuses vector similarity with full-text results through
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the Mastra index to search',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    isOptional: true,
-    description: 'Query vector for the vector branch. Supply this or `queryText`, not both.',
-  },
-  {
-    name: 'queryText',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Text for MongoDB to embed for the vector branch. `autoEmbed` indexes only. Independent of `query`, so each branch can search for something different.',
-  },
-  {
-    name: 'model',
-    type: 'string',
-    isOptional: true,
-    description: "Embedding model for the vector branch, overriding the index's. Requires `queryText`.",
-  },
-  {
-    name: 'query',
-    type: 'string',
-    description: 'Full-text search query string',
-  },
-  {
-    name: 'paths',
-    type: 'string[]',
-    description: 'Field paths to search in for full-text (e.g., ["note", "description"])',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filters (applies to both vector and text branches)',
-  },
-  {
-    name: 'weights',
-    type: '{ vector?: number; text?: number }',
-    isOptional: true,
-    description: 'Relative weights for vector vs. text results in fusion (default: 1:1)',
-  },
-  {
-    name: 'numCandidates',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '20 * topK (capped at 10000)',
-    description: 'Number of candidates for the vector search branch',
-  },
-  {
-    name: 'metadataMode',
-    type: "'field' | 'document'",
-    isOptional: true,
-    defaultValue: 'field',
-    description:
-      "`'field'` (default) projects the managed `metadata`/`document` fields. `'document'` returns the full source document as `metadata`.",
-  },
-  {
-    name: 'textSearchIndexName',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Override the resolved full-text search index name for this call. Defaults to the index persisted by `createSearchIndex()` / `createIndex()`.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the Mastra index to search',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      isOptional: true,
+      description: 'Query vector for the vector branch. Supply this or `queryText`, not both.',
+    },
+    {
+      name: 'queryText',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Text for MongoDB to embed for the vector branch. `autoEmbed` indexes only. Independent of `query`, so each branch can search for something different.',
+    },
+    {
+      name: 'model',
+      type: 'string',
+      isOptional: true,
+      description: "Embedding model for the vector branch, overriding the index's. Requires `queryText`.",
+    },
+    {
+      name: 'query',
+      type: 'string',
+      description: 'Full-text search query string',
+    },
+    {
+      name: 'paths',
+      type: 'string[]',
+      description: 'Field paths to search in for full-text (e.g., ["note", "description"])',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filters (applies to both vector and text branches)',
+    },
+    {
+      name: 'weights',
+      type: '{ vector?: number; text?: number }',
+      isOptional: true,
+      description: 'Relative weights for vector vs. text results in fusion (default: 1:1)',
+    },
+    {
+      name: 'numCandidates',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '20 * topK (capped at 10000)',
+      description: 'Number of candidates for the vector search branch',
+    },
+    {
+      name: 'metadataMode',
+      type: "'field' | 'document'",
+      isOptional: true,
+      defaultValue: 'field',
+      description:
+        "`'field'` (default) projects the managed `metadata`/`document` fields. `'document'` returns the full source document as `metadata`.",
+    },
+    {
+      name: 'textSearchIndexName',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Override the resolved full-text search index name for this call. Defaults to the index persisted by `createSearchIndex()` / `createIndex()`.',
+    },
+  ]}
 />
 
 ```typescript
@@ -1033,147 +1033,147 @@ const results = await store.hybridQuery({
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Logical Mastra index identifying the collection and registered search indexes.',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Final result limit after fusion and optional reranking. Integer from 1 to 10000.',
-  },
-  {
-    name: 'filter',
-    type: 'MongoDBVectorFilter',
-    isOptional: true,
-    description:
-      'Filter applied to both retrieval branches before fusion. On managed indexes, keys target the managed metadata fields. On bring-your-own indexes, keys target source document fields. Filters on fields declared in `filterFields` run inside `$vectorSearch`. Other filters use the [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch), as in the flat form.',
-  },
-  {
-    name: 'weights',
-    type: '{ vector?: number; text?: number }',
-    isOptional: true,
-    description:
-      'Finite, non-negative fusion weights. Each omitted weight defaults to 1. At least one must be positive.',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Return each result's stored embedding as `vector`. Not supported on `autoEmbed` indexes, which throw an error.",
-  },
-  {
-    name: 'vector',
-    type: 'object',
-    description: 'Vector retrieval configuration. Supply exactly one of queryVector or query.',
-  },
-  {
-    name: 'vector.queryVector',
-    type: 'number[]',
-    isOptional: true,
-    description:
-      'Non-empty, finite embedding that you generate. Mutually exclusive with vector.query and vector.model. Not supported on `autoEmbed` indexes, which throw an error; use vector.query instead.',
-  },
-  {
-    name: 'vector.query',
-    type: 'string',
-    isOptional: true,
-    description: 'Non-empty text for MongoDB to embed. Requires an autoEmbed index and is independent of text.query.',
-  },
-  {
-    name: 'vector.model',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Query embedding model override. Requires vector.query and must be compatible with the index model. Independent of rerank.model.',
-  },
-  {
-    name: 'vector.limit',
-    type: 'number',
-    isOptional: true,
-    defaultValue: 'min(10000, max(4 * topK, 20))',
-    description: 'Maximum vector results contributed to fusion. Integer from 1 to 10000.',
-  },
-  {
-    name: 'vector.numCandidates',
-    type: 'number',
-    isOptional: true,
-    defaultValue: 'min(10000, 20 * vector.limit)',
-    description:
-      'Vector search candidates. Integer from 1 to 10000. An explicit value is sent to MongoDB unchanged, which rejects a value below the resolved `vector.limit`.',
-  },
-  {
-    name: 'vector.searchIndexName',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Bring-your-own collections only. Search this existing vector index instead of the registered one. With this option, filters always use the [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch), so the index must declare `_id` as a filter field. It must also index the registered embedding field with the same embedding mode (vectors or `autoEmbed`); otherwise MongoDB rejects the query. Managed indexes throw an error.',
-  },
-  {
-    name: 'text',
-    type: 'object',
-    description: 'Full-text retrieval configuration, independent of vector retrieval.',
-  },
-  {
-    name: 'text.query',
-    type: 'string',
-    description: 'Non-empty full-text query.',
-  },
-  {
-    name: 'text.paths',
-    type: 'string[]',
-    description: 'Non-empty array of indexed source field paths for full-text matching.',
-  },
-  {
-    name: 'text.searchIndexName',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Bring-your-own collections only. Search this existing full-text index instead of the registered one. Managed indexes throw an error.',
-  },
-  {
-    name: 'text.limit',
-    type: 'number',
-    isOptional: true,
-    defaultValue: 'min(10000, max(4 * topK, 20))',
-    description: 'Maximum text results contributed to fusion. Integer from 1 to 10000.',
-  },
-  {
-    name: 'rerank',
-    type: 'object',
-    isOptional: true,
-    description: 'Enable native reranking after fusion. Omit for hybrid retrieval only. An empty object is invalid.',
-  },
-  {
-    name: 'rerank.query',
-    type: 'string',
-    description: 'Required when rerank is supplied. Non-empty relevance query, independent of both retrieval queries.',
-  },
-  {
-    name: 'rerank.paths',
-    type: 'string[]',
-    description:
-      'Required when rerank is supplied. Non-empty array of source fields used to judge relevance. MongoDB returns an error if any candidate document lacks a specified field.',
-  },
-  {
-    name: 'rerank.model',
-    type: 'string',
-    isOptional: true,
-    defaultValue: 'rerank-2.5',
-    description: 'Native reranking model, independent of the embedding model. MongoDB determines model availability.',
-  },
-  {
-    name: 'rerank.numDocsToRerank',
-    type: 'number',
-    description:
-      'Required when rerank is supplied. Maximum fused documents to rerank and return before topK. Integer from 1 to 1000.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Logical Mastra index identifying the collection and registered search indexes.',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Final result limit after fusion and optional reranking. Integer from 1 to 10000.',
+    },
+    {
+      name: 'filter',
+      type: 'MongoDBVectorFilter',
+      isOptional: true,
+      description:
+        'Filter applied to both retrieval branches before fusion. On managed indexes, keys target the managed metadata fields. On bring-your-own indexes, keys target source document fields. Filters on fields declared in `filterFields` run inside `$vectorSearch`. Other filters use the [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch), as in the flat form.',
+    },
+    {
+      name: 'weights',
+      type: '{ vector?: number; text?: number }',
+      isOptional: true,
+      description:
+        'Finite, non-negative fusion weights. Each omitted weight defaults to 1. At least one must be positive.',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Return each result's stored embedding as `vector`. Not supported on `autoEmbed` indexes, which throw an error.",
+    },
+    {
+      name: 'vector',
+      type: 'object',
+      description: 'Vector retrieval configuration. Supply exactly one of queryVector or query.',
+    },
+    {
+      name: 'vector.queryVector',
+      type: 'number[]',
+      isOptional: true,
+      description:
+        'Non-empty, finite embedding that you generate. Mutually exclusive with vector.query and vector.model. Not supported on `autoEmbed` indexes, which throw an error; use vector.query instead.',
+    },
+    {
+      name: 'vector.query',
+      type: 'string',
+      isOptional: true,
+      description: 'Non-empty text for MongoDB to embed. Requires an autoEmbed index and is independent of text.query.',
+    },
+    {
+      name: 'vector.model',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Query embedding model override. Requires vector.query and must be compatible with the index model. Independent of rerank.model.',
+    },
+    {
+      name: 'vector.limit',
+      type: 'number',
+      isOptional: true,
+      defaultValue: 'min(10000, max(4 * topK, 20))',
+      description: 'Maximum vector results contributed to fusion. Integer from 1 to 10000.',
+    },
+    {
+      name: 'vector.numCandidates',
+      type: 'number',
+      isOptional: true,
+      defaultValue: 'min(10000, 20 * vector.limit)',
+      description:
+        'Vector search candidates. Integer from 1 to 10000. An explicit value is sent to MongoDB unchanged, which rejects a value below the resolved `vector.limit`.',
+    },
+    {
+      name: 'vector.searchIndexName',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Bring-your-own collections only. Search this existing vector index instead of the registered one. With this option, filters always use the [`_id` pre-filter](#filters-that-cant-run-inside-vectorsearch), so the index must declare `_id` as a filter field. It must also index the registered embedding field with the same embedding mode (vectors or `autoEmbed`); otherwise MongoDB rejects the query. Managed indexes throw an error.',
+    },
+    {
+      name: 'text',
+      type: 'object',
+      description: 'Full-text retrieval configuration, independent of vector retrieval.',
+    },
+    {
+      name: 'text.query',
+      type: 'string',
+      description: 'Non-empty full-text query.',
+    },
+    {
+      name: 'text.paths',
+      type: 'string[]',
+      description: 'Non-empty array of indexed source field paths for full-text matching.',
+    },
+    {
+      name: 'text.searchIndexName',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Bring-your-own collections only. Search this existing full-text index instead of the registered one. Managed indexes throw an error.',
+    },
+    {
+      name: 'text.limit',
+      type: 'number',
+      isOptional: true,
+      defaultValue: 'min(10000, max(4 * topK, 20))',
+      description: 'Maximum text results contributed to fusion. Integer from 1 to 10000.',
+    },
+    {
+      name: 'rerank',
+      type: 'object',
+      isOptional: true,
+      description: 'Enable native reranking after fusion. Omit for hybrid retrieval only. An empty object is invalid.',
+    },
+    {
+      name: 'rerank.query',
+      type: 'string',
+      description: 'Required when rerank is supplied. Non-empty relevance query, independent of both retrieval queries.',
+    },
+    {
+      name: 'rerank.paths',
+      type: 'string[]',
+      description:
+        'Required when rerank is supplied. Non-empty array of source fields used to judge relevance. MongoDB returns an error if any candidate document lacks a specified field.',
+    },
+    {
+      name: 'rerank.model',
+      type: 'string',
+      isOptional: true,
+      defaultValue: 'rerank-2.5',
+      description: 'Native reranking model, independent of the embedding model. MongoDB determines model availability.',
+    },
+    {
+      name: 'rerank.numDocsToRerank',
+      type: 'number',
+      description:
+        'Required when rerank is supplied. Maximum fused documents to rerank and return before topK. Integer from 1 to 1000.',
+    },
+  ]}
 />
 
 Returns `QueryResult[]` in final relevance order. `score` is the native reranking score when reranking is enabled, or the fusion score otherwise. These scores use different scales.
@@ -1186,12 +1186,12 @@ Returns information about the index (collection).
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection to describe',
+    },
+  ]}
 />
 
 Returns:
@@ -1239,12 +1239,12 @@ The BYO classification is recorded durably when the index is created, so it's ap
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Logical name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Logical name of the index to delete',
+    },
+  ]}
 />
 
 #### Cleanup errors and logs
@@ -1308,12 +1308,12 @@ Calling it again for a claimed index does nothing. It never overwrites another r
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Logical name of the managed index to claim',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Logical name of the managed index to claim',
+    },
+  ]}
 />
 
 `claimLegacyIndex()` throws these errors:
@@ -1350,41 +1350,41 @@ Update a single vector by ID or by metadata filter. Either `id` or `filter` must
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the vector entry to update (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
-  },
-  {
-    name: 'update',
-    type: 'object',
-    description: 'Update data containing vector and/or metadata',
-  },
-  {
-    name: 'update.vector',
-    type: 'number[]',
-    isOptional: true,
-    description: 'New vector data to update',
-  },
-  {
-    name: 'update.metadata',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'New metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the vector entry to update (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
+    },
+    {
+      name: 'update',
+      type: 'object',
+      description: 'Update data containing vector and/or metadata',
+    },
+    {
+      name: 'update.vector',
+      type: 'number[]',
+      isOptional: true,
+      description: 'New vector data to update',
+    },
+    {
+      name: 'update.metadata',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'New metadata to update',
+    },
+  ]}
 />
 
 ### `deleteVector()`
@@ -1393,17 +1393,17 @@ Deletes a specific vector entry from an index by its ID.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector entry to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector entry to delete',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -1412,24 +1412,24 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the collection containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Array of vector IDs to delete (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the collection containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Array of vector IDs to delete (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
+    },
+  ]}
 />
 
 ### `disconnect()`

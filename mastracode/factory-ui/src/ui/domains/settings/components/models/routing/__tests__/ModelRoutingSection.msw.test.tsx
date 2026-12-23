@@ -115,6 +115,27 @@ describe('ModelRoutingSection', () => {
     ).toEqual(['Chats:Personal defaultsFactory defaults']);
   });
 
+  it.each([
+    { from: 'hybrid', to: 'Personal', warns: true },
+    { from: 'factory', to: 'Personal', warns: true },
+    { from: 'hybrid', to: 'Factory', warns: false },
+    { from: 'user', to: 'Hybrid', warns: false },
+  ] as const)('warns that started work items stop: $from to $to is $warns', async ({ from, to, warns }) => {
+    stubFactory(from);
+    const user = userEvent.setup();
+    renderRoutingSection();
+
+    await waitFor(() =>
+      expect(routing({ hybrid: 'Hybrid', factory: 'Factory', user: 'Personal' }[from])).toBeChecked(),
+    );
+    await user.click(routing(to));
+
+    const dialog = await screen.findByRole('alertdialog', { name: `Switch model routing to ${to}?` });
+    const warning = within(dialog).queryByText(/Work items the Factory has already started will stop/);
+    if (warns) expect(warning).toBeInTheDocument();
+    else expect(warning).not.toBeInTheDocument();
+  });
+
   it('keeps the saved routing when the switch is cancelled', async () => {
     const patchedBodies = stubFactory('user');
     const user = userEvent.setup();

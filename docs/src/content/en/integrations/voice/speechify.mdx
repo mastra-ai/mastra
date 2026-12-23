@@ -100,43 +100,43 @@ The script prints `Voice works: received <n> bytes of audio`. If it throws, chec
 
 <PropertiesTable
   content={[
-  {
-    name: 'speechModel',
-    type: 'SpeechifyConfig',
-    description: 'Configuration for text-to-speech functionality',
-    isOptional: true,
-    defaultValue: "{ name: 'simba-3.5' }",
-    properties: [
-      {
-        type: 'SpeechifyConfig',
-        parameters: [
-          {
-            name: 'name',
-            type: 'SpeechifyModel',
-            description:
-              "The Speechify model to use ('simba-3.5', 'simba-3.2', 'simba-3.0', or the legacy 'simba-english' and 'simba-multilingual')",
-            isOptional: true,
-            defaultValue: "'simba-3.5'",
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'Speechify API key. Falls back to SPEECHIFY_API_KEY environment variable',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'speaker',
-    type: 'SpeechifyVoiceId',
-    description:
-      "Default voice ID to use for speech synthesis. Any id from Speechify's catalog; every catalog voice works on simba-3.5. simba-3.2 accepts English voices only",
-    isOptional: true,
-    defaultValue: "'harper_32' for the Simba 3 models, otherwise 'george'",
-  },
-]}
+    {
+      name: 'speechModel',
+      type: 'SpeechifyConfig',
+      description: 'Configuration for text-to-speech functionality',
+      isOptional: true,
+      defaultValue: "{ name: 'simba-3.5' }",
+      properties: [
+        {
+          type: 'SpeechifyConfig',
+          parameters: [
+            {
+              name: 'name',
+              type: 'SpeechifyModel',
+              description:
+                "The Speechify model to use ('simba-3.5', 'simba-3.2', 'simba-3.0', or the legacy 'simba-english' and 'simba-multilingual')",
+              isOptional: true,
+              defaultValue: "'simba-3.5'",
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'Speechify API key. Falls back to SPEECHIFY_API_KEY environment variable',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'speaker',
+      type: 'SpeechifyVoiceId',
+      description:
+        "Default voice ID to use for speech synthesis. Any id from Speechify's catalog; every catalog voice works on simba-3.5. simba-3.2 accepts English voices only",
+      isOptional: true,
+      defaultValue: "'harper_32' for the Simba 3 models, otherwise 'george'",
+    },
+  ]}
 />
 
 ## Methods
@@ -147,66 +147,66 @@ Converts text to speech using the configured speech model and voice.
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'string | NodeJS.ReadableStream',
-    description: 'Text to convert to speech. If a stream is provided, it will be converted to text first.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'speaker',
-            type: 'string',
-            description: 'Override the default speaker for this request',
-            isOptional: true,
-            defaultValue: "Constructor's speaker value",
-          },
-          {
-            name: 'model',
-            type: 'SpeechifyModel',
-            description: 'Override the default model for this request',
-            isOptional: true,
-            defaultValue: "Constructor's model value",
-          },
-          {
-            name: 'language',
-            type: 'string',
-            description: "Locale of the text, such as 'pt-BR'. On simba-3.5 any voice speaks it",
-            isOptional: true,
-            defaultValue: "The voice's own locale",
-          },
-          {
-            name: 'audioFormat',
-            type: "'mp3' | 'ogg' | 'aac' | 'pcm'",
-            description: 'Container of the audio stream',
-            isOptional: true,
-            defaultValue: "'mp3'",
-          },
-          {
-            name: 'outputFormat',
-            type: 'string',
-            description: "Sample rate and bitrate, such as 'mp3_24000_128' or 'pcm_16000'",
-            isOptional: true,
-          },
-          {
-            name: 'options',
-            type: 'object',
-            description: 'Synthesis switches such as { loudness_normalization: true }',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'input',
+      type: 'string | NodeJS.ReadableStream',
+      description: 'Text to convert to speech. If a stream is provided, it will be converted to text first.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'speaker',
+              type: 'string',
+              description: 'Override the default speaker for this request',
+              isOptional: true,
+              defaultValue: "Constructor's speaker value",
+            },
+            {
+              name: 'model',
+              type: 'SpeechifyModel',
+              description: 'Override the default model for this request',
+              isOptional: true,
+              defaultValue: "Constructor's model value",
+            },
+            {
+              name: 'language',
+              type: 'string',
+              description: "Locale of the text, such as 'pt-BR'. On simba-3.5 any voice speaks it",
+              isOptional: true,
+              defaultValue: "The voice's own locale",
+            },
+            {
+              name: 'audioFormat',
+              type: "'mp3' | 'ogg' | 'aac' | 'pcm'",
+              description: 'Container of the audio stream',
+              isOptional: true,
+              defaultValue: "'mp3'",
+            },
+            {
+              name: 'outputFormat',
+              type: 'string',
+              description: "Sample rate and bitrate, such as 'mp3_24000_128' or 'pcm_16000'",
+              isOptional: true,
+            },
+            {
+              name: 'options',
+              type: 'object',
+              description: 'Synthesis switches such as { loudness_normalization: true }',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Returns: `Promise<NodeJS.ReadableStream>`
@@ -217,32 +217,32 @@ Returns every voice the API key can use, read live from Speechify's catalog. Eac
 
 <PropertiesTable
   content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Unique identifier for the voice',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Display name of the voice',
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: 'Language code for the voice',
-  },
-  {
-    name: 'gender',
-    type: 'string',
-    description: 'Gender of the voice',
-  },
-  {
-    name: 'models',
-    type: 'string[]',
-    description: 'Models that render this voice',
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Unique identifier for the voice',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Display name of the voice',
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: 'Language code for the voice',
+    },
+    {
+      name: 'gender',
+      type: 'string',
+      description: 'Gender of the voice',
+    },
+    {
+      name: 'models',
+      type: 'string[]',
+      description: 'Models that render this voice',
+    },
+  ]}
 />
 
 ### `listen()`

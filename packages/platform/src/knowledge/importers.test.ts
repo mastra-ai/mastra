@@ -122,3 +122,23 @@ it('refuses importers on a core without importer support, and starts without the
     Object.defineProperty(Knowledge.prototype, 'importers', descriptor);
   }
 });
+
+it('advertises declared replay fields without constructing the importer', () => {
+  const constructed = vi.fn();
+  class Field extends HelpSpotImporter {
+    static readonly supportsReplay = true;
+    replay = constructed() ?? (async () => {});
+  }
+  const k = new PlatformKnowledge({ ...connection, importers: [Field] });
+  expect(k.importerReplayProtocol('helpspot')).toBe('replay-v1');
+  expect(constructed).not.toHaveBeenCalled();
+});
+
+it('advertises replay only for classes with the callback', () => {
+  class Replay extends HelpSpotImporter {
+    async replay() {}
+  }
+  const k = new PlatformKnowledge({ ...connection, importers: [Replay, UploadsImporter] });
+  expect(k.importerReplayProtocol('helpspot')).toBe('replay-v1');
+  expect(k.importerReplayProtocol('uploads')).toBeUndefined();
+});
