@@ -2924,7 +2924,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 }
               };
               // Recalled messages are saved whole, so the save first checks that none changed in storage
-              // since the recall; otherwise it would put back a copy missing what was saved meanwhile.
+              // since the recall; otherwise it would put back a copy missing what was saved meanwhile, or
+              // restore a message deleted meanwhile.
               let recalledSnapshot: Map<string, string> | undefined;
               const snapshotOf = (messages: any[]) =>
                 new Map(messages.map((m: any) => [m.id as string, JSON.stringify(m.content)]));
@@ -2937,7 +2938,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 });
                 const stored = snapshotOf(messages);
                 for (const [id, content] of recalledSnapshot) {
-                  if (stored.has(id) && stored.get(id) !== content) throw new RecalledThreadChangedError();
+                  if (stored.get(id) !== content) throw new RecalledThreadChangedError();
                 }
               };
               const canRecall = !list && info.disposition !== 'awaited' && memory && (await mayRecall());

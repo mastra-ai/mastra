@@ -1916,4 +1916,20 @@ describe('background results applied on a worker that did not start the run', ()
     expect(parts.filter((p: any) => p.type === 'text')).toHaveLength(saves);
     expect(state.storedResults()).toEqual(['Background task started', 'Background task started']);
   });
+
+  it('does not restore a message deleted after this worker read it', async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    let deleted = false;
+    state = await setup({
+      duringRecall: () => {
+        if (deleted) return;
+        deleted = true;
+        state.store.delete('asst-1');
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.store.has('asst-1')).toBe(false);
+  });
 });
