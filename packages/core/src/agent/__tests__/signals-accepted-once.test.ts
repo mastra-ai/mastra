@@ -397,6 +397,39 @@ describe('a signal sent again under the same id', () => {
     }
   });
 
+  it('is new input for a later run that reuses the run id', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const target = { resourceId: 'reused-run-user', threadId: 'reused-run-thread' };
+    const signal = createSignal({ id: 'reused-run-signal', type: 'user-message', contents: 'the build finished' });
+    const memory = new MockMemory();
+
+    for (const turn of ['first', 'second']) {
+      const { model, releaseFirst } = createBlockingFirstTextStreamModel(`${turn} answer`, `${turn} follow-up`);
+      const agent = new Agent({ id: 'reused-run', name: 'Agent', instructions: 'Test', model, pubsub, memory });
+      try {
+        const run = await agent.stream(`${turn} question`, {
+          runId: 'chosen-run-id',
+          memory: { resource: target.resourceId, thread: target.threadId },
+        });
+        const consumed = run.consumeStream();
+        await waitForCondition(() => model.doStreamCalls.length === 1, 5_000);
+        await expect(agent.sendSignal(signal, target).accepted).resolves.toMatchObject({
+          action: 'deliver',
+          runId: 'chosen-run-id',
+        });
+        await pubsub.flush();
+        releaseFirst();
+        await consumed;
+        await run._waitUntilFinished();
+        await pubsub.flush();
+
+        expect(model.doStreamCalls, `model calls of the ${turn} run`).toHaveLength(2);
+      } finally {
+        releaseFirst();
+      }
+    }
+  });
+
   it('starts a new run when the first one completed and nothing marks it as a retry', async () => {
     const thread = await claimedThread('completed');
     try {
