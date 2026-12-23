@@ -11082,7 +11082,9 @@ export class AgentThreadStreamRuntime {
         activeRecord = undefined;
       }
 
-      // Persist and discard depend on thread activity, but delivery must stay with the addressed agent.
+      // Resolve the active run for clients that know the thread/resource but not the run ID.
+      // Delivery must stay with the addressed agent, while persist and discard depend on
+      // thread activity regardless of which agent owns the active run.
       if (activeRecord && (activeRecord.agent.id === agent.id || activeBehavior !== 'deliver')) {
         runId = activeRecord.runId;
       } else if (activeRunId && !activeRecord) {
