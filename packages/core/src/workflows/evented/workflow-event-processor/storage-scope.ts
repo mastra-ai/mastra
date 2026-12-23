@@ -66,6 +66,11 @@ export function currentStorageVersion(): 1 | 2 {
   return scopes.getStore()?.storageVersion ?? 1;
 }
 
+/** The stored state of `runId` as this dispatch holds it, or undefined on storage v1. */
+export function storedStateBase(runId: string): Record<string, unknown> | undefined {
+  return scopes.getStore()?.bases.get(runId);
+}
+
 export function storageVersionOf(data: unknown): 1 | 2 {
   return (data as { storageVersion?: unknown } | undefined)?.storageVersion === 2 ? 2 : 1;
 }

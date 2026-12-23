@@ -69,11 +69,9 @@ describe('transformAgent cumulative growth', () => {
       collect(
         transformAgent(
           makePayload('tool-call', runId, {
-            type: 'tool-call',
             toolCallId: `call-${step}`,
             toolName: `tool_${step}`,
             args: { input: `data for step ${step}`.repeat(20) },
-            payload: { dynamic: false },
           }),
           bufferedSteps,
         ),
@@ -82,11 +80,9 @@ describe('transformAgent cumulative growth', () => {
       collect(
         transformAgent(
           makePayload('tool-result', runId, {
-            type: 'tool-result',
             toolCallId: `call-${step}`,
             toolName: `tool_${step}`,
             result: { output: `Result from step ${step}. `.repeat(50) },
-            payload: { dynamic: false },
           }),
           bufferedSteps,
         ),
@@ -343,11 +339,9 @@ describe('transformAgent cumulative growth', () => {
     collect(
       transformAgent(
         makePayload('tool-call', {
-          type: 'tool-call',
           toolCallId: 'call-0',
           toolName: 'search',
           args: { query: 'abort test' },
-          payload: { dynamic: false },
         }),
         bufferedSteps,
       ),
@@ -356,11 +350,9 @@ describe('transformAgent cumulative growth', () => {
     collect(
       transformAgent(
         makePayload('tool-result', {
-          type: 'tool-result',
           toolCallId: 'call-0',
           toolName: 'search',
           result: { data: 'result that only arrives in step delta' },
-          payload: { dynamic: false },
         }),
         bufferedSteps,
       ),

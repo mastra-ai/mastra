@@ -1,5 +1,191 @@
 # @mastra/core
 
+## 1.92.0-alpha.13
+
+### Minor Changes
+
+- Added `invocation` to the options sandbox providers receive for commands run by the `execute_command` tool. It holds the `toolCallId` and, when known, the run, agent, thread and resource ids. Recovering a durable run repeats an interrupted tool call under the same `runId` and `toolCallId`, so a custom provider can now detect the repeat and reuse the earlier command. A `toolCallId` is only unique within its run, so always check both. Built-in providers ignore it. ([#34339](https://github.com/mastra-ai/mastra/pull/34339))
+
+  ```ts
+  async executeCommand(command, args, options) {
+    const { runId, toolCallId } = options?.invocation ?? {};
+    const key = runId && toolCallId ? JSON.stringify([runId, toolCallId]) : undefined;
+    const earlier = key ? this.commands.get(key) : undefined;
+    if (earlier) return earlier.wait();
+    // Start the command, and store it under `key` when there is one.
+  }
+  ```
+
+- Added the host-only `Knowledge.restoreDeletedPage()` method. It checks the deletion version and requires the host to confirm write access and ownership before restoring the original page ID. Stores without restore support refuse the operation. ([#34295](https://github.com/mastra-ai/mastra/pull/34295))
+
+  ```ts
+  const restored = await knowledge.restoreDeletedPage({
+    id: deleted.id,
+    // The page's version after the deletion.
+    expectedVersion: deleted.version,
+
+    // Runs inside the write transaction. `canRestore` is your own access and ownership check.
+    check: async ({ page, parent }) => ((await canRestore(page, parent)) ? 'allow' : 'access_denied'),
+  });
+  ```
+
+- Added `workloadId` to Vault so background code, such as an importer or a scheduled job, can hold its own credentials. A workload can use only the grants made to it, never those of a user, an agent or the environment. ([#34337](https://github.com/mastra-ai/mastra/pull/34337))
+
+  ```ts
+  await vault.grants.create({
+    orgId: 'acme',
+    workloadId: 'importer:linear-docs',
+    label: 'Linear',
+    hosts: ['api.linear.app'],
+    credential: { type: 'static', secret: process.env.LINEAR_API_KEY },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b))
+
+- Fixed durable agents continuing a parked run with no tools when it was resumed on another Mastra instance whose tools resolver threw. `approveToolCall()` and other cold resumes now reject with a `MastraError` whose id is `DURABLE_RESUME_TOOLS_REBUILD_FAILED` (the resolver's error is its `cause`) before any tool or model call, and the run stays parked so it can be resumed again once the resolver works. ([#34263](https://github.com/mastra-ai/mastra/pull/34263))
+
+- Fixed durable agents resuming in a new process with a partial request context: a tool approved after the resume read the value the run started with instead of the value an earlier tool had set. Keys you did not pass now take the values saved when the run suspended, both for rebuilding the agent and for the resumed tools. Values you pass still win. ([#34286](https://github.com/mastra-ai/mastra/pull/34286))
+
+- Fixed workflow runs hanging or staying `running` when the step before `.foreach()` does not return an array. If it returns `null` or `undefined`, the run now fails with an error that says so. If it returns an object or a number, evented workflows now finish with an empty result, as default workflows already did. See [#34090](https://github.com/mastra-ai/mastra/issues/34090). ([#34331](https://github.com/mastra-ai/mastra/pull/34331))
+
+- Fixed hosted `tool_search` calls from providers other than OpenAI being removed from the next prompt. Gemini's hosted tool search now stays in the conversation history, so stateless follow-up requests no longer lose the context they need. ([#34165](https://github.com/mastra-ai/mastra/pull/34165))
+
+- Fixed how agents handle tool calls whose arguments are not valid JSON. ([#34322](https://github.com/mastra-ai/mastra/pull/34322))
+
+  - The error the model gets now says why the arguments could not be read (cut off, or invalid at a given position), that the tool was not run, and that `{}` in the history is a placeholder. It never quotes the arguments, since they can hold secrets.
+  - A tool call whose streamed arguments were cut off, with no final call from the provider, no longer runs the tool with empty arguments. It is now reported as a `tool-error`.
+
+- Made `knowledge.reembed()` faster on databases with network latency. Pages, notes and timeline items embedded in one call are now stored together instead of one at a time, and index records are written in one statement per batch. ([#34336](https://github.com/mastra-ai/mastra/pull/34336))
+
+- Fixed background tools failing on a process with background-task workers turned off (`workers: false` or `MASTRA_WORKERS=false`). Regular agent runs now run the tool inline, as durable agents already did, instead of returning a dispatch error, and the model is no longer offered the `_background` override when no worker can pick up the task. ([#34298](https://github.com/mastra-ai/mastra/pull/34298))
+
+## 1.92.0-alpha.12
+
+### Minor Changes
+
+- Added the `ObservabilityReader` type and `reader` option on the observability registry config, so observability reads can be answered from somewhere other than the app's observability storage. ([#33708](https://github.com/mastra-ai/mastra/pull/33708))
+
+### Patch Changes
+
+- Fixed `agent.listSuspendedRuns()` running out of memory when many large runs are suspended. Without a `threadId`, it now reads full snapshots one run at a time instead of up to 100 at once. ([#34287](https://github.com/mastra-ai/mastra/pull/34287))
+
+- Fixed `CachingPubSub.subscribe()` replaying past events. When wrapping a transport that retains history (such as Redis Streams or Valkey Streams), subscribing without options delivered events published before the subscription. Plain fan-out subscriptions now start from the latest event, matching the documented live-only behavior. Passing `startFrom` explicitly, using a consumer `group`, and the replay APIs (`subscribeWithReplay`, `subscribeFromOffset`) behave as before. ([#34259](https://github.com/mastra-ai/mastra/pull/34259))
+
+- Fixed Gemini tool calls that returned empty objects for recursive child nodes. Mastra changes only what Gemini, or the AI SDK's Gemini conversion, rejects or ignores. Before, every schema was rewritten: `additionalProperties` and `$schema` were removed, type arrays became `nullable`, `z.any()` became a long `anyOf`, and every constraint was moved into description text. ([#33933](https://github.com/mastra-ai/mastra/pull/33933))
+
+  AI SDK 6 now preserves nullability when converting to OpenAPI. Unrestricted fields such as `z.any()` and `resumeData` accept arrays containing nulls or nested arrays.
+
+  What still changes, and why:
+
+  - A recursive schema keeps its `$ref`. Before, recursion was cut off, and Gemini then sent child nodes as empty objects. Root self-references and pointers to nested schemas now point to root-level definitions, because the AI SDK conversion only follows those. For `@ai-sdk/google` 1.x, which ignores references, Mastra expands nested references. Cycles and references beyond 128 open definitions or 256 KiB of copied definitions fall back to a plain object. Recursive unions no longer cause a stack overflow when an optional argument is null.
+  - The `allOf` that zod puts around a described `$ref` is merged into the property. With the wrapper, Gemini sent the object as a string. Mastra converts date strings in intersection members back to dates before validation. String discriminators select the matching object before Mastra removes omitted fields.
+  - A root union of objects (for example `z.discriminatedUnion`) becomes one object, because Gemini needs an object root.
+  - A tuple's `items` list becomes one `items` schema, and an array without `items` gets one. Gemini rejects both.
+  - `oneOf` becomes `anyOf`. A type array whose types carry their own keywords (for example `items` or `properties`) is split into `anyOf` branches.
+  - An `enum` or `const` that is not a non-empty string is removed, and its allowed values go into the description. A non-empty string `const` gets a matching `enum`.
+  - `pattern`, `maxLength`, number bounds, `multipleOf`, item counts, `uniqueItems` and `contains` are also described in words, because the AI SDK conversion drops them or Gemini ignores them. So are closed objects without properties, record value types, `patternProperties`, `propertyNames`, `if`/`then`/`else`, and the `duration` and `relative-json-pointer` formats, which Gemini ignores. The keywords stay in the schema. One tool's descriptions quote at most 64 KiB of nested schemas; past that, the description says that a schema was omitted. When copies made for references would pass 64 KiB, they refer to nested definitions instead.
+  - When a nullable field is sent as an `anyOf` with one other branch, its description moves into that branch. The AI SDK conversion keeps only the branch's description.
+
+  Tool arguments are still validated against the original schema. A `null` that Gemini sends for an optional field that can't be null is read as left out.
+
+- Fixed tool-result images being silently dropped when their MIME type was not lowercase (for example `IMAGE/PNG` or `Image/Png` forwarded from an HTTP `Content-Type` header). Anthropic received an empty tool result and OpenAI Responses received `input_file` instead of `input_image`, on both AI SDK v6 and v7 providers. Tool-result media types now have their type/subtype lowercased (parameters such as `charset` are kept) before conversion, so images are classified correctly and providers receive a canonical media type. ([#34256](https://github.com/mastra-ai/mastra/pull/34256))
+
+- Fixed `toModelOutput` being ignored for tools that run in the browser when Observational Memory is on. The model received the raw tool result, such as a full base64 screenshot, instead of the mapped output. ([#34310](https://github.com/mastra-ai/mastra/pull/34310))
+
+- Fixed `cloneWorkflow()` producing a workflow with an empty definition. Clones ran correctly but reported zero steps, an empty `stepGraph`, empty `serializedStepGraph` in run snapshots, and dropped nested workflow steps (including the suspended child step) from run details. Clones now carry the original's steps and serialized step graph, so the workflow list, workflow details, and run history match the original. ([#34258](https://github.com/mastra-ai/mastra/pull/34258))
+
+- Fixed `resumeStream()`, `approveToolCall()` and `declineToolCall()` failing with `AGENT_RESUME_NO_SNAPSHOT_FOUND` for a run that was suspended before its agent became durable. The run now finishes on the engine that started it. ([#34287](https://github.com/mastra-ai/mastra/pull/34287))
+
+- Fixed evented workflows hanging when a `.foreach()` step returned `null` or `undefined` for an item. The run now finishes with the same output as the default engine, for example `[10, null, undefined, 40]`, and failed or suspended runs read back from storage show plain `null`/`undefined` for those items. ([#34254](https://github.com/mastra-ai/mastra/pull/34254))
+
+- Fixed evented workflows losing `setState()` updates made inside a nested workflow that runs as a `.parallel()` or `.branch()` arm. The updates were dropped when another arm finished later. ([#34283](https://github.com/mastra-ai/mastra/pull/34283))
+
+- Fixed Gemini requests failing with HTTP 400 on the step after a Google server tool, such as Google Search, ran alongside a local tool. The thought signatures Gemini attaches to the tool call and its result are now both kept and sent back on the right part. ([#34162](https://github.com/mastra-ai/mastra/pull/34162))
+
+- Fixed a notification summary being posted twice when two dispatches run over the same due notifications at once, for example two instances whose schedulers fire the same tick, or one dispatch step that is delivered twice. Each dispatch now claims a notification's due summary before sending it, and only the dispatch that claims it summarizes it. The summary signal id is now derived from the notifications it summarizes, so a summary that is still sent twice is written as one message. ([#34290](https://github.com/mastra-ai/mastra/pull/34290))
+
+  Notifications storage gains `claimNotificationSummary({ threadId, id, now })`, a conditional write that clears `summaryAt` only while the summary is due. The PostgreSQL, LibSQL and MongoDB adapters implement it natively. Other adapters fall back to a read then a write, which is not atomic.
+
+- Fixed `OrchestrationWorker` continuing to execute newly submitted workflows after `stopWorkers()` succeeded. If a previous stop failed before the pubsub subscription was removed, the worker was still marked as stopped, so later stops skipped the leftover subscription. A failed stop now leaves the worker running, and retrying `stopWorkers()` removes the subscription. ([#34257](https://github.com/mastra-ai/mastra/pull/34257))
+
+- Fixed concise model-error log lines leaking the provider's explanation into the message string. Providers can echo submitted text (for example a content-filter error quoting the prompt), and because it was part of the message, a logger's structured-field redaction could not remove it. The ERROR/WARN line now carries only the status, error code, request id and run id, and the provider's explanation is passed as a separate `{ reason }` argument that your logger can redact. ([#34261](https://github.com/mastra-ai/mastra/pull/34261))
+
+- Fixed a durable agent run that fails after `recoverActiveRuns()` or `recoverAllDurableAgents()` restarts it never reporting the failure on its thread. Thread subscribers now see the run as failed, and the thread is free for new messages. ([#34285](https://github.com/mastra-ai/mastra/pull/34285))
+
+- Fixed subagent result references (`delegation.enableResultReferences`) breaking after a durable agent suspends and resumes. A delegation could no longer reuse an earlier result through `contextFromRefs`, and new results could get an ID that was already issued, such as a second `helperAgent-1`. References are now restored from earlier subagent results in the conversation, and new IDs continue after the highest existing one. ([#34151](https://github.com/mastra-ai/mastra/pull/34151))
+
+- Fixed runs recovered after `mastra.shutdown()` calling the model again instead of continuing the tool call that was interrupted. This happened with the in-memory store, where a saved run lost track of its active step when that step was aborted. ([#34293](https://github.com/mastra-ai/mastra/pull/34293))
+
+- Fixed the workspace type docs naming sandbox and filesystem classes that don't exist. The examples now use real providers, such as `E2BSandbox` from `@mastra/e2b`. ([#34281](https://github.com/mastra-ai/mastra/pull/34281))
+
+- Fixed `run.timeTravel()` into a `.branch()` with more than one condition. Everything after the branch was dropped: the run finished with an empty result and never ran the following steps, or, when a nested workflow suspended after the recovered step, the run stayed `suspended` with nothing left to resume and every later `resume()` failed. Steps after the branch now run with the branch's output, and the nested workflow resumes to completion. ([#34304](https://github.com/mastra-ai/mastra/pull/34304))
+- Updated dependencies [[`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`9e8a12a`](https://github.com/mastra-ai/mastra/commit/9e8a12a168181c72bdca6edacb2c46c02e9c90e7)]:
+  - @mastra/schema-compat@1.5.0-alpha.4
+
+## 1.92.0-alpha.11
+
+### Minor Changes
+
+- Fixed missing release dates and deprecation marks on models listed through the Mastra gateway and Netlify. Without them, model pickers couldn't tell which models were new and recommended outdated ones. `listAvailableModels()` now also marks deprecated models from any provider with `deprecated: true`. ([#34208](https://github.com/mastra-ai/mastra/pull/34208))
+
+  Added `@mastra/core/llm/model-order`, a browser-safe entry with the order every Mastra model picker now uses. Use it to list models newest first in your own UI:
+
+  ```ts
+  import { newestFirst } from '@mastra/core/llm/model-order';
+
+  newestFirst(models);
+  ```
+
+  A model without a release date comes first when its version is higher than its family's latest dated model, since it is too new to have a date yet. Other undated models come last, with the newest version of each family first.
+
+- Added `visibility: 'requester'` to channel `toolDisplay` post results. The message shows only to the person whose message started the run, so nobody else in a shared channel can press its Approve, Deny or connect buttons. On Slack it posts as an ephemeral message. It posts to everyone in DMs, in runs nobody started, and on platforms without ephemeral messages; there, only the requester can still answer it (set `toolApprovers: 'requester'` to enforce that on every server). If the requester writes again without answering a private card, it's declined and their message is answered. Anyone else who writes or presses its buttons is told privately who the run is waiting on. When a server that didn't post the approval card handles the click, the resumed run's private messages go to the person who answered it. ([#33698](https://github.com/mastra-ai/mastra/pull/33698))
+
+  ```ts
+  toolDisplay: event =>
+    event.kind === 'approval' ? { kind: 'post', message: approvalCard(event), visibility: 'requester' } : undefined;
+  ```
+
+- Added `approvalHold` to channel adapters, so a thread waiting on a tool approval doesn't go silent. The person who asked can move on by writing again, which declines their pending approval and answers the new message. Anyone else is told privately who the run is waiting on, until the hold runs out; after that, their message declines the approval and gets answered. ([#33698](https://github.com/mastra-ai/mastra/pull/33698))
+
+  ```ts
+  channels: { adapters: { slack: { adapter, approvalHold: { ms: 120_000 } } } }
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`f55c398`](https://github.com/mastra-ai/mastra/commit/f55c3987a16b9d75bfa0937ed64620e90a05be14))
+
+- Fixed agent runs hanging when a tool running as an awaited background task calls `suspend()` to ask for input. The run now pauses with a `tool-call-suspended` chunk, the same as an inline tool, and `resumeStream` hands the answer to the parked task and continues with its real result. ([#34138](https://github.com/mastra-ai/mastra/pull/34138))
+
+- Fixed `observe()` returning "Run not found" for finished durable agent runs, including the run that handles a background task's result. ([#34150](https://github.com/mastra-ai/mastra/pull/34150))
+
+  - Runs started by a durable `streamUntilIdle` now keep their replay history after the stream finishes, for the configured cleanup window. Calling `cleanup()` still releases them right away.
+  - When another server process ran a run's steps and each process has its own in-memory cache, that process can now authorize replay of the output it holds. Deployments sharing one cache (for example Redis) were not affected.
+
+- Fixed agents dropping a tool call when the model reuses a tool-call id from an earlier step of the same run. Some OpenAI-compatible gateways restart numbering on every response (`call_0`, `call_0`, ...); the second call vanished from the next prompt and its result was paired with the first call, so the model could repeat the call until `maxSteps`. A reused id now gets a fresh one (for example `call_0_1a2b3c4d`), so each call keeps its own result in the stream, in memory and in the next prompt. This also applies when the id matches a call from an earlier turn in the thread's history, so code that approves or declines a tool call should take its id from the `tool-call-approval` chunk rather than from the model's raw output. Fixes [#31609](https://github.com/mastra-ai/mastra/issues/31609). ([#34149](https://github.com/mastra-ai/mastra/pull/34149))
+
+- Fixed durable and evented agents calling a tool's `toModelOutput` with `undefined` when the tool suspends, for example while waiting for approval. The mapper now runs only after the tool returns a result on resume, so mappers that read fields from their input no longer throw and traces no longer show a failed output mapping. Fixes [#32315](https://github.com/mastra-ai/mastra/issues/32315). ([#34146](https://github.com/mastra-ai/mastra/pull/34146))
+
+- Fixed Groq tools requiring optional arguments by default. Mastra keeps those fields optional and sends maps as objects. For non-strict Groq tools, Mastra no longer adds `additionalProperties: false`. Models can send extra fields on open objects. Explicit closures and original input validation still apply. Mastra combines plain open object intersections and preserves other `allOf` constraints. When reading `oneOf` arguments, Mastra keeps optional fields declared outside the selected branch, including nested fields shared by both schemas. Tools that set `strict: true` keep the strict schema. ([#34128](https://github.com/mastra-ai/mastra/pull/34128))
+
+- Fixed tool approval cards that sometimes never posted in Slack and other channels when an evented agent ran on more than one worker. If the step that asked for approval ran on a different worker than the one that started the run, the run paused but no Approve/Deny card appeared, leaving the thread on "is working…". The card now posts once, and clicking Approve or Deny resumes the run and replies in the thread. ([#34145](https://github.com/mastra-ai/mastra/pull/34145))
+
+  On more than one worker, a reply that was already streaming when the run paused for approval is now taken back at the pause and posted in full after Approve, the same as on a single worker. Previously the partial reply stayed in the thread.
+
+  A tool approval that can't be shown in a channel is now logged as a warning instead of disappearing silently, as is a channel thread whose platform isn't configured or initialized on the worker trying to post to it.
+
+- Fixed `requestCredentialTool` hiding a missing Vault. Without `vault` on `Mastra`, the tool call now fails with an error that says how to fix it, instead of returning an `unavailable` result. ([#34268](https://github.com/mastra-ai/mastra/pull/34268))
+
+- Fixed a duplicate reply after background work finished during the same run. With a pubsub that keeps history, such as Redis Streams, the next message's `streamUntilIdle` stream could receive the earlier task's completion again and make an extra model call, saving two replies in one assistant message. The stream now only listens for new background task events. ([#34144](https://github.com/mastra-ai/mastra/pull/34144))
+
+  Background task streams opened with existing tasks included now also report tasks that are already suspended, with their suspend payload.
+
+- Updated dependencies [[`f46b776`](https://github.com/mastra-ai/mastra/commit/f46b776087e68002bfcce5da3f443c58db0dc2b7)]:
+  - @mastra/schema-compat@1.5.0-alpha.3
+
 ## 1.92.0-alpha.10
 
 ### Minor Changes

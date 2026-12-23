@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Agent } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
-import { createSignal } from '../agent/signals';
+import { createSignal, isUserAuthoredMessage } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
@@ -131,6 +131,8 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
  * the card answered, so this only bounds how long that state is reused.
  */
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
+/** Longest a tool's outcome waits for the Approve click's own card edit to land. */
+const APPROVAL_EDIT_WAIT_MS = 5_000;
 
 /**
  * Resume errors meaning the card's approval can no longer be applied: the run
@@ -218,6 +220,16 @@ const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024;
 /** Default total for attachments stored under `channel-attachments/` in a workspace. */
 const DEFAULT_MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024;
 const ATTACHMENT_DIR = 'channel-attachments';
+
+const THREAD_HISTORY_SOURCE = 'thread-history';
+
+/** A person's message to the agent, not one copied in from the platform thread as context. */
+function isMessageToAgent(message: MastraDBMessage): boolean {
+  if (!isUserAuthoredMessage(message)) return false;
+  // SAFETY: signals store their attributes here; optional chaining and the `unknown` source handle any other shape.
+  const signal = message.content?.metadata?.signal as { attributes?: { source?: unknown } } | undefined;
+  return signal?.attributes?.source !== THREAD_HISTORY_SOURCE;
+}
 
 /**
  * Manages a single Chat SDK instance for an agent, wiring all adapters
@@ -308,6 +320,12 @@ export class AgentChannels {
    * cannot overwrite the card with a decision core is about to refuse.
    */
   private approvalsInFlight = new Set<string>();
+  /**
+   * Approve clicks whose own card edit hasn't landed yet, by card message ID.
+   * The resumed run can finish first; its outcome edit waits here so the
+   * click's "Approved by …" edit can't overwrite it.
+   */
+  private approvalEditsPending = new Map<string, Promise<void>>();
   /** Lookups in progress, so concurrent clicks on one card share one read. */
   private approvalLookupsInFlight = new Map<string, Promise<ApprovalLookupResult>>();
 
@@ -939,6 +957,7 @@ export class AgentChannels {
             let card: ApprovalCardKey | undefined;
             // Set while this click owns the card's in-flight mark.
             let inFlightKey: string | undefined;
+            let releaseApprovedCard: (() => void) | undefined;
             try {
               const approved = actionId.startsWith('tool_approve:');
               const toolCallId = actionEventContext.toolCallId;
@@ -1208,6 +1227,15 @@ export class AgentChannels {
               });
               setChannelRenderContext(requestContext, renderContext);
 
+              let releaseCard!: () => void;
+              const cardEdited = new Promise<void>(resolve => (releaseCard = resolve));
+              this.approvalEditsPending.set(messageId, cardEdited);
+              releaseApprovedCard = () => {
+                releaseCard();
+                if (this.approvalEditsPending.get(messageId) === cardEdited)
+                  this.approvalEditsPending.delete(messageId);
+              };
+
               await this.dispatchApproval({
                 runId,
                 toolCallId,
@@ -1276,6 +1304,7 @@ export class AgentChannels {
                 this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: err });
               }
             } finally {
+              releaseApprovedCard?.();
               if (inFlightKey) this.approvalsInFlight.delete(inFlightKey);
             }
           };
@@ -2470,7 +2499,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts,
-          attributes: { ...attributes, source: 'thread-history' },
+          attributes: { ...attributes, source: THREAD_HISTORY_SOURCE },
           providerOptions,
           createdAt,
         });
@@ -2483,7 +2512,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: formatOmittedMarker(platform, omitted),
-          attributes: { platform, source: 'thread-history', kind: 'gap', omitted },
+          attributes: { platform, source: THREAD_HISTORY_SOURCE, kind: 'gap', omitted },
           // Channel context without an author: clients render the platform
           // badge on the marker without attributing it to anyone.
           providerOptions: { mastra: { channels: { [platform]: {} } } },
@@ -2627,6 +2656,17 @@ export class AgentChannels {
       onApprovalPosted,
       getPendingApproval,
       takePendingApproval,
+      beforeCardOutcome: async messageId => {
+        const edited = this.approvalEditsPending.get(messageId);
+        if (!edited) return;
+        // Bounded: a resume that waited on its own rendering must not hold the click's edit forever.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          edited,
+          new Promise<void>(resolve => (timer = setTimeout(resolve, APPROVAL_EDIT_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
+      },
       wrapStream: stream => this.withTypingStatus(stream, chatThread, platform, adapterConfig, typingGate),
       typingGate,
       formatError: adapterConfig?.formatError,
@@ -3021,8 +3061,8 @@ export class AgentChannels {
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
     const turnBounds = () => {
-      const start = earlier.findIndex(m => m.role === 'user');
-      const end = earlier.findIndex((m, i) => i > start && m.role !== 'user');
+      const start = earlier.findIndex(isMessageToAgent);
+      const end = earlier.findIndex((m, i) => i > start && !isMessageToAgent(m));
       return { start, end };
     };
     for (let page = 0; ; page++) {

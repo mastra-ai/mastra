@@ -95,6 +95,50 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     }
   });
 
+  it('saves pages whose name more than 99 pages share in as few statements', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'namesake-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const untitled = async (from: number, to: number) => {
+      const ops: KnowledgeImporterOp[] = Array.from({ length: to - from }, (_, i) => ({
+        op: 'upsert',
+        item: { sourceId: `u${from + i}`, title: 'Untitled', body: `body ${from + i}` },
+      }));
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: query.mock.calls.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    await untitled(0, 60);
+    // This save passes 99 pages of the name; the next starts past it.
+    for (const [from, to] of [
+      [60, 120],
+      [120, 145],
+    ] as const) {
+      const { receipt, statements } = await untitled(from, to);
+      expect(receipt).toMatchObject({ created: to - from, refused: [] });
+      expect(receipt).not.toHaveProperty('fallback');
+      expect(statements).toBeLessThanOrEqual(60 + 1);
+    }
+  });
+
   it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
     await pool.query(`CREATE SCHEMA ${schemaName}`);

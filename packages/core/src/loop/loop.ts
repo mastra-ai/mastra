@@ -1,5 +1,7 @@
 import { generateId } from '@internal/ai-sdk-v5';
 import type { ToolSet } from '@internal/ai-sdk-v5';
+import { applyCarriedProcessorState, readCarriedProcessorState } from '../agent/durable/utils/carried-processor-state';
+import type { CarriedProcessorState } from '../agent/durable/utils/carried-processor-state';
 import { createStoredMessageLoader } from '../agent/message-list/memory-message-refs';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import { validateModelTimeoutSettings } from '../llm/model/model-settings';
@@ -107,7 +109,14 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
   let modelOutput: MastraModelOutput<OUTPUT> | undefined;
   const serializeStreamState = (pendingSuspension?: { usage?: LanguageModelUsage }) => {
     const state = modelOutput?.serializeState(pendingSuspension);
-    return state && { ...state, initialUntaggedSystemMessages: streamState.initialUntaggedSystemMessages };
+    const processorState = readCarriedProcessorState({ processorStates });
+    return (
+      state && {
+        ...state,
+        initialUntaggedSystemMessages: streamState.initialUntaggedSystemMessages,
+        ...(processorState ? { processorState } : {}),
+      }
+    );
   };
   const deserializeStreamState = (state: any) => {
     modelOutput?.deserializeState(state);
@@ -123,6 +132,11 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
   // Use the passed-in processorStates map if available, otherwise create a new one.
   // This map persists across loop iterations and is shared by all processor methods.
   const processorStates = rest.processorStates ?? new Map<string, ProcessorState>();
+  // A resumed run's processors get back the durableState they had when the run suspended.
+  applyCarriedProcessorState(
+    { processorStates },
+    initialStreamState?.processorState as CarriedProcessorState | undefined,
+  );
 
   const tracingScope = rest.tracingScope ?? createRunScope();
 

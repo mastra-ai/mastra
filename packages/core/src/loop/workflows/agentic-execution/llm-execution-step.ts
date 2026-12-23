@@ -13,7 +13,7 @@ import { createSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../../../agent/utils';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getErrorFromUnknown } from '../../../error/utils.js';
 import type { MastraModelSettings } from '../../../llm/model/model-settings';
 import { validateModelTimeoutSettings } from '../../../llm/model/model-settings';
@@ -33,6 +33,7 @@ import type {
 } from '../../../observability';
 import type { SpanTermination } from '../../../observability/types/outcome';
 import { executeWithContextSync, getRootExportSpan } from '../../../observability/utils';
+import { checkDurableStates } from '../../../processors/durable-state';
 import type {
   CachedLLMStepResponse,
   InputProcessorOrWorkflow,
@@ -173,6 +174,8 @@ function getRequestInputProcessors({
 type ProcessOutputStreamResult = {
   collectedChunks: CollectedChunk[];
   toolResultTripwire: TripWire | null;
+  /** A processOutputStream abort({ retry: true }) that has a retry left. */
+  streamRetryTripwire: TripWire | null;
 };
 
 type ProcessOutputStreamOptions<OUTPUT = undefined> = {
@@ -205,6 +208,7 @@ type ProcessOutputStreamOptions<OUTPUT = undefined> = {
   agentId?: string;
   agent?: Agent<any, any, any, any>;
   processorRetryCount?: number;
+  maxProcessorRetries?: number;
   outputWriter?: (chunk: ChunkType, options?: { messageId?: string }) => Promise<void> | void;
   requestContext?: RequestContext;
   toolResultObservability?: Partial<ObservabilityContext>;
@@ -564,6 +568,7 @@ async function processOutputStream<OUTPUT = undefined>({
   agentId,
   agent,
   processorRetryCount,
+  maxProcessorRetries,
   outputWriter,
   requestContext,
   toolResultObservability,
@@ -583,6 +588,7 @@ async function processOutputStream<OUTPUT = undefined>({
   // Like hasStepContent, but reasoning alone does not count: it is not an answer.
   let hasAnswerContent = false;
   let toolResultTripwire: TripWire | null = null;
+  let streamRetryTripwire: TripWire | null = null;
   let toolResultProcessorRunner: ProcessorRunner | null = null;
   const getToolResultProcessorRunner = (): ProcessorRunner => {
     if (toolResultProcessorRunner) return toolResultProcessorRunner;
@@ -779,6 +785,18 @@ async function processOutputStream<OUTPUT = undefined>({
 
     if (!chunk) {
       continue;
+    }
+
+    // Not forwarded when the step will be retried: readers stop at a tripwire chunk.
+    if (
+      chunk.type === 'tripwire' &&
+      chunk.payload.retry &&
+      maxProcessorRetries !== undefined &&
+      (processorRetryCount ?? 0) < maxProcessorRetries
+    ) {
+      const { reason, metadata, processorId } = chunk.payload;
+      streamRetryTripwire = new TripWire(reason, { retry: true, metadata }, processorId);
+      break;
     }
 
     if (awaitingFinishAfterStructuredOutputError) {
@@ -1237,7 +1255,7 @@ async function processOutputStream<OUTPUT = undefined>({
   }
   clientToolArgsTextByToolCallId.clear();
 
-  return { collectedChunks, toolResultTripwire };
+  return { collectedChunks, toolResultTripwire, streamRetryTripwire };
 }
 
 /**
@@ -1321,13 +1339,13 @@ function executeStreamWithFallbackModels<T>(
           if (nextModel) {
             const nextModelId = modelLogLabel(nextModel.model);
             logger?.warn(
-              providerErrorLogLine(
+              ...providerErrorLogArgs(
                 `Model ${modelId} failed; falling back to ${nextModelId} (attempt ${attempt + 1}/${order.length})`,
                 err,
               ),
             );
           } else {
-            logger?.error(providerErrorLogLine(`Error executing model ${modelId}`, err));
+            logger?.error(...providerErrorLogArgs(`Error executing model ${modelId}`, err));
           }
           logger?.debug('Upstream LLM API error details', { error: err });
         } else if (nextModel) {
@@ -1825,6 +1843,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         stepWorkspace?: Workspace;
         processAPIErrorRetry?: { retry: boolean };
         toolResultTripwire?: TripWire | null;
+        streamRetryTripwire?: TripWire | null;
       }>(
         models,
         logger,
@@ -2552,6 +2571,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             // per-chunk processor pass; the deferred-error branch below runs
             // processors on the error once recovery has been ruled out.
             deferErrorChunks: true,
+            processorRetryCount: inputData.processorRetryCount,
             // Stream processors run per step, so their spans belong under the step span.
             tracingContext: modelSpanTracker?.getTracingContext() ?? tracingContext,
             processorStates,
@@ -2580,6 +2600,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         }
 
         let toolResultTripwireFromStream: TripWire | null = null;
+        let streamRetryTripwire: TripWire | null = null;
         const attemptChunks: CollectedChunk[] = [];
         // Same build as the success path below, for a stream that throws before reaching it.
         materializeFailedAttempt = () => {
@@ -2597,7 +2618,11 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           }
         };
         try {
-          const { collectedChunks, toolResultTripwire: streamToolResultTripwire } = await processOutputStream({
+          const {
+            collectedChunks,
+            toolResultTripwire: streamToolResultTripwire,
+            streamRetryTripwire: retryTripwire,
+          } = await processOutputStream({
             collectedChunks: attemptChunks,
             outputStream,
             openReasoningIds: subscribePendingSignals ? openReasoningIds : undefined,
@@ -2622,6 +2647,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             agentId,
             agent,
             processorRetryCount: inputData.processorRetryCount,
+            maxProcessorRetries,
             outputWriter,
             requestContext,
             toolResultObservability: createObservabilityContext(
@@ -2658,6 +2684,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                         // visible here. The wrapper records whether anything inside it runs
                         // after the stream; a workflow that does not say is assumed to.
                         hasPostStreamProcessor:
+                          // `processOutputStream` can reject the response after this call and
+                          // ask for a retry, which would run the tool again.
+                          ((inputData.processorRetryCount || 0) < (maxProcessorRetries ?? 0) &&
+                            Boolean(
+                              outputProcessors?.some(processor =>
+                                isProcessorWorkflow(processor)
+                                  ? processor.__processOutputStream !== false
+                                  : 'processOutputStream' in processor,
+                              ),
+                            )) ||
                           Boolean(
                             outputProcessors?.some(processor =>
                               isProcessorWorkflow(processor)
@@ -2776,6 +2812,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           throwIfInterrupted();
           interruptible = false;
           toolResultTripwireFromStream = streamToolResultTripwire;
+          streamRetryTripwire = retryTripwire;
 
           // Backstop for the paths that never reach a terminal chunk at all: a tripwire,
           // or a stream that ends without finishing. `onModelFinished` has normally closed
@@ -2849,7 +2886,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           // request hook. Skipped on cache hit — that response did not come
           // from the model, so writing it back would just rewrite the same
           // value to the same key.
-          if (!cachedResponse) {
+          if (!cachedResponse && !streamRetryTripwire) {
             try {
               await requestStepRunner.runProcessLLMResponse({
                 chunks: collectedChunks,
@@ -2958,7 +2995,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             const providerInfo = activeProvider ? ` from ${singleLineLogText(activeProvider, 100)}` : '';
             const requestedModelId = providerModelId(error) ?? currentStep.model.modelId;
             const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
-            logger?.error(providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
+            logger?.error(...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
             logger?.debug('Upstream LLM API error details', { error, runId });
           } else if (isTerminalAttempt) {
             logger?.error('Error in LLM execution', {
@@ -3109,6 +3146,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           stepTools: currentStep.tools,
           stepWorkspace: currentStep.workspace,
           toolResultTripwire: toolResultTripwireFromStream,
+          streamRetryTripwire,
         };
       })
         .catch(error => {
@@ -3200,6 +3238,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         stepWorkspace,
         processAPIErrorRetry,
         toolResultTripwire: toolResultTripwireFromStreamOuter,
+        streamRetryTripwire,
       } = execution;
 
       if (executedStepModel) {
@@ -3483,6 +3522,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
               requestContext,
               messageList,
+              inputData.processorRetryCount,
             );
 
             if (processedErrorChunk) {
@@ -3540,8 +3580,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // from a processToolResult hook (per-tool, post-tool-execute). We seed
       // processOutputStepTripwire with it so the existing tripwire/retry/abort flow handles
       // both kinds of step-level processor tripwires uniformly.
-      let processOutputStepTripwire: TripWire | null = toolResultTripwireFromStreamOuter ?? null;
-      if (outputProcessors && outputProcessors.length > 0) {
+      // A response already rejected by processOutputStream is not judged again.
+      let processOutputStepTripwire: TripWire | null = toolResultTripwireFromStreamOuter ?? streamRetryTripwire ?? null;
+      if (outputProcessors && outputProcessors.length > 0 && !streamRetryTripwire) {
         const processorRunner = new ProcessorRunner({
           inputProcessors: [],
           outputProcessors,
@@ -3651,6 +3692,11 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const finishReason = runState?.state?.stepResult?.reason ?? outputStream._getImmediateFinishReason();
       const hasErrored = runState.state.hasErrored;
       const usage = outputStream._getImmediateUsage();
+      // The model call finished. A tool call or anything else that ends the run before the step finishes reports
+      // this usage to onError.
+      tracingScope?.set(FAILED_STEP_USAGE_KEY, usage);
+      // Durable runs save durableState here, so a value storage can't keep fails on every engine.
+      checkDurableStates(processorStates);
       const responseMetadata = runState.state.responseMetadata;
       const text = outputStream._getImmediateText();
       const object = outputStream._getImmediateObject();
@@ -3660,7 +3706,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // Get current processor retry count
       const currentProcessorRetryCount = inputData.processorRetryCount || 0;
 
-      // Check if this is a retry request from processOutputStep
+      // Check if this is a retry request from processOutputStep or processOutputStream
       const retryRequested = processOutputStepTripwire?.options?.retry === true;
       const canRetry = maxProcessorRetries !== undefined && currentProcessorRetryCount < maxProcessorRetries;
       const shouldRetry = retryRequested && canRetry;
@@ -3772,16 +3818,17 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // A processor retry throws this attempt away like the error paths do, so it gets
         // the same treatment: cancel what is still running, keep what finished.
         //
-        // No path currently reaches here holding eager work, and both halves of that were
-        // checked rather than assumed. A `processOutputStep` processor switches eager
-        // dispatch off for the whole turn, and the other producer of a retrying tripwire —
-        // a `processToolResult` hook firing on a provider-executed result mid-stream —
-        // bails the attempt at the `toolResultTripwireFromStream` return above, and that
-        // bail response carries no `toolResultTripwire`, so the seeding of
-        // `processOutputStepTripwire` from it further down is itself dead. These
-        // two lines are therefore insurance against that arrangement changing, not a live
-        // path: cheap, and the thing they prevent is a second real side effect.
+        // A `processOutputStream` retry can reach here holding eager work, dispatched for a
+        // tool call streamed before the rejection. A `processOutputStep` processor switches
+        // eager dispatch off for the whole turn, and a `processToolResult` tripwire bails at
+        // the `toolResultTripwireFromStream` return above.
         await discardAttemptEagerWork();
+        if (streamRetryTripwire) {
+          // Stream processors judge the retry on its own parts, not the rejected draft's.
+          for (const state of processorStates?.values() ?? []) {
+            state.streamParts.splice(processorPartCounts.get(state) ?? 0);
+          }
+        }
         if (runAbortSignal?.aborted) {
           await options?.onAbort?.({
             steps: inputData?.output?.steps ?? [],

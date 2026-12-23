@@ -37,6 +37,7 @@ import {
 } from '../../../storage/run-fencing';
 import type { RunFence } from '../../../storage/run-fencing';
 import type { UpdateWorkflowStateOptions } from '../../../storage/types';
+import { wrapForeachIterationOutput } from '../../../storage/workflow-snapshot';
 import { assertWorkflowStepGuard, isWorkflowStepConflictError } from '../../../storage/workflow-step-guard';
 import type { StepExecutionStrategy } from '../../../worker/types';
 import { getEntryId, getEntryRetries, getEntrySchemas, getEntryWorkflow } from '../../../workflows/step-entry';
@@ -55,6 +56,7 @@ import type {
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
 import { isLegacyStepResultRecord } from '../../legacy-stored-result';
+import { changedNestedState } from '../../nested-state';
 import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
@@ -62,6 +64,7 @@ import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
 import type { ScheduledWorkflowTrigger } from '../../scheduler/types';
 import {
   applyPortableStateDelta,
+  toPortableStateDelta,
   createRestartExecutionParams,
   createTimeTravelExecutionParams,
   getSingleStepEntryId,
@@ -70,6 +73,7 @@ import {
   omitPriorCompletionFields,
   validateStepResumeData,
 } from '../../utils';
+import type { PortableStateDelta } from '../../utils';
 import {
   endCanceledRunSpan,
   isNonRedeliverable,
@@ -105,6 +109,7 @@ import {
   STEP_MESSAGES,
   storageVersionOf,
   storedResults,
+  storedStateBase,
 } from './storage-scope';
 import { endedPaused, getNestedWorkflow, getStepId, isExecutableStep, toStepExecutionParentWorkflow } from './utils';
 
@@ -1994,6 +1999,28 @@ export class WorkflowEventProcessor extends EventProcessor {
       status: end.status,
       storedStatus: stored.status,
       storedActivePaths: stored.activePaths,
+    });
+    return false;
+  }
+
+  /**
+   * Stores a run's suspension only while the run has not ended, so a suspend that lands after a
+   * cancel can't reopen the run. Returns false when the run already ended and the suspension must
+   * not be published. A run that is not stored still publishes it.
+   */
+  async #writeSuspend(
+    workflowId: string,
+    runId: string,
+    runStorage: RunStorage,
+    suspension: UpdateWorkflowStateOptions & { status: 'suspended' },
+  ): Promise<boolean> {
+    if (await runStorage.updateHeader({ ...suspension, expectedStatus: UNENDED_RUN_STATUSES })) return true;
+    const stored = await runStorage.loadHeader();
+    if (!hasRunEnded(stored)) return true;
+    this.mastra.getLogger()?.debug('Dropping a workflow suspend: the run already ended', {
+      workflowId,
+      runId,
+      storedStatus: stored.status,
     });
     return false;
   }
@@ -5041,13 +5068,14 @@ export class WorkflowEventProcessor extends EventProcessor {
       if (shouldPersist) {
         await runStorage.writeState({ state: currentState, requestContext: withoutAuthToken(requestContext) });
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-        await runStorage.updateHeader({
+        const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
           status: 'suspended',
           result: undefined,
           suspendedPaths,
           resumeLabels,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
         });
+        if (!stored) return;
         await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
       }
       // Hand a parent workflow a branch that is still suspended (the one that just
@@ -5170,7 +5198,14 @@ export class WorkflowEventProcessor extends EventProcessor {
     // For all other steps the delta is redundant with __state and is dropped.
     const isParallelBranch =
       (rawStep?.type === 'parallel' || rawStep?.type === 'conditional') && executionPath.length > 1;
-    const branchStateDelta = isParallelBranch ? (extractedStateDelta as Record<string, any> | undefined) : undefined;
+    // A nested workflow hands back its whole state, so its delta is what it changed since the
+    // parent's state, which stays as it was while the branches run (#29732).
+    let branchStateDelta: PortableStateDelta | undefined;
+    if (isParallelBranch) {
+      branchStateDelta = parentContext
+        ? toPortableStateDelta(changedNestedState(storedStateBase(runId) ?? stepResults?.__state ?? {}, currentState))
+        : extractedStateDelta;
+    }
     prevResult = cleanPrevResult as typeof prevResult;
 
     // The just-finished entry. Keep it raw (declarative agent / tool / mapping
@@ -5325,12 +5360,15 @@ export class WorkflowEventProcessor extends EventProcessor {
         // Completed iterations keep the public output array shape. A failed iteration has no
         // output; its slot stays null so iterations finishing after the run failed stop at the
         // pending check below instead of advancing the loop.
+        // A suspended or failed iteration has no output of its own; an `output` it carries is the
+        // step's stored slot array (spread in from the prior step result), markers included.
+        const { output: _staleOutput, ...unsettledIteration } = prevResult as any;
         const iterationResult =
           prevResult.status === 'suspended'
-            ? prevResult
+            ? unsettledIteration
             : prevResult.status === 'failed'
               ? null
-              : (prevResult as any).output;
+              : wrapForeachIterationOutput((prevResult as any).output);
         const existingSuspendPayload = existingStepResult?.suspendPayload as any;
         const iterationSuspendPayload = prevResult.suspendPayload as any;
         const foreachOutput = [...(existingSuspendPayload?.__workflow_meta?.foreachOutput ?? [])];
@@ -5344,7 +5382,9 @@ export class WorkflowEventProcessor extends EventProcessor {
               ? currentIdx
               : undefined;
         // Drop `payload`: it holds the whole foreach input array, which is already stored once on the step.
-        const { payload: _payload, ...iterationRecord } = prevResult as any;
+        const { payload: _payload, ...iterationRecord } = (
+          prevResult.status === 'success' ? prevResult : unsettledIteration
+        ) as any;
         foreachOutput[currentIdx] =
           prevResult.status === 'suspended' ? iterationRecord : { ...iterationRecord, suspendPayload: {} };
         const suspendPayload = {
@@ -5636,7 +5676,7 @@ export class WorkflowEventProcessor extends EventProcessor {
 
             const suspendTracingContext =
               workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-            await runStorage.updateHeader({
+            const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
               status: 'suspended',
               result: undefined,
               suspendedPaths,
@@ -5645,6 +5685,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               activeStepsPath,
               ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
             });
+            if (!stored) return;
             await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
           }
 
@@ -5949,7 +5990,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         await runStorage.writeState({ state: currentState, requestContext: withoutAuthToken(requestContext) });
 
         const suspendTracingContext = workflow.__getResumeTracingContext() ?? this.resolveSuspendTracingContext(runId);
-        await runStorage.updateHeader({
+        const stored = await this.#writeSuspend(workflowId, runId, runStorage, {
           status: 'suspended',
           result: undefined,
           suspendedPaths,
@@ -5958,6 +5999,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           activeStepsPath,
           ...(suspendTracingContext ? { tracingContext: suspendTracingContext } : {}),
         });
+        if (!stored) return;
         await this.pruneAndRepersistSnapshot({ workflow, workflowId, runId });
       }
 

@@ -30,10 +30,13 @@
     "sarvam-105b-conversations"
   ],
   "reasoning": {
-    "deepseekv4.1-flash-1017-interactive": [
+    "sarvam-105b": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "deepseekv4.1-flash-1214": [
@@ -42,10 +45,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm5.3": [
+    "gemma4": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseekv4.1-flash-1017-interactive": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "qwen38-27b": [
@@ -53,10 +62,10 @@
         "type": "toggle"
       }
     ],
-    "gemma4": [
+    "glm5.3": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "glm5.3-flash": [
@@ -69,15 +78,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "sarvam-105b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ]
   }

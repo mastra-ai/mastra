@@ -7,7 +7,7 @@ description: "Browse TrustedRouter model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/trustedrouter.svg" alt="TrustedRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TrustedRouter
 
-Access 248 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
+Access 244 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
 
 Learn more in the [TrustedRouter documentation](https://trustedrouter.com/docs).
 
@@ -809,7 +809,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": false,
     "contextWindow": 131072,
-    "maxOutput": 131072,
+    "maxOutput": 16384,
     "inputCost": 0.0422,
     "outputCost": 0.0844
   },
@@ -884,54 +884,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.1055,
     "outputCost": 0.36925
-  },
-  {
-    "model": "trustedrouter/inclusionai/ling-3.0-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.0633,
-    "outputCost": 0.1899
-  },
-  {
-    "model": "trustedrouter/inclusionai/ling-3.0-flash-fin",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.079125,
-    "outputCost": 0.2321
-  },
-  {
-    "model": "trustedrouter/inclusionai/ling-3.0-flash-sante",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.079125,
-    "outputCost": 0.2321
-  },
-  {
-    "model": "trustedrouter/inclusionai/ling-3.0-flash-vl",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.079125,
-    "outputCost": 0.2321
   },
   {
     "model": "trustedrouter/inclusionai/ling-3.1-flash",
@@ -1963,7 +1915,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 40960,
     "maxOutput": 16384,
     "inputCost": 0.07385,
-    "outputCost": 0.24054
+    "outputCost": 0.2532
   },
   {
     "model": "trustedrouter/qwen/qwen3-235b-a22b-instruct-2507",
@@ -1986,8 +1938,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 40960,
     "maxOutput": 16384,
-    "inputCost": 0.100225,
-    "outputCost": 0.300675
+    "inputCost": 0.1266,
+    "outputCost": 0.5275
   },
   {
     "model": "trustedrouter/qwen/qwen3-30b-a3b-instruct-2507",
@@ -2010,8 +1962,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 40960,
     "maxOutput": 16384,
-    "inputCost": 0.100225,
-    "outputCost": 0.300675
+    "inputCost": 0.10761,
+    "outputCost": 0.520115
   },
   {
     "model": "trustedrouter/qwen/qwen3-8b",
@@ -2081,7 +2033,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": false,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 16384,
     "inputCost": 0.09495,
     "outputCost": 1.1605
   },
@@ -2177,7 +2129,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 131072,
+    "maxOutput": 65536,
     "inputCost": 0.1477,
     "outputCost": 1.055
   },

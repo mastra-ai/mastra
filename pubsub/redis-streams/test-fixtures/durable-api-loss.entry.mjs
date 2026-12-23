@@ -109,6 +109,11 @@ const model = {
     };
   },
 };
+// Memory on Postgres lets the store admit the thread's runs. With TAKEOVER_NOT_ADMITTED the store has no admission, so
+// those runs hold the thread through the PubSub thread lease instead.
+if (process.env.TAKEOVER_NOT_ADMITTED) {
+  Object.defineProperty(await storage.getStore('memory'), 'tryAdmitSignalRun', { value: undefined });
+}
 const agent = createEventedAgent({
   agent: new Agent({
     id: 'api-loss-agent',
