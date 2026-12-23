@@ -421,8 +421,10 @@ export async function runStreamingDriver({
     privateTo?: string,
     /** The card's approval record, which says whether everyone or only the requester sees it. */
     card?: PendingApprovalRecord,
+    /** Leave the open session alone, for an edit to a card posted outside it. */
+    keepSession = false,
   ) => {
-    await closeSession();
+    if (!keepSession) await closeSession();
     if (card?.private && messageId) privateIds.add(messageId);
     // A record without an audience came from another instance's click, so whether everyone sees the
     // card is unknown. Whatever replaces a private or unknown card falls back to the requester alone,
@@ -449,6 +451,8 @@ export async function runStreamingDriver({
   // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
   // takes the outcome instead, unless the answered card may be private: then everyone could see it.
   // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  // In the Plan modes the card sits outside the Plan, so settling it must not close the Plan:
+  // closing would mark rows still running as errors and put the rest in a second Plan.
   const settleAnsweredCard = async (
     card: PendingApprovalRecord | undefined,
     tool: { displayName: string; argsSummary: string },
@@ -457,7 +461,7 @@ export async function runStreamingDriver({
     const settled = settledApprovalCard(card, { ...tool, completed });
     if (!settled) return;
     await beforeCardOutcome?.(settled.messageId);
-    await editOrPost(settled.messageId, settled.message, undefined, card);
+    await editOrPost(settled.messageId, settled.message, undefined, card, rendersToolsInPlan);
   };
 
   const settleOutcome = async (
