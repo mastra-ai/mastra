@@ -19,9 +19,10 @@ export type SidebarNavGroupProps = {
   children: ReactNode;
 };
 
-// A thin line under the row's icon runs down the open pages, which start past it.
+// A thin line under the row's icon runs down the open pages, which start past it. The 1px above them is the first
+// page's margin, not the list's padding, so a closed group adds no height.
 const pagesClassName = [
-  'relative pt-px',
+  'relative [&>li:first-child]:mt-px',
   'before:pointer-events-none before:absolute before:inset-y-0 before:z-10 before:w-px before:bg-border-strong',
   'before:left-[calc(var(--sidebar-inside)+8px)]',
   '[&>li>a]:pl-[calc(var(--sidebar-inside)+var(--spacing-icon-md))]',

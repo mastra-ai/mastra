@@ -24,6 +24,7 @@ export const twMerge = extendTailwindMerge<'scrollbar-inset'>({
       // Named durations are `@utility` rules, so tailwind-merge cannot infer them and
       // would otherwise let `duration-fast` and `duration-slow` both survive a merge.
       duration: [{ duration: [...Tokens.Durations] }],
+      ease: [{ ease: [...Tokens.Easings] }],
       // Same for the radius-keyed `scrollbar-inset-*` utility: the later step wins.
       'scrollbar-inset': [{ 'scrollbar-inset': [...borderRadiusKeys, isArbitraryValue] }],
     },
