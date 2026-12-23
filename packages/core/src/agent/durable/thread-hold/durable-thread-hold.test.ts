@@ -79,8 +79,8 @@ async function setup() {
 }
 
 /** Puts `run` on the thread as a start does. Resolves how it leaves again. */
-async function enterStoredThread(hold: ThreadHold, run: ExecutionFence) {
-  const entry = await hold.entryFor({ executionFence: run, recoverHolder: async () => true }, 'start');
+async function enterStoredThread(hold: ThreadHold, run: ExecutionFence, abortSignal?: AbortSignal) {
+  const entry = await hold.entryFor({ executionFence: run, recoverHolder: async () => true, abortSignal }, 'start');
   await entry!.enter();
   return () => entry!.leave();
 }
@@ -179,6 +179,43 @@ describe('a start on a thread that another server holds', () => {
     await entering;
     expect(await store.getSignalRun({ threadId })).toBe(run.runId);
     expect(lease).not.toHaveBeenCalled();
+  });
+
+  it('leaves nothing behind when its caller aborts while the holder still runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const { hold, store, pubsub, claimRun } = await setup();
+      const runtime = new AgentThreadStreamRuntime();
+      const here = await hold(() => store, 'customer', runtime);
+      const [holder, run] = [await claimRun(), await claimRun()];
+      await enterStoredThread(await hold(() => store), holder);
+      const subscribe = vi.spyOn(pubsub, 'subscribe');
+      const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+      const awaiting = vi.spyOn(runtime, 'whileAwaiting');
+      const reads = [vi.spyOn(store, 'getSignalRun'), vi.spyOn(runtime, 'readRunClaimInTime')];
+
+      const caller = new AbortController();
+      const entering = enterStoredThread(here, run, caller.signal);
+      const refused = expect(entering).rejects.toThrow('the caller left');
+      await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS);
+      const readsWhileWaiting = reads.map(read => read.mock.calls.length);
+      expect(Math.min(...readsWhileWaiting)).toBeGreaterThan(0);
+      let forgotten = false;
+      void awaiting.mock.results[0]!.value.then(() => (forgotten = true));
+
+      caller.abort(new Error('the caller left'));
+      await refused;
+      await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS * 5);
+
+      const [topic, listener] = subscribe.mock.calls[0]!;
+      expect(unsubscribe).toHaveBeenCalledWith(topic, listener);
+      // Settles once the run is no longer listed as waiting for the holder.
+      expect(forgotten).toBe(true);
+      expect(reads.map(read => read.mock.calls.length)).toEqual(readsWhileWaiting);
+      expect(await store.getSignalRun({ threadId })).toBe(holder.runId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
