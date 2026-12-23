@@ -2608,6 +2608,16 @@ ${formattedMessages}
   }
 
   /**
+   * Whether a buffered chunk of these messages would be kept. Storage compares times only and
+   * refuses a chunk with nothing newer than the last observation, which would waste the Observer
+   * call. Messages from that same millisecond stay in context until a newer one joins them or
+   * they are observed synchronously.
+   */
+  private isNewerThanLastObservation(messages: MastraDBMessage[], record: ObservationalMemoryRecord): boolean {
+    return !record.lastObservedAt || this.getMaxMessageTimestamp(messages) > new Date(record.lastObservedAt);
+  }
+
+  /**
    * Wrap observations in a thread attribution tag.
    * Used in resource scope to track which thread observations came from.
    * @internal Used by observation strategies. Do not call directly.
@@ -2890,6 +2900,7 @@ ${formattedMessages}
     if (newTokens < minNewTokens) {
       return; // Not enough new content to buffer
     }
+    if (!this.isNewerThanLastObservation(candidateMessages, freshRecord)) return;
 
     const messagesToBuffer = candidateMessages;
 
@@ -4033,7 +4044,11 @@ ${formattedMessages}
       const minNewTokens = bufferTokens / 2;
       const newTokens = await this.tokenCounter.countMessagesAsync(candidateMessages);
 
-      if (candidateMessages.length === 0 || (!opts.skipMinimumTokenCheck && newTokens < minNewTokens)) {
+      if (
+        candidateMessages.length === 0 ||
+        (!opts.skipMinimumTokenCheck && newTokens < minNewTokens) ||
+        !this.isNewerThanLastObservation(candidateMessages, record)
+      ) {
         setBufferingState(false);
         return { buffered: false, record };
       }
