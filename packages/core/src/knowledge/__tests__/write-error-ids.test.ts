@@ -118,7 +118,12 @@ const cases: Array<[what: string, id: string, tool: string, input: Record<string
   ['a path with an overlong key', 'PAGE_PATH_INVALID', 'page', create({ name: `${SECRET}/x`, key: long })],
   ['a path creating a vertical bar key', 'PAGE_PATH_INVALID', 'page', create({ name: `${SECRET}|a/b` })],
   ['a path that exists', 'PAGE_PATH_TAKEN', 'page', create({ name: 'page/child' })],
-  ['an edit with a parent', 'PAGE_EDIT_PLACEMENT', 'page', { op: 'write', page: P, parent: 'org:acme', body: SECRET }],
+  [
+    'an edit with another parent',
+    'PAGE_EDIT_PLACEMENT',
+    'page',
+    { op: 'write', page: P, parent: 'team:x', body: SECRET },
+  ],
   [
     'an edit naming another scope',
     'PAGE_EDIT_PLACEMENT',

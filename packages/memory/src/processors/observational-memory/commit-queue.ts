@@ -182,9 +182,13 @@ export function runOMFlagWrite<T>(
   return runOMCommit(getOMFlagWriteKey(key), op, options);
 }
 
-/** The queue key `runOMFlagWrite` uses for the thread or resource `key`. */
+/**
+ * The queue key `runOMFlagWrite` uses for the thread or resource `key`. The marker goes first because
+ * IDs can hold any text: every `getOMLockKey` key starts with `thread:` or `resource:`, so none can
+ * equal a flag key.
+ */
 export function getOMFlagWriteKey(key: string): string {
-  return `${key}:buffering-flag`;
+  return `buffering-flag:${key}`;
 }
 
 /** Whether the current async context runs inside an op holding `key`. Test-only. */

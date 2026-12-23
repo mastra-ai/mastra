@@ -40,6 +40,8 @@ export interface ChatChannelRenderContext {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   wrapStream: (stream: AsyncIterable<AgentChunkType<any>>) => AsyncIterable<AgentChunkType<any>>;
   typingGate: { active: boolean };
   formatError?: ChannelAdapterBaseConfig['formatError'];
@@ -235,6 +237,22 @@ export class ChatChannelOutputProcessor {
       state.session = session;
     }
 
+    // A click resumes the run with the card it answered. A stream of the run already open here kept the
+    // render context it started with, and the card may have been posted by another process, so mark the
+    // card for this stream or the tool's outcome never lands on it. Only a live render context names the
+    // card: a plain value may have come from a request body, and would pick which message gets edited.
+    const fromRequest = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+    const answered =
+      (isUsableRenderContext(fromRequest) ? fromRequest.approvalContext : undefined) ?? render.approvalContext;
+    if (answered) {
+      const marked = (state.markedApprovals as Set<string> | undefined) ?? new Set<string>();
+      state.markedApprovals = marked;
+      if (!marked.has(answered.toolCallId)) {
+        marked.add(answered.toolCallId);
+        markAnsweredCard(render, answered);
+      }
+    }
+
     // Skip the approval card when no human decision is pending (e.g. the
     // controller auto-resolves the tool's policy). The chunk still flows on so
     // the run itself can resolve the approval.
@@ -320,21 +338,6 @@ export class ChatChannelOutputProcessor {
     const typed = render.wrapStream(queue.iterable);
     const wrapped = render.textDisplay === 'hidden' ? withoutText(typed) : typed;
 
-    // Seed the approval-card stash on resumed runs so the driver can resolve
-    // `messageId` for the incoming `tool-result` even though it never saw the
-    // pre-suspension `tool-call`.
-    if (render.approvalContext) {
-      const existing = render.getPendingApproval(render.approvalContext.toolCallId);
-      render.onApprovalPosted(render.approvalContext.toolCallId, {
-        ...existing,
-        messageId: render.approvalContext.messageId,
-        approval: { byUser: render.approvalContext.byUser },
-        displayName: existing?.displayName ?? '',
-        argsSummary: existing?.argsSummary ?? '',
-        startedAt: existing?.startedAt ?? Date.now(),
-      });
-    }
-
     const renderError = render.formatError;
     const formatError = renderError && ((error: Error) => renderError(error, { requestContext }));
     const driverPromise = (
@@ -351,6 +354,7 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
@@ -367,6 +371,7 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,
@@ -390,4 +395,20 @@ async function* withoutText(stream: AsyncIterable<AgentChunkType<any>>): AsyncIt
   for await (const chunk of stream) {
     if (!TEXT_CHUNK_TYPES.has(chunk.type)) yield chunk;
   }
+}
+
+/** Record that `approval` answered its card, so the tool's result or error edits that card. */
+function markAnsweredCard(
+  render: ChatChannelRenderContext,
+  approval: NonNullable<ChatChannelRenderContext['approvalContext']>,
+) {
+  const existing = render.getPendingApproval(approval.toolCallId);
+  render.onApprovalPosted(approval.toolCallId, {
+    ...existing,
+    messageId: approval.messageId,
+    approval: { byUser: approval.byUser },
+    displayName: existing?.displayName ?? '',
+    argsSummary: existing?.argsSummary ?? '',
+    startedAt: existing?.startedAt ?? Date.now(),
+  });
 }

@@ -41,6 +41,8 @@ export interface ProcessChunkDeps<OUTPUT = undefined> {
    * the inner stream pipeline that shares the same processor states.
    */
   endSpansAfterProcessing?: boolean;
+  /** Processor retries that led to this model call. */
+  retryCount?: number;
 }
 
 /**
@@ -96,7 +98,7 @@ export async function processAndEmitChunk<OUTPUT = undefined>(
       deps.observabilityContext,
       deps.requestContext,
       deps.messageList,
-      0,
+      deps.retryCount ?? 0,
       deps.streamWriter,
       deps.abortSignal,
     );
@@ -119,7 +121,7 @@ export async function processAndEmitChunk<OUTPUT = undefined>(
       deps.observabilityContext,
       deps.requestContext,
       deps.messageList,
-      0,
+      deps.retryCount ?? 0,
       deps.streamWriter,
       deps.abortSignal,
     );

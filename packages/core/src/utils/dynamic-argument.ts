@@ -51,8 +51,9 @@ export function resolveDynamicArgument<T>(
   value: DynamicArgument<T, any>,
   { requestContext, mastra }: { requestContext: RequestContext<any>; mastra?: Mastra },
 ): Promise<T> | T {
-  if (typeof value !== 'function') {
-    return value;
+  // A class whose static members implement a model is a function too, but it is the value, not a callback.
+  if (typeof value !== 'function' || 'specificationVersion' in value) {
+    return value as T;
   }
   const callback = value as (args: DynamicArgumentParams) => Promise<T> | T;
   return callback({ requestContext, mastra, user: getRequestUser(requestContext) });

@@ -12,7 +12,7 @@ export const schedulesCommandScenario: McE2eScenario = {
   name: 'schedules-command',
   description:
     'Create a script-backed schedule through the /schedules menu, pause it, fire it manually, and verify the script output reaches the model as a schedule turn; then fire a schedule while the agent is busy and verify it is delivered to the running agent.',
-  testName: 'creates, fires, and deletes a session-scoped schedule through the real TUI',
+  testName: 'creates, fires, and deletes a thread schedule through the real TUI',
   projectFixture: 'long-branch',
   useOpenAIModel: true,
   aimockFixture: 'schedules-command.json',
@@ -59,6 +59,7 @@ export const schedulesCommandScenario: McE2eScenario = {
     await runtime.waitForScreenText(/How often/i, terminal);
     await selectMenuRow(terminal, /5m\s+at :00, :05/);
     await runtime.waitForScreenText(/Create schedule every 5m — run \.\/check\.sh/i, terminal);
+    await runtime.waitForScreenText(/only while this thread is selected/i, terminal);
     await selectMenuRow(terminal, /Create\s*$/);
     await runtime.waitForScreenText(/Created schedule [0-9a-f]{8}: every 5m/i, terminal, 30_000);
     runtime.printScreen('after create', terminal);

@@ -5,7 +5,7 @@ import { Agent } from '../agent';
 import type { PublicSchema } from '../schema';
 import { InMemoryStore } from '../storage/mock';
 import { AgentController } from './agent-controller';
-import { createMockWorkspace } from './test-utils';
+import { createMockWorkspace, runStepRecorder } from './test-utils';
 import type { AgentControllerThinkingLevel } from './types';
 
 async function createSession(
@@ -75,6 +75,59 @@ describe('session.model.switch', () => {
     expect(changed).toHaveBeenCalledWith('openai/gpt-5.5');
     expect(await session.thread.getSetting({ key: 'currentModelId' })).toBe('openai/gpt-5.5');
   });
+
+  it('saves the thinking level and metadata on a stored thread', async () => {
+    const storage = new InMemoryStore();
+    const { session } = await createSession(undefined, storage);
+    const thread = await session.thread.create();
+    await session.thread.setSettingsOn({ threadId: thread.id, settings: { fallback: 'old' } });
+    const { controller: restarted } = await createSession(undefined, storage);
+    await restarted.deleteSession({ sessionId: 'test-session' });
+    const resourceId = (await restarted.queryThreadById({ threadId: thread.id }))!.resourceId;
+
+    await restarted.setThreadModel({
+      resourceId,
+      threadId: thread.id,
+      modelId: 'openai/gpt-5.5',
+      thinkingLevel: 'high',
+      metadata: { pick: 'pack-1', fallback: undefined },
+    });
+
+    const metadata = (await restarted.queryThreadById({ threadId: thread.id }))?.metadata;
+    expect(metadata).toMatchObject({ currentModelId: 'openai/gpt-5.5', thinkingLevel: 'high', pick: 'pack-1' });
+    expect(metadata).not.toHaveProperty('fallback');
+  });
+
+  it.each([undefined, 'high' as const])(
+    'saves the metadata and model of a live session in one write (thinking level: %s)',
+    async thinkingLevel => {
+      const storage = new InMemoryStore();
+      const { controller, session } = await createSession(undefined, storage);
+      const thread = await session.thread.create();
+      await session.thread.setSettingsOn({ threadId: thread.id, settings: { pick: 'before', fallback: 'old' } });
+      const { resourceId } = (await controller.queryThreadById({ threadId: thread.id }))!;
+      const save = vi.spyOn((await storage.getStore('memory'))!, 'saveThread');
+      const pick = () =>
+        controller.setThreadModel({
+          resourceId,
+          threadId: thread.id,
+          modelId: 'openai/gpt-5.5',
+          thinkingLevel,
+          metadata: { pick: 'after', fallback: undefined },
+        });
+      const stored = async () => (await controller.queryThreadById({ threadId: thread.id }))?.metadata;
+
+      save.mockRejectedValueOnce(new Error('storage unavailable'));
+      await expect(pick()).rejects.toThrow('storage unavailable');
+      expect(await stored()).toMatchObject({ pick: 'before', fallback: 'old' });
+
+      save.mockClear();
+      expect(await pick()).toEqual({ live: true });
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(await stored()).toMatchObject({ pick: 'after', currentModelId: 'openai/gpt-5.5' });
+      expect(await stored()).not.toHaveProperty('fallback');
+    },
+  );
 
   it('persists and restores the model and thinking level together', async () => {
     const storage = new InMemoryStore();
@@ -617,6 +670,7 @@ describe('session.model.switch', () => {
     await session.model.switch('openai/gpt-4o', { thinkingLevel: 'low' });
     const memory = (await storage.getStore('memory'))!;
     const save = memory.saveThread.bind(memory);
+    const record = await runStepRecorder(session);
     let release = () => {};
     let entered = () => {};
     const saveStarted = new Promise<void>(resolve => {
@@ -631,9 +685,7 @@ describe('session.model.switch', () => {
       return save(args);
     });
     // The executing run records its step usage through the same metadata queue.
-    const persisting = session.machinery.buildSharedRunOptions().onStepFinish!({
-      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-    });
+    const persisting = record({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
     await saveStarted;
     const switching = session.model.switch('openai/gpt-5.5', { thinkingLevel: 'high' });
     try {

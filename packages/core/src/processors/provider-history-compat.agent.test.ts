@@ -5,7 +5,7 @@ import { Agent } from '../agent';
 import { createTool } from '../tools';
 
 describe('history tool-call key order on the wire (#33168)', () => {
-  it('sends historical OpenAI Responses arguments in tool schema order', async () => {
+  it('sends historical OpenAI Responses arguments in the order the model wrote them', async () => {
     const bodies: any[] = [];
     const openai = createOpenAI({
       apiKey: 'test',
@@ -50,7 +50,7 @@ describe('history tool-call key order on the wire (#33168)', () => {
       {
         role: 'assistant',
         content: [
-          { type: 'tool-call', toolCallId: 'c1', toolName: 'search', input: { extra: 1, limit: 5, query: 'x' } },
+          { type: 'tool-call', toolCallId: 'c1', toolName: 'search', input: { limit: 5, query: 'x', extra: 1 } },
         ],
       },
       {
@@ -60,6 +60,6 @@ describe('history tool-call key order on the wire (#33168)', () => {
     ] as any);
 
     const call = bodies[0].input.find((item: any) => item.type === 'function_call');
-    expect(Object.keys(JSON.parse(call.arguments))).toEqual(['query', 'limit', 'extra']);
+    expect(Object.keys(JSON.parse(call.arguments))).toEqual(['limit', 'query', 'extra']);
   });
 });

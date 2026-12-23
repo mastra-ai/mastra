@@ -5,6 +5,7 @@ import { SpanType } from '../../../../observability';
 import { captureOutcomeEvents } from '../outcome-test-utils';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
+import { BatchPartsProcessor } from '../../../../processors/processors/batch-parts';
 import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../../processors/stream-reprocess';
 import type { ChunkType } from '../../../../stream/types';
 import { createTool } from '../../../../tools';
@@ -1163,5 +1164,166 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(types).not.toContain('tripwire');
     expect(types.filter(t => t === 'finish')).toHaveLength(1);
     expect(await output.finishReason).toBe('stop');
+  });
+
+  // Technical: processOutputStream abort({ retry: true }) must use the same bounded retry as
+  // processOutputStep: no tripwire chunk while a retry is left, and the reason on the retried
+  // step-finish. (#31506)
+  it('a draft stopped mid-stream is sent back for a rewrite, then finishes normally (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('Whatever')) {
+          abort('Be polite', { retry: true, metadata: { rule: 'tone' } });
+        }
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).not.toContain('Whatever');
+    expect(await output.text).toBe('It was the Visa on file.');
+    const retryFinish = chunks!.find(
+      c => c.type === 'step-finish' && (c.payload as any)?.stepResult?.reason === 'retry',
+    );
+    expect(retryFinish?.payload).toMatchObject({
+      stepResult: { retryReason: 'Be polite', retryMetadata: { rule: 'tone' }, retryProcessorId: 'tone-check' },
+    });
+    const types = chunks!.map(c => c.type);
+    expect(types).not.toContain('tripwire');
+    expect(types.filter(type => type === 'finish')).toHaveLength(1);
+    expect(await output.finishReason).toBe('stop');
+  });
+
+  it('a draft stopped mid-stream ends the run once the retries are used up (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta') abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.filter(c => c.type === 'tripwire')).toHaveLength(1);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a stream processor sees how many rewrites were already asked for and can stop at its own limit (#31506)', async () => {
+    const counts: number[] = [];
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort, retryCount }) => {
+        if (part.type === 'text-delta') {
+          counts.push(retryCount);
+          abort('Be polite', { retry: retryCount < 1 });
+        }
+        return part;
+      },
+    };
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 3,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect([...new Set(counts)]).toEqual([0, 1]);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a processor that judges the whole reply so far does not see the rejected draft again (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, streamParts, abort }) => {
+        const reply = streamParts.map(p => (p.type === 'text-delta' ? p.payload.text : '')).join('');
+        if (reply.includes('Whatever')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.map(c => c.type)).not.toContain('tripwire');
+    expect(await output.text).toBe('It was the Visa on file.');
+  });
+
+  it('a rejected draft leaves nothing held for the rewrite and closes its spans (#31506)', async () => {
+    const { observability, ended } = captureOutcomeEvents();
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('STOP')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      observability,
+      // The batch still holds the draft's first words when the check rejects the rest.
+      outputProcessors: [toneCheck, new BatchPartsProcessor({ batchSize: 100 })],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever STOP' }, { chunkSize: 9 });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(await output.text).toBe('It was the Visa on file.');
+    const streamed = chunks!.flatMap(c => (c.type === 'text-delta' ? [c.payload.text] : [])).join('');
+    expect(streamed).toBe('It was the Visa on file.');
+    await vi.waitFor(() => expect(ended(SpanType.AGENT_RUN)).toHaveLength(1));
+    expect(ended(SpanType.MODEL_STEP)).toHaveLength(2);
+    expect(ended(SpanType.MODEL_INFERENCE)).toHaveLength(2);
+    expect(ended(SpanType.AGENT_RUN)[0]!.outcome).toBe('success');
   });
 });
