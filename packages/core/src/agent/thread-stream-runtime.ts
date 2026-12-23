@@ -6592,7 +6592,11 @@ export class AgentThreadStreamRuntime {
     state.threadRunsByStreamId.set(streamId, record);
     state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(runId, key);
-    state.activeThreadStreamIds.set(key, streamId);
+    // A different turn may have started while the idle signal was being saved.
+    const activeRunId = state.activeThreadRunIds.get(key);
+    if (!activeRunId || activeRunId === runId) {
+      state.activeThreadStreamIds.set(key, streamId);
+    }
     const registered = this.#publishAndWait(pubsub, key, {
       type: 'run-registered',
       runId,
@@ -11077,9 +11081,8 @@ export class AgentThreadStreamRuntime {
         activeRecord = undefined;
       }
 
-      // Prefer the active same-agent run for thread-targeted signals. This is the normal
-      // follow-up path used by clients that know the thread/resource but not the run id.
-      if (activeRecord && activeRecord.agent.id === agent.id) {
+      // Persist and discard depend on thread activity, but delivery must stay with the addressed agent.
+      if (activeRecord && (activeRecord.agent.id === agent.id || activeBehavior !== 'deliver')) {
         runId = activeRecord.runId;
       } else if (activeRunId && !activeRecord) {
         if (
