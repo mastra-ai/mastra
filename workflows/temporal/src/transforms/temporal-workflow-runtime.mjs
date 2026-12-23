@@ -652,14 +652,28 @@ export class TemporalExecutionEngine {
         log.info('conditional', {
           conditions: entry.serializedConditions.map(condition => condition.id),
         });
-        const evaluations = entry.serializedConditions.map((condition, conditionIndex) =>
-          this.evaluate(condition.id, inputData, `condition '${conditionIndex}'`, conditionIndex),
-        );
-        // A failed condition waits for the others, so their spans end before the run does.
+        const evaluate = () =>
+          entry.serializedConditions.map((condition, conditionIndex) =>
+            this.evaluate(condition.id, inputData, `condition '${conditionIndex}'`, conditionIndex),
+          );
+        let condResults;
         if (this.controlFlow?.open) {
-          await Promise.allSettled(evaluations);
+          // A failed condition cancels the others: the run fails at once, and their spans end before it does.
+          const scope = new CancellationScope();
+          const evaluations = [];
+          try {
+            condResults = await scope.run(() => {
+              evaluations.push(...evaluate());
+              return Promise.all(evaluations);
+            });
+          } catch (error) {
+            scope.cancel();
+            await Promise.allSettled(evaluations);
+            throw error;
+          }
+        } else {
+          condResults = await Promise.all(evaluate());
         }
-        const condResults = await Promise.all(evaluations);
         const out = {};
 
         for (let i = 0; i < entry.steps.length; i++) {

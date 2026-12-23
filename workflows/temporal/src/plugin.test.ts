@@ -56,8 +56,12 @@ async function writeTemporalWorkflowShim(projectRoot: string): Promise<void> {
     path.join(temporalWorkflowDir, 'index.js'),
     `
       export { ApplicationFailure, TemporalFailure, isCancellation } from ${JSON.stringify(import.meta.resolve('@temporalio/workflow'))};
-      export const CancellationScope = { nonCancellable: fn => fn() };
       const getMock = () => globalThis.__temporalWorkflowMock;
+      export class CancellationScope {
+        static nonCancellable = fn => fn();
+        run = fn => fn();
+        cancel = () => getMock().cancel();
+      }
       export const condition = (...args) => getMock().condition(...args);
       export const defineQuery = (...args) => getMock().defineQuery(...args);
       export const defineSignal = (...args) => getMock().defineSignal(...args);
@@ -558,6 +562,8 @@ describe('Temporal prebuild integration', () => {
       const activities = workerOptions.activities as Record<string, (params: unknown) => Promise<unknown>>;
 
       let workflows: Record<string, RunWorkflow> = {};
+      // What a test does when the run cancels a scope.
+      const scope = { cancel: () => {} };
       // Each run registers its handlers, so the first of each name is the top-level run's.
       const handlers: Record<string, ((payload?: unknown) => unknown)[]> = {};
       (globalThis as typeof globalThis & { __temporalWorkflowMock: unknown }).__temporalWorkflowMock = {
@@ -576,11 +582,12 @@ describe('Temporal prebuild integration', () => {
         executeChild: (workflowType: string, { args }: { args: [never] }) => workflows[workflowType]!(...args),
         setHandler: (name: string, handler: (payload?: unknown) => unknown) => (handlers[name] ??= []).push(handler),
         sleep: async () => {},
+        cancel: () => scope.cancel(),
         log: { info: () => {} },
       };
       workflows = await import(moduleUrl(path.join(tempDir, 'node_modules', '.mastra', 'workflow.mjs')));
 
-      return { workflows, activities, exporter, observability, handlers };
+      return { workflows, activities, exporter, observability, handlers, scope };
     }
 
     it('records a run, its steps, a nested workflow and a resume as one trace', async () => {
@@ -784,14 +791,22 @@ describe('Temporal prebuild integration', () => {
       await expect(run).resolves.toMatchObject({ status: 'success' });
     });
 
-    it('ends the span of every condition before a failed condition fails the run', async () => {
-      const { workflows, activities, exporter } = await buildWorker();
+    it('fails the run when a condition fails and ends the span of every condition', async () => {
+      const { workflows, activities, exporter, scope } = await buildWorker();
       activities.broken = async () => {
         throw ApplicationFailure.nonRetryable('boom');
       };
-      activities.late = async () => {
-        await new Promise(resolve => setTimeout(resolve, 20));
-        return true;
+      // This condition never returns. Temporal fails its call when the run cancels it.
+      activities.late = () =>
+        new Promise((_, reject) => {
+          scope.cancel = () => reject(new CancelledFailure('cancelled'));
+        });
+      const endSpan = activities['mastra.span.end']!;
+      activities['mastra.span.end'] = async params => {
+        if ((params as { status: string }).status === 'canceled') {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        return endSpan(params);
       };
 
       await expect(workflows.brokenBranchWorkflow!({ inputData: {}, tracing: {} })).rejects.toThrow('boom');
