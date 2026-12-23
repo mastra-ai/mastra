@@ -50,6 +50,7 @@ import { RemoteStreamFilters } from './remote-stream-filters';
 import { liveRequestEntries, restoreRequestContext, snapshotRequestContextEntries } from './request-context-snapshot';
 import {
   clearRunLeaseFence,
+  getRunLeaseFence,
   hasRunningRunStep,
   isRunStepActive,
   setRunLeaseFence,
@@ -7685,6 +7686,8 @@ export class AgentThreadStreamRuntime {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
 
+    // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools.
+    const oldFence = getRunLeaseFence(output.runId);
     const state = this.#getState(pubsub);
     this.#sweepStaleSuspendedRecords(state, pubsub);
     const key = this.#threadKey(resourceId, threadId);
@@ -7787,6 +7790,7 @@ export class AgentThreadStreamRuntime {
       // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
       if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
       record.replacedParkedRecord = undefined;
+      if (oldFence && !record.hold.usesLease) clearRunLeaseFence(output.runId, oldFence);
       return { streamId, threadId, ...(resourceId ? { resourceId } : {}) };
     })().catch(error => {
       // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
@@ -7817,6 +7821,7 @@ export class AgentThreadStreamRuntime {
     resourceId: string | undefined,
     registrationOptions: AgentThreadStrictRegistrationOptions,
   ): Promise<AgentThreadRunRegistration> {
+    const oldFence = getRunLeaseFence(output.runId);
     await registrationOptions.validate?.();
 
     const state = this.#getState(pubsub);
@@ -7951,6 +7956,7 @@ export class AgentThreadStreamRuntime {
     }
     // Adopt only once registered: a rolled-back registration leaves them for the run's next execution.
     state.lostRunsByThread.delete(key);
+    if (oldFence && !usesLease) clearRunLeaseFence(output.runId, oldFence);
 
     const resumedToolCallId = (streamOptions as AgentExecutionOptions<OUTPUT> & { toolCallId?: string }).toolCallId;
     if (resumedToolCallId) {
