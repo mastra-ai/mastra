@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RequestContext } from '@mastra/core/di';
 import { Mastra } from '@mastra/core/mastra';
-import { SpanType } from '@mastra/core/observability';
+import { InternalSpans, SpanType } from '@mastra/core/observability';
 import { createStep } from '@mastra/core/workflows';
 import type { Step, Workflow } from '@mastra/core/workflows';
 import { Observability, TestExporter } from '@mastra/observability';
@@ -102,7 +102,41 @@ describe('TemporalRun', () => {
     });
     await (await workflow.createRun({ runId: 'run-2' })).start({ inputData: {} });
 
-    expect(start.mock.calls.map(([, options]) => options.args[0].tracing)).toEqual([undefined, {}]);
+    expect(start.mock.calls.map(([, options]) => options.args[0].tracing)).toEqual([
+      undefined,
+      { tracingPolicies: {} },
+    ]);
+  });
+
+  it('sends the tracing policy of each workflow in the run', async () => {
+    const start = vi.fn().mockResolvedValue({
+      result: async () => ({ status: 'success', result: undefined, state: undefined, steps: {} }),
+    });
+    const temporal = { client: { workflow: { start } } as unknown as Client, taskQueue: 'test-queue' };
+    const schemas = { inputSchema: z.unknown(), outputSchema: z.unknown() };
+    const hidden = { internal: InternalSpans.WORKFLOW };
+    const agents = { internal: InternalSpans.AGENT };
+    const inner = createWorkflow({ id: 'inner', ...schemas, options: { tracingPolicy: agents } }, temporal).commit();
+    const middle = createWorkflow({ id: 'middle', ...schemas }, temporal)
+      .then(inner)
+      .commit();
+    const workflow = createWorkflow({ id: 'outer', ...schemas, options: { tracingPolicy: hidden } }, temporal)
+      .then(middle)
+      .commit();
+    new Mastra({
+      logger: false,
+      workflows: { workflow },
+      observability: new Observability({
+        configs: { default: { serviceName: 'test', exporters: [new TestExporter()] } },
+      }),
+    });
+
+    await (await workflow.createRun({ runId: 'run-1' })).start({ inputData: {} });
+
+    expect(start.mock.calls[0]![1].args[0].tracing).toMatchObject({
+      tracingPolicy: hidden,
+      tracingPolicies: { outer: hidden, inner: agents },
+    });
   });
 
   it('starts a run when observability throws', async () => {
