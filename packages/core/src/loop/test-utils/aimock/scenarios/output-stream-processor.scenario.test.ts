@@ -1164,4 +1164,72 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(types.filter(t => t === 'finish')).toHaveLength(1);
     expect(await output.finishReason).toBe('stop');
   });
+
+  // Technical: processOutputStream abort({ retry: true }) must use the same bounded retry as
+  // processOutputStep: no tripwire chunk while a retry is left, and the reason on the retried
+  // step-finish. (#31506)
+  it('a draft stopped mid-stream is sent back for a rewrite, then finishes normally (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta' && part.payload.text.includes('Whatever')) {
+          abort('Be polite', { retry: true, metadata: { rule: 'tone' } });
+        }
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).not.toContain('Whatever');
+    expect(await output.text).toBe('It was the Visa on file.');
+    const retryFinish = chunks!.find(
+      c => c.type === 'step-finish' && (c.payload as any)?.stepResult?.reason === 'retry',
+    );
+    expect(retryFinish?.payload).toMatchObject({
+      stepResult: { retryReason: 'Be polite', retryMetadata: { rule: 'tone' }, retryProcessorId: 'tone-check' },
+    });
+    const types = chunks!.map(c => c.type);
+    expect(types).not.toContain('tripwire');
+    expect(types.filter(type => type === 'finish')).toHaveLength(1);
+    expect(await output.finishReason).toBe('stop');
+  });
+
+  it('a draft stopped mid-stream ends the run once the retries are used up (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'text-delta') abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.filter(c => c.type === 'tripwire')).toHaveLength(1);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
 });

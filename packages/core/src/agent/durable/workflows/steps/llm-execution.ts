@@ -2328,6 +2328,26 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // provider tool results.
             let toolResultTripwire: TripWire | null = null;
             let outputStreamBlocked = false;
+            // A processOutputStream abort({ retry: true }) with a retry left. Its tripwire chunk is not
+            // published, because readers stop at one; the step is retried like a processOutputStep rejection.
+            let streamRetryTripwire: TripWire | undefined;
+            const holdTripwireForRetry = (tripwire: {
+              reason: string;
+              retry?: boolean;
+              metadata?: unknown;
+              processorId?: string;
+            }): boolean => {
+              const maxProcessorRetries = typedInput.options?.maxProcessorRetries;
+              if (!tripwire.retry || maxProcessorRetries === undefined || processorRetryCount >= maxProcessorRetries) {
+                return false;
+              }
+              streamRetryTripwire = new TripWire(
+                tripwire.reason,
+                { retry: true, metadata: tripwire.metadata },
+                tripwire.processorId,
+              );
+              return true;
+            };
             // Tool results of earlier steps a processor held until this stream ended.
             const releasedToolResultIds: string[] = [];
             // Persist non-transient data-* chunks into the workflow-side
@@ -2452,6 +2472,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               for (const r of released) {
                 if (r.blocked) {
                   outputStreamBlocked = true;
+                  if (
+                    holdTripwireForRetry({
+                      ...r.tripwireOptions,
+                      reason: r.reason || 'Output processor blocked content',
+                      processorId: r.processorId,
+                    })
+                  ) {
+                    break;
+                  }
                   endTripwireSpans({
                     reason: r.reason || 'Output processor blocked content',
                     processorId: r.processorId,
@@ -2604,8 +2633,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         streamWriter: outputStreamWriter,
                         emitChunk: async chunk => {
                           if (chunk.type === 'tripwire') {
-                            endTripwireSpans(chunk.payload);
                             outputStreamBlocked = true;
+                            if (holdTripwireForRetry(chunk.payload)) return;
+                            endTripwireSpans(chunk.payload);
                           }
                           try {
                             if (chunk.type === 'step-start') {
@@ -2920,8 +2950,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                               : emitted;
                           // processAndEmitChunk publishes a tripwire chunk only when a processor blocks.
                           if (chunk.type === 'tripwire') {
-                            endTripwireSpans(chunk.payload);
                             outputStreamBlocked = true;
+                            if (holdTripwireForRetry(chunk.payload)) return;
+                            endTripwireSpans(chunk.payload);
                           }
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
@@ -3556,7 +3587,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // the shared tripwire bail path (mirrors processLLMResponse below).
             // A blocked output-stream chunk joins the same path; its tripwire
             // chunk was already published by processAndEmitChunk.
-            if (toolResultTripwire || outputStreamBlocked) {
+            if (toolResultTripwire || (outputStreamBlocked && !streamRetryTripwire)) {
               if (toolResultTripwire) endTripwireSpans(toolResultTripwire);
               if (toolResultTripwire && pubsub) {
                 // Marked processed: plain enqueues a processor's tripwire past the output processors.
@@ -3605,7 +3636,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // hook. Skipped on cache hit — that response did not come from the
             // model, so writing it back would just rewrite the same value.
             // Mirrors loop/workflows/agentic-execution/llm-execution-step.ts.
-            if (!cachedResponse && requestStepRunner) {
+            if (!cachedResponse && requestStepRunner && !streamRetryTripwire) {
               try {
                 await requestStepRunner.runProcessLLMResponse({
                   chunks: collectedChunks,
@@ -3689,8 +3720,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
             // 13.5. Run processOutputStep for output processors (runs AFTER LLM response, BEFORE tool execution)
             // Mirrors the regular agent's llm-execution-step.ts processOutputStep call
-            let processOutputStepTripwire: TripWire | undefined;
-            if (effectiveOutputProcessors.length > 0) {
+            // A response already rejected mid-stream is not judged again.
+            let processOutputStepTripwire: TripWire | undefined = streamRetryTripwire;
+            if (effectiveOutputProcessors.length > 0 && !streamRetryTripwire) {
               const outputStepRunner = new ProcessorRunner({
                 lateSignalSink,
                 inputProcessors: [],
@@ -3860,6 +3892,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            // The rejection cut the model stream off before its finish chunk.
+            if (streamRetryTripwire && pubsub) {
+              deferredStepFinishChunk ??= {
+                type: 'step-finish',
+                runId,
+                from: ChunkFrom.AGENT,
+                payload: {
+                  stepResult: { reason: 'retry', warnings },
+                  output: { usage },
+                  metadata: {
+                    ...(responseMetadata.id !== undefined ? { id: responseMetadata.id } : {}),
+                    ...(responseMetadata.timestamp !== undefined ? { timestamp: responseMetadata.timestamp } : {}),
+                    modelId: responseMetadata.modelId || currentModel.modelId,
+                  },
+                },
+              };
+            }
             const rejectionReason = processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined;
             recordStepFinish(rejectionReason);
             prepareDeferredStepFinishChunk({
