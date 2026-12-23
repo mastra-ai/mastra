@@ -80,7 +80,7 @@ function HiddenSignalsTranscript({ hiddenSignals }: { hiddenSignals: readonly st
 }
 
 const meta = {
-  title: 'Agents/Chat/Hidden signals',
+  title: 'AI/Messages/Hidden Signals',
   component: HiddenSignalsTranscript,
   parameters: {
     layout: 'padded',

@@ -800,6 +800,87 @@ describe('step-finish token usage extraction', () => {
     },
   );
 
+  it.each([
+    ['a tool call fails', 'a regular', undefined],
+    ['a tool call fails', 'a durable', { executionEngine: 'evented' as const }],
+    ['stopWhen throws', 'a durable', { executionEngine: 'evented' as const }],
+  ])(
+    "counts the tokens of a step whose model call finished before %s in the thread's total, on %s run",
+    async (failure, _, durable) => {
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: 'ended-step-usage',
+        name: 'Ended step usage',
+        instructions: 'Test',
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up',
+            inputSchema: z.object({}),
+            execute: async () => 'ok',
+          }),
+        },
+        model: new MockLanguageModelV2({
+          doStream: async () => ({
+            stream: convertArrayToReadableStream([
+              { type: 'tool-call', toolCallId: 'lookup-1', toolName: 'lookup', input: '{}' },
+              {
+                type: 'finish',
+                finishReason: 'tool-calls',
+                usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+              },
+            ]),
+          }),
+        }),
+        ...(failure === 'stopWhen throws'
+          ? {
+              defaultOptions: {
+                stopWhen: () => {
+                  throw new Error('stop condition broke');
+                },
+              },
+            }
+          : {
+              outputProcessors: [
+                {
+                  id: 'result-check',
+                  processOutputStream: async ({ part }) => {
+                    if (part.type === 'tool-result') throw new Error('result check broke');
+                    return part;
+                  },
+                },
+              ],
+            }),
+        ...(durable && { durable }),
+      });
+      new Mastra({ agents: { agent }, storage, logger: false });
+      const owner = new AgentController({
+        id: 'ended-step-usage-controller',
+        agent,
+        storage,
+        workspace: createMockWorkspace(),
+        initialState: { yolo: true },
+        modes: [{ id: 'default', name: 'Default', default: true }],
+      });
+      await owner.init();
+      try {
+        const ownerSession = await owner.createSession({ id: 'test-session', ownerId: 'test-owner' });
+        const thread = await ownerSession.thread.create();
+
+        await ownerSession.sendMessage({ content: 'Look it up' }).catch(() => {});
+
+        await expect
+          .poll(
+            async () =>
+              (await (await storage.getStore('memory'))?.getThreadById({ threadId: thread.id }))?.metadata?.tokenUsage,
+          )
+          .toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 });
+      } finally {
+        await owner.destroy();
+      }
+    },
+  );
+
   it("saves a step's usage when its event is delivered again after the first save failed", async () => {
     const storage = new InMemoryStore();
     controller = createController(storage);
