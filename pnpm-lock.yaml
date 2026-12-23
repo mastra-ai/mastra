@@ -20854,6 +20854,7 @@ packages:
   '@speechify/api@4.0.1':
     resolution: {integrity: sha512-OsfZbx4o47kIZ29OmntUj/9J2LYrlntRHfAwZ8uRLCw2gsu5zgQf46yasDgGe9fNgC5XI1+JfJwCweYVs5w+4w==}
     engines: {node: '>=18.0.0'}
+    deprecated: 'No longer maintained. Call the Speechify API directly: https://docs.speechify.ai/build/guides/get-started/official-sdks'
 
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
