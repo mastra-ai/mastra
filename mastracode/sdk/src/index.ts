@@ -39,7 +39,7 @@ import type { PublicSchema } from '@mastra/core/schema';
 import type { ApiRoute } from '@mastra/core/server';
 import { TaskSignalProvider } from '@mastra/core/signals';
 import type { SignalProvider } from '@mastra/core/signals';
-import { MastraCompositeStore } from '@mastra/core/storage';
+import { InMemoryDB, InMemorySchedulesStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { DEFAULT_GOAL_JUDGE_PROMPT } from '@mastra/core/tools';
 import type { MastraEmbeddingOptions, MastraVector } from '@mastra/core/vector';
 import type { DuckDBStore } from '@mastra/duckdb';
@@ -1352,6 +1352,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
 
   const schedulerOptions: Omit<ThreadSchedulerOptions, 'isSelected'> = {
     schedules: await storage.getStore('schedules'),
+    fallbackSchedules: new InMemorySchedulesStorage({ db: new InMemoryDB() }),
     consentDir: path.join(getAppDataDir(), 'schedule-consent'),
     projectPath: project.rootPath,
     assemblePrompt: schedule =>

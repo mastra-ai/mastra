@@ -48,6 +48,11 @@ export type ThreadSchedulerOptions = {
   onError?: (error: unknown, schedule: ThreadSchedule) => void;
   /** The store's schedules domain, if it has one. */
   schedules: SchedulesStorage | undefined;
+  /**
+   * In-memory store used when `schedules` can't keep threads apart. Schedulers
+   * in one process share it, so a session finds its schedules when it reopens.
+   */
+  fallbackSchedules?: SchedulesStorage;
   /** Where this device records which schedule files it approved. */
   consentDir: string;
   projectPath: string;

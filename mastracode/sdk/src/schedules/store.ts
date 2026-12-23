@@ -83,7 +83,9 @@ export class ThreadScheduler {
   constructor(options: ThreadSchedulerOptions) {
     this.#options = options;
     this.persistent = !!options.schedules && supportsPartitions(options.schedules);
-    this.#schedules = this.persistent ? options.schedules! : new InMemorySchedulesStorage({ db: new InMemoryDB() });
+    this.#schedules = this.persistent
+      ? options.schedules!
+      : (options.fallbackSchedules ?? new InMemorySchedulesStorage({ db: new InMemoryDB() }));
   }
 
   activate(threadId: string | null, resourceId: string) {
