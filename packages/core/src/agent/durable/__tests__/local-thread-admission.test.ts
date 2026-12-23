@@ -759,6 +759,51 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
     30_000,
   );
 
+  // #28843: the message must not go to the stopped reply, which closes only after the store answers.
+  it.each([
+    { method: 'sendMessage', clearPendingSignals: false, stoppedBy: 'its own server' },
+    { method: 'sendMessage', clearPendingSignals: true, stoppedBy: 'its own server' },
+    { method: 'sendSignal', clearPendingSignals: false, stoppedBy: 'its own server' },
+    { method: 'sendSignal', clearPendingSignals: true, stoppedBy: 'its own server' },
+    { method: 'sendMessage', clearPendingSignals: false, stoppedBy: 'another server' },
+  ] as const)(
+    '$method right after a stop of the running reply by $stoppedBy (clears: $clearPendingSignals) is answered once by a new turn',
+    async ({ method, clearPendingSignals, stoppedBy }) => {
+      const storage = new InMemoryStore();
+      const prompts: Prompt[] = [];
+      let release!: () => void;
+      const holds = new Map([['first question', new Promise<void>(resolve => (release = resolve))]]);
+      const bus = new EventEmitterPubSub();
+      const agent = startMastra(engine, storage, prompts, holds, bus);
+      const other = startMastra(engine, storage, prompts, holds, bus);
+      const { store, admit } = await watchAdmissions(storage);
+      const close = store.closeSignalRun.bind(store);
+      vi.spyOn(store, 'closeSignalRun').mockImplementation(async args => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return close(args);
+      });
+      const first = await agent.stream('first question', { memory });
+      const firstText = textOf(first);
+      await expect.poll(() => prompts.length, { timeout: 10_000 }).toBe(1);
+
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const stopping = stoppedBy === 'another server' ? other : agent;
+      stopping.abortThreadStream({ ...target, clearPendingSignals });
+      if (method === 'sendMessage') agent.sendMessage('second question', target);
+      else agent.sendSignal({ type: 'user', contents: 'second question' }, target);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      release();
+
+      expect(await firstText).toBe('');
+      await expect.poll(() => savedWith(storage, 'answer to: second question'), { timeout: 10_000 }).toHaveLength(1);
+      await expect.poll(() => store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+      expect(prompts.filter(prompt => JSON.stringify(prompt).includes('second question'))).toHaveLength(1);
+      expect(new Set(admit.mock.calls.map(([{ fence }]) => fence.runId)).size).toBe(2);
+      expect(await store.listPendingSignals({ threadId: memory.thread })).toEqual([]);
+    },
+    30_000,
+  );
+
   // An abort reaches the turn through the bus it runs on: the other Mastra stops it when they share one bus object,
   // and on its own local bus finds nothing to stop and says so, as with the lease.
   it.each([
