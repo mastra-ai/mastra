@@ -46,8 +46,8 @@ describe('shipped provider registry', () => {
       'snowflake',
       'stripe',
       'supabase',
-      'twitter-v2',
       'workos',
+      'x',
       'zendesk',
     ]);
   });

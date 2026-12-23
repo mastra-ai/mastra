@@ -3429,7 +3429,9 @@ const PROVIDER_ALIAS_INTEGRATION_IDS: Readonly<Record<string, readonly string[]>
 };
 
 function emitIndexFile(integrationId: string, pin: TemplatePin): string {
-  const envVar = providerConnectionEnvVar(integrationId);
+  // The catalogue calls Twitter "x"; keep its existing generated tool names.
+  const providerKey = integrationId === 'twitter-v2' ? 'x' : integrationId;
+  const envVar = providerConnectionEnvVar(providerKey);
   const aliases = PROVIDER_ALIAS_INTEGRATION_IDS[integrationId];
   const aliasLine = aliases ? `\n  aliasIntegrationIds: [${aliases.map(alias => `'${alias}'`).join(', ')}],` : '';
   const factoryName = `create${toPascal(integrationId)}Tools`;
@@ -3441,7 +3443,7 @@ import type { ProviderRegistration } from '../../registry.js';
 import { ${factoryName} } from './tools.js';
 
 export const ${registrationName}: ProviderRegistration = {
-  integrationId: '${integrationId}',
+  integrationId: '${providerKey}',
   envVar: '${envVar}',${aliasLine}
   createTools: ${factoryName},
 };

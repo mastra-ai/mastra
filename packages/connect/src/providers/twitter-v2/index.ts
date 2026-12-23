@@ -3,8 +3,8 @@ import type { ProviderRegistration } from '../../registry.js';
 import { createTwitterV2Tools } from './tools.js';
 
 export const twitterV2Provider: ProviderRegistration = {
-  integrationId: 'twitter-v2',
-  envVar: 'MASTRA_TWITTER_V2_CONNECTION_ID',
+  integrationId: 'x',
+  envVar: 'MASTRA_X_CONNECTION_ID',
   createTools: createTwitterV2Tools,
 };
 
