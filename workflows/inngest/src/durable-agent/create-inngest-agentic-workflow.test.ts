@@ -582,6 +582,70 @@ describe('createInngestDurableAgenticWorkflow final span ends', () => {
   });
 });
 
+describe('createInngestDurableAgenticWorkflow finish on a worker that did not prepare the run', () => {
+  it("runs the Agent's defaultOptions output processors with the scopes the run holds now", async () => {
+    const listedWith: unknown[] = [];
+    const finishedWith: unknown[] = [];
+    const mastra = new Mastra({
+      logger: false,
+      agents: {
+        scopedAgent: new Agent({
+          id: 'scoped-agent',
+          name: 'Scoped agent',
+          instructions: 'Answer.',
+          model: {} as any,
+          defaultOptions: ({ requestContext }) => {
+            listedWith.push(requestContext.get('mastra__scopes'));
+            return {
+              outputProcessors: [
+                {
+                  id: 'scope-reader',
+                  processOutputResult: ({ messages, requestContext }) => {
+                    finishedWith.push(requestContext?.get('mastra__scopes'));
+                    return messages;
+                  },
+                },
+              ],
+            };
+          },
+        }),
+      },
+    });
+    const workflow = createInngestDurableAgenticWorkflow({
+      inngest: new Inngest({ id: 'inngest-agentic-workflow-finish-scopes-tests' }),
+    });
+    const entry = findEntry(
+      (workflow as any).executionGraph.steps,
+      entry => entry.type === 'mapping' && entry.id === 'map-final-output',
+    );
+    const runId = 'run-finish-narrowed-scopes';
+
+    await entry.mapConfig({
+      inputData: {
+        runId,
+        accumulatedSteps: [{ text: 'final answer' }],
+        accumulatedUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        lastStepResult: { reason: 'stop', isContinued: false, warnings: [] },
+        messageListState: emptyMessageListState(),
+        // A tool dropped org:b during the run.
+        state: { scopeGrant: { version: 1, scopes: ['org:a'] } },
+      },
+      getInitData: () => ({
+        runId,
+        agentId: 'scoped-agent',
+        options: { optionSources: { outputProcessors: 'defaults' } },
+        requestContextEntries: {},
+        state: { scopeGrant: { version: 1, scopes: ['org:a', 'org:b'] } },
+      }),
+      mastra,
+    });
+
+    expect(listedWith.length).toBeGreaterThan(0);
+    expect(listedWith.every(scopes => JSON.stringify(scopes) === JSON.stringify(['org:a']))).toBe(true);
+    expect(finishedWith).toEqual([['org:a']]);
+  });
+});
+
 describe('createInngestDurableAgenticWorkflow bookkeeping (#24731)', () => {
   it('configures both workflows to skip no-op durable bookkeeping', () => {
     const inngest = new Inngest({ id: 'inngest-agentic-workflow-events-tests' });
