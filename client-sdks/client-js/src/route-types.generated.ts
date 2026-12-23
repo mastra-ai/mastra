@@ -15669,7 +15669,7 @@ export interface GetWorkspacesWorkspaceIdSkillsShSearch_RouteContract {
 export type GetWorkspacesWorkspaceIdSkillsShPopular_PathParams = GetWorkspacesWorkspaceId_PathParams;
 
 export type GetWorkspacesWorkspaceIdSkillsShPopular_QueryParams = {
-  /** Maximum number of results */
+  /** Maximum number of results (1-200) */
   limit?: number | undefined;
   /** Offset for pagination */
   offset?: number | undefined;
@@ -23497,7 +23497,7 @@ export type GetEditorBuilderRegistriesRegistryIdPopular_PathParams =
 export type GetEditorBuilderRegistriesRegistryIdPopular_QueryParams = {
   /** Maximum number of results (1-100) */
   limit?: number | undefined;
-  /** Offset for pagination (must be a multiple of `limit`) */
+  /** Offset for pagination */
   offset?: number | undefined;
 };
 
