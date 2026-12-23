@@ -1279,7 +1279,11 @@ describe('Agent signal routes', () => {
     expect(received.find(chunk => chunk.type === 'tool-result')).toBeUndefined();
   });
 
-  it('emits error tool-results when client tool execution throws', async () => {
+  it.each([
+    ['a plain error', new Error('boom')],
+    // Some errors print only an ID as text, to keep their message out of logs.
+    ['an error that prints only its ID', Object.assign(new Error('boom'), { toString: () => '{"code":"SOME_ID"}' })],
+  ])('emits error tool-results when client tool execution throws %s', async (_what, thrown) => {
     const agent = new Agent(mockClientOptions, 'test-agent');
     const assistantMessages = [
       {
@@ -1306,7 +1310,7 @@ describe('Agent signal routes', () => {
         description: 'throws',
         inputSchema: z.object({}),
         execute: vi.fn(async () => {
-          throw new Error('boom');
+          throw thrown;
         }),
       },
     };

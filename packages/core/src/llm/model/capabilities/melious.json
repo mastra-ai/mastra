@@ -30,11 +30,6 @@
     "kimi-k3.1-pro"
   ],
   "reasoning": {
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
     "glm-5.3-flash": [
       {
         "type": "effort",
@@ -47,7 +42,18 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "deepseek-v4-flash-0731": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "kimi-k2.7-code": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k2.6": [
       {
         "type": "toggle"
       }
@@ -58,16 +64,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash-0731": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "amazon-ergo": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash-1017": [
@@ -80,12 +86,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ]
   }

@@ -395,7 +395,7 @@ describe('SandboxFilesystem', () => {
       expect(resolves).toBe(1);
     });
 
-    it('leaves the root out of its instructions until it is known, without resolving it (#32249)', async () => {
+    it('keeps its instructions the same before and after the root is known, without resolving it (#32249)', async () => {
       let resolves = 0;
       const fs = new SandboxFilesystem({
         sandbox: new FakeSandbox(),
@@ -413,10 +413,9 @@ describe('SandboxFilesystem', () => {
       expect(before).toContain('worktrees under .worktrees/ in the workspace root,');
 
       await fs.exists('/a.txt');
-      const after = fs.getInstructions();
-      expect(after).toContain(`remote sandbox at ${WORKDIR}. `);
-      expect(after).toContain(`(/tmp/x resolves to ${WORKDIR}/tmp/x)`);
-      expect(after).toContain(`worktrees under ${WORKDIR}/.worktrees/,`);
+      expect(resolves).toBe(1);
+      expect(fs.basePath).toBe(WORKDIR);
+      expect(fs.getInstructions()).toBe(before);
     });
 
     it('rejects when a lazy workdir resolves to an empty path', async () => {

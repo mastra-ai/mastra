@@ -65,6 +65,7 @@ import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
+import type { ThreadHold } from '../thread-hold/thread-hold';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
@@ -375,6 +376,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
+  /** The run holds its thread through memory storage, not the thread lease. Decided once, at its start. @internal */
+  holdsThreadInStorage?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -945,6 +948,8 @@ export interface RunRegistryEntry {
   completedStepsState?: SerializedMessageListState;
   /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
   completedStepsUsage?: RunHookUsage;
+  /** Usage of the completed step whose `stopWhen` threw, which no `onStepFinish` reported; `onError` reports it */
+  failedStepUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.
@@ -1112,6 +1117,8 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
+  /** Set for a run without a thread lease. Such a read-only run holds nothing and runs beside the holder. @internal */
+  threadHold?: ThreadHold;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step
