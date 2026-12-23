@@ -61,6 +61,9 @@ async function twoServers(engine: Engine) {
   events.setMaxListeners(0);
   const lastInputs: string[] = [];
   const firstTurn = gate();
+  const otherTurn = gate();
+  const signalRead = gate();
+  let firstRead: 'answer' | 'fail' | 'hang' = 'answer';
 
   const server = (runsWorkers: boolean) => {
     const agent = new Agent({
@@ -68,10 +71,22 @@ async function twoServers(engine: Engine) {
       name: 'support',
       instructions: 'Answer.',
       model: new MastraLanguageModelV2Mock({
-        doStream: async ({ prompt }: { prompt: Array<{ role: string }> }) => {
+        doStream: async ({ prompt, abortSignal }: { prompt: Array<{ role: string }>; abortSignal?: AbortSignal }) => {
           const input = JSON.stringify(prompt.filter(message => message.role === 'user').at(-1));
           lastInputs.push(input);
           if (input.includes('first question')) await firstTurn.opened;
+          if (input.includes('other question')) await otherTurn.opened;
+          if (input.includes(SIGNAL_TEXT)) {
+            const reaction = firstRead;
+            firstRead = 'answer';
+            signalRead.open();
+            if (reaction === 'fail') throw new Error('model down');
+            if (reaction === 'hang') {
+              await new Promise((_, reject) =>
+                abortSignal?.addEventListener('abort', () => reject(abortSignal.reason), { once: true }),
+              );
+            }
+          }
           return {
             rawCall: { rawPrompt: null, rawSettings: {} },
             warnings: [],
@@ -119,27 +134,55 @@ async function twoServers(engine: Engine) {
     for await (const _ of watching.stream);
   })().catch(() => {});
 
-  /** `waking` wakes a run for the signal, and `answering` takes the thread just before that run does. */
-  const wakeBehindFirstTurn = async () => {
-    const admit = store.tryAdmitSignalRun.bind(store);
+  const admit = store.tryAdmitSignalRun.bind(store);
+  const admissions = vi.spyOn(store, 'tryAdmitSignalRun');
+  /** Holds the next run that asks for the thread until `goOn` opens. */
+  const holdNextAdmission = () => {
     const atStore = gate();
     const goOn = gate();
-    vi.spyOn(store, 'tryAdmitSignalRun').mockImplementationOnce(async args => {
+    admissions.mockImplementationOnce(async args => {
       atStore.open();
       await goOn.opened;
       return admit(args);
     });
+    return { atStore, goOn };
+  };
 
-    const woken = send(waking);
-    await atStore.opened;
-    const output = await answering.stream('first question', {
+  const ask = async (question: string) => {
+    const output = await answering.stream(question, {
       memory: { thread: thread.threadId, resource: thread.resourceId },
     });
     void output.consumeStream();
-    await vi.waitFor(() => expect(lastInputs.some(input => input.includes('first question'))).toBe(true), 10_000);
+    await vi.waitFor(() => expect(lastInputs.some(input => input.includes(question))).toBe(true), 10_000);
+    return output;
+  };
+
+  /** `waking` wakes a run for the signal, and `answering` takes the thread just before that run does. */
+  const wakeBehindFirstTurn = async () => {
+    const { atStore, goOn } = holdNextAdmission();
+    const woken = send(waking);
+    await atStore.opened;
+    const output = await ask('first question');
     goOn.open();
     expect(await settledWithin(woken, 300)).toBe('still waiting');
     return { woken, firstRunId: output.runId };
+  };
+
+  /** Ends the first turn, and starts another one before the waiting run can ask for the thread again. */
+  const finishFirstTurnBeforeAnother = async () => {
+    const { atStore, goOn } = holdNextAdmission();
+    firstTurn.open();
+    await atStore.opened;
+    await ask('other question');
+    goOn.open();
+  };
+
+  const loseEndEvents = () => {
+    const emit = events.emit.bind(events);
+    vi.spyOn(events, 'emit').mockImplementation((topic, ...args) => {
+      const isEnd = args.some(arg => /"type":"run-(completed|discarded)"/.test(JSON.stringify(arg) ?? ''));
+      return isEnd ? true : emit(topic, ...args);
+    });
   };
 
   const modelCalls = () => lastInputs.length;
@@ -158,6 +201,11 @@ async function twoServers(engine: Engine) {
     send,
     wakeBehindFirstTurn,
     finishFirstTurn: firstTurn.open,
+    finishFirstTurnBeforeAnother,
+    finishOtherTurn: otherTurn.open,
+    onFirstRead: (reaction: typeof firstRead) => (firstRead = reaction),
+    signalRead: signalRead.opened,
+    loseEndEvents,
     modelCalls,
     savedIds,
     isFree,
@@ -210,4 +258,17 @@ describe.each<Engine>(['default', 'evented'])('a woken run that waits for anothe
     await expect.poll(servers.modelCalls, { timeout: 10_000 }).toBe(3);
     await servers.isFree();
   }, 30_000);
+
+  it('names the run that answered the repeat when another run had the thread next', async () => {
+    const servers = await twoServers(engine);
+    const { woken, firstRunId } = await servers.wakeBehindFirstTurn();
+    await servers.send(servers.answering);
+    await servers.finishFirstTurnBeforeAnother();
+
+    // It does not wait for the other run either.
+    expect(await settledWithin(woken, 10_000)).toEqual({ action: 'deliver', runId: firstRunId });
+    servers.finishOtherTurn();
+    await servers.isFree();
+    expect(servers.modelCalls()).toBe(3);
+  }, 60_000);
 });
