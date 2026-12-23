@@ -7,7 +7,7 @@ description: "Browse AIGROW model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/aigrow.svg" alt="AIGROW logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AIGROW
 
-Access 18 AIGROW models through Mastra's model router. Authentication is handled automatically using the `AIGROW_API_KEY` environment variable.
+Access 19 AIGROW models through Mastra's model router. Authentication is handled automatically using the `AIGROW_API_KEY` environment variable.
 
 Learn more in the [AIGROW documentation](https://aigrow.gg/ai-api/guide).
 
@@ -224,6 +224,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.5,
     "outputCost": 2.5
+  },
+  {
+    "model": "aigrow/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 2,
+    "outputCost": 10
   },
   {
     "model": "aigrow/grok-4.7",

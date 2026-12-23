@@ -426,6 +426,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
     attributes: { sandboxProvider: sandbox.provider },
   });
 
+  // Lets hosts route exit notices to the run and thread that started the process,
+  // and lets sandbox providers recognize a tool call that recovery runs again.
+  // Empty ids count as missing: the tool builder passes `agentId: ''` when
+  // there is no agent id. Direct `execute()` calls pass the thread and
+  // resource at the top level instead of under `agent`.
+  const owner = {
+    agentId: context?.agent?.agentId || undefined,
+    threadId: context?.agent?.threadId || context?.threadId || undefined,
+    resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
+    runId: context?.runId || undefined,
+  };
+
+  const invocation = toolCallId ? { toolCallId, ...owner } : undefined;
+
   // Background mode: spawn via process manager and return immediately
   if (background) {
     if (!sandbox.processes) {
@@ -440,17 +454,6 @@ async function executeCommand(input: Record<string, any>, context: any) {
     const bgAbortSignal =
       bgConfig?.abortSignal === undefined ? context?.abortSignal : bgConfig.abortSignal || undefined;
 
-    // Lets hosts route exit notices to the run and thread that started the process.
-    // Empty ids count as missing: the tool builder passes `agentId: ''` when
-    // there is no agent id. Direct `execute()` calls pass the thread and
-    // resource at the top level instead of under `agent`.
-    const owner = {
-      agentId: context?.agent?.agentId || undefined,
-      threadId: context?.agent?.threadId || context?.threadId || undefined,
-      resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
-      runId: context?.runId || undefined,
-    };
-
     // Use `let` so callbacks can reference handle.pid via closure.
     // spawn() resolves before any data events fire (Node event loop guarantees this).
     let handle: Awaited<ReturnType<typeof sandbox.processes.spawn>>;
@@ -458,6 +461,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
       cwd: effectiveCwd,
       timeout: timeout ?? undefined,
       abortSignal: bgAbortSignal,
+      invocation,
       // A background process collects output rather than being driven over stdin,
       // so close stdin at spawn. Otherwise `rg`/`grep`/`cat` with no path argument
       // reads stdin and never exits.
@@ -538,6 +542,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
         timeout: timeout ?? undefined,
         cwd: effectiveCwd,
         abortSignal: context?.abortSignal, // foreground processes use agent's abort signal
+        invocation,
         onStdout: async (data: string) => {
           stdout.append(data);
           await context?.writer?.custom({

@@ -77,13 +77,16 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       };
       const direct = { ...base, id: randomUUID(), ownerKind: 'user' as const, ownerId: 'alice' };
       const agentOwned = { ...base, id: randomUUID(), ownerKind: 'agent' as const, ownerId: 'agent-a' };
-      for (const g of [delegated, direct, agentOwned]) await vault.insertGrant(g);
+      const workloadOwned = { ...base, id: randomUUID(), ownerKind: 'workload' as const, ownerId: 'agent-a' };
+      for (const g of [delegated, direct, agentOwned, workloadOwned]) await vault.insertGrant(g);
 
       const users = await vault.listActiveGrants({ orgId, ownerKind: 'user', ownerId: 'alice' });
       expect(users.find(g => g.id === delegated.id)?.delegateAgentId).toBe('agent-a');
       expect(users.find(g => g.id === direct.id)?.delegateAgentId).toBeUndefined();
       const agents = await vault.listActiveGrants({ orgId, ownerKind: 'agent', ownerId: 'agent-a' });
       expect(agents.map(g => g.id)).toEqual([agentOwned.id]);
+      const workloads = await vault.listActiveGrants({ orgId, ownerKind: 'workload', ownerId: 'agent-a' });
+      expect(workloads.map(g => [g.id, g.ownerKind])).toEqual([[workloadOwned.id, 'workload']]);
     });
 
     it('round-trips source secrets and parent links unchanged', async ctx => {

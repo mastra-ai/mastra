@@ -9,8 +9,7 @@ import { createTool } from '../tools';
 
 // With `workers: false` the background-task manager runs in producer mode: it
 // can't run a task bound to the run's in-process executor, and no other process
-// can either. Instead of leaving a task nobody claims, a durable agent runs the
-// tool inline and a regular agent gets the dispatch error as the tool result.
+// can either. Instead of leaving a task nobody claims, the tool runs inline.
 // (#31089)
 
 const streamOf = (chunks: unknown[]) =>
@@ -28,6 +27,7 @@ const finish = (finishReason: string) => ({
 
 function setup(kind: 'durable' | 'regular') {
   let toolRuns = 0;
+  let offeredBackgroundOverride = false;
   const brew = createTool({
     id: 'brew',
     description: 'Brews something',
@@ -41,7 +41,8 @@ function setup(kind: 'durable' | 'regular') {
 
   // Calls `brew` once, then echoes the tool message it got back.
   const model = new MockLanguageModelV2({
-    doStream: async ({ prompt }) => {
+    doStream: async ({ prompt, tools }) => {
+      if (JSON.stringify(tools ?? []).includes('_background')) offeredBackgroundOverride = true;
       const toolMessage = prompt.find(message => message.role === 'tool');
       const chunks = toolMessage
         ? [
@@ -70,7 +71,7 @@ function setup(kind: 'durable' | 'regular') {
     backgroundTasks: { enabled: true },
     workers: false,
   });
-  return { mastra, toolRuns: () => toolRuns };
+  return { mastra, toolRuns: () => toolRuns, offeredBackgroundOverride: () => offeredBackgroundOverride };
 }
 
 async function run(mastra: Mastra) {
@@ -106,16 +107,18 @@ describe('background tool in an agent run on a process without background-task w
     expect(tasks).toEqual([]);
   });
 
-  it('returns the dispatch error as the tool result for a regular agent', async () => {
+  it('runs the tool inline for a regular agent without offering it background mode', async () => {
     const setupResult = setup('regular');
     mastra = setupResult.mastra;
 
     const { chunkTypes, text, tasks } = await run(mastra);
 
     expect(chunkTypes).not.toContain('background-task-started');
-    expect(chunkTypes).toContain('tool-error');
-    expect(text).toContain("this process doesn't run background tasks");
-    expect(setupResult.toolRuns()).toBe(0);
+    expect(chunkTypes).not.toContain('tool-error');
+    expect(chunkTypes).toContain('tool-result');
+    expect(text).toContain('brewed');
+    expect(setupResult.toolRuns()).toBe(1);
     expect(tasks).toEqual([]);
+    expect(setupResult.offeredBackgroundOverride()).toBe(false);
   });
 });
