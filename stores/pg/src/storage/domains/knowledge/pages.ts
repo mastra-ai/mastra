@@ -28,6 +28,7 @@ import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
 import { MastraError } from '@mastra/core/error';
@@ -40,6 +41,7 @@ import type {
   KnowledgeNoteListOutput,
   KnowledgePage,
   KnowledgePageActivityAction,
+  KnowledgeStorage,
   KnowledgePageActivityInput,
   KnowledgePageActivityEvent,
   KnowledgePageBodyLink,
@@ -1857,6 +1859,82 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#deletePage(input, true);
   }
 
+  async restoreDeletedPage(
+    input: Parameters<NonNullable<KnowledgeStorage['restoreDeletedPage']>>[0],
+  ): Promise<KnowledgePage> {
+    const { KnowledgePageRestoreError, KnowledgeSequenceItemInvalidError } = await import('@mastra/core/storage');
+    return this.#tx(async tx => {
+      await this.#structuralFence(tx);
+      // Find the lock set first. Lock it in the same ID order as notes, then recheck the tombstone.
+      const [location] = await this.#rows(tx, `SELECT "parentId", "scopeId" FROM ${this.#pages} WHERE "id" = $1`, [
+        input.id,
+      ]);
+      if (!location) throw new KnowledgePageRestoreError('changed');
+      const rows = await this.#rows(tx, `SELECT * FROM ${this.#pages} WHERE "id" = ANY($1) ORDER BY "id" FOR UPDATE`, [
+        [input.id, location.parentId, location.scopeId],
+      ]);
+      const locked = new Map(rows.map(row => [String(row.id), row]));
+      const row = locked.get(input.id);
+      if (row?.mergedInto != null) throw new KnowledgePageRestoreError('merged');
+      if (
+        !row?.deletedAt ||
+        row.isScope ||
+        Number(row.version) !== input.expectedVersion ||
+        row.parentId !== location.parentId ||
+        row.scopeId !== location.scopeId
+      )
+        throw new KnowledgePageRestoreError('changed');
+      const page = toPage(row);
+      const parent = page.parentId && locked.get(page.parentId);
+      const scope = locked.get(page.scopeId);
+      if (!parent || parent.deletedAt || !scope?.isScope || scope.deletedAt)
+        throw new KnowledgePageRestoreError('parent_missing');
+      const depth = parent.isScope ? 1 : Number(parent.depth) + 1;
+      if (
+        (parent.isScope ? parent.id : parent.scopeId) !== page.scopeId ||
+        depth !== Number(row.depth) ||
+        depth > this.pageDepth
+      )
+        throw new KnowledgePageRestoreError('parent_changed');
+      if (page.key !== undefined) {
+        const [occupant] = await this.#rows(
+          tx,
+          `SELECT 1 FROM ${this.#pages} WHERE "parentId" = $1 AND "key" = $2 AND "deletedAt" IS NULL`,
+          [page.parentId, page.key],
+        );
+        if (occupant) throw new KnowledgePageRestoreError('key_reused');
+      }
+      await input.validate(page, toPage(parent));
+      const now = new Date();
+      let restored: Row | undefined;
+      try {
+        [restored] = await this.#rows(
+          tx,
+          `UPDATE ${this.#pages} SET "deletedAt" = NULL, "deletedBy" = NULL, "version" = "version" + 1, "updatedAt" = $3, "updatedBy" = $4::jsonb WHERE "id" = $1 AND "version" = $2 AND "deletedAt" IS NOT NULL RETURNING *`,
+          [input.id, input.expectedVersion, iso(now), JSON.stringify(input.provenance)],
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KnowledgePageRestoreError('key_reused');
+        throw error;
+      }
+      if (!restored) throw new KnowledgePageRestoreError('changed');
+      try {
+        await this.#placed?.(tx, input.id, page.parentId);
+      } catch (error) {
+        if (error instanceof KnowledgeSequenceItemInvalidError) throw new KnowledgePageRestoreError('replaced');
+        throw error;
+      }
+      await this.#logActivity(tx, {
+        action: 'page-restored',
+        scopeId: page.scopeId,
+        pageId: input.id,
+        provenance: input.provenance,
+        at: now,
+      });
+      return toPage(restored);
+    });
+  }
+
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
     return this.#deletePage(input, false);
   }
@@ -3343,19 +3421,21 @@ export class PgKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map((_, i) => '(' + [1, 2, 3, 4].map(n => `$${i * 4 + n}`).join(',') + ')').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ($1,$2,$3,$4)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=$1 AND record_key=$2`, [namespace, key]);
+          put,
+          async remove(keys) {
+            const placeholders = keys.map((_, i) => `$${i + 2}`).join(',');
+            await run(`DELETE FROM ${table} WHERE ns=$1 AND record_key IN (${placeholders})`, [namespace, ...keys]);
           },
         });
       },

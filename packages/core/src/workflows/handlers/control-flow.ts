@@ -39,6 +39,7 @@ import {
   getResumeLabelsByStepId,
   getSingleStepEntryId,
   omitPriorCompletionFields,
+  assertForeachInput,
   resolveForeachConcurrency,
 } from '../utils';
 import { isWorkflowRunCanceled } from './entry';
@@ -1108,6 +1109,7 @@ export async function executeForeach(
   const results: any[] = [];
   let concurrency: number;
   try {
+    assertForeachInput(prevOutput);
     concurrency = resolveForeachConcurrency(opts, {
       inputData: prevOutput,
       getInitData: () => stepResults?.input,

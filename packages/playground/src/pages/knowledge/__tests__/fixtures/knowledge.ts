@@ -190,6 +190,20 @@ export const paymentsActivity: KnowledgeActivityResponse = {
   ],
 };
 
+/** The payments page's activity after its deletion was undone. */
+export const paymentsRestoredActivity: KnowledgeActivityResponse = {
+  events: [
+    {
+      id: 'event-2',
+      action: 'page-restored',
+      scopeId: 'scope-acme',
+      pageId: 'page-payments',
+      provenance: { author: 'admin@example.com' },
+      createdAt: at,
+    },
+  ],
+};
+
 /** The payments page with a markdown body, as agents now write them. */
 export const paymentsPageMarkdownView: KnowledgePageResponse = {
   ...paymentsPageView,

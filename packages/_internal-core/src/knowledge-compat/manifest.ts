@@ -58,18 +58,20 @@ export async function commitIndexBatch(
   tx: {
     lock(): Promise<void>;
     read(keys: string[]): Promise<KnowledgeIndexRecord[]>;
-    put(record: KnowledgeIndexRecord): Promise<void>;
-    remove(key: string): Promise<void>;
+    put(records: KnowledgeIndexRecord[]): Promise<void>;
+    remove(keys: string[]): Promise<void>;
   },
 ) {
   checkIndexRequest(input);
   await tx.lock();
   const current = await tx.read(input.changes.map(c => c.key));
   if (!matchesIndexVersions(input, current)) return false;
-  for (const { key, value } of input.changes) {
-    if (value === null) await tx.remove(key);
-    else await tx.put({ key, value, version: crypto.randomUUID() });
-  }
+  const removed = input.changes.flatMap(c => (c.value === null ? [c.key] : []));
+  const written = input.changes.flatMap(({ key, value }) =>
+    value === null ? [] : [{ key, value, version: crypto.randomUUID() }],
+  );
+  if (removed.length) await tx.remove(removed);
+  if (written.length) await tx.put(written);
   return true;
 }
 
