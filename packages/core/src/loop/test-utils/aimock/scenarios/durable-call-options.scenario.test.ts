@@ -11,7 +11,9 @@
 import { stepCountIs } from '@internal/ai-sdk-v5';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { CONTROLLER_RUN_BINDING_KEY } from '../../../../agent-controller/worker-run-binding';
 import { noopLogger } from '../../../../logger/noop-logger';
+import { RequestContext } from '../../../../request-context';
 import { createTool } from '../../../../tools';
 import {
   createSharedAgent,
@@ -52,6 +54,21 @@ const UNCARRIED_WARNING = 'fires only in this process';
 /** A durable agent's stream() wraps the output it returns. */
 const outputOf = (result: any) => result.output ?? result;
 const textOf = async (result: Promise<any>) => outputOf(await result).text;
+
+/** The request context of a run an AgentController started, as a tool in that run passes it on to another agent. */
+function controllerRunContext(agentId: string) {
+  const requestContext = new RequestContext();
+  requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
+    controllerId: 'controller',
+    agentId,
+    sessionId: 'session',
+    ownerId: 'owner',
+    resourceId: 'resource',
+    threadId: 'thread',
+    modeId: 'default',
+  });
+  return requestContext;
+}
 
 describeForAllEngines('AIMock loop scenario: options a durable run cannot carry', engine => {
   const getMock = useLoopScenarioAimock();
@@ -355,6 +372,56 @@ describeForAllEngines('AIMock loop scenario: options a durable run cannot carry'
         } else {
           expect(warnings.messages()).toEqual([]);
         }
+      } finally {
+        warnings.restore();
+      }
+    },
+  );
+
+  // A worker rebuilds only the approval policy the AgentController builds for its own run.
+  it(
+    isDurable
+      ? "rejects a requireToolApproval function passed to stream() with an AgentController run's request context"
+      : "runs with a requireToolApproval function passed to stream() with an AgentController run's request context",
+    async () => {
+      replyWithText();
+      const { agent } = await createSharedAgent(getMock(), { engine });
+      const options = { requireToolApproval: () => false, requestContext: controllerRunContext(agent.id) };
+
+      if (isDurable) {
+        await expect(Promise.resolve().then(() => agent.stream('Hi', options))).rejects.toMatchObject({
+          id: 'AGENT_DURABLE_UNCARRIED_OPTIONS',
+          message: expect.stringContaining("stream() can't take requireToolApproval."),
+        });
+        expect(getMock().getRequests()).toHaveLength(0);
+      } else {
+        expect(await textOf(agent.stream('Hi', options))).toBe(REPLY);
+      }
+    },
+  );
+
+  // The AgentController's own onStepFinish doesn't warn, but one the caller passes still stops with its process.
+  it(
+    isDurable
+      ? "warns about an onStepFinish passed to stream() with an AgentController run's request context"
+      : "doesn't warn about an onStepFinish passed to stream() with an AgentController run's request context",
+    async () => {
+      replyWithText();
+      const { agent } = await createSharedAgent(getMock(), { engine });
+      const warnings = spyOnUncarriedWarnings(agent);
+
+      try {
+        const output = await agent.stream('Hi', {
+          onStepFinish: vi.fn(),
+          requestContext: controllerRunContext(agent.id),
+        });
+        // No AgentController is registered here, and an evented worker checks the binding against one, so the run
+        // itself fails on those engines. The options are checked before the run starts.
+        await outputOf(output).text.catch(() => undefined);
+
+        expect(warnings.messages()).toEqual(
+          isDurable ? [expect.stringContaining('onStepFinish passed to stream() fires only in this process')] : [],
+        );
       } finally {
         warnings.restore();
       }

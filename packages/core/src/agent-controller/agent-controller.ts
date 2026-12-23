@@ -96,6 +96,7 @@ import {
   CONTROLLER_RUN_BINDING_KEY,
   CONTROLLER_RUN_HOOKS,
   controllerRunBindingSchema,
+  markControllerRunOption,
   restoredWorkerControllerContexts,
 } from './worker-run-binding';
 
@@ -2951,7 +2952,9 @@ export class AgentController<TState = {}> {
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
     if (isYolo || channelAutoApprove) return false;
-    return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
+    return markControllerRunOption<Exclude<RequireToolApproval, boolean>>(
+      ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+    );
   }
 
   /**
@@ -3662,7 +3665,7 @@ export class AgentController<TState = {}> {
    * adds the raw usage to the total they saved.
    */
   private createRawUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
-    return async step => {
+    return markControllerRunOption(async (step: { usage?: unknown }) => {
       const raw = toStepTokenUsage(step.usage)?.raw;
       if (!threadId || raw === undefined || !this.#resolveStorage()) return;
       try {
@@ -3672,7 +3675,7 @@ export class AgentController<TState = {}> {
       } catch {
         // The next step saves its own raw usage.
       }
-    };
+    });
   }
 
   /**
