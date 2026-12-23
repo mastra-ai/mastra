@@ -1878,12 +1878,17 @@ export class ObservationalMemory {
   }
 
   /**
-   * The thread cursor, only for a record that lists no observed ids, where it alone can identify the
-   * boundary message. Reads the thread, so per-step paths that already hold it don't call this.
+   * The thread cursor, only when it is needed to tell these messages apart: the record lists no observed
+   * ids and a message shares the boundary millisecond. Otherwise the thread is not read.
    * @internal
    */
-  async getBoundaryCursor(record: ObservationalMemoryRecord): Promise<{ createdAt: string; id: string } | undefined> {
+  async getBoundaryCursor(
+    record: ObservationalMemoryRecord,
+    messages: MastraDBMessage[],
+  ): Promise<{ createdAt: string; id: string } | undefined> {
     if (!record.lastObservedAt || !record.threadId || isBoundaryMessageKnown(record)) return undefined;
+    const boundary = new Date(record.lastObservedAt).getTime();
+    if (!messages.some(msg => msg.createdAt && new Date(msg.createdAt).getTime() === boundary)) return undefined;
     const thread = await this.storage.getThreadById({ threadId: record.threadId });
     return getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
   }
@@ -1942,9 +1947,8 @@ export class ObservationalMemory {
       // deliberately records none, and comparing inclusively there would re-offer the message at
       // the cursor as unobserved.
       const coversEqualTimestamps =
-        observedMessageIds.size > 0 ||
-        (isBoundaryMessageKnown(record, opts?.fallbackCursor) &&
-          !isMessageAtOrBeforeCursor(msg, opts!.fallbackCursor!));
+        (observedMessageIds.size > 0 || isBoundaryMessageKnown(record, opts?.fallbackCursor)) &&
+        !(opts?.fallbackCursor && isMessageAtOrBeforeCursor(msg, opts.fallbackCursor));
 
       // Check if this message has a completed observation
       const endMarkerIndex = findLastCompletedObservationBoundary(msg);
@@ -2878,7 +2882,7 @@ ${formattedMessages}
     // This prevents re-buffering messages that were already included in a previous chunk.
     let candidateMessages = this.getUnobservedMessages(unobservedMessages, freshRecord, {
       excludeBuffered: true,
-      fallbackCursor: await this.getBoundaryCursor(freshRecord),
+      fallbackCursor: await this.getBoundaryCursor(freshRecord, unobservedMessages),
     });
     const preFilterCount = candidateMessages.length;
     if (bufferCursor) {
@@ -3849,7 +3853,9 @@ ${formattedMessages}
   }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId, messages } = opts;
     const record = await this.getOrCreateRecord(threadId, resourceId);
-    return this.getUnobservedMessages(messages, record, { fallbackCursor: await this.getBoundaryCursor(record) });
+    return this.getUnobservedMessages(messages, record, {
+      fallbackCursor: await this.getBoundaryCursor(record, messages),
+    });
   }
 
   /**
@@ -3872,7 +3878,9 @@ ${formattedMessages}
     const { threadId, resourceId } = opts;
     const record = opts.record ?? (await this.getOrCreateRecord(threadId, resourceId));
     const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
-    return this.getUnobservedMessages(rawMessages, record, { fallbackCursor: await this.getBoundaryCursor(record) });
+    return this.getUnobservedMessages(rawMessages, record, {
+      fallbackCursor: await this.getBoundaryCursor(record, rawMessages),
+    });
   }
 
   /**
@@ -4008,7 +4016,7 @@ ${formattedMessages}
       if (opts.messages) {
         candidateMessages = this.getUnobservedMessages(opts.messages, record, {
           excludeBuffered: true,
-          fallbackCursor: await this.getBoundaryCursor(record),
+          fallbackCursor: await this.getBoundaryCursor(record, opts.messages),
         });
       } else {
         const participation = await getThreadBranchParticipation(this.storage, threadId);
@@ -4016,7 +4024,7 @@ ${formattedMessages}
         const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record, participation);
         candidateMessages = this.getUnobservedMessages(rawMessages, record, {
           excludeBuffered: true,
-          fallbackCursor: await this.getBoundaryCursor(record),
+          fallbackCursor: await this.getBoundaryCursor(record, rawMessages),
         });
       }
 
@@ -4662,11 +4670,10 @@ ${formattedMessages}
           generationBefore = freshRecord.generationCount;
 
           // The load starts at the boundary millisecond, so stored messages need the same filter.
-          const unobservedMessages = this.getUnobservedMessages(
-            messages ?? (await this.loadMessagesFromStorage(threadId, resourceId, freshRecord)),
-            freshRecord,
-            { fallbackCursor: await this.getBoundaryCursor(freshRecord) },
-          );
+          const candidates = messages ?? (await this.loadMessagesFromStorage(threadId, resourceId, freshRecord));
+          const unobservedMessages = this.getUnobservedMessages(candidates, freshRecord, {
+            fallbackCursor: await this.getBoundaryCursor(freshRecord, candidates),
+          });
 
           if (opts.force) {
             if (unobservedMessages.length === 0) return;

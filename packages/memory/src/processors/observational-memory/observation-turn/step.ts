@@ -202,7 +202,7 @@ export class ObservationStep {
     // applies at turn end (see selectSafeBufferPrefix).
     if (statusSnapshot.shouldBuffer && !activateBeforeBuffering) {
       const allMessages = getObservableMessages(messageList);
-      const boundaryCursor = await om.getBoundaryCursor(statusSnapshot.record);
+      const boundaryCursor = await om.getBoundaryCursor(statusSnapshot.record, allMessages);
       const unobservedMessages = om.getUnobservedMessages(allMessages, statusSnapshot.record, {
         fallbackCursor: boundaryCursor,
       });
