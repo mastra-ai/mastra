@@ -62,7 +62,7 @@ export function createDurableBackgroundTaskCheckStep() {
       const initData = getInitData<{
         runId: string;
         agentId: string;
-        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors'>;
+        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors' | 'transform'>;
         state?: { threadId?: string; resourceId?: string };
       }>();
       const { runId, agentId } = initData;
@@ -130,6 +130,7 @@ export function createDurableBackgroundTaskCheckStep() {
             registryEntry,
             bgManager,
             mastra: params.mastra,
+            callTranscriptTransform: initData.options?.transform?.callTranscript,
           }));
         if (foldedLocal || foldedStored) {
           output = { ...typedInput, ...(await storeMessageListState(params, list.serialize())) };

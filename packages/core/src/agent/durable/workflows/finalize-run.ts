@@ -286,6 +286,7 @@ export async function runDurableFinishSideEffects({
           registryEntry,
           bgManager: registryEntry.backgroundTaskManager,
           mastra: mastra as Mastra | undefined,
+          callTranscriptTransform: initData.options?.transform?.callTranscript,
         })
       : Promise.resolve(false);
   await foldStored();

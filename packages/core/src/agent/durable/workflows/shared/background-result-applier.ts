@@ -130,6 +130,7 @@ export async function foldStoredBackgroundResults({
   bgManager,
   mastra,
   fallbackTools,
+  callTranscriptTransform,
 }: {
   list: MessageList;
   runId: string;
@@ -139,7 +140,11 @@ export async function foldStoredBackgroundResults({
   mastra: Mastra | undefined;
   /** Tools to use when the run's registry entry is gone (e.g. rebuilt for a late completion). */
   fallbackTools?: Record<string, any>;
+  /** The call passed its own transcript transform, which only the run's registry entry holds. */
+  callTranscriptTransform?: boolean;
 }): Promise<boolean> {
+  // Without the call's transform, results the caller asked to redact would be saved as-is.
+  if (callTranscriptTransform && !registryEntry?.toolPayloadTransform) return false;
   let changed = false;
   for (const message of list.get.all.db()) {
     if (message.role !== 'assistant') continue;

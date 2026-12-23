@@ -2868,7 +2868,51 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 ? await acquireRecalledThreadSave(state.threadId)
                 : undefined;
             try {
-              if (!list && info.disposition !== 'awaited' && memory && state?.threadId) {
+              // This reads and rewrites the stored thread, so it needs the same memory permissions as
+              // the step's own saves. Without them, leave the result to the run's background check.
+              const mayRecall = async () => {
+                if (!state?.threadId || !state.resourceId || state.memoryConfig?.readOnly) return false;
+                // The call's own transcript transform lives only in the preparing process's registry;
+                // without it, a result the caller asked to redact would be saved as-is.
+                if (
+                  agentOptions?.transform?.callTranscript &&
+                  !getRunRegistryEntry(runId, mastra as Mastra | undefined)?.toolPayloadTransform
+                ) {
+                  return false;
+                }
+                const authorizationRequestContext = restoreRequestContext(
+                  initData.requestContextEntries,
+                  requestContext,
+                  getLiveRunRequestContext(registryEntry, runId, requestContext),
+                  scopeGrant,
+                );
+                const checks = getDurableMemoryAuthorizationChecks(
+                  getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                );
+                try {
+                  for (const permission of [MastraFGAPermissions.MEMORY_READ, MastraFGAPermissions.MEMORY_WRITE]) {
+                    await authorizeDurableMemory(checks, {
+                      mastra: mastra as Mastra | undefined,
+                      user: authorizationRequestContext.get('user'),
+                      threadId: state.threadId,
+                      resourceId: state.resourceId,
+                      agentId: initData.agentId,
+                      requestContext: authorizationRequestContext,
+                      permission,
+                      actor: agentOptions.actor,
+                    });
+                  }
+                  return true;
+                } catch (error) {
+                  logger?.warn?.('Not saving a background result to the stored thread: memory access was denied', {
+                    runId,
+                    taskId: params.taskId,
+                    error,
+                  });
+                  return false;
+                }
+              };
+              if (!list && info.disposition !== 'awaited' && memory && (await mayRecall())) {
                 const { messages } = await memory.recall({
                   threadId: state.threadId,
                   resourceId: state.resourceId,
@@ -2941,6 +2985,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       bgManager: manager,
                       mastra: mastra as Mastra | undefined,
                       fallbackTools: toolsForTransform,
+                      callTranscriptTransform: agentOptions?.transform?.callTranscript,
                     });
                   }
                   if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {

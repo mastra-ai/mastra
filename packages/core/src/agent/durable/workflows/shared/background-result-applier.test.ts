@@ -216,4 +216,53 @@ describe('foldStoredBackgroundResults', () => {
 
     expect(await modelPrompt(list)).not.toContain('top-secret-token');
   });
+
+  describe('with a transcript transform passed on the call', () => {
+    const redactTranscript = {
+      targets: ['transcript' as const],
+      transformToolPayload: () => '[redacted]',
+    };
+
+    it('leaves the placeholder when the run registry that holds the transform is gone', async () => {
+      const list = listWithRunningCall();
+
+      const changed = await foldStoredBackgroundResults({
+        list,
+        runId,
+        agentId: 'agent-1',
+        registryEntry: undefined,
+        bgManager: managerWith({ status: 'completed', result: secretResult }),
+        mastra: undefined,
+        fallbackTools: { research: researchTool },
+        callTranscriptTransform: true,
+      });
+
+      expect(changed).toBe(false);
+      expect(invocation(list).toolInvocation.result).toBe('Background task started');
+      expect(JSON.stringify(list.transformMessagesForTranscript(list.get.all.db()))).not.toContain('top-secret-token');
+    });
+
+    it("applies the call's transform when the registry still holds it", async () => {
+      const list = listWithRunningCall();
+      const registryEntry = {
+        ...entryWithTools({ research: researchTool }),
+        toolPayloadTransform: redactTranscript,
+      } as unknown as RunRegistryEntry;
+
+      const changed = await foldStoredBackgroundResults({
+        list,
+        runId,
+        agentId: 'agent-1',
+        registryEntry,
+        bgManager: managerWith({ status: 'completed', result: secretResult }),
+        mastra: undefined,
+        callTranscriptTransform: true,
+      });
+
+      expect(changed).toBe(true);
+      const saved = JSON.stringify(list.transformMessagesForTranscript(list.get.all.db()));
+      expect(saved).toContain('[redacted]');
+      expect(saved).not.toContain('top-secret-token');
+    });
+  });
 });

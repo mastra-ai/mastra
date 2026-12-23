@@ -28,6 +28,11 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   ).restoreWorkerApprovalPolicy,
 }));
 
+vi.mock('../../memory-fga', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../memory-fga')>()),
+  authorizeDurableMemory: vi.fn(async () => {}),
+}));
+
 vi.mock('../../stream-adapter', () => ({
   emitChunkEvent: vi.fn().mockResolvedValue(undefined),
   emitSuspendedEvent: vi.fn().mockResolvedValue(undefined),
@@ -36,6 +41,7 @@ vi.mock('../../stream-adapter', () => ({
 const { createBackgroundTask } = await import('../../../../background-tasks/create');
 const { resolveBackgroundConfig } = await import('../../../../background-tasks/resolve-config');
 const { emitChunkEvent } = await import('../../stream-adapter');
+const { authorizeDurableMemory } = await import('../../memory-fga');
 const { resolveTool: _resolveTool } = await import('../../utils/resolve-runtime');
 
 const RUN_ID = 'run-bg-1';
@@ -1605,7 +1611,10 @@ describe('background results applied on a worker that did not start the run', ()
    * A stored thread whose assistant message holds placeholders for `t-a` and `t-b`, on a worker whose
    * registry has no live conversation. Saves replace whole messages, as storage adapters do.
    */
-  async function setup(hooks: { duringRecall?: () => void; flushDelay?: (taskIds: string[]) => Promise<void> } = {}) {
+  async function setup(
+    hooks: { duringRecall?: () => void; flushDelay?: (taskIds: string[]) => Promise<void> } = {},
+    initOverrides: Record<string, any> = {},
+  ) {
     const store = new Map<string, any>([
       [
         'user-1',
@@ -1672,7 +1681,7 @@ describe('background results applied on a worker that did not start the run', ()
         } as any;
       });
       setupRegistry({ messageList: undefined, memory, saveQueueManager, backgroundTaskManager: bgManager });
-      await executeStep(mockPubsub(), makeInitData(), { ...baseInput(), toolCallId });
+      await executeStep(mockPubsub(), makeInitData(initOverrides), { ...baseInput(), toolCallId });
     }
 
     // The manager records a task's terminal status before it calls `onResult`.
@@ -1698,8 +1707,32 @@ describe('background results applied on a worker that did not start the run', ()
       });
     };
     const storedResults = () => store.get('asst-1').content.parts.map((p: any) => p.toolInvocation.result);
-    return { store, complete, finish, flushStarted, storedResults };
+    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager };
   }
+
+  it("does not save to the stored thread when the call's own transcript transform is not available here", async () => {
+    const { finish, storedResults, memory, saveQueueManager } = await setup(
+      {},
+      { options: { requireToolApproval: false, transform: { targets: ['transcript'], callTranscript: true } } },
+    );
+
+    await finish('t-a');
+
+    expect(memory.recall).not.toHaveBeenCalled();
+    expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+  });
+
+  it('does not read or save the stored thread when memory access is denied', async () => {
+    const { finish, storedResults, memory, saveQueueManager } = await setup();
+    vi.mocked(authorizeDurableMemory).mockRejectedValueOnce(new Error('denied'));
+
+    await finish('t-a');
+
+    expect(memory.recall).not.toHaveBeenCalled();
+    expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
+    expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+  });
 
   it('saves results one at a time so a slow save does not put back a newer result', async () => {
     let releaseFirst!: () => void;

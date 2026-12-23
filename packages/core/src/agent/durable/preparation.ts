@@ -28,7 +28,7 @@ import type { VersionOverrides } from '../../request-context';
 import { getToolDefinitionsForTracing } from '../../stream/aisdk/v5/compat/prepare-tools';
 import { sendsNativeResponseFormat } from '../../stream/aisdk/v5/execute';
 import { asJsonSchema } from '../../stream/base/schema';
-import { resolveRunToolPayloadTransform } from '../../tools/payload-transform';
+import { normalizeToolPayloadTransformPolicy, resolveRunToolPayloadTransform } from '../../tools/payload-transform';
 import type { CoreTool, ToolHooks, ToolPayloadTransformPolicy } from '../../tools/types';
 import type { DynamicArgument } from '../../types';
 import { boundedStringify, deepMerge } from '../../utils';
@@ -891,6 +891,13 @@ async function prepareInScope<OUTPUT>(
     mastra,
   });
 
+  const callTransform = normalizeToolPayloadTransformPolicy(
+    execOptions?.transform ?? (execOptions as any)?.toolPayloadProjection,
+  );
+  const callTranscriptTransform = Boolean(
+    callTransform?.transformToolPayload && (!callTransform.targets || callTransform.targets.includes('transcript')),
+  );
+
   // 12. Resolve memory persistence flags
   const savePerStep = execOptions?.savePerStep;
   // A call-level OM opt-in counts only if it is still on after merging with the Memory instance's
@@ -1001,7 +1008,13 @@ async function prepareInScope<OUTPUT>(
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
       tracingOptions: execOptions?.tracingOptions,
       actor: execOptions?.actor,
-      transform: toolPayloadTransform?.targets ? { targets: toolPayloadTransform.targets } : undefined,
+      transform:
+        toolPayloadTransform?.targets || callTranscriptTransform
+          ? {
+              targets: toolPayloadTransform?.targets,
+              callTranscript: callTranscriptTransform || undefined,
+            }
+          : undefined,
       isTaskComplete: execOptions?.isTaskComplete
         ? {
             fromAgentDefaults: (() => {
