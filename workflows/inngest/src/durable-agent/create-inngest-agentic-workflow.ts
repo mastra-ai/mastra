@@ -832,7 +832,8 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           // silently skipping output processors, memory persistence, and title generation.
           const finishResult = await runDurableFinishSideEffects({
             runId: state.runId,
-            initData,
+            // The processors' durableState as the last model step left it, which the run's start doesn't have.
+            initData: { ...initData, state: { ...initData.state, processorState: state.state?.processorState } },
             messageListState: state.messageListState,
             mastra,
             requestContext,

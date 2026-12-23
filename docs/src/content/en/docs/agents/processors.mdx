@@ -440,6 +440,31 @@ export class WordCounter implements Processor {
 }
 ```
 
+`state` lives in the process that runs the processor. On a [durable agent](/docs/harness/durable-agents), a later step of the run can execute in another process, and a resumed run can continue in one, where `state` starts empty. Keep values that later steps rely on in `durableState` instead. Every processor method receives it next to `state`, and it holds the processor's values for the whole run, in every process:
+
+```typescript title="src/mastra/processors/word-counter.ts"
+export class WordCounter implements Processor {
+  id = 'word-counter'
+
+  async processOutputStream({ part, durableState }) {
+    durableState.wordCount ??= 0
+    if (part.type === 'text-delta') {
+      durableState.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length
+    }
+    return part
+  }
+
+  async processOutputResult({ messages, durableState }) {
+    console.log(`Total words: ${durableState.wordCount}`)
+    return messages
+  }
+}
+```
+
+`durableState` holds JSON values only: plain objects, arrays, strings, finite numbers, booleans, and `null`. A run fails when a processor puts anything else in it, with or without a durable agent. Durable runs save it in the run's workflow storage, so keep secrets and personal data out of it. Keep caches and live objects, such as clients, timers, and open streams, in `state`, and look them up or rebuild them when `state` is empty.
+
+While a tool call runs, `processToolResult` and `processOutputStream` can read `durableState` but not change it. See [State lifecycle](/reference/processors/processor-interface#state-lifecycle) for when it's saved and the other rules.
+
 ## Built-in utility processors
 
 Mastra provides utility processors for common tasks:

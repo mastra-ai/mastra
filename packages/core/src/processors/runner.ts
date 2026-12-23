@@ -40,6 +40,7 @@ import { residentStepResults } from '../workflows/run-journal';
 import type { OutputWriter } from '../workflows/types';
 import type { AnyWorkspace } from '../workspace/workspace';
 import { PROCESSOR_ABORT_SIGNAL } from './abort-signal-scope';
+import { readOnlyDurableState } from './durable-state';
 import { isProcessorWorkflow } from './is-processor-workflow';
 import { createProcessorSendSignal, PROCESSOR_LATE_SIGNAL_SINK } from './send-signal';
 import type { ProcessorLateSignalSink } from './send-signal';
@@ -174,6 +175,8 @@ export class ProcessorState<OUTPUT = undefined> {
   private outputAccumulatedText = '';
   private outputChunkCount = 0;
   public customState: Record<string, unknown> = {};
+  /** The processor's `durableState`, which a durable run saves after each step and restores in the next. */
+  public durableState: Record<string, unknown> = {};
   public streamParts: ChunkType<OUTPUT>[] = [];
   public span?: Span<ProcessorSpanType>;
   /**
@@ -499,6 +502,7 @@ export class ProcessorRunner {
    */
   private readonly processorStates: Map<string, ProcessorState>;
   private readonly lateSignalSink?: ProcessorLateSignalSink;
+  private readonly readOnlyDurableState: boolean;
 
   constructor({
     inputProcessors,
@@ -509,6 +513,7 @@ export class ProcessorRunner {
     agent,
     processorStates,
     lateSignalSink,
+    readOnlyDurableState = false,
   }: {
     inputProcessors?: ProcessorOrWorkflow[];
     outputProcessors?: ProcessorOrWorkflow[];
@@ -519,6 +524,11 @@ export class ProcessorRunner {
     processorStates?: Map<string, ProcessorState>;
     /** Receives `sendSignal` calls made after the creating step returned (durable engines). */
     lateSignalSink?: ProcessorLateSignalSink;
+    /**
+     * Give `processOutputStream` a read-only `durableState`. For runners that process a tool call's chunks:
+     * tool calls run side by side, possibly in different processes, and nothing saves what they change.
+     */
+    readOnlyDurableState?: boolean;
   }) {
     this.inputProcessors = inputProcessors ?? [];
     this.outputProcessors = outputProcessors ?? [];
@@ -528,6 +538,7 @@ export class ProcessorRunner {
     this.agent = agent;
     this.processorStates = processorStates ?? new Map();
     this.lateSignalSink = lateSignalSink;
+    this.readOnlyDurableState = readOnlyDurableState;
   }
 
   /**
@@ -639,6 +650,7 @@ export class ProcessorRunner {
       stepNumber,
       steps,
       state: processorState.customState,
+      durableState: processorState.durableState,
       requestContext,
       writer,
       abortSignal,
@@ -809,6 +821,7 @@ export class ProcessorRunner {
     const inputData = {
       ...input,
       processorStates: this.processorStates,
+      ...(this.readOnlyDurableState ? { readOnlyDurableState: true } : {}),
       abortSignal,
       agent: this.agent,
       lateSignalSink: this.lateSignalSink,
@@ -1021,6 +1034,7 @@ export class ProcessorRunner {
           messages: processableMessages,
           messageList,
           state: processorState.customState,
+          durableState: processorState.durableState,
           result: result ?? defaultResult,
           abort,
           agent: this.agent,
@@ -1163,6 +1177,7 @@ export class ProcessorRunner {
                 part: processedPart,
                 streamParts: state.streamParts as ChunkType[],
                 state: state.customState,
+                durableState: this.readOnlyDurableState ? readOnlyDurableState(state.durableState) : state.durableState,
                 messageList,
                 retryCount,
               },
@@ -1223,6 +1238,7 @@ export class ProcessorRunner {
                 part: processedPart as ChunkType,
                 streamParts: state.streamParts as ChunkType[],
                 state: state.customState,
+                durableState: this.readOnlyDurableState ? readOnlyDurableState(state.durableState) : state.durableState,
                 agent: this.agent,
                 abort: <TMetadata = unknown>(reason?: string, options?: TripWireOptions<TMetadata>): never => {
                   throw new TripWire(reason || `Tripwire triggered by ${processor.id}`, options, processor.id);
@@ -1793,6 +1809,7 @@ export class ProcessorRunner {
           messages: processableMessages,
           systemMessages: currentSystemMessages,
           state: processorState.customState,
+          durableState: processorState.durableState,
           abort,
           agent: this.agent,
           ...createObservabilityContext({ currentSpan: processorSpan }),
@@ -2164,6 +2181,7 @@ export class ProcessorRunner {
           messageList,
           ...inputData,
           state: processorState.customState,
+          durableState: processorState.durableState,
           llmRequestStage: args.llmRequestProcessorIds?.has(processor.id) || undefined,
           abort,
           ...(rotateResponseMessageId ? { rotateResponseMessageId } : {}),
@@ -2438,6 +2456,7 @@ export class ProcessorRunner {
           stepNumber: args.stepNumber,
           steps: args.steps,
           state: processorState.customState,
+          durableState: processorState.durableState,
           retryCount: args.retryCount ?? 0,
           requestContext: args.requestContext,
           agent: this.agent,
@@ -2560,6 +2579,7 @@ export class ProcessorRunner {
           stepNumber: args.stepNumber,
           steps: args.steps,
           state: processorState.customState,
+          durableState: processorState.durableState,
           warnings: args.warnings,
           request: args.request,
           rawResponse: args.rawResponse,
@@ -2755,6 +2775,7 @@ export class ProcessorRunner {
           systemMessages: currentSystemMessages,
           steps,
           state: processorState.customState,
+          durableState: processorState.durableState,
           abort,
           ...createObservabilityContext({ currentSpan: processorSpan }),
           requestContext,
@@ -2980,6 +3001,7 @@ export class ProcessorRunner {
           systemMessages: currentSystemMessages,
           steps,
           state: processorState.customState,
+          durableState: readOnlyDurableState(processorState.durableState),
           abort,
           ...createObservabilityContext({ currentSpan: processorSpan }),
           requestContext,
@@ -3153,6 +3175,7 @@ export class ProcessorRunner {
           stepNumber,
           steps,
           state: processorState.customState,
+          durableState: processorState.durableState,
           error,
           abort,
           ...createObservabilityContext({ currentSpan: processorSpan }),

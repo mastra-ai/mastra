@@ -140,6 +140,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { applyCarriedProcessorState } from '../../utils/carried-processor-state';
 import { fireCapturedSuspendHooks, fireDurableRunHooks, withRunUsage } from '../../utils/fire-run-hooks';
 import type { CapturedSuspendHooks } from '../../utils/fire-run-hooks';
 import {
@@ -509,6 +510,7 @@ async function processChunkThroughOutputProcessors(
           agentName,
           agent: registryEntry.agent,
           processorStates: registryEntry.processorStates,
+          readOnlyDurableState: true,
         })
       : undefined;
   // Processors known to apply but without their states (entry evicted) run only on the reader's
@@ -1097,6 +1099,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ) as typeof tool;
           }
         }
+      }
+
+      // The tool's processors read the durableState the model step left. A process that didn't run that step
+      // may hold older values.
+      const ranModelStep = !!stepSpanId && registryEntry?.openStepSpanData?.id === stepSpanId;
+      if (registryEntry?.processorStates && !ranModelStep) {
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        applyCarriedProcessorState(registryEntry, llmOutput?.state?.processorState);
       }
 
       // Mastra-wide lookup runs only after a cold worker's rebuilt agent tools
