@@ -277,6 +277,17 @@ describe('scopes declared in code through PlatformKnowledge', () => {
       expect(operations(calls).filter(operation => operation === 'declareScopes')).toHaveLength(1);
     });
 
+    it('sends the scopes it was created with when the object is emptied later', async () => {
+      const { calls, connect } = await service(answer);
+      const declarations: Record<string, object> = { ...scopes };
+      const storage = await connect({ codeScopes: { app: 'support-app', declarations } });
+
+      delete declarations['docs:$orgId'];
+      await storage.getPage({ id: 'p1', read: 'all' });
+
+      expect(calls[0]!.input).toEqual({ source: 'support-app', scopes });
+    });
+
     it('sends nothing when `codeScopes` is undefined', async () => {
       const { calls, connect } = await service(answer);
       const storage = await connect({ codeScopes: undefined });
@@ -373,8 +384,21 @@ describe('scopes declared in code through PlatformKnowledge', () => {
       ['missing', undefined],
       ['null', null],
       ['a list', ['docs:$orgId']],
+      ['a promise', Promise.resolve(scopes)],
+      ['a set', new Set(['docs:$orgId'])],
+      ['a class instance', new (class Declarations {})()],
     ])('declarations that are %s', (_name, declarations) => {
       expect(() => create({ app: 'support-app', declarations })).toThrow(/`codeScopes\.declarations`/);
+    });
+
+    it.each([
+      ['undefined', { 'team:$teamId': undefined }],
+      ['undefined next to a good one', { ...scopes, 'team:$teamId': undefined }],
+      ['null', { 'team:$teamId': null }],
+      ['a list', { 'team:$teamId': [] }],
+      ['a promise', { 'team:$teamId': Promise.resolve({}) }],
+    ])('a declaration that is %s, naming its key', (_name, declarations) => {
+      expect(() => create({ app: 'support-app', declarations })).toThrow(/`codeScopes\.declarations`.*"team:\$teamId"/);
     });
 
     it.each([
