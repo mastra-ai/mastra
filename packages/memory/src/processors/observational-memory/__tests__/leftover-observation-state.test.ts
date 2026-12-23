@@ -119,6 +119,31 @@ describe('observation state left outside the record', () => {
     expect(await promptAfter(threadId)).toEqual([...TURNS, 'Which city?']);
   });
 
+  it('keeps a marker-only message that a branch starts from', async () => {
+    const { memory, om, store, promptAfter } = await setup('thread', {});
+    const markerOnly = (id: string, minute: number) =>
+      ({
+        id,
+        threadId,
+        resourceId,
+        role: 'assistant',
+        createdAt: at(minute),
+        content: { format: 2, parts: [{ type: 'data-om-observation-end', data: { operationType: 'observation' } }] },
+      }) as unknown as MastraDBMessage;
+    await store.saveMessages({ messages: [markerOnly('fork', 5), markerOnly('unused', 6)] });
+    const { thread: branch } = await memory.branchThread({ threadId, branchPointMessageId: 'fork' });
+
+    await om.clear(threadId, resourceId);
+
+    const { messages } = await store.listMessagesById({ messageIds: ['fork', 'unused'] });
+    expect(messages.map(message => [message.id, message.content.parts])).toEqual([['fork', []]]);
+    expect((await memory.recall({ threadId: branch.id, resourceId })).messages.map(message => message.id)).toContain(
+      'm3',
+    );
+    expect(await promptAfter(branch.id)).toContain('Which city?');
+    expect(await promptAfter(threadId)).toEqual([...TURNS, 'Which city?']);
+  });
+
   it.each([{ messageFilter: { messageIds: ['m2', 'm3'] } }, { messageLimit: 2 }])(
     'copies no observations with part of a thread (%o)',
     async options => {

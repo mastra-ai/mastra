@@ -2,6 +2,8 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ThreadOMMetadata } from '@mastra/core/memory';
 import type { MemoryStorage } from '@mastra/core/storage';
 
+import { compareMessageTuples, listChildThreads, parseThreadBranchMetadata } from '../../branching/lineage';
+
 const MESSAGES_PER_PAGE = 100;
 
 function isObservationalMemoryPart(part: { type?: string } | undefined): boolean {
@@ -33,7 +35,7 @@ export async function removeThreadObservationState(
   });
 
   // Deleted after the last page, so the pages don't shift while they are read.
-  const markerOnlyIds: string[] = [];
+  const markerOnly: MastraDBMessage[] = [];
   for (let page = 0; ; page++) {
     const { messages, hasMore } = await storage.listMessages({
       threadId,
@@ -47,11 +49,29 @@ export async function removeThreadObservationState(
       const parts = message.content?.parts;
       if (!Array.isArray(parts) || !parts.some(isObservationalMemoryPart)) continue;
       const kept = parts.filter(part => !isObservationalMemoryPart(part));
-      if (kept.length === 0) markerOnlyIds.push(message.id);
+      if (kept.length === 0) markerOnly.push(message);
       else updates.push({ id: message.id, content: { ...message.content, parts: kept } });
     }
     if (updates.length > 0) await storage.updateMessages({ messages: updates });
     if (!hasMore) break;
   }
-  if (markerOnlyIds.length > 0) await storage.deleteMessages(markerOnlyIds);
+  if (markerOnly.length === 0) return;
+
+  // A branch needs the messages up to its branch point to exist, so those only lose their markers.
+  const thread = await storage.getThreadById({ threadId });
+  const branchPoints = (thread ? await listChildThreads(storage, thread) : []).flatMap(child => {
+    const branch = parseThreadBranchMetadata(child);
+    return branch ? [{ createdAt: branch.branchPointCreatedAt, id: branch.branchPointMessageId }] : [];
+  });
+  const isBranched = (message: MastraDBMessage) =>
+    branchPoints.some(branchPoint => compareMessageTuples(message, branchPoint) <= 0);
+
+  const emptied = markerOnly.filter(isBranched);
+  if (emptied.length > 0) {
+    await storage.updateMessages({
+      messages: emptied.map(({ id, content }) => ({ id, content: { ...content, parts: [] } })),
+    });
+  }
+  const unused = markerOnly.filter(message => !isBranched(message));
+  if (unused.length > 0) await storage.deleteMessages(unused.map(message => message.id));
 }
