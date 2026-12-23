@@ -360,9 +360,15 @@ describe('the approval card someone answered ends on what the tool did', () => {
       await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
       const card = platform.cards()[0]!.id;
       const running = platform.posts.find(post => !post.edits && post.id !== card)!.id;
-      platform.refuseEdits((id, content) => id === card && JSON.stringify(content).includes('deployed'));
+      let refused = 0;
+      platform.refuseEdits((id, content) => {
+        const refuse = id === card && JSON.stringify(content).includes('deployed');
+        if (refuse) refused++;
+        return refuse;
+      });
       await click('tool_approve');
       await untilReplied(platform);
+      expect(refused).toBeGreaterThan(0);
       expect(platform.posts.filter(post => JSON.stringify(post.content).includes('deployed'))).toEqual([]);
       expect(platform.deleted.has(running)).toBe(false);
     }, 30_000);
@@ -377,9 +383,15 @@ describe('the approval card someone answered ends on what the tool did', () => {
       await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
       const card = platform.cards()[0]!.id;
       // The click's own edit lands; the card is deleted before the tool's outcome settles it.
-      platform.refuseEdits(id => id === card && platform.posts.some(post => post.edits === card));
+      let refused = 0;
+      platform.refuseEdits(id => {
+        const refuse = id === card && platform.posts.some(post => post.edits === card);
+        if (refuse) refused++;
+        return refuse;
+      });
       await click('tool_approve');
       await untilReplied(platform);
+      expect(refused).toBeGreaterThan(0);
       expect(platform.posts.filter(post => !post.edits && JSON.stringify(post.content).includes('alice'))).toEqual([]);
     }, 30_000);
   }
@@ -397,17 +409,19 @@ describe('the approval card someone answered ends on what the tool did', () => {
     for (const toolFails of [false, true]) {
       it(`keeps a requester-only ${toolFails ? 'error' : 'result'} out of the channel without ephemeral messages, ${streaming ? 'streaming' : 'static'} display`, async () => {
         // The fake platform has no ephemeral messages, and the reading process can't tell who saw the card.
+        const renderer = vi.fn(requesterOutcomes);
         const { platform, click } = await runUntilParked({
           handOff: true,
           liveRender: true,
           streaming,
           toolFails,
-          toolDisplay: requesterOutcomes,
+          toolDisplay: renderer,
           requesterId: 'U1',
         });
         await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
         await click('tool_approve');
         await untilReplied(platform);
+        expect(renderer.mock.calls.some(([event]) => event.kind === (toolFails ? 'error' : 'result'))).toBe(true);
         expect(platform.posts.filter(post => JSON.stringify(post.content).includes('secret'))).toEqual([]);
       }, 30_000);
     }
