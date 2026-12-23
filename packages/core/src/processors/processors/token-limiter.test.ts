@@ -144,7 +144,15 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       };
       for (let index = 0; index < 2; index++) {
-        expect(await limiter.processOutputStream({ part, streamParts: [part], state, abort: mockAbort })).toBe(part);
+        expect(
+          await limiter.processOutputStream({
+            part,
+            streamParts: [part],
+            state: {},
+            durableState: state,
+            abort: mockAbort,
+          }),
+        ).toBe(part);
       }
       expect(state).toEqual({});
       expect(mockAbort).not.toHaveBeenCalled();
@@ -162,7 +170,13 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       };
       const state: Record<string, any> = {};
-      const result = await processor.processOutputStream({ part, streamParts: [part], state, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [part],
+        state: {},
+        durableState: state,
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
       expect(state.currentTokens).toBeGreaterThan(0);
@@ -185,7 +199,8 @@ describe('TokenLimiterProcessor', () => {
       const result1 = await processor.processOutputStream({
         part: chunk1,
         streamParts: [],
-        state,
+        state: {},
+        durableState: state,
         abort: mockAbort,
       });
       expect(result1).toEqual(chunk1);
@@ -200,7 +215,8 @@ describe('TokenLimiterProcessor', () => {
       const result2 = await processor.processOutputStream({
         part: chunk2,
         streamParts: [],
-        state,
+        state: {},
+        durableState: state,
         abort: mockAbort,
       });
       expect(result2).toBeNull();
@@ -221,7 +237,13 @@ describe('TokenLimiterProcessor', () => {
         },
       } as any;
       expect(
-        await processor.processOutputStream({ part: stepStart, streamParts: [], state, abort: mockAbort }),
+        await processor.processOutputStream({
+          part: stepStart,
+          streamParts: [],
+          state: {},
+          durableState: state,
+          abort: mockAbort,
+        }),
       ).toEqual(stepStart);
 
       const reasoning: ChunkType = {
@@ -231,7 +253,13 @@ describe('TokenLimiterProcessor', () => {
         payload: { id: 'r1', text: 'thinking about the layout and metrics '.repeat(12) },
       } as any;
       expect(
-        await processor.processOutputStream({ part: reasoning, streamParts: [], state, abort: mockAbort }),
+        await processor.processOutputStream({
+          part: reasoning,
+          streamParts: [],
+          state: {},
+          durableState: state,
+          abort: mockAbort,
+        }),
       ).toEqual(reasoning);
 
       expect(state.currentTokens ?? 0).toBe(0);
@@ -245,7 +273,16 @@ describe('TokenLimiterProcessor', () => {
           runId: 'test-run-id',
           from: ChunkFrom.AGENT,
         };
-        if (await processor.processOutputStream({ part, streamParts: [], state, abort: mockAbort })) emitted++;
+        if (
+          await processor.processOutputStream({
+            part,
+            streamParts: [],
+            state: {},
+            durableState: state,
+            abort: mockAbort,
+          })
+        )
+          emitted++;
       }
       expect(emitted).toBe(12);
     });
@@ -260,7 +297,15 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      expect(await processor.processOutputStream({ part: text, streamParts: [], state, abort: mockAbort })).toBeNull();
+      expect(
+        await processor.processOutputStream({
+          part: text,
+          streamParts: [],
+          state: {},
+          durableState: state,
+          abort: mockAbort,
+        }),
+      ).toBeNull();
 
       const toolCall: ChunkType = {
         type: 'tool-call',
@@ -268,9 +313,15 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       } as any;
-      expect(await processor.processOutputStream({ part: toolCall, streamParts: [], state, abort: mockAbort })).toEqual(
-        toolCall,
-      );
+      expect(
+        await processor.processOutputStream({
+          part: toolCall,
+          streamParts: [],
+          state: {},
+          durableState: state,
+          abort: mockAbort,
+        }),
+      ).toEqual(toolCall);
 
       const toolResult: ChunkType = {
         type: 'tool-result',
@@ -279,7 +330,13 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       } as any;
       expect(
-        await processor.processOutputStream({ part: toolResult, streamParts: [], state, abort: mockAbort }),
+        await processor.processOutputStream({
+          part: toolResult,
+          streamParts: [],
+          state: {},
+          durableState: state,
+          abort: mockAbort,
+        }),
       ).toEqual(toolResult);
     });
 
@@ -298,7 +355,8 @@ describe('TokenLimiterProcessor', () => {
         await processor.processOutputStream({
           part,
           streamParts: [],
-          state,
+          state: {},
+          durableState: state,
           abort: mockAbort,
           writer: { custom },
         });
@@ -322,7 +380,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
       expect(processor.getMaxTokens()).toBe(10);
@@ -349,7 +413,8 @@ describe('TokenLimiterProcessor', () => {
       const result1 = await processor.processOutputStream({
         part: chunk1,
         streamParts: [],
-        state,
+        state: {},
+        durableState: state,
         abort: mockAbort,
       });
       expect(result1).toEqual(chunk1);
@@ -363,7 +428,13 @@ describe('TokenLimiterProcessor', () => {
       };
 
       // The abort function should be called
-      await processor.processOutputStream({ part: chunk2, streamParts: [], state, abort: mockAbort });
+      await processor.processOutputStream({
+        part: chunk2,
+        streamParts: [],
+        state: {},
+        durableState: state,
+        abort: mockAbort,
+      });
       expect(mockAbort).toHaveBeenCalledWith(expect.stringContaining('Token limit of 5 exceeded'));
     });
   });
@@ -394,10 +465,22 @@ describe('TokenLimiterProcessor', () => {
       // Use the same state object across all calls to simulate a single stream
       const state: Record<string, any> = {};
 
-      await processor.processOutputStream({ part: chunk1, streamParts: [], state, abort: mockAbort });
+      await processor.processOutputStream({
+        part: chunk1,
+        streamParts: [],
+        state: {},
+        durableState: state,
+        abort: mockAbort,
+      });
       const tokensAfter1 = state.currentTokens;
 
-      await processor.processOutputStream({ part: chunk2, streamParts: [chunk1], state, abort: mockAbort });
+      await processor.processOutputStream({
+        part: chunk2,
+        streamParts: [chunk1],
+        state: {},
+        durableState: state,
+        abort: mockAbort,
+      });
       const tokensAfter2 = state.currentTokens;
 
       expect(tokensAfter2).toBeGreaterThan(tokensAfter1);
@@ -406,7 +489,8 @@ describe('TokenLimiterProcessor', () => {
       const result3 = await processor.processOutputStream({
         part: chunk3,
         streamParts: [chunk1, chunk2],
-        state,
+        state: {},
+        durableState: state,
         abort: mockAbort,
       });
       expect(result3).toBeNull();
@@ -436,7 +520,8 @@ describe('TokenLimiterProcessor', () => {
       const result1 = await processor.processOutputStream({
         part: chunk1,
         streamParts: [],
-        state: state1,
+        state: {},
+        durableState: state1,
         abort: mockAbort,
       });
       expect(result1).toEqual(chunk1);
@@ -446,7 +531,8 @@ describe('TokenLimiterProcessor', () => {
       const result2 = await processor.processOutputStream({
         part: chunk2,
         streamParts: [],
-        state: state2,
+        state: {},
+        durableState: state2,
         abort: mockAbort,
       });
       expect(result2).toBeNull();
@@ -466,7 +552,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
     });
@@ -482,7 +574,7 @@ describe('TokenLimiterProcessor', () => {
       };
 
       await expect(
-        processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort }),
+        processor.processOutputStream({ part, streamParts: [], state: {}, durableState: {}, abort: mockAbort }),
       ).resolves.toEqual(part);
     });
 
@@ -501,7 +593,7 @@ describe('TokenLimiterProcessor', () => {
       };
 
       await expect(
-        processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort }),
+        processor.processOutputStream({ part, streamParts: [], state: {}, durableState: {}, abort: mockAbort }),
       ).resolves.toEqual(part);
     });
 
@@ -514,7 +606,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       } as any;
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
     });
@@ -528,7 +626,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       } as any;
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toBeNull();
     });
@@ -545,13 +649,19 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       };
       const state: Record<string, any> = {};
-      await processor.processOutputStream({ part, streamParts: [], state, abort: mockAbort });
+      await processor.processOutputStream({ part, streamParts: [], state: {}, durableState: state, abort: mockAbort });
 
       expect(state.currentTokens).toBeGreaterThan(0);
 
       // New state object should start fresh
       const freshState: Record<string, any> = {};
-      await processor.processOutputStream({ part, streamParts: [], state: freshState, abort: mockAbort });
+      await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: freshState,
+        abort: mockAbort,
+      });
       expect(freshState.currentTokens).toBeGreaterThan(0);
     });
 
@@ -564,7 +674,7 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       };
       const state: Record<string, any> = {};
-      await processor.processOutputStream({ part, streamParts: [], state, abort: mockAbort });
+      await processor.processOutputStream({ part, streamParts: [], state: {}, durableState: state, abort: mockAbort });
       expect(state.currentTokens).toBeGreaterThanOrEqual(1_000);
     });
 
@@ -604,7 +714,7 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      await processor.processOutputStream({ part, streamParts: [], state, abort: mockAbort });
+      await processor.processOutputStream({ part, streamParts: [], state: {}, durableState: state, abort: mockAbort });
 
       expect(state.currentTokens).toBeGreaterThan(0);
     });
@@ -621,7 +731,13 @@ describe('TokenLimiterProcessor', () => {
         from: ChunkFrom.AGENT,
       };
       const state: Record<string, any> = {};
-      const result = await processor.processOutputStream({ part, streamParts: [], state, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: state,
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
       expect(state.currentTokens || 0).toBe(0);
@@ -639,7 +755,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toEqual(part);
     });
@@ -653,7 +775,13 @@ describe('TokenLimiterProcessor', () => {
         runId: 'test-run-id',
         from: ChunkFrom.AGENT,
       };
-      const result = await processor.processOutputStream({ part, streamParts: [], state: {}, abort: mockAbort });
+      const result = await processor.processOutputStream({
+        part,
+        streamParts: [],
+        state: {},
+        durableState: {},
+        abort: mockAbort,
+      });
 
       expect(result).toBeNull();
     });
@@ -677,7 +805,8 @@ describe('TokenLimiterProcessor', () => {
         const result = await processor.processOutputStream({
           part: chunks[i],
           streamParts: [],
-          state,
+          state: {},
+          durableState: state,
           abort: mockAbort,
         });
         if (i < 3) {
@@ -715,7 +844,8 @@ describe('TokenLimiterProcessor', () => {
         const result = await processor.processOutputStream({
           part: chunks[i],
           streamParts: [],
-          state,
+          state: {},
+          durableState: state,
           abort: mockAbort,
         });
         if (i < 2) {

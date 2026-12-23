@@ -117,8 +117,6 @@ function estimateMediaTokens(data: unknown, mediaType?: string): number {
 export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLimiterTripWireMetadata> {
   public readonly id = 'token-limiter';
   public readonly name = 'Token Limiter';
-  /** The running count and whether the limit was announced, so a durable run's next step keeps counting. */
-  public readonly durableState = ['currentTokens', 'limitReachedNotified'];
   private maxTokens: number;
   private strategy: 'truncate' | 'abort';
   private countMode: 'cumulative' | 'part';
@@ -623,7 +621,8 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
   }
 
   async processOutputStream(args: ProcessOutputStreamArgs<TokenLimiterTripWireMetadata>): Promise<ChunkType | null> {
-    const { part, state, abort, writer } = args;
+    // The running count lives in durableState, so a durable run's next step keeps counting.
+    const { part, durableState, abort, writer } = args;
     if (this.trimMode === 'memory-only') return part;
     const limit = this.maxTokens;
 
@@ -637,9 +636,9 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
 
     // Count tokens in the current part
     const chunkTokens = await this.countTokensInChunk(part);
-    const previousTokens = typeof state.currentTokens === 'number' ? state.currentTokens : 0;
+    const previousTokens = typeof durableState.currentTokens === 'number' ? durableState.currentTokens : 0;
     const currentTokens = this.countMode === 'cumulative' ? previousTokens + chunkTokens : chunkTokens;
-    state.currentTokens = currentTokens;
+    durableState.currentTokens = currentTokens;
 
     // Check if we've exceeded the limit
     if (currentTokens > limit) {
@@ -648,8 +647,8 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
       } else {
         // truncate strategy - don't emit this part, but tell the caller once that
         // output is being withheld so truncation isn't silent
-        if (!state.limitReachedNotified) {
-          state.limitReachedNotified = true;
+        if (!durableState.limitReachedNotified) {
+          durableState.limitReachedNotified = true;
           try {
             await writer?.custom({
               type: 'data-token-limit-reached',
@@ -662,7 +661,7 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
         }
         // If we're in part mode, reset the count for next part
         if (this.countMode === 'part') {
-          state.currentTokens = 0;
+          durableState.currentTokens = 0;
         }
         return null;
       }
@@ -673,7 +672,7 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
 
     // If we're in part mode, reset the count for next part
     if (this.countMode === 'part') {
-      state.currentTokens = 0;
+      durableState.currentTokens = 0;
     }
 
     return result;
