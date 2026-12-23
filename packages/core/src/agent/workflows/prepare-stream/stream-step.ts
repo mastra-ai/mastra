@@ -119,8 +119,11 @@ export function createStreamStep<OUTPUT = undefined>({
 
       const resumeSnapshot = resumeContext && (await getResumeSnapshot?.());
 
+      const snapshotMastra = loopOptions.mastra ? undefined : await capabilities.getSnapshotMastra?.();
+
       const streamResult = capabilities.llm.stream({
         ...loopOptions,
+        snapshotMastra,
         outputProcessors: processors,
         returnScorerData,
         ...resolveObservabilityContext({ tracing, tracingContext, loggerVNext, metrics }),

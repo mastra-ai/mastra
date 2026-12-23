@@ -1,9 +1,19 @@
 /** @license Mastra Enterprise License - see ee/LICENSE */
-import type { Vault, VaultBroker, VaultSubject, VaultBindingOptions, VaultBinding, VaultSandboxConfig } from './index';
+import { assertPrincipal } from './principal';
+import type {
+  Vault,
+  VaultBroker,
+  VaultPrincipal,
+  VaultSubject,
+  VaultBindingOptions,
+  VaultBinding,
+  VaultSandboxConfig,
+} from './index';
+
 export async function bind(
   vault: Pick<Vault, 'startSession' | 'endSession'>,
   persistence: {
-    grants(owner: VaultSubject): VaultBroker['grants'];
+    grants(owner: VaultSubject, principal: VaultPrincipal): VaultBroker['grants'];
     decode(id: string, raw: string): Promise<string>;
     read(input: { id: string }): Promise<string | null>;
     write(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
@@ -18,6 +28,7 @@ export async function bind(
     orgId,
     userId,
     agentId,
+    workloadId,
     proxyUrl,
     delivery: inputDelivery = { type: 'remote' },
   }: VaultBindingOptions,
@@ -29,8 +40,9 @@ export async function bind(
   const ttlMs = session?.ttlMs ?? 300000;
   const targetId = target.type === 'server' ? target.serverId : target.sandboxId;
   if (bindingId === '') throw new Error('Missing binding ID');
-  if (!orgId || !targetId || !(userId || agentId))
-    throw new Error('Vault requires a target, organization and user or agent');
+  if (!orgId || !targetId || !(userId || agentId || workloadId))
+    throw new Error('Vault requires a target, organization and user, agent or workload');
+  assertPrincipal({ userId, agentId, workloadId });
   if (projectId === '' || environmentId === '') throw new Error('Empty Vault scope');
   if (delivery.type === 'identity') throw new Error('Identity delivery requires an identity verifier');
   const url = new URL(proxyUrl);
@@ -67,11 +79,12 @@ export async function bind(
       return [key, value.replaceAll('{{proxyUrl}}', () => proxy).replaceAll('{{proxyHost}}', () => url.host)];
     }),
   );
+  const principal: VaultPrincipal = workloadId ? { workloadId } : userId ? { userId, agentId } : { agentId: agentId! };
   let closed = false;
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
   const owner = { kind: target.type, id: bindingId ?? crypto.randomUUID() } as const;
   const id = owner.id;
-  const grants = persistence.grants(owner);
+  const grants = persistence.grants(owner, principal);
   const { read, write } = persistence;
   const identity = JSON.stringify({
     orgId,
@@ -79,6 +92,7 @@ export async function bind(
     environmentId,
     userId,
     agentId,
+    workloadId,
     ttlMs,
     targetType: target.type,
     targetId: targetId,
@@ -171,7 +185,7 @@ export async function bind(
         environmentId,
         target,
         bindingId: id,
-        principal: userId ? { userId, agentId } : { agentId: agentId! },
+        principal,
         ttlMs,
       });
       const next: VaultSandboxConfig = { env: { ...template, MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
@@ -271,7 +285,7 @@ export async function bind(
       refresh: ({ grantId }) =>
         run(async () => {
           const grant = (await grants.list(scope)).find(g => g.id === grantId);
-          if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
+          if (!grant || grant.credential.type === 'static') throw new Error('Expected an active binding source grant');
           const { raw, record } = await active();
           record.revisions = { ...record.revisions, [grantId]: crypto.randomUUID() };
           if (!(await write({ id, expected: raw, value: JSON.stringify(record) })))

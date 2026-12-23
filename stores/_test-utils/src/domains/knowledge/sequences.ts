@@ -457,6 +457,41 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       });
     });
 
+    it('matches typed item properties before ranking and resumes ties inside the read scope', async () => {
+      const { store, other, sequences, item } = await setup();
+      const properties = { 'a.b': 'eu', edition: 2, published: true, retired: null };
+      for (const [i, mismatch] of [
+        { edition: '2' },
+        { published: 1 },
+        { 'a.b': 'EU' },
+        { retired: 'null' },
+      ].entries()) {
+        await item(`wrong${i}`, 3, { body: 'release launch', properties: { ...properties, ...mismatch } });
+      }
+      await item('missing', 3, { body: 'release launch', properties: { 'a.b': 'eu', edition: 2, published: true } });
+      const hidden = await store.createPage({ parentId: other.id, name: 'Other', provenance: host });
+      await sequences.markSequence({ pageId: hidden.id });
+      await sequences.upsertItem({
+        sequenceId: hidden.id,
+        externalId: 'hidden',
+        resolvedSchema: null,
+        body: 'release launch',
+        properties,
+        occurredAt: at(4),
+        writtenBy: importer,
+      });
+      for (const id of ['one', 'two', 'three']) await item(id, 1, { body: 'release', properties });
+      const input = { query: 'release launch', read: acme, properties, limit: 2 };
+      const first = await sequences.searchItems(input);
+      expect(first).toHaveLength(2);
+      const next = { ...input, cursor: first[1]!.id };
+      await item('new', 5, { body: 'release launch', properties });
+      const second = await sequences.searchItems(next);
+      expect(second).toHaveLength(1);
+      expect([...first, ...second].map(row => row.externalId).sort()).toEqual(['one', 'three', 'two']);
+      expect(await sequences.searchItems({ ...next, read: { addresses: [], prefixes: [], children: [] } })).toEqual([]);
+    });
+
     it('searches item bodies by word, ranked by words matched then newest, within readable sequences', async () => {
       const { store, scope, other, page, sequences, item } = await setup();
       await item('old-both', 1, { body: 'Deploy failed: the Postgres migration timed out' });

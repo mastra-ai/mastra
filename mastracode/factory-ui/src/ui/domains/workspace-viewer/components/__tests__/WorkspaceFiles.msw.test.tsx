@@ -15,8 +15,7 @@ import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/ses
 import type { ChatTranscriptApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { initialTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import { WorkspaceFilesProvider } from '../../context/WorkspaceFilesProvider';
-import { WorkspaceFilesToggle } from '../WorkspaceFilesToggle';
-import { WorkspacePanelDock } from '../WorkspacePanelDock';
+import { WorkspaceFilesToggle, WorkspacePanelDock } from '@mastra/playground-ui/domains/factory';
 
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
 const WORKSPACE = 'session-1';

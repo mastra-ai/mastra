@@ -112,48 +112,48 @@ The script prints `Voice works:` followed by the transcript. If it throws, check
 
 <PropertiesTable
   content={[
-  {
-    name: 'listeningModel',
-    type: 'CloudflareListenOptions',
-    description: 'Configuration for speech-to-text.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'CloudflareListenOptions',
-        parameters: [
-          {
-            name: 'model',
-            type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
-            description: 'Whisper model used by `listen()`. A per-call `options.model` overrides it.',
-            isOptional: true,
-            defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description:
-              'Cloudflare API token with Workers AI access. Falls back to the CLOUDFLARE_AI_API_KEY environment variable. Required when no binding is provided.',
-            isOptional: true,
-          },
-          {
-            name: 'account_id',
-            type: 'string',
-            description:
-              'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable. REST `listen()` throws when none of these is set.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'binding',
-    type: 'Ai',
-    description:
-      'Workers AI binding. When set, requests use the binding instead of the REST API and no API token is needed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'listeningModel',
+      type: 'CloudflareListenOptions',
+      description: 'Configuration for speech-to-text.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'CloudflareListenOptions',
+          parameters: [
+            {
+              name: 'model',
+              type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
+              description: 'Whisper model used by `listen()`. A per-call `options.model` overrides it.',
+              isOptional: true,
+              defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description:
+                'Cloudflare API token with Workers AI access. Falls back to the CLOUDFLARE_AI_API_KEY environment variable. Required when no binding is provided.',
+              isOptional: true,
+            },
+            {
+              name: 'account_id',
+              type: 'string',
+              description:
+                'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable. REST `listen()` throws when none of these is set.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'binding',
+      type: 'Ai',
+      description:
+        'Workers AI binding. When set, requests use the binding instead of the REST API and no API token is needed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
@@ -164,20 +164,20 @@ Converts speech to text using a Cloudflare Workers AI Whisper model.
 
 <PropertiesTable
   content={[
-  {
-    name: 'audioStream',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to transcribe.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'CloudflareListenOptions',
-    description:
-      'Per-call `model` and `account_id`. Either overrides the matching constructor value for this call. Without a constructor value, `model` defaults to `@cf/openai/whisper-large-v3-turbo` and `account_id` defaults to CLOUDFLARE_ACCOUNT_ID.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'audioStream',
+      type: 'NodeJS.ReadableStream',
+      description: 'Audio stream to transcribe.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'CloudflareListenOptions',
+      description:
+        'Per-call `model` and `account_id`. Either overrides the matching constructor value for this call. Without a constructor value, `model` defaults to `@cf/openai/whisper-large-v3-turbo` and `account_id` defaults to CLOUDFLARE_ACCOUNT_ID.',
+      isOptional: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<string>`

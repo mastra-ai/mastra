@@ -227,8 +227,8 @@ describe('board announcements', () => {
     expect(announced).toEqual([SCOPE]);
   });
 
-  // The run queue counts a kickoff a host runs on its own runtime, so its board must hear when it starts and ends.
-  it('announces a kickoff handed to its host and its run ending, and keeps its lease renewal silent', async () => {
+  // The run queue counts a kickoff a host runs on its own runtime, so its board must hear when it starts and starts again.
+  it('announces a kickoff handed to its host and opened again, and keeps its lease renewal silent', async () => {
     const { storage, announced } = await makeStorage();
     const workItemId = await seedWorkItem(storage);
     await storage.prepareRunStart({
@@ -248,17 +248,17 @@ describe('board announcements', () => {
     await storage.renewPendingStartLease(leaseOf(kickoff), new Date(NOW.getTime() + 60_000));
     expect(announced).toEqual([]);
 
-    await storage.handOffPendingStart(leaseOf(kickoff), NOW);
+    await storage.completePendingStart(leaseOf(kickoff), NOW);
     expect(announced).toEqual([SCOPE]);
 
-    await storage.endHostedPendingStart({
+    const reopened = await storage.reopenPendingStart({
       ...SCOPE,
       bindingId: kickoff.bindingId,
       attempt: kickoff.attempts,
-      status: 'sent',
       availableAt: NOW,
       now: NOW,
     });
+    expect(reopened).toMatchObject({ status: 'retry', attempts: kickoff.attempts });
     expect(announced).toEqual([SCOPE, SCOPE]);
   });
 

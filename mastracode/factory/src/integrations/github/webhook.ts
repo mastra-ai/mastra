@@ -119,6 +119,8 @@ export interface GithubWebhookDispatchDependencies {
   /** Called when the sender gate drops a notification, so the drop is observable. */
   onSenderRejected?: (notification: GithubWebhookNotification) => void;
   onTargetError?: (subscription: GithubSignalSubscriptionRow, error: unknown) => void;
+  /** Called when a subscription's session accepted the notification. */
+  onTargetDelivered?: (subscription: GithubSignalSubscriptionRow) => void;
   /** Called when a subscription names a thread this deployment does not hold. */
   onTargetSkipped?: (subscription: GithubSignalSubscriptionRow) => void;
 }
@@ -635,6 +637,7 @@ export async function dispatchGithubWebhook(
         await retireSubscription(subscription.id, 'open');
       }
       delivered += 1;
+      dependencies.onTargetDelivered?.(subscription);
       if (notification.kind === 'pull-request-merged' && isFactoryManagedAuthoringSubscription(subscription)) {
         announceMerged(dependencies, subscription, notificationTargetUrl(parsed.event, parsed.payload));
       }

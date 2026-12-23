@@ -44,28 +44,28 @@ function createNextRouteHandler(options: NextRouteHandlerOptions): NextRouteHand
 
 <PropertiesTable
   content={[
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'Mastra instance whose server configuration and registered resources are exposed',
-    isOptional: false,
-  },
-  {
-    name: 'tools',
-    type: 'ToolsInput',
-    typeDescription: 'Record<string, ToolAction | VercelTool>',
-    description: 'Additional tools to register with the server',
-    isOptional: true,
-    defaultValue: '{}',
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'API route prefix, which must match the catch-all route mount path',
-    isOptional: true,
-    defaultValue: "'/api'",
-  },
-]}
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'Mastra instance whose server configuration and registered resources are exposed',
+      isOptional: false,
+    },
+    {
+      name: 'tools',
+      type: 'ToolsInput',
+      typeDescription: 'Record<string, ToolAction | VercelTool>',
+      description: 'Additional tools to register with the server',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'API route prefix, which must match the catch-all route mount path',
+      isOptional: true,
+      defaultValue: "'/api'",
+    },
+  ]}
 />
 
 ## Return value

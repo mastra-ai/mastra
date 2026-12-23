@@ -100,7 +100,10 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     expect(held.arrived()).toBe(2);
     expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     const refused = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
-    expect(String(refused.reason)).toContain('"same/x" already exists at that path');
+    expect(refused.reason).toMatchObject({
+      id: 'KNOWLEDGE_PAGE_PATH_TAKEN',
+      message: expect.stringContaining('"same/x" already exists at that path'),
+    });
     expect(await tree('same')).toEqual(['same', 'same/x']);
   });
 
@@ -145,14 +148,16 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     expect(await tree('long')).toEqual([]);
   });
 
-  it('refuses a path whose returned ref is over 512 before writing any parent, and links one at exactly 512', async () => {
+  it('refuses an oversized ref before writing any parent and links one at the limit', async () => {
     const create = tools();
-    // "org:acme#" is 9 units and the "/" is 1: 255 + 248 is 513, 255 + 247 is 512.
-    const top = `r${'a'.repeat(254)}`;
-    await expect(create({ name: `${top}/${'b'.repeat(248)}` })).rejects.toThrow('over the 512 a [[link]] can reach');
+    const limit = store.knowledgeLimits!.linkRefLength;
+    const top = 'r'.repeat(255);
+    const prefix = `${top}/`.repeat(Math.floor((limit - 'org:acme#'.length) / 256));
+    const path = prefix + 'b'.repeat(limit - 'org:acme#'.length - prefix.length);
+    await expect(create({ name: `${path}b` })).rejects.toThrow(`over the ${limit} a [[link]] can reach`);
     expect(await tree(top)).toEqual([]);
-    const made = await create({ name: `${top}/${'b'.repeat(247)}` });
-    expect(made.page.ref).toHaveLength(512);
+    const made = await create({ name: path });
+    expect(made.page.ref).toHaveLength(limit);
     const linking = await create({ name: 'Ref linker', key: 'ref-linker', body: `See [[${made.page.ref}]].` });
     const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
     expect(links.map(link => [link.toPageId, link.kind])).toEqual([[made.page.id, 'body']]);

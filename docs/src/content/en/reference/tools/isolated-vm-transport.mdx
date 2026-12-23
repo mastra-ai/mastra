@@ -43,28 +43,28 @@ const { tool, instructions } = createCodeMode(
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'IsolatedVmCodeModeTransportOptions',
-    description: 'Configuration for the isolate.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'IsolatedVmCodeModeTransportOptions',
-        parameters: [
-          {
-            name: 'memoryLimitMb',
-            type: 'number',
-            description:
-              'V8 isolate heap limit in MiB. A program that exceeds the limit is terminated and the tool returns an error result.',
-            isOptional: true,
-            defaultValue: '128',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'IsolatedVmCodeModeTransportOptions',
+      description: 'Configuration for the isolate.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'IsolatedVmCodeModeTransportOptions',
+          parameters: [
+            {
+              name: 'memoryLimitMb',
+              type: 'number',
+              description:
+                'V8 isolate heap limit in MiB. A program that exceeds the limit is terminated and the tool returns an error result.',
+              isOptional: true,
+              defaultValue: '128',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Execution limits

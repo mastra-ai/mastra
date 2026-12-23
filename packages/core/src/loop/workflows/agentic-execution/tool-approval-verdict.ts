@@ -17,7 +17,10 @@ import type {
 } from '../../../tools/types';
 import { validateToolInput } from '../../../tools/validation';
 
-type ToolInputValidator = (input: unknown) => { data?: unknown; error?: unknown };
+type ToolInputValidator = (
+  input: unknown,
+  call?: { providerMetadata?: unknown },
+) => { data?: unknown; error?: unknown };
 
 /**
  * Set to `true` next to a function-form `requireToolApproval`. The function is dropped when the
@@ -141,6 +144,8 @@ export async function runBeforeApprovalChecks({
   context: {
     toolCallId: string;
     toolName: string;
+    /** The tool call's provider metadata; it can carry a problem the model wrapper found in the call. */
+    providerMetadata?: Record<string, unknown>;
     requestContext?: RequestContext;
     workspace?: ToolApprovalContext['workspace'];
     actor?: ActorSignal;
@@ -153,7 +158,7 @@ export async function runBeforeApprovalChecks({
   const inputSchema = (tool as { inputSchema?: unknown } | undefined)?.inputSchema;
   const validation =
     typeof validateInput === 'function'
-      ? (validateInput as ToolInputValidator)(input)
+      ? (validateInput as ToolInputValidator)(input, { providerMetadata: context.providerMetadata })
       : inputSchema
         ? validateToolInput(inputSchema as StandardSchemaWithJSON, input, context.toolName)
         : undefined;

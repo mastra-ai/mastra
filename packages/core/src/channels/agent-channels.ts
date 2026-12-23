@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Agent } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
-import { createSignal } from '../agent/signals';
+import { createSignal, isUserAuthoredMessage } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
@@ -59,7 +59,12 @@ import {
   normalizeInlineLinks,
 } from './inline-media';
 import type { InlineLinkRule } from './inline-media';
-import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY, isUsableRenderContext } from './output-processor';
+import {
+  ChatChannelOutputProcessor,
+  CHAT_CHANNEL_RENDER_CONTEXT_KEY,
+  isUsableRenderContext,
+  setChannelRenderContext,
+} from './output-processor';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChatChannelProcessor } from './processor';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
@@ -85,6 +90,7 @@ import type {
   ChannelHandlerContext,
   ChannelHandlers,
   PostableMessage,
+  ResolveDispatchAgent,
   ResolveResourceId,
   ResolveThreadId,
   StreamingConfig,
@@ -125,6 +131,8 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
  * the card answered, so this only bounds how long that state is reused.
  */
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
+/** Longest a tool's outcome waits for the Approve click's own card edit to land. */
+const APPROVAL_EDIT_WAIT_MS = 5_000;
 
 /**
  * Resume errors meaning the card's approval can no longer be applied: the run
@@ -213,6 +221,16 @@ const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024;
 const ATTACHMENT_DIR = 'channel-attachments';
 
+const THREAD_HISTORY_SOURCE = 'thread-history';
+
+/** A person's message to the agent, not one copied in from the platform thread as context. */
+function isMessageToAgent(message: MastraDBMessage): boolean {
+  if (!isUserAuthoredMessage(message)) return false;
+  // SAFETY: signals store their attributes here; optional chaining and the `unknown` source handle any other shape.
+  const signal = message.content?.metadata?.signal as { attributes?: { source?: unknown } } | undefined;
+  return signal?.attributes?.source !== THREAD_HISTORY_SOURCE;
+}
+
 /**
  * Manages a single Chat SDK instance for an agent, wiring all adapters
  * to the Mastra pipeline (thread mapping → agent.stream → thread.post).
@@ -254,6 +272,10 @@ export class AgentChannels {
   private botDisplayNames = new Map<string, Promise<string | undefined>>();
   /** Optional hook to resolve the internal thread id for newly-created channel threads. */
   private resolveThreadId: ResolveThreadId | undefined;
+  /** Optional hook to pick the execution target per mapped thread. */
+  protected resolveDispatchAgent: ResolveDispatchAgent | undefined;
+  /** Errors thrown by `resolveDispatchAgent`, so approval handling never reads them as a resume outcome. */
+  private dispatchAgentHookErrors = new WeakSet<object>();
   /**
    * The original `ChannelConfig` passed to the constructor.
    *
@@ -298,6 +320,12 @@ export class AgentChannels {
    * cannot overwrite the card with a decision core is about to refuse.
    */
   private approvalsInFlight = new Set<string>();
+  /**
+   * Approve clicks whose own card edit hasn't landed yet, by card message ID.
+   * The resumed run can finish first; its outcome edit waits here so the
+   * click's "Approved by …" edit can't overwrite it.
+   */
+  private approvalEditsPending = new Map<string, Promise<void>>();
   /** Lookups in progress, so concurrent clicks on one card share one read. */
   private approvalLookupsInFlight = new Map<string, Promise<ApprovalLookupResult>>();
 
@@ -337,6 +365,7 @@ export class AgentChannels {
     this.toolsEnabled = config.tools !== false;
     this.resolveResourceId = config.resolveResourceId;
     this.resolveThreadId = config.resolveThreadId;
+    this.resolveDispatchAgent = config.dispatchAgent;
     this.channelConfig = config;
     this.channelToolNames = new Set(Object.keys(this.getTools()));
     // The card itself is the output; a tool card for the call would duplicate it.
@@ -363,6 +392,26 @@ export class AgentChannels {
 
   private getDispatchAgent(): ChannelAgent {
     return this.dispatchAgent ?? this.agent;
+  }
+
+  /** The `dispatchAgent` hook's agent for a mapped thread, else {@link getDispatchAgent}. */
+  private async getThreadDispatchAgent(
+    memory: { thread: string; resource: string },
+    requestContext: RequestContext,
+  ): Promise<ChannelAgent> {
+    let agent: ChannelAgent | undefined;
+    try {
+      agent = await this.resolveDispatchAgent?.({
+        threadId: memory.thread,
+        resourceId: memory.resource,
+        requestContext,
+      });
+    } catch (err) {
+      this.log('error', 'dispatchAgent hook failed', { threadId: memory.thread, error: err });
+      if (typeof err === 'object' && err !== null) this.dispatchAgentHookErrors.add(err);
+      throw err;
+    }
+    return agent ?? this.getDispatchAgent();
   }
 
   /**
@@ -462,6 +511,8 @@ export class AgentChannels {
     /** The mapped Mastra thread for the chat thread this message arrived on. */
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     /** Set when the adapter can't render approval buttons, to avoid runs parking forever. */
     autoResumeSuspendedTools: true | undefined;
   }): Promise<void> {
@@ -472,10 +523,11 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       memory,
+      agent,
       autoResumeSuspendedTools,
     } = args;
 
-    const result = this.getDispatchAgent().sendMessage(
+    const result = agent.sendMessage(
       {
         contents: signalContents,
         attributes,
@@ -573,7 +625,8 @@ export class AgentChannels {
     },
     approved: boolean,
   ): Promise<void> {
-    await this.getDispatchAgent().sendToolApproval({
+    const agent = await this.getThreadDispatchAgent(memory, requestContext);
+    await agent.sendToolApproval({
       threadId: memory.thread,
       resourceId: memory.resource,
       toolCallId,
@@ -904,6 +957,7 @@ export class AgentChannels {
             let card: ApprovalCardKey | undefined;
             // Set while this click owns the card's in-flight mark.
             let inFlightKey: string | undefined;
+            let releaseApprovedCard: (() => void) | undefined;
             try {
               const approved = actionId.startsWith('tool_approve:');
               const toolCallId = actionEventContext.toolCallId;
@@ -996,6 +1050,17 @@ export class AgentChannels {
 
               // Skip the check when either identity is unknown.
               const actorId = event.user?.userId;
+              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
+              // can see it because the platform posted it to everyone.
+              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
+              if (cardAnswerer && actorId && cardAnswerer !== actorId) {
+                this.log('info', `Ignoring tool approval action from ${actorId}: only ${cardAnswerer} may answer`, {
+                  ...actionEventContext,
+                  requesterId: cardAnswerer,
+                });
+                await this.tellWaiting(chatThread, actorId, cardAnswerer, [toolName ?? posted?.toolName ?? 'tool']);
+                return;
+              }
               if (requesterOnly && requesterId && actorId && requesterId !== actorId) {
                 this.log('info', `Ignoring tool approval action from ${actorId}: only ${requesterId} may answer`, {
                   ...actionEventContext,
@@ -1003,6 +1068,9 @@ export class AgentChannels {
                 });
                 return;
               }
+              // Who the resumed run's private messages go to when the card's requester is no
+              // longer known here (another replica posted it): whoever answered it.
+              const resumedFor = requesterId ?? actorId;
 
               const cardKey = approvalCardKey(card);
               if (this.approvalsInFlight.has(cardKey)) {
@@ -1038,7 +1106,7 @@ export class AgentChannels {
               // throwing renderer) falls back to the default formatter.
               const renderResolved = (
                 decision: { kind: 'approved'; byUser?: string } | { kind: 'denied'; byUser?: string },
-              ): PostableMessage | undefined => {
+              ): { message: PostableMessage; toRequester: boolean } | undefined => {
                 if (!toolDisplayFn) return undefined;
                 try {
                   const result = toolDisplayFn(
@@ -1058,7 +1126,7 @@ export class AgentChannels {
                     typeof message === 'string'
                       ? message.trim().length === 0
                       : 'markdown' in message && message.markdown.trim().length === 0;
-                  return blank ? undefined : message;
+                  return blank ? undefined : { message, toRequester: result.visibility === 'requester' };
                 } catch (err) {
                   this.log('debug', `toolDisplay threw for ${decision.kind} event`, {
                     ...actionEventContext,
@@ -1066,6 +1134,29 @@ export class AgentChannels {
                   });
                   return undefined;
                 }
+              };
+              // A requester-only resolved message never lands on a card everyone can see: that card
+              // gets the default text, and the message goes to the person who asked alone.
+              const settleCard = async (
+                resolved: ReturnType<typeof renderResolved>,
+                fallback: PostableMessage,
+              ): Promise<void> => {
+                const onlyToRequester = resolved?.toRequester === true && !stashed?.private && !chatThread.isDM;
+                // Null means the platform has no ephemeral messages, so the card shows it to everyone; a
+                // failed send still settles the card, with the default text so nothing private leaks.
+                const sent =
+                  onlyToRequester && resumedFor
+                    ? await chatThread
+                        .postEphemeral(resumedFor, resolved.message, { fallbackToDM: false })
+                        .catch(err => {
+                          this.log('debug', 'Failed to send the resolved message privately', {
+                            ...actionEventContext,
+                            error: err,
+                          });
+                          return 'failed' as const;
+                        })
+                    : null;
+                await adapter.editMessage(chatThread.id, messageId, !resolved || sent ? fallback : resolved.message);
               };
 
               if (!approved) {
@@ -1083,8 +1174,8 @@ export class AgentChannels {
                 const { requestContext } = handlerContext;
                 requestContext.set('channel', channelContext);
 
-                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId });
-                requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
+                setChannelRenderContext(requestContext, renderContext);
 
                 try {
                   await this.dispatchDecline({
@@ -1103,11 +1194,9 @@ export class AgentChannels {
                 }
                 // Edited once core takes the answer, so a refused click leaves the card as it was.
                 try {
-                  await adapter.editMessage(
-                    chatThread.id,
-                    messageId,
-                    renderResolved({ kind: 'denied', byUser }) ??
-                      formatToolDenied(displayName, argsSummary, byUser, useCards),
+                  await settleCard(
+                    renderResolved({ kind: 'denied', byUser }),
+                    formatToolDenied(displayName, argsSummary, byUser, useCards),
                   );
                 } catch (err) {
                   this.log('debug', 'Failed to edit denied card', { ...actionEventContext, error: err });
@@ -1134,9 +1223,18 @@ export class AgentChannels {
               if (stashed) this.pendingApprovalCards.set(toolCallId, { ...stashed, messageId, approval: { byUser } });
               const renderContext = this._buildRenderContext(chatThread, platform, {
                 approvalContext: { toolCallId, messageId, byUser },
-                requesterId,
+                requesterId: resumedFor,
               });
-              requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+              setChannelRenderContext(requestContext, renderContext);
+
+              let releaseCard!: () => void;
+              const cardEdited = new Promise<void>(resolve => (releaseCard = resolve));
+              this.approvalEditsPending.set(messageId, cardEdited);
+              releaseApprovedCard = () => {
+                releaseCard();
+                if (this.approvalEditsPending.get(messageId) === cardEdited)
+                  this.approvalEditsPending.delete(messageId);
+              };
 
               await this.dispatchApproval({
                 runId,
@@ -1152,11 +1250,9 @@ export class AgentChannels {
               // refused click leaves the card as it was. The resumed run edits it again
               // with the result.
               try {
-                await adapter.editMessage(
-                  chatThread.id,
-                  messageId,
-                  renderResolved({ kind: 'approved', byUser }) ??
-                    formatToolApproved(displayName, argsSummary, useCards, byUser),
+                await settleCard(
+                  renderResolved({ kind: 'approved', byUser }),
+                  formatToolApproved(displayName, argsSummary, useCards, byUser),
                 );
               } catch (err) {
                 this.log('debug', 'Failed to edit approved card', { ...actionEventContext, error: err });
@@ -1174,7 +1270,9 @@ export class AgentChannels {
                 });
                 return;
               }
-              const resumeError = classifyResumeError(err);
+              // A hook failure says nothing about the run: the card stays answerable.
+              const hookError = typeof err === 'object' && err !== null && this.dispatchAgentHookErrors.has(err);
+              const resumeError = hookError ? undefined : classifyResumeError(err);
               if (resumeError === 'answered') {
                 // Remember it, so later clicks on this card neither resume nor read history.
                 if (card) {
@@ -1206,6 +1304,7 @@ export class AgentChannels {
                 this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: err });
               }
             } finally {
+              releaseApprovedCard?.();
               if (inFlightKey) this.approvalsInFlight.delete(inFlightKey);
             }
           };
@@ -1835,6 +1934,10 @@ export class AgentChannels {
     // In multi-user threads (e.g. Slack channels), the thread is owned by whoever
     // started it. Other participants' messages are still part of that thread's history.
     const threadResourceId = mastraThread.resourceId;
+    const threadMemory = { thread: mastraThread.id, resource: threadResourceId };
+    // Resolved once so history, attachments, and execution all use the same
+    // agent, and a failing hook stops the event before anything is persisted.
+    const agent = await this.getThreadDispatchAgent(threadMemory, requestContext);
 
     if (!message.author.isMe) {
       await this.rememberThreadFacts(mastraThread, chatThread, message, mastra).catch(error =>
@@ -1870,10 +1973,18 @@ export class AgentChannels {
         if (hasHistory) {
           const persisted = await this.persistThreadHistorySignals({
             buildSignals: () =>
-              this.buildThreadHistorySignals({ history, chatThread, platform, mastraThread, requestContext }),
+              this.buildThreadHistorySignals({
+                history,
+                chatThread,
+                platform,
+                mastraThread,
+                agent,
+                requestContext,
+              }),
+            agent,
             requestContext,
             thread: mastraThread,
-            memory: { thread: mastraThread.id, resource: threadResourceId },
+            memory: threadMemory,
             logContext,
           });
           if (!persisted) legacyHistoryBlock = formatLegacyHistoryBlock(history, chatThread, platform);
@@ -1904,7 +2015,7 @@ export class AgentChannels {
     });
     const parts: Exclude<AgentSignalContents, string> = [
       { type: 'text', text },
-      ...(await this.attachmentsToParts(attachments, requestContext)),
+      ...(await this.attachmentsToParts(attachments, requestContext, agent)),
     ];
 
     // Promote URLs in message text to file parts based on `inlineLinks` config.
@@ -1970,7 +2081,7 @@ export class AgentChannels {
     // produces the chunks, so only the Lambda that won the wake race
     // (signals reservation) renders the reply.
     const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: message.author?.userId });
-    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
+    setChannelRenderContext(requestContext, renderContext);
 
     void chatThread.subscribe().catch(err => {
       this.log('debug', 'chatThread.subscribe failed', { platform, threadId: chatThread.id, error: err });
@@ -1980,6 +2091,21 @@ export class AgentChannels {
     // Otherwise pass the parts array directly — both shapes match AgentSignalContents.
     const signalContents: AgentSignalContents = parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts;
 
+    // Without `approvalHold`, a requester-only card still tells others who the run waits on, and
+    // lets the requester move on from a private card they may have lost (Slack drops ephemeral
+    // messages on reload), so a thread is never stuck on it.
+    if (adapterConfig?.approvalHold || this.hasRequesterOnlyApprovalCards()) {
+      await this.answerHeldApproval({
+        mastra,
+        chatThread,
+        platform,
+        sender: message.author?.userId,
+        holdMs: adapterConfig?.approvalHold?.ms,
+        requestContext,
+        memory: threadMemory,
+      });
+    }
+
     await this.dispatchInboundMessage({
       signalContents,
       attributes,
@@ -1987,12 +2113,142 @@ export class AgentChannels {
       providerOptions,
       requestContext,
       thread: mastraThread,
-      memory: {
-        thread: mastraThread.id,
-        resource: threadResourceId,
-      },
+      memory: threadMemory,
+      agent,
       autoResumeSuspendedTools: canRenderApprovalButtons ? undefined : true,
     });
+  }
+
+  /**
+   * Applies `approvalHold` to a message arriving while its thread's run waits on
+   * approvals: declines them when the person who asked writes again or the hold
+   * has run out, and otherwise tells the sender, privately, who the run waits on.
+   * The message is then dispatched as usual. Read from the thread's history, as a
+   * click on another instance would, so any instance applies it.
+   */
+  private async answerHeldApproval({
+    mastra,
+    chatThread,
+    platform,
+    sender,
+    holdMs,
+    requestContext,
+    memory,
+  }: {
+    mastra: Mastra;
+    chatThread: Thread;
+    platform: string;
+    sender: string | undefined;
+    /**
+     * `approvalHold.ms`. Unset, only the requester moving on from a private card declines it, and
+     * anyone else writing while a requester-only card waits is told who it waits on.
+     */
+    holdMs: number | undefined;
+    requestContext: RequestContext;
+    memory: { thread: string; resource: string };
+  }): Promise<void> {
+    try {
+      const held = await this.heldApprovals({ mastra, threadId: memory.thread, platform });
+      if (!held) return;
+      const movedOn = !!sender && sender === held.requesterId;
+      const tools = held.approvals.map(a => a.toolName);
+      if (holdMs === undefined) {
+        const cards = held.approvals.map(a => this.pendingApprovalCards.get(a.toolCallId));
+        if (!movedOn) {
+          if (sender && cards.some(card => card?.requesterOnly)) {
+            await this.tellWaiting(chatThread, sender, held.requesterId, tools);
+          }
+          return;
+        }
+        if (!cards.some(card => card?.private)) return;
+      } else if (!movedOn && Date.now() - held.since < holdMs) {
+        if (sender) await this.tellWaiting(chatThread, sender, held.requesterId, tools);
+        return;
+      }
+      for (const { toolCallId, runId } of held.approvals) {
+        await this.dispatchDecline({ runId, toolCallId, requestContext, memory });
+        this.pendingApprovalCards.delete(toolCallId);
+      }
+    } catch (err) {
+      // The message still goes through; the approval keeps waiting for a click.
+      this.log('warn', 'Could not apply approvalHold to a waiting approval', {
+        platform,
+        threadId: memory.thread,
+        error: err,
+      });
+    }
+  }
+
+  /** Whether this instance holds any approval card that only its requester may answer. */
+  private hasRequesterOnlyApprovalCards(): boolean {
+    for (const card of this.pendingApprovalCards.values()) if (card.requesterOnly) return true;
+    return false;
+  }
+
+  /**
+   * Tells `user`, privately, which person the run waits on. A DM where the platform has no
+   * ephemeral messages is fine here: the note has no buttons to resume anything from.
+   */
+  private async tellWaiting(
+    chatThread: Pick<Thread, 'mentionUser' | 'postEphemeral'>,
+    user: string,
+    requesterId: string | undefined,
+    toolNames: string[],
+  ): Promise<void> {
+    const who = requesterId ? chatThread.mentionUser(requesterId) : 'the person who asked';
+    const tools = toolNames.map(stripToolPrefix).join(', ');
+    try {
+      await chatThread.postEphemeral(
+        user,
+        { markdown: `Waiting on ${who} to answer the ${tools} request.` },
+        {
+          fallbackToDM: true,
+        },
+      );
+    } catch (err) {
+      this.log('debug', 'Could not tell a user who the run waits on', { error: err });
+    }
+  }
+
+  /**
+   * The approvals the thread's run waits on, from its newest assistant message,
+   * with who asked (when one person did) and when the run began waiting; or
+   * `undefined` when nothing waits.
+   */
+  private async heldApprovals({
+    mastra,
+    threadId,
+    platform,
+  }: {
+    mastra: Mastra;
+    threadId: string;
+    platform: string;
+  }): Promise<{ approvals: PersistedPendingApproval[]; requesterId: string | undefined; since: number } | undefined> {
+    const memoryStore = await mastra.getStorage()?.getStore('memory');
+    if (!memoryStore) return undefined;
+    const { messages } = await memoryStore.listMessages({
+      threadId,
+      page: 0,
+      perPage: APPROVAL_LOOKUP_PAGE_SIZE,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+      includeTotal: false,
+    });
+    const newest = messages.find(m => m.role === 'assistant');
+    // SAFETY: agents write `pendingToolApprovals` in this shape, as `readPersistedApproval` reads it.
+    const pending = newest?.content?.metadata?.pendingToolApprovals as
+      | Record<string, PersistedPendingApproval>
+      | undefined;
+    const approvals = Object.values(pending ?? {});
+    const first = approvals[0];
+    if (!newest || !first) return undefined;
+    const lookup = await this.readPersistedApproval({ mastra, threadId, toolCallId: first.toolCallId, platform });
+    if (lookup.status !== 'pending') return undefined;
+    return {
+      approvals,
+      requesterId: lookup.authors.length === 1 && !lookup.unattributed ? lookup.authors[0] : undefined,
+      // When this instance posted the card; another instance only has the message's time.
+      since: this.pendingApprovalCards.get(first.toolCallId)?.startedAt ?? new Date(newest.createdAt).getTime(),
+    };
   }
 
   /** A message with neither text nor attachments gives the agent nothing to run on. */
@@ -2016,6 +2272,7 @@ export class AgentChannels {
   private async attachmentsToParts(
     attachments: Attachment[],
     requestContext: RequestContext,
+    agent: ChannelAgent,
   ): Promise<Exclude<AgentSignalContents, string>> {
     const parts: Exclude<AgentSignalContents, string> = [];
     let filesystem: Promise<WorkspaceFilesystem | undefined> | undefined;
@@ -2095,7 +2352,7 @@ export class AgentChannels {
         // fallback: some adapters with fetchData (Discord) have public URLs.
         let savedPath: string | undefined;
         if (att.fetchData && !(att.size !== undefined && att.size > MAX_ATTACHMENT_DOWNLOAD_BYTES)) {
-          filesystem ??= this.resolveAttachmentFilesystem(requestContext);
+          filesystem ??= this.resolveAttachmentFilesystem(requestContext, agent);
           const fs = await filesystem;
           if (fs) savedPath = await this.saveAttachmentToWorkspace(fs, att, att.fetchData, filename, mimeType);
         }
@@ -2116,9 +2373,12 @@ export class AgentChannels {
    * the same policy as the write tool so a deployer who disables or gates
    * writes doesn't get channel participants' files written anyway.
    */
-  private async resolveAttachmentFilesystem(requestContext: RequestContext): Promise<WorkspaceFilesystem | undefined> {
+  private async resolveAttachmentFilesystem(
+    requestContext: RequestContext,
+    agent: ChannelAgent,
+  ): Promise<WorkspaceFilesystem | undefined> {
     try {
-      const workspace = await this.getDispatchAgent()?.getWorkspace?.({ requestContext });
+      const workspace = await agent?.getWorkspace?.({ requestContext });
       if (!workspace) return undefined;
       const writeConfig = await resolveToolConfig(workspace.getToolsConfig(), WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE, {
         requestContext: Object.fromEntries(requestContext.entries()),
@@ -2192,9 +2452,10 @@ export class AgentChannels {
     chatThread: Thread;
     platform: string;
     mastraThread: Pick<StorageThreadType, 'id'>;
+    agent: ChannelAgent;
     requestContext: RequestContext;
   }): Promise<AgentSignalInput[]> {
-    const { history, chatThread, platform, mastraThread, requestContext } = args;
+    const { history, chatThread, platform, mastraThread, agent, requestContext } = args;
     const ordered: Array<{ message: Message; gapAfter: boolean }> = [];
     if (history.root) ordered.push({ message: history.root, gapAfter: history.omitted > 0 });
     for (const message of history.recent) ordered.push({ message, gapAfter: false });
@@ -2223,7 +2484,7 @@ export class AgentChannels {
       const text = messageText(message);
       const parts: Exclude<AgentSignalContents, string> = [
         ...(text ? [{ type: 'text' as const, text }] : []),
-        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext)),
+        ...(await this.attachmentsToParts(message.attachments ?? [], requestContext, agent)),
       ];
       if (parts.length > 0) {
         const { attributes, providerOptions } = await this.buildEventContext({
@@ -2238,7 +2499,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts,
-          attributes: { ...attributes, source: 'thread-history' },
+          attributes: { ...attributes, source: THREAD_HISTORY_SOURCE },
           providerOptions,
           createdAt,
         });
@@ -2251,7 +2512,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: formatOmittedMarker(platform, omitted),
-          attributes: { platform, source: 'thread-history', kind: 'gap', omitted },
+          attributes: { platform, source: THREAD_HISTORY_SOURCE, kind: 'gap', omitted },
           // Channel context without an author: clients render the platform
           // badge on the marker without attributing it to anyone.
           providerOptions: { mastra: { channels: { [platform]: {} } } },
@@ -2286,13 +2547,15 @@ export class AgentChannels {
   protected async persistThreadHistorySignals(args: {
     /** Builds the rows (downloads attachments); call only after deciding persistence is possible. */
     buildSignals: () => Promise<AgentSignalInput[]>;
+    /** The agent selected for this event. */
+    agent: ChannelAgent;
     requestContext: RequestContext;
     thread: StorageThreadType;
     memory: { thread: string; resource: string };
     /** Platform and message identifiers for log lines. */
     logContext: ThreadHistoryLogContext;
   }): Promise<boolean> {
-    const memory = await this.getDispatchAgent().getMemory({ requestContext: args.requestContext });
+    const memory = await args.agent.getMemory({ requestContext: args.requestContext });
     if (!memory) return false;
     return this.saveThreadHistorySignals({ ...args, memory, target: args.memory });
   }
@@ -2393,6 +2656,17 @@ export class AgentChannels {
       onApprovalPosted,
       getPendingApproval,
       takePendingApproval,
+      beforeCardOutcome: async messageId => {
+        const edited = this.approvalEditsPending.get(messageId);
+        if (!edited) return;
+        // Bounded: a resume that waited on its own rendering must not hold the click's edit forever.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          edited,
+          new Promise<void>(resolve => (timer = setTimeout(resolve, APPROVAL_EDIT_WAIT_MS))),
+        ]);
+        clearTimeout(timer);
+      },
       wrapStream: stream => this.withTypingStatus(stream, chatThread, platform, adapterConfig, typingGate),
       typingGate,
       formatError: adapterConfig?.formatError,
@@ -2401,6 +2675,7 @@ export class AgentChannels {
       generativeUI: platform === 'slack' && adapterConfig?.generativeUI === true,
       onAbort: adapterConfig?.onAbort,
       approvalContext,
+      requesterId,
     };
   }
 
@@ -2415,6 +2690,15 @@ export class AgentChannels {
    */
   async shouldRenderToolApproval(_requestContext: RequestContext | undefined, _toolName: string): Promise<boolean> {
     return true;
+  }
+
+  /**
+   * Logs a channel render that was dropped instead of posted.
+   *
+   * @internal
+   */
+  logDroppedRender(message: string, fields: ChannelLogContext): void {
+    this.log('warn', message, fields);
   }
 
   /**
@@ -2438,8 +2722,11 @@ export class AgentChannels {
    * `Thread` handle, which the Chat SDK materializes from the stored external id
    * via `chat.thread(externalThreadId)`.
    */
-  async buildRenderContextForThread(threadId: string): Promise<ChatChannelRenderContext | null> {
-    return (await this.loadChannelThread(threadId))?.render ?? null;
+  async buildRenderContextForThread(
+    threadId: string,
+    { requesterId }: { requesterId?: string } = {},
+  ): Promise<ChatChannelRenderContext | null> {
+    return (await this.loadChannelThread(threadId, requesterId))?.render ?? null;
   }
 
   /**
@@ -2467,6 +2754,7 @@ export class AgentChannels {
 
   private async loadChannelThread(
     threadId: string,
+    requesterId?: string,
   ): Promise<{ render: ChatChannelRenderContext; sender: LastSender | undefined } | null> {
     const mastra = this.getMastra();
     const storage = mastra?.getStorage();
@@ -2482,19 +2770,30 @@ export class AgentChannels {
     const externalThreadId = thread.metadata?.channel_externalThreadId;
     if (typeof platform !== 'string' || platform.length === 0) return null;
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
-    if (!this.adapters[platform]) return null;
+    if (!this.adapters[platform]) {
+      this.log('warn', 'Cannot render to channel thread: platform adapter is not configured here', {
+        platform,
+        threadId,
+      });
+      return null;
+    }
 
     // `Mastra` starts initialization without awaiting it, so a run that starts right after the
     // agent is registered (a signal or schedule wake) can get here first.
     if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
-    if (!chat) return null;
+    if (!chat) {
+      this.log('warn', 'Cannot render to channel thread: chat is not initialized', { platform, threadId });
+      return null;
+    }
 
     const chatThread = chat.thread(externalThreadId);
     const sender = parseLastSender(thread.metadata?.[LAST_SENDER_KEY]);
     const storedIsDM = thread.metadata?.[IS_DM_KEY];
     const isDM = typeof storedIsDM === 'boolean' ? storedIsDM : chatThread.isDM;
-    if (!sender && isDM === chatThread.isDM) return { render: this._buildRenderContext(chatThread, platform), sender };
+    if (!sender && isDM === chatThread.isDM) {
+      return { render: this._buildRenderContext(chatThread, platform, { requesterId }), sender };
+    }
 
     // Rebuild the thread the way an inbound message would: around the last
     // person who wrote in it, and with the DM flag the platform event carried
@@ -2523,7 +2822,7 @@ export class AgentChannels {
       isDM,
       stateAdapter: this.stateAdapter,
     });
-    return { render: this._buildRenderContext(rebuilt, platform), sender };
+    return { render: this._buildRenderContext(rebuilt, platform, { requesterId }), sender };
   }
 
   /**
@@ -2762,8 +3061,8 @@ export class AgentChannels {
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
     const turnBounds = () => {
-      const start = earlier.findIndex(m => m.role === 'user');
-      const end = earlier.findIndex((m, i) => i > start && m.role !== 'user');
+      const start = earlier.findIndex(isMessageToAgent);
+      const end = earlier.findIndex((m, i) => i > start && !isMessageToAgent(m));
       return { start, end };
     };
     for (let page = 0; ; page++) {
@@ -3249,13 +3548,15 @@ function parseLastSender(value: unknown): LastSender | undefined {
 
 /**
  * Folder for saved attachments. A composite filesystem only accepts paths
- * under one of its mounts, so the folder goes in the first writable mount.
+ * under one of its mounts, so the folder goes in the first writable mount. A
+ * "/" mount is used only when no other mount is writable.
  */
 function attachmentDirFor(fs: WorkspaceFilesystem): string | undefined {
   if (!(fs instanceof CompositeFilesystem)) return ATTACHMENT_DIR;
-  // A "/" mount is skipped: CompositeFilesystem only routes the exact path "/" to it.
-  const mount = fs.mountPaths.find(path => path !== '/' && !fs.mounts.get(path)?.readOnly);
-  return mount === undefined ? undefined : `${mount}/${ATTACHMENT_DIR}`;
+  const writable = fs.mountPaths.filter(path => !fs.mounts.get(path)?.readOnly);
+  const mount = writable.find(path => path !== '/') ?? writable[0];
+  if (mount === undefined) return undefined;
+  return mount === '/' ? `/${ATTACHMENT_DIR}` : `${mount}/${ATTACHMENT_DIR}`;
 }
 
 /** Total size of the files under `dir` (0 when the folder doesn't exist yet). */

@@ -274,6 +274,7 @@ const ThreadContent = ({
                         agentName={agentName}
                         avatarUrl={agentAvatarUrl}
                         nameSlot={features.slots?.welcomeAgentName}
+                        avatarSlot={features.slots?.welcomeAvatar}
                       />
                       {agentId ? features.slots?.channelsCard?.(agentId) : null}
                     </>
@@ -318,15 +319,17 @@ const ThreadWelcome = ({
   agentName,
   avatarUrl,
   nameSlot,
+  avatarSlot,
 }: {
   agentName?: string;
   avatarUrl?: string;
   nameSlot?: ReactNode;
+  avatarSlot?: ReactNode;
 }) => {
   return (
     <div data-testid="thread-welcome" className="flex w-full flex-col items-center gap-4">
       <div className="starter-heading">
-        <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />
+        {avatarSlot ?? <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />}
       </div>
       <div className="starter-heading">
         <Txt as="h1" variant="display" tone="muted" align="center" wrap="balance" className="mx-auto max-w-2xl">

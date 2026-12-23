@@ -21,6 +21,19 @@ describe('thread-history chunk typing', () => {
     expectTypeOf<Extract<ChunkOf<typeof withPage>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
   });
 
+  it('accepts perPage: false to load the whole thread (#33163)', async () => {
+    const all = await agent.subscribeToThread({ ...target, withInitialHistory: { perPage: false } });
+    expectTypeOf<Extract<ChunkOf<typeof all>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
+    expectTypeOf<Extract<ChunkOf<typeof all>, ThreadRunStatusChunk>>().toBeNever();
+    const allWithStatus = await agent.subscribeToThread({
+      ...target,
+      withInitialHistory: { perPage: false },
+      withRunStatus: true,
+    });
+    expectTypeOf<Extract<ChunkOf<typeof allWithStatus>, ThreadHistoryChunk>>().toEqualTypeOf<ThreadHistoryChunk>();
+    expectTypeOf<Extract<ChunkOf<typeof allWithStatus>, ThreadRunStatusChunk>>().toEqualTypeOf<ThreadRunStatusChunk>();
+  });
+
   it('includes status chunks only when opted in, independently of history', async () => {
     const history = await agent.subscribeToThread({ ...target, withInitialHistory: true });
     expectTypeOf<Extract<ChunkOf<typeof history>, ThreadRunStatusChunk>>().toBeNever();

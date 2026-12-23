@@ -418,6 +418,30 @@ describe('OtelBridge', () => {
         bridge.shutdown();
       });
 
+      it('continues the trace of a parent rebuilt from a snapshot in this process', () => {
+        const bridge = new OtelBridge();
+
+        // The parent started in another process: its ids are known, but no OTEL span of it lives here.
+        const rebuiltParent = {
+          id: '1a2b3c4d5e6f7081',
+          traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+          isInternal: false,
+        };
+
+        const result = bridge.createSpan({
+          type: SpanType.WORKFLOW_STEP,
+          name: 'child of rebuilt parent',
+          attributes: {},
+          parent: rebuiltParent as any,
+        });
+
+        expect(result?.traceId).toBe(rebuiltParent.traceId);
+        expect(result?.parentSpanId).toBe(rebuiltParent.id);
+        expect(result?.externalParentSpanId).toBeUndefined();
+
+        bridge.shutdown();
+      });
+
       it('prefers a live parent span over the persisted IDs', () => {
         const bridge = new OtelBridge();
 

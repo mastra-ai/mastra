@@ -1,5 +1,7 @@
 # @internal/llm-recorder
 
+## 0.0.93
+
 ## 0.0.92
 
 ## 0.0.91

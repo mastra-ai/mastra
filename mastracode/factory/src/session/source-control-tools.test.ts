@@ -232,7 +232,7 @@ describe('createSourceControlTools', () => {
         audit: setup.audit,
         workItems: seed.workItems,
       });
-      expect(linkedLogins).toHaveBeenCalledWith([creator]);
+      expect(linkedLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: [creator] });
       expect(tools.source_control_create_change_request!.description.includes('--assignee ada')).toBe(
         creator !== 'unlinked',
       );
@@ -273,7 +273,7 @@ describe('createSourceControlTools', () => {
         });
       }
       const setup = await fixture('github');
-      const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
+      const getPullRequestAssigneeLogins = vi.fn(async ({ userIds: ids }: { orgId: string; userIds: string[] }) =>
         ids.flatMap(id => (id === 'user_01LENNART' ? ['LekoArts'] : id === 'user_01ADA' ? ['ada'] : [])),
       );
       const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
@@ -288,7 +288,7 @@ describe('createSourceControlTools', () => {
 
     it('credits and assigns the person who last moved the card', async () => {
       const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART', 'agent:binding-1']);
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: ['user_01LENNART'] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -335,7 +335,10 @@ describe('createSourceControlTools', () => {
       const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
         creator: 'user_01ADA',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART', 'user_01ADA']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userIds: ['user_01LENNART', 'user_01ADA'],
+      });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts,ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -366,7 +369,7 @@ describe('createSourceControlTools', () => {
         creator: 'user_01ADA',
         sessionUserId: 'user-1',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01ADA']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: ['user_01ADA'] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -506,7 +509,7 @@ describe('createSourceControlTools', () => {
         ],
         audit: setup.audit,
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith([senderId]);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: [senderId] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee grace');
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(

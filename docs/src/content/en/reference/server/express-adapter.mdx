@@ -45,74 +45,74 @@ Express requires `express.json()` middleware for JSON body parsing. Add it befor
 
 <PropertiesTable
   content={[
-  {
-    name: 'app',
-    type: 'Application',
-    description: 'Express app instance',
-    isOptional: false,
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'Mastra instance',
-    isOptional: false,
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Route path prefix (e.g., `/api/v2`)',
-    isOptional: true,
-    defaultValue: "'/api'",
-  },
-  {
-    name: 'openapiPath',
-    type: 'string',
-    description: 'Path to serve OpenAPI spec (e.g., `/openapi.json`)',
-    isOptional: true,
-    defaultValue: "''",
-  },
-  {
-    name: 'bodyLimitOptions',
-    type: '{ maxSize: number, onError: (err) => unknown }',
-    description: 'Request body size limits',
-    isOptional: true,
-  },
-  {
-    name: 'streamOptions',
-    type: '{ redact?: boolean }',
-    description: 'Stream redaction config. When true, redacts sensitive data from streams.',
-    isOptional: true,
-    defaultValue: '{ redact: true }',
-  },
-  {
-    name: 'customRouteAuthConfig',
-    type: 'Map<string, boolean>',
-    description:
-      'Per-route auth overrides. Keys are `METHOD:PATH` (e.g., `GET:/api/health`). Value `false` makes route public, `true` requires auth.',
-    isOptional: true,
-  },
-  {
-    name: 'tools',
-    type: 'Record<string, Tool>',
-    description: 'Available tools for the server',
-    isOptional: true,
-  },
-  {
-    name: 'taskStore',
-    type: 'InMemoryTaskStore',
-    description: 'Task store for A2A (Agent-to-Agent) operations',
-    isOptional: true,
-  },
-  {
-    name: 'mcpOptions',
-    type: 'MCPOptions',
-    typeDescription:
-      '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
-    description:
-      'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'app',
+      type: 'Application',
+      description: 'Express app instance',
+      isOptional: false,
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'Mastra instance',
+      isOptional: false,
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'Route path prefix (e.g., `/api/v2`)',
+      isOptional: true,
+      defaultValue: "'/api'",
+    },
+    {
+      name: 'openapiPath',
+      type: 'string',
+      description: 'Path to serve OpenAPI spec (e.g., `/openapi.json`)',
+      isOptional: true,
+      defaultValue: "''",
+    },
+    {
+      name: 'bodyLimitOptions',
+      type: '{ maxSize: number, onError: (err) => unknown }',
+      description: 'Request body size limits',
+      isOptional: true,
+    },
+    {
+      name: 'streamOptions',
+      type: '{ redact?: boolean }',
+      description: 'Stream redaction config. When true, redacts sensitive data from streams.',
+      isOptional: true,
+      defaultValue: '{ redact: true }',
+    },
+    {
+      name: 'customRouteAuthConfig',
+      type: 'Map<string, boolean>',
+      description:
+        'Per-route auth overrides. Keys are `METHOD:PATH` (e.g., `GET:/api/health`). Value `false` makes route public, `true` requires auth.',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'Record<string, Tool>',
+      description: 'Available tools for the server',
+      isOptional: true,
+    },
+    {
+      name: 'taskStore',
+      type: 'InMemoryTaskStore',
+      description: 'Task store for A2A (Agent-to-Agent) operations',
+      isOptional: true,
+    },
+    {
+      name: 'mcpOptions',
+      type: 'MCPOptions',
+      typeDescription:
+        '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
+      description:
+        'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Differences from Hono

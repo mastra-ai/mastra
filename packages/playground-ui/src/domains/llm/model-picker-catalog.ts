@@ -7,6 +7,7 @@ export interface ModelPickerCatalogModel {
   /** Defaults to the id's prefix before the first `/`. */
   provider?: string;
   releaseDate?: string;
+  deprecated?: boolean;
 }
 
 /** The picker value of a catalog model: `openai/gpt-5` reads `{ provider: 'openai', model: 'gpt-5' }`. */
@@ -33,7 +34,7 @@ export function modelPickerProviders(
   for (const option of catalog) {
     const value = catalogModelPickerValue(option);
     if (!value) continue;
-    const choice = { id: value.model, releaseDate: option.releaseDate };
+    const choice = { id: value.model, releaseDate: option.releaseDate, deprecated: option.deprecated };
     const group = providers.get(value.provider);
     if (group) group.models.push(choice);
     else providers.set(value.provider, { id: value.provider, name: providerName(value.provider), models: [choice] });

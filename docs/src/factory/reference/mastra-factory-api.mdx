@@ -95,7 +95,8 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
       name: 'pubsub',
       type: 'PubSub',
       isOptional: true,
-      description: 'Distributed event bus. Omitted uses the in-process default.',
+      description:
+        'Event bus that carries every session and phase run, which Factory always runs on the evented engine. A run whose process stops continues only on a pubsub that redelivers unacknowledged messages, such as RedisStreamsPubSub from @mastra/redis-streams. Omitted uses the in-process default: runs fail when their process stops, Factory must run as one process, and Factory logs a warning at startup.',
     },
     {
       name: 'metrics',
@@ -171,6 +172,14 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
       type: 'MastraFactoryDispatcherConfig',
       isOptional: true,
       description: 'Background dispatch configuration. maxInFlight is a per-replica concurrency budget.',
+    },
+    {
+      name: 'boardEngine',
+      type: 'FactoryBoardEngineFactory',
+      isOptional: true,
+      defaultValue: 'createWorkflowBoardEngine',
+      description:
+        "Builds the engine that moves cards. The default workflow board engine gives each card a durable board run that records its run state, gives a running card a deadline, and flags a card that needs attention. A person's move within the card's board that passes the revision and edge checks answers 202 with an inputId, and the verdict follows on the project's feed events; other moves are answered at once. createDispatcherBoardEngine is deprecated: it commits moves at once without board runs, and Factory logs a warning when you use it. Switching engines keeps every card's stage, queued runs and approvals.",
     },
     {
       name: 'stateSecret',

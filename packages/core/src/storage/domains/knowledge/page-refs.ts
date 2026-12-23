@@ -1,5 +1,5 @@
 import type { KnowledgeStorage } from './base';
-import { MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import { knowledgeLimits } from './pages';
 import type { KnowledgePage, KnowledgeReadScope } from './pages';
 
 export interface KnowledgePageRefs {
@@ -12,8 +12,8 @@ export interface KnowledgePageRefs {
 /**
  * The full ref of each page, in the form a page ref resolves: a scope page's address, an ordinary
  * page's key path from its scope (`docs:acme#guides/cli`), or its id when a page on that path has
- * no key or an ancestor can't be read. Ancestors are fetched one level at a time, one store call
- * per level, under the same read scope.
+ * no key or an ancestor can't be read. Fetch missing chains together where supported, otherwise one
+ * level at a time, under the same read scope.
  * @internal
  */
 export async function knowledgePageRefs(
@@ -25,13 +25,24 @@ export async function knowledgePageRefs(
   const scopes = new Map<string, string>();
   if (pages.length === 0) return { refs, scopes };
   const known = new Map(pages.map(page => [page.id, page]));
-  for (let level = 0; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+  for (let level = 0; level <= knowledgeLimits(storage).pageDepth; level++) {
     const missing = new Set<string>();
     for (const page of known.values()) {
       if (!page.isScope && page.parentId && !known.has(page.parentId)) missing.add(page.parentId);
       if (!page.isScope && !known.has(page.scopeId)) missing.add(page.scopeId);
     }
     if (missing.size === 0) break;
+    if (storage.getPageChains) {
+      const chains = await storage.getPageChains({ ids: [...missing], read });
+      for (const chain of Object.values(chains)) {
+        for (const ancestor of chain) {
+          // Unlike getPages, chains include deleted rows. Keep supplied page snapshots authoritative.
+          if (known.has(ancestor.id) || ancestor.deletedAt) break;
+          known.set(ancestor.id, ancestor);
+        }
+      }
+      break;
+    }
     const found = await storage.getPages({ ids: [...missing], read });
     if (found.length === 0) break;
     for (const page of found) known.set(page.id, page);

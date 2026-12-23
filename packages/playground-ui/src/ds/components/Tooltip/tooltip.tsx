@@ -137,7 +137,7 @@ const TooltipContent = React.forwardRef<HTMLDivElement, TooltipContentProps>(
             {children}
             <TooltipPrimitive.Arrow
               className={cn(
-                'flex',
+                "flex bg-inherit [clip-path:path('M0_7L4_2Q6_0_8_2L12_7L12_8L0_8Z')]",
                 'data-[side=top]:bottom-[-7px] data-[side=top]:rotate-180',
                 'data-[side=bottom]:top-[-7px]',
                 'data-[side=left]:right-[-9px] data-[side=left]:rotate-90',
@@ -154,14 +154,14 @@ const TooltipContent = React.forwardRef<HTMLDivElement, TooltipContentProps>(
 );
 TooltipContent.displayName = 'TooltipContent';
 
-// The arrow is the popup's edge, continued: same fill, and a stroke on the one
-// rim the overlay material draws. It overlaps that edge by a pixel so its base
-// band paints over the rim, which is inset and would otherwise run straight
-// across the arrow's mouth.
+// The arrow is the popup's edge, continued: the popup's own fill, inherited and
+// clipped to the arrow's shape so a call site's background reaches it too, and a
+// stroke on the one rim the overlay material draws. It overlaps that edge by a
+// pixel so its base band paints over the rim, which is inset and would otherwise
+// run straight across the arrow's mouth.
 function TooltipArrowSvg() {
   return (
     <svg width="12" height="8" viewBox="0 0 12 8" fill="none" overflow="visible">
-      <path d="M0 7L4 2Q6 0 8 2L12 7L12 8L0 8Z" className="fill-card" />
       <path
         d="M0 7.5L4 2.5Q6 0.5 8 2.5L12 7.5"
         className="fill-none [stroke:var(--surface-rim)]"

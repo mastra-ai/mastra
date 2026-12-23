@@ -1,4 +1,11 @@
-export type PlatformConnectProviderId = 'jira' | 'incident-io' | 'gitlab' | 'gitlab-self-hosted' | 'vanta' | 'linear';
+export type PlatformConnectProviderId =
+  | 'jira'
+  | 'incident-io'
+  | 'gitlab'
+  | 'gitlab-self-hosted'
+  | 'vanta'
+  | 'linear'
+  | 'github';
 
 export const MASTRA_PLATFORM_URL = 'https://projects.mastra.ai';
 
@@ -34,6 +41,7 @@ export const PLATFORM_CONNECT_PROVIDERS: Record<PlatformConnectProviderId, Platf
   },
   vanta: { id: 'vanta', displayName: 'Vanta', authKind: 'oauth' },
   linear: { id: 'linear', displayName: 'Linear', authKind: 'oauth' },
+  github: { id: 'github', displayName: 'GitHub app', authKind: 'oauth' },
 };
 
 export interface PlatformProviderConnection {
@@ -66,6 +74,7 @@ const platformIcons = {
   'incident-io': 'incidentio',
   vanta: 'vanta',
   linear: 'linear',
+  github: 'github',
 } as const satisfies Record<PlatformConnectProviderId, string>;
 
 /** The integration icon and name `IntegrationItem` takes for a Platform provider. */

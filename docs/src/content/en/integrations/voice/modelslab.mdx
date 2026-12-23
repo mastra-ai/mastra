@@ -102,40 +102,40 @@ The script prints `Voice works: received <n> bytes of audio`. If it throws, chec
 
 <PropertiesTable
   content={[
-  {
-    name: 'speechModel',
-    type: 'ModelsLabVoiceConfig',
-    description: 'Configuration for text-to-speech.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ModelsLabVoiceConfig',
-        parameters: [
-          {
-            name: 'name',
-            type: "'default'",
-            description: 'ModelsLab speech model name.',
-            isOptional: true,
-            defaultValue: "'default'",
-          },
-          {
-            name: 'apiKey',
-            type: 'string',
-            description: 'ModelsLab API key. Falls back to the MODELSLAB_API_KEY environment variable.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'speaker',
-    type: 'ModelsLabVoiceId | string',
-    description: 'Default voice ID or OpenAI-style speaker alias.',
-    isOptional: true,
-    defaultValue: "'1'",
-  },
-]}
+    {
+      name: 'speechModel',
+      type: 'ModelsLabVoiceConfig',
+      description: 'Configuration for text-to-speech.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ModelsLabVoiceConfig',
+          parameters: [
+            {
+              name: 'name',
+              type: "'default'",
+              description: 'ModelsLab speech model name.',
+              isOptional: true,
+              defaultValue: "'default'",
+            },
+            {
+              name: 'apiKey',
+              type: 'string',
+              description: 'ModelsLab API key. Falls back to the MODELSLAB_API_KEY environment variable.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'speaker',
+      type: 'ModelsLabVoiceId | string',
+      description: 'Default voice ID or OpenAI-style speaker alias.',
+      isOptional: true,
+      defaultValue: "'1'",
+    },
+  ]}
 />
 
 ## Voices
@@ -170,47 +170,47 @@ Converts text to speech. If ModelsLab returns a processing ID, the integration p
 
 <PropertiesTable
   content={[
-  {
-    name: 'input',
-    type: 'string | NodeJS.ReadableStream',
-    description: 'Text to convert to speech. A readable stream is fully buffered and converted to text first.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Options for the synthesis request.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'speaker',
-            type: 'ModelsLabVoiceId | string',
-            description:
-              'Voice ID or OpenAI-style alias. Other values are parsed as an integer (so `2abc` becomes voice ID 2); values that parse to 0 or no number fall back to voice ID 1.',
-            isOptional: true,
-          },
-          {
-            name: 'language',
-            type: 'string',
-            description: 'Language sent to the ModelsLab API.',
-            isOptional: true,
-            defaultValue: "'english'",
-          },
-          {
-            name: 'speed',
-            type: 'number',
-            description: 'Speech speed sent to the ModelsLab API.',
-            isOptional: true,
-            defaultValue: '1.0',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'input',
+      type: 'string | NodeJS.ReadableStream',
+      description: 'Text to convert to speech. A readable stream is fully buffered and converted to text first.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Options for the synthesis request.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'speaker',
+              type: 'ModelsLabVoiceId | string',
+              description:
+                'Voice ID or OpenAI-style alias. Other values are parsed as an integer (so `2abc` becomes voice ID 2); values that parse to 0 or no number fall back to voice ID 1.',
+              isOptional: true,
+            },
+            {
+              name: 'language',
+              type: 'string',
+              description: 'Language sent to the ModelsLab API.',
+              isOptional: true,
+              defaultValue: "'english'",
+            },
+            {
+              name: 'speed',
+              type: 'number',
+              description: 'Speech speed sent to the ModelsLab API.',
+              isOptional: true,
+              defaultValue: '1.0',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Returns: `Promise<NodeJS.ReadableStream>`
@@ -221,31 +221,31 @@ Returns the built-in ModelsLab voice metadata.
 
 <PropertiesTable
   content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: 'Voice identifier from 1 through 6.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Display name of the voice.',
-    isOptional: false,
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: 'Language code for the voice.',
-    isOptional: false,
-  },
-  {
-    name: 'gender',
-    type: 'string',
-    description: 'Gender metadata for the voice.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'voiceId',
+      type: 'string',
+      description: 'Voice identifier from 1 through 6.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Display name of the voice.',
+      isOptional: false,
+    },
+    {
+      name: 'language',
+      type: 'string',
+      description: 'Language code for the voice.',
+      isOptional: false,
+    },
+    {
+      name: 'gender',
+      type: 'string',
+      description: 'Gender metadata for the voice.',
+      isOptional: false,
+    },
+  ]}
 />
 
 Returns: `Promise<Array<{ voiceId: string; name: string; language: string; gender: string }>>`

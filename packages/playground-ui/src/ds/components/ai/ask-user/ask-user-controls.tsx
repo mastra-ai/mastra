@@ -63,20 +63,12 @@ export interface AskUserOptionItemProps {
   children: ReactNode;
   description?: string;
   recommended?: boolean;
-  disabled?: boolean;
   className?: string;
 }
 
-export function AskUserOptionItem({
-  value,
-  children,
-  description,
-  recommended,
-  disabled = false,
-  className,
-}: AskUserOptionItemProps) {
+export function AskUserOptionItem({ value, children, description, recommended, className }: AskUserOptionItemProps) {
   const context = useAskUserContext();
-  const isDisabled = context.disabled || disabled;
+  const isDisabled = context.disabled;
 
   const handleOptionToggle = () => {
     if (!isDisabled) context.selectOption(value);
@@ -141,15 +133,11 @@ export function AskUserTextAnswer({ disabled = false, ...props }: AskUserTextAns
 
 export interface AskUserCustomAnswerProps {
   className?: string;
-  label?: string;
-  inputLabel?: string;
 }
 
-export function AskUserCustomAnswer({
-  className,
-  label = 'Other…',
-  inputLabel = 'Your answer',
-}: AskUserCustomAnswerProps) {
+const customAnswerLabel = 'Other…';
+
+export function AskUserCustomAnswer({ className }: AskUserCustomAnswerProps) {
   const context = useAskUserContext();
 
   const handleRowClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -182,20 +170,20 @@ export function AskUserCustomAnswer({
       {context.selectionMode === 'multi_select' ? (
         <Checkbox
           className="mt-0.5"
-          aria-label={label}
+          aria-label={customAnswerLabel}
           disabled={context.disabled}
           checked={context.isCustomAnswerSelected}
           onMouseDown={handleControlMouseDown}
           onCheckedChange={context.setCustomAnswerSelected}
         />
       ) : (
-        <RadioGroupItem aria-label={label} className="mt-0.5" value={customAnswerValue} />
+        <RadioGroupItem aria-label={customAnswerLabel} className="mt-0.5" value={customAnswerValue} />
       )}
       {context.isCustomAnswerSelected ? (
         <AskUserTextAnswer
-          aria-label={inputLabel}
+          aria-label="Your answer"
           onBlur={context.unselectEmptyCustomAnswer}
-          placeholder={label}
+          placeholder={customAnswerLabel}
           variant="unstyled"
           className={cn('h-auto min-w-0 flex-1 px-0', 'text-body-sm')}
           autoFocus
@@ -203,7 +191,7 @@ export function AskUserCustomAnswer({
       ) : (
         <FieldLabel className="flex-1">
           <Txt as="span" variant="body-sm" tone="ink">
-            {label}
+            {customAnswerLabel}
           </Txt>
         </FieldLabel>
       )}

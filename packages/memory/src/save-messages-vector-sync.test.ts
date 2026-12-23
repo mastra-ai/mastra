@@ -2,32 +2,6 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Memory } from './index';
 
-// Mock embedMany across AI SDK versions so embedMessageContent does no network I/O.
-vi.mock('@internal/ai-v6', () => ({
-  embedMany: vi.fn(async ({ values }: { values: string[] }) => ({
-    values,
-    embeddings: values.map(() => [0.1, 0.2]),
-    usage: { tokens: 1 },
-    warnings: [],
-  })),
-}));
-vi.mock('@internal/ai-sdk-v5', () => ({
-  embedMany: vi.fn(async ({ values }: { values: string[] }) => ({
-    values,
-    embeddings: values.map(() => [0.1, 0.2]),
-    usage: { tokens: 1 },
-    warnings: [],
-  })),
-}));
-vi.mock('@internal/ai-sdk-v4', () => ({
-  embedMany: vi.fn(async ({ values }: { values: string[] }) => ({
-    values,
-    embeddings: values.map(() => [0.1, 0.2]),
-    usage: { tokens: 1 },
-    warnings: [],
-  })),
-}));
-
 function createMemory() {
   const upsert = vi.fn().mockResolvedValue('id');
   const memory = new Memory({

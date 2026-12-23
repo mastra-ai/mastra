@@ -50,6 +50,20 @@ const refundsPage = page('refunds', 'org', 'a1', { name: 'Refunds' });
 const billingPage = page('billing', 'org', 'a2', { name: 'Billing' });
 const pages = [orgPage, refundsPage, page('policy', 'refunds', 'a0', { name: 'Refund policy' }), billingPage];
 
+it('bounds mounted rows in a large tree while keeping the selected row and keyboard navigation', async () => {
+  const children = Array.from({ length: 1000 }, (_, i) => page(`child-${i}`, 'org', String(i).padStart(4, '0')));
+  renderWithProviders(
+    <KnowledgePageTree pages={[orgPage, ...children]} selectedPageId="child-998" onSelect={() => {}} />,
+  );
+  const tree = screen.getByRole('tree');
+  expect(tree.querySelectorAll('[role="treeitem"]').length).toBeLessThan(100);
+  const selected = within(tree).getByText('child-998').closest('[role="treeitem"]');
+  expect(selected?.getAttribute('tabindex')).toBe('0');
+  await userEvent.tab();
+  await userEvent.keyboard('{ArrowDown}');
+  expect(document.activeElement?.textContent).toContain('child-999');
+});
+
 function ControlledTree({ initial, onSelect }: { initial?: string; onSelect?: (id: string) => void }) {
   const [selected, setSelected] = useState(initial);
   return (

@@ -19,45 +19,45 @@ await workflow.createRun()
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'Optional custom identifier for the workflow run',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description:
-      'Optional identifier to associate the workflow run with a specific resource (e.g., user ID, tenant ID). This value is persisted with the workflow run and can be used for filtering and querying runs.',
-    isOptional: true,
-  },
-  {
-    name: 'disableScorers',
-    type: 'boolean',
-    description: 'Optional flag to disable scorers for this workflow run',
-    isOptional: true,
-  },
-  {
-    name: 'leaseTtlMs',
-    type: 'number',
-    description:
-      "Overrides the workflow's leaseTtlMs option for this run, in milliseconds. Values under 1000 are raised to 1000. It isn't saved with the run, so another instance that restarts the run uses the workflow's value. A later createRun() for the same run ID in this process can change it before the run starts. See [steps that block the event loop](/docs/workflows/overview#steps-that-block-the-event-loop).",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'Optional custom identifier for the workflow run',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description:
+        'Optional identifier to associate the workflow run with a specific resource (e.g., user ID, tenant ID). This value is persisted with the workflow run and can be used for filtering and querying runs.',
+      isOptional: true,
+    },
+    {
+      name: 'disableScorers',
+      type: 'boolean',
+      description: 'Optional flag to disable scorers for this workflow run',
+      isOptional: true,
+    },
+    {
+      name: 'leaseTtlMs',
+      type: 'number',
+      description:
+        "Overrides the workflow's leaseTtlMs option for this run, in milliseconds. Values under 1000 are raised to 1000. It isn't saved with the run, so another instance that restarts the run uses the workflow's value. A later createRun() for the same run ID in this process can change it before the run starts. See [steps that block the event loop](/docs/workflows/overview#steps-that-block-the-event-loop).",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'run',
-    type: 'Promise<Run>',
-    description: 'A promise that resolves to a new workflow run instance that can be used to execute the workflow',
-  },
-]}
+    {
+      name: 'run',
+      type: 'Promise<Run>',
+      description: 'A promise that resolves to a new workflow run instance that can be used to execute the workflow',
+    },
+  ]}
 />
 
 ## Extended usage example

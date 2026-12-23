@@ -38,24 +38,24 @@ export const supportAgent = new Agent({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'object',
-    description: 'Tool configuration.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'storage',
-            type: 'NotificationsStorage',
-            description: "Notification storage domain returned by `storage.getStore('notifications')`.",
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'object',
+      description: 'Tool configuration.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'storage',
+              type: 'NotificationsStorage',
+              description: "Notification storage domain returned by `storage.getStore('notifications')`.",
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Tool input
@@ -64,68 +64,68 @@ The generated tool has the id `notification-inbox` and accepts these input field
 
 <PropertiesTable
   content={[
-  {
-    name: 'action',
-    type: "'list' | 'read' | 'markSeen' | 'dismiss' | 'archive' | 'search'",
-    description: 'Inbox action to perform.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Thread ID to inspect. Defaults to the current agent thread when available.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'Notification ID. Required for `markSeen`, `dismiss`, and `archive`. Optional for `read`.',
-  },
-  {
-    name: 'status',
-    type: "'pending' | 'delivered' | 'seen' | 'dismissed' | 'archived' | 'discarded' | 'failed'",
-    isOptional: true,
-    description:
-      'Status filter for list, read, or search actions. See [NotificationStatus](/reference/signals/notifications#priorities-and-statuses).',
-  },
-  {
-    name: 'priority',
-    type: "'low' | 'medium' | 'high' | 'urgent'",
-    isOptional: true,
-    description:
-      'Priority filter for list, read, or search actions. See [NotificationPriority](/reference/signals/notifications#priorities-and-statuses).',
-  },
-  {
-    name: 'source',
-    type: 'string',
-    isOptional: true,
-    description: 'Source filter for list, read, or search actions.',
-  },
-  {
-    name: 'query',
-    type: 'string',
-    isOptional: true,
-    description: 'Search query. Required when `action` is `search`.',
-  },
-  {
-    name: 'order',
-    type: "'oldest' | 'newest'",
-    isOptional: true,
-    description: 'Page order. Defaults to oldest by creation time. Newest sorts by last update.',
-  },
-  {
-    name: 'cursor',
-    type: "{ order: 'oldest'; createdAt: string; id: string } | { order: 'newest'; updatedAt: string; id: string }",
-    isOptional: true,
-    description: "Pass the previous page's nextCursor to fetch the next page with the same order and filters.",
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum number of notifications to return. Must be a positive integer.',
-  },
-]}
+    {
+      name: 'action',
+      type: "'list' | 'read' | 'markSeen' | 'dismiss' | 'archive' | 'search'",
+      description: 'Inbox action to perform.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Thread ID to inspect. Defaults to the current agent thread when available.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'Notification ID. Required for `markSeen`, `dismiss`, and `archive`. Optional for `read`.',
+    },
+    {
+      name: 'status',
+      type: "'pending' | 'delivered' | 'seen' | 'dismissed' | 'archived' | 'discarded' | 'failed'",
+      isOptional: true,
+      description:
+        'Status filter for list, read, or search actions. See [NotificationStatus](/reference/signals/notifications#priorities-and-statuses).',
+    },
+    {
+      name: 'priority',
+      type: "'low' | 'medium' | 'high' | 'urgent'",
+      isOptional: true,
+      description:
+        'Priority filter for list, read, or search actions. See [NotificationPriority](/reference/signals/notifications#priorities-and-statuses).',
+    },
+    {
+      name: 'source',
+      type: 'string',
+      isOptional: true,
+      description: 'Source filter for list, read, or search actions.',
+    },
+    {
+      name: 'query',
+      type: 'string',
+      isOptional: true,
+      description: 'Search query. Required when `action` is `search`.',
+    },
+    {
+      name: 'order',
+      type: "'oldest' | 'newest'",
+      isOptional: true,
+      description: 'Page order. Defaults to oldest by creation time. Newest sorts by last update.',
+    },
+    {
+      name: 'cursor',
+      type: "{ order: 'oldest'; createdAt: string; id: string } | { order: 'newest'; updatedAt: string; id: string }",
+      isOptional: true,
+      description: "Pass the previous page's nextCursor to fetch the next page with the same order and filters.",
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum number of notifications to return. Must be a positive integer.',
+    },
+  ]}
 />
 
 ## Actions

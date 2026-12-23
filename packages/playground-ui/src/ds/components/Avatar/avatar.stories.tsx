@@ -3,6 +3,7 @@ import { DropdownMenu } from '../DropdownMenu/dropdown-menu';
 import { Avatar } from './Avatar';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { focusRingOffset } from '@/ds/primitives/transitions';
+import { categoricalHues } from '@/lib/colors';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Avatar> = {
@@ -174,6 +175,22 @@ export const InitialSizes: Story = {
     <div className="flex items-center gap-6">
       {(['xs', 'inline', 'sm', 'control', 'md', 'lg', 'xl'] as const).map(size => (
         <Avatar key={size} name="Rhys Sullivan" size={size} />
+      ))}
+    </div>
+  ),
+};
+
+const agents = ['Researcher', 'Planner', 'Writer', 'Reviewer', 'Deployer', 'Support', 'Analyst'];
+
+export const Hues: Story = {
+  render: () => (
+    <div className="flex flex-col gap-4">
+      {(['inline', 'sm', 'md', 'lg'] as const).map(size => (
+        <div key={size} className="flex items-center gap-3">
+          {categoricalHues.map((hue, index) => (
+            <Avatar key={hue} name={agents[index] ?? hue} size={size} hue={hue} />
+          ))}
+        </div>
       ))}
     </div>
   ),

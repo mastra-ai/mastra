@@ -59,14 +59,17 @@ import type { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
+import type { RunHookUsage } from '../run-hooks';
 import type { SaveQueueManager } from '../save-queue';
 import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
+import type { ThreadHold } from '../thread-hold/thread-hold';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
+import type { CarriedProcessorState } from './utils/carried-processor-state';
 import type { ResponseRecord } from './workflows/shared/schemas';
 
 /**
@@ -155,6 +158,8 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  */
 export interface SerializableDurableState {
   scopeGrant?: DurableRunScopeGrant;
+  /** Each processor's `durableState` as the last model step left it, or `processInput` before the first, by processor id */
+  processorState?: CarriedProcessorState;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
   /** Thread identifier for memory persistence */
@@ -181,6 +186,11 @@ export interface SerializableDurableState {
 export interface SerializableStructuredOutput {
   /** JSON Schema representation of the output schema */
   schema?: JSONSchema7;
+  /**
+   * `schema` as JSON text. Storage such as Postgres `jsonb` reorders object keys, so steps read
+   * the schema from here to send the model the declared order. Absent on runs stored by older versions.
+   */
+  schemaText?: string;
   /** Whether to use JSON prompt injection instead of native response format */
   jsonPromptInjection?: boolean | 'system' | 'inline' | 'auto';
   /** Caller-supplied instructions (see `StructuredOutputOptionsBase.instructions`) */
@@ -369,6 +379,8 @@ export interface DurableAgenticWorkflowInput {
    * @internal
    */
   signalsStored?: boolean;
+  /** The run holds its thread through memory storage, not the thread lease. Decided once, at its start. @internal */
+  holdsThreadInStorage?: boolean;
   /**
    * Exact stored version id the run resolved to at start time. A run that
    * suspends while executing a stored version must resume on *that* version —
@@ -489,6 +501,8 @@ export interface DurableToolCallInput {
   scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
+  /** Why the arguments could not be parsed. */
+  argsParseError?: string;
   /** Provider-specific metadata */
   providerMetadata?: SharedV2ProviderMetadata;
   /** Whether the tool was already executed by the provider */
@@ -558,6 +572,18 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    * `toolResults`, as the stream never emitted it.
    */
   resultHidden?: boolean;
+  /**
+   * The result as the stream emitted it, set only when an output processor changed it. Run hooks
+   * report this value, as plain reports the emitted tool-result chunk. It's wrapped so a result a
+   * processor emptied stays set once serialized.
+   */
+  emittedResult?: { value: unknown };
+  /**
+   * Set when the stream may not show the result as recorded: an output processor dropped the result of a call
+   * `beforeApproval` rejected, or may rewrite an awaited background task's result. Callbacks still report the
+   * recorded result, as they do on main; run hooks leave it out.
+   */
+  hiddenFromRunHooks?: boolean;
   /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
@@ -760,6 +786,9 @@ export interface AgentErrorEventData {
     name: string;
     message: string;
     stack?: string;
+    status?: number;
+    code?: string | number;
+    expose?: boolean;
   };
   delivery?: 'reject';
 }
@@ -920,6 +949,10 @@ export interface RunRegistryEntry {
   messageList?: MessageList;
   /** Message list as of the last completed step; memory saves this when a total deadline ends the run */
   completedStepsState?: SerializedMessageListState;
+  /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
+  completedStepsUsage?: RunHookUsage;
+  /** Usage of the completed step whose `stopWhen` threw, which no `onStepFinish` reported; `onError` reports it */
+  failedStepUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.
@@ -1087,6 +1120,8 @@ export interface RunRegistryEntry {
    * @internal
    */
   pendingSignalsStore?: ThreadSignalsStore;
+  /** Set for a run without a thread lease. Such a read-only run holds nothing and runs beside the holder. @internal */
+  threadHold?: ThreadHold;
   /**
    * Thread title generation closure — mirrors the non-durable `#executeOnFinish`
    * title-generation branch, which was never ported to the durable finish step
@@ -1256,6 +1291,11 @@ export interface RunRegistryEntry {
    * the agent's own list there.
    */
   holdsCallOutputProcessors?: boolean;
+  /**
+   * The processors' `durableState` this process last saved with a step or put back from one, as JSON
+   * with sorted keys. Tells whether another process ran a step since.
+   */
+  carriedProcessorStateSeen?: string;
   /**
    * Call-time `returnScorerData` flag. Also serialized into
    * `SerializableDurableOptions`, but parked here too so warm resume() and
@@ -1560,12 +1600,20 @@ export interface DurableAgentConfig<
    * on every write. `2` stores a run header plus per-step entries, and each
    * write sends only what changed.
    *
-   * Where the storage adapter doesn't support version 2, new runs are stored
-   * as version 1 and a warning is logged. Runs keep the version they were
-   * created with: a run resumed after this option changes continues in its
-   * stored version.
+   * The version comes from this option, then `durable.storageVersion` on the
+   * `Mastra` instance the agent is registered on, then the engine's default:
+   * 2 for evented agents and 1 for the default engine. The version is fixed
+   * when the agent's workflow is first built, so calling `getWorkflow()` or
+   * starting a run before the agent is registered on `Mastra` keeps this
+   * option or the engine default.
    *
-   * @default 1
+   * Where the storage adapter doesn't support version 2, new runs are stored
+   * as version 1. A warning is logged only when `storageVersion: 2` is set
+   * here or on `Mastra`. Runs keep the version they were created with: a run
+   * resumed after this option or its default changes continues in its stored
+   * version.
+   *
+   * @default Mastra's `durable.storageVersion`, else 2 for evented agents and 1 otherwise
    * @experimental
    */
   storageVersion?: 1 | 2;

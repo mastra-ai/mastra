@@ -1602,6 +1602,81 @@ describe('GeminiLiveVoice', () => {
       expect(json).toContain('"anyOf"');
     });
 
+    async function setupParameters(inputSchema: z.ZodType) {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ save: { id: 'save', description: 'Save details', inputSchema, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      return setup.tools[0].function_declarations[0].parameters;
+    }
+
+    it.each(['root', 'nested'])('keeps both fields of a %s object intersection in Live setup', async position => {
+      const both = z.intersection(z.object({ a: z.string() }).describe('A fields'), z.object({ b: z.number() }));
+      const params = await setupParameters(position === 'root' ? both : z.object({ both }));
+      expect(position === 'root' ? params : params.properties.both).toMatchObject({
+        type: 'object',
+        properties: { a: { type: 'string' }, b: { type: 'number' } },
+        required: ['a', 'b'],
+      });
+    });
+
+    it('keeps reference-site descriptions in Live setup', async () => {
+      const address = z.object({ street: z.string() }).meta({ id: 'Address' });
+      const params = await setupParameters(z.object({ office: address.describe('Office address'), home: address }));
+      expect(params.properties.office).toMatchObject({
+        description: 'Office address',
+        properties: { street: { type: 'string' } },
+      });
+      expect(params.properties.home.description).toBeUndefined();
+    });
+
+    it('describes minimum string lengths in Gemini Live setup without replacing existing descriptions', async () => {
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({
+        lookup: {
+          id: 'lookup',
+          description: 'Look up an order',
+          inputSchema: z.object({
+            code: z.string().min(6),
+            names: z.array(z.string().min(2).describe('Customer name.')),
+          }),
+          execute: vi.fn(),
+        },
+      });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const { properties } = setup.tools[0].function_declarations[0].parameters;
+      expect(properties.code).toEqual({ type: 'string', description: 'At least 6 characters.' });
+      expect(properties.names.items.description).toBe('Customer name. At least 2 characters.');
+    });
+
+    it('inlines recursive tool parameters once for Gemini Live setup', async () => {
+      const category: z.ZodType<{ name: string; children: unknown[] }> = z.object({
+        name: z.string(),
+        children: z.lazy(() => z.array(category)),
+      });
+      const v = new GeminiLiveVoice({ apiKey: 'k' });
+      v.addTools({ catalog: { id: 'catalog', description: 'Save category', inputSchema: category, execute: vi.fn() } });
+      vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined);
+      (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
+      await v.connect();
+
+      const sent = (v as any).connectionManager.getWebSocket().send.mock.calls;
+      const { setup } = sent.map(([body]: [string]) => JSON.parse(body)).find((msg: any) => msg.setup);
+      const params = setup.tools[0].function_declarations[0].parameters;
+      expect(JSON.stringify(params)).not.toMatch(/"(?:\$?ref|\$?defs|definitions)":/);
+      const child = params.properties.children.items;
+      expect(child.properties.name.type).toBe('string');
+      expect(child.properties.children.items).toEqual({ type: 'object' });
+    });
+
     it('should rewrite const to enum in tool parameter schemas for Gemini Live OpenAPI 3.0 compat', async () => {
       const v = new GeminiLiveVoice({ apiKey: 'k' });
 
@@ -1611,6 +1686,7 @@ describe('GeminiLiveVoice', () => {
           description: 'Set status',
           inputSchema: z.object({
             status: z.literal('active'),
+            history: z.array(z.object({ status: z.literal('inactive'), reason: z.string().nullable() })),
           }),
           execute: vi.fn() as any,
         },
@@ -1630,6 +1706,11 @@ describe('GeminiLiveVoice', () => {
       const json = JSON.stringify(params);
       expect(json).not.toContain('"const"');
       expect(params.properties.status.enum).toEqual(['active']);
+      expect(json).not.toContain('"$schema"');
+      expect(json).not.toContain('"additionalProperties"');
+      const nested = params.properties.history.items.properties;
+      expect(nested.status.enum).toEqual(['inactive']);
+      expect(nested.reason).toMatchObject({ type: 'string', nullable: true });
     });
 
     it('should rewrite nullable type arrays for Gemini Live OpenAPI 3.0 compat', async () => {

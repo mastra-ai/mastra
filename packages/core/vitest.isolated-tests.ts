@@ -90,6 +90,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/workflows/steps/tool-call-keep-alive.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-nested-approval.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-executed.test.ts', // vi.mock
+  'src/agent/durable/workflows/steps/tool-call-segment-rebuild.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-fallback.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-result-processors.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-shared-build-stop.test.ts', // vi.mock
@@ -183,4 +184,5 @@ export const isolatedTestFiles = [
   'src/workspace/sandbox/local-sandbox.test.ts', // vi.mock,env
   'src/workspace/sandbox/teardown-context.browser-safety.test.ts', // global,reset-modules
   'src/workspace/skills/skill-versioning.test.ts', // global
+  'src/workspace/tools/__tests__/output-token-window.test.ts', // vi.mock
 ];

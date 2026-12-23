@@ -3,7 +3,13 @@ import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
-import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
+  KnowledgePropertySchema,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import type {
   KnowledgePageSearchHit,
   SearchKnowledgePagesInput,
@@ -31,6 +37,7 @@ import {
   relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
+  restoreDeletedKnowledgePage,
   updateKnowledgeNote,
   upsertKnowledgePage,
 } from './host-writes';
@@ -40,6 +47,7 @@ import type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -62,10 +70,10 @@ import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
-import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
+import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { isRateLimit, reembedKnowledge } from './reembed';
+import { pauseReason, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -78,18 +86,6 @@ import type { KnowledgeAccessExplanation } from './scope-runtime';
 import { fuse, readSemanticPageHit } from './search';
 
 export type { KnowledgeDeleteScopeInput } from './scope-delete';
-
-function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
-  if (!pins) return false;
-  const options = pins === true ? {} : pins;
-  return {
-    maxPins: options.maxPins ?? DEFAULT_MAX_PINS,
-    maxTokens: options.maxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
-  };
-}
-
-/** Below this share of the pin budget each, config pins are too cut down to be useful. */
-const MIN_TOKENS_PER_CONFIG_PIN = 50;
 
 /** Overrides which tool groups `createTools` and `getInstructions` cover. */
 type KnowledgeToolSelection = { read?: boolean; write?: boolean; pinnedContext?: boolean };
@@ -126,7 +122,7 @@ export class Knowledge extends MastraBase {
   #runtime: KnowledgeScopeRuntime;
   readonly #schemas: KnowledgeSchemaRuntime;
   #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
-  #pins: false | PinBudget;
+  readonly #pins: false | Partial<PinBudget>;
   #instructions?: KnowledgeInstructionsOption;
   #importers?: KnowledgeConfig['importers'];
   #semantic?: KnowledgeSemanticIndex;
@@ -146,7 +142,7 @@ export class Knowledge extends MastraBase {
     for (const [key, pins] of entries) {
       const count = pins?.length ?? 0;
       if (count === 0) continue;
-      if (count > budget.maxPins || budget.maxTokens / count < MIN_TOKENS_PER_CONFIG_PIN) {
+      if (count > budget.maxPins || budget.maxTokens / count < MIN_PIN_EXCERPT_TOKENS) {
         this.logger.warn(
           `Knowledge scope "${key}" has ${count} pinnedContext pages for a budget of ${budget.maxPins} pins / ${budget.maxTokens} tokens; pinnedContext pages are never dropped, so each will be cut to about ${Math.floor(budget.maxTokens / count)} tokens and stored pins won't fit. Pin fewer pages or raise pinnedContext.maxTokens.`,
         );
@@ -177,7 +173,7 @@ export class Knowledge extends MastraBase {
     if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 100)) {
       throw new Error(`Knowledge \`tools.read.maxTokens\` must be a whole number of at least 100; got ${maxTokens}.`);
     }
-    this.#pins = resolvePins(config.pinnedContext);
+    this.#pins = config.pinnedContext === true ? {} : config.pinnedContext ? { ...config.pinnedContext } : false;
     this.#instructions = config.instructions;
     if (config.importers) {
       knowledgeImporterRegistry(config.importers.map(importer => importer.constructor as KnowledgeImporterClass));
@@ -212,7 +208,7 @@ export class Knowledge extends MastraBase {
       message => this.logger.warn(message),
       () => this.#schemas.sensitiveItemTypes(),
     );
-    if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
+    if (this.#pins) this.#warnOnPinOvercommit(this.#pinBudget());
     this.hasOwnStorage = config.storage !== undefined;
     if (config.storage) {
       this.#storageSource = getStorageSource(config.storage);
@@ -382,7 +378,9 @@ export class Knowledge extends MastraBase {
       !input.query.trim()
         ? Promise.resolve([])
         : this.#semantic
-            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .search(input.query, max, candidate =>
+              readSemanticPageHit(store, candidate, input.read, input.scopeIds, input.properties),
+            )
             .catch(error => {
               this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
               return [];
@@ -437,6 +435,16 @@ export class Knowledge extends MastraBase {
    */
   removePage(input: KnowledgeRemovePageInput): Promise<KnowledgePage | null> {
     return removeKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Restore one ordinary deleted page under its original ID. Pins are not restored.
+   * Host only: the required check must confirm access and ownership against the locked location.
+   * Throws KnowledgePageRestoreError on refusal or KnowledgeUnsupportedCapabilityError on older stores.
+   * @experimental
+   */
+  restoreDeletedPage(input: KnowledgeRestoreDeletedPageInput): Promise<KnowledgePage> {
+    return restoreDeletedKnowledgePage(this.#hostWriter(), input);
   }
 
   /**
@@ -523,6 +531,16 @@ export class Knowledge extends MastraBase {
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
+      refusals: async (bindingId, options = {}) => {
+        const limit = options.limit ?? 100;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new TypeError(`refusals limit must be a whole number from 1 to 500, got ${limit}`);
+        }
+        const storage = (await this.getStorage()).importers;
+        if (!storage?.listRefusals) throw new Error('This Knowledge store keeps no importer refusal list.');
+        const page = await storage.listRefusals(bindingId, { ...options, limit });
+        return { items: page.items, next: page.next };
+      },
     };
   }
 
@@ -536,6 +554,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schemas: this.#schemas,
       schema: name => this.#schemas.schema(name),
       invalidateSchemas: () => this.#schemas.invalidate(),
     };
@@ -552,39 +571,103 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
+   * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
+   * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
+   * Retry the same reference after a pause. The manifest records the completed chunk prefix.
+   * Check the caller's generation and revision in isCurrent, then compare-and-set them again
+   * when acknowledging the result. This call does not activate a replacement index.
+   * Retirement calls isCurrent while holding source locks. Keep it nonblocking and independent
+   * of the storage pool and locked rows so it cannot wait on its own transaction.
+   * @experimental
+   */
+  async reconcileSearchSource(options: {
+    source: import('./semantic-manifest').Source;
+    isCurrent: () => Promise<boolean>;
+    inspectOnly?: boolean;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{
+    status: 'retry' | 'removed' | 'indexed' | 'unchanged';
+    storedChunks: number;
+    eligible: boolean;
+    digest?: string;
+    overChunkCap: boolean;
+    paused?: true;
+    rateLimited?: true;
+  }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    const index = this.#semantic.forBackfill(false, options.pauseOnError);
+    try {
+      return await index.reconcileSource(options.source, options.isCurrent, !!options.inspectOnly);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return {
+        ...(await index.reconcileSource(options.source, options.isCurrent, true)),
+        status: 'retry' as const,
+        [reason]: true,
+      };
+    }
+  }
+
+  /**
+   * Retry removal without calling the embedder. Pass nextCursor back as cursor until complete.
+   * Counts cover this page only. Sum remaining (retryable IDs), pending (possible late writes),
+   * unverified (no exact readback), unresolved (failed checks), and restores (notes needing reindex).
+   * generationWork marks index retirement or setup outside this sweep. Completion means the scan
+   * ended, not that all vectors are gone. Repeat after concurrent changes or outstanding work.
+   * @experimental
+   */
+  async cleanupEmbeddings(options: { limit?: number; cursor?: string } = {}) {
+    if (!this.#semantic) throw new Error('Knowledge cleanup needs a configured semantic index.');
+    return (await this.#semantic.manifest()).sweep(options);
+  }
+
+  /**
    * Embeds pages and notes that already exist, without changing them: content written before a
    * `vector` and `embedder` were configured, or before switching embedders. Each call handles up to
    * `limit` pages (default 50, at most 500) with their notes and returns `nextCursor`; pass it to the
    * next call until it's absent. Handling a page again overwrites its vectors, so a run can stop and
-   * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
+   * resume. Source failures are listed; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
    * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
+   *
+   * `pauseOnError` serializes embedding batches within this call only. Return true from the predicate
+   * to stop before SDK retries and receive `paused: true`
+   * and `nextCursor`. Earlier work can already be stored. A paused run does not activate a replacement.
+   * HTTP 429 keeps its normal retry behavior. Pass `nextCursor` as `cursor` with the same scope and option. Other runs,
+   * foreground writes and searches continue independently.
    *
    * @experimental
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
     let cursor = options?.cursor;
+    // Resolve storage before a scoped clone copies the initial emptiness check.
+    const storage = await this.getStorage();
     const full = options?.scope === undefined;
-    const index = full ? this.#semantic.forBackfill() : this.#semantic;
+    const index =
+      full || options?.pauseOnError ? this.#semantic.forBackfill(full, options?.pauseOnError) : this.#semantic;
     const manifest = await index.manifest();
     const current = await manifest.state();
     let failed = false;
-    // A throttled probe has no page position yet. Bind its retry to this generation
+    // A paused probe has no page position yet. Bind its retry to this generation
     // and start from the probe again, before rebuilding or sending any page text.
     const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
     if (full && (!cursor || cursor === probeCursor)) {
       cursor = undefined;
       try {
-        await this.#semantic.preflight(manifest);
+        await index.preflight(manifest, current?.state.ready === false);
       } catch (error) {
-        if (!isRateLimit(error)) throw error;
+        const reason = pauseReason(error);
+        if (!reason) throw error;
         return {
           embedded: { pages: 0, notes: 0, items: 0 },
           failed: [],
           overChunkCap: [],
-          rateLimited: true,
+          [reason]: true,
           nextCursor: probeCursor,
         };
       }
@@ -607,7 +690,7 @@ export class Knowledge extends MastraBase {
     if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
       await manifest.open(current.state.dimension, true);
     }
-    const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
+    const result = await reembedKnowledge(storage, index, { ...options, cursor });
     if (!full) return result;
     const state = (await manifest.state())?.state;
     manifest.checkScan(state);
@@ -616,7 +699,19 @@ export class Knowledge extends MastraBase {
       // A failed scan cannot activate, but it can still select its first dimension.
       const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
       result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
-    } else if (state && !failed) await manifest.activate(state.indexName);
+    } else if (state && !failed) {
+      // A final scope walk can finish without sending a single input.
+      if (!state.ready) {
+        try {
+          await index.verifyDimension(manifest, state.dimension);
+        } catch (error) {
+          const reason = pauseReason(error);
+          if (!reason) throw error;
+          return { ...result, [reason]: true, nextCursor: options?.cursor ?? probeCursor };
+        }
+      }
+      await manifest.activate(state.indexName);
+    }
     return result;
   }
 
@@ -669,10 +764,17 @@ export class Knowledge extends MastraBase {
    */
   async getPinnedContext(options: { principals: readonly string[]; read?: boolean }): Promise<PinEntry[]> {
     const principals = this.#hostPrincipals(options.principals);
-    const budget = this.#pins || resolvePins(true);
-    if (!budget) return [];
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), undefined, { principals });
-    return knowledgeDeliveredPins(run, budget, this.#groups({ read: options.read }).read);
+    return knowledgeDeliveredPins(run, this.#pinBudget(run), this.#groups({ read: options.read }).read);
+  }
+
+  // Starting the run refreshes scope declarations. Snapshot their budget before reading any pins.
+  #pinBudget(run?: KnowledgeRun): PinBudget {
+    const options = this.#pins || {};
+    return {
+      maxPins: options.maxPins ?? DEFAULT_MAX_PINS,
+      maxTokens: options.maxTokens ?? run?.storage.pinnedMaxTokens ?? DEFAULT_PINNED_MAX_TOKENS,
+    };
   }
 
   // Only the shape is checked here: whether each principal matches a declared scope type is checked
@@ -685,10 +787,8 @@ export class Knowledge extends MastraBase {
 
   /** The pinned pages a run receives this turn. @internal */
   async __deliveredPins(context: KnowledgeRunContext): Promise<PinEntry[]> {
-    const budget = this.#pins || resolvePins(true);
-    if (!budget) return [];
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
-    return knowledgeDeliveredPins(run, budget, this.#groups().read);
+    return knowledgeDeliveredPins(run, this.#pinBudget(run), this.#groups().read);
   }
 
   /** The scopes a run holds a role on this turn, with that role. @internal */
@@ -892,9 +992,11 @@ export type {
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
+export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export { PageRecordInvalidError, validateKnowledgePageRecord } from './page-record';
 export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,
@@ -924,6 +1026,7 @@ export type {
   KnowledgeMovePageInput,
   KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
+  KnowledgeRestoreDeletedPageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
@@ -957,4 +1060,19 @@ export interface KnowledgeImporters {
     bindingId: string,
     options?: Omit<RunKnowledgeImportOptions, 'importers' | 'host' | 'bindingId'>,
   ): Promise<RunKnowledgeImportResult>;
+  /**
+   * The binding's refused records no later flush has landed, a page at a time (`limit` 1 to 500,
+   * default 100), with no item content. Pass `next` as `after` for the next page. Throws when the
+   * store keeps no refusal list.
+   */
+  refusals(
+    bindingId: string,
+    options?: {
+      after?: string;
+      limit?: number;
+      runId?: string;
+      reason?: KnowledgeImporterRefusalRecord['reason'];
+    },
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 }
+export { KnowledgePageRestoreError } from '../storage/domains/knowledge/base';

@@ -178,11 +178,12 @@ describe('PgDB transaction handling', () => {
     expect(txStatements[1]!.query).toContain('ON CONFLICT ("traceId", "spanId") DO UPDATE SET');
   });
 
-  it('uses tx() for batchUpdate instead of manual BEGIN/COMMIT/ROLLBACK queries', async () => {
+  it('sends one UPDATE for batchUpdate records that set the same columns', async () => {
     const txStatements: string[] = [];
-    const txClient = createMockTxClient(async query => {
+    const txClient = createMockTxClient(async () => null);
+    txClient.any = vi.fn(async (query: string) => {
       txStatements.push(query);
-      return null;
+      return [];
     });
     const client = createMockDbClient(txClient);
     const db = new PgDB({ client });
@@ -197,7 +198,7 @@ describe('PgDB transaction handling', () => {
 
     expect(client.txSpy).toHaveBeenCalledOnce();
     expect(client.querySpy).not.toHaveBeenCalled();
-    expect(txStatements).toHaveLength(2);
-    expect(txStatements.every(query => query.startsWith('UPDATE'))).toBe(true);
+    expect(txStatements).toHaveLength(1);
+    expect(txStatements[0]).toMatch(/^UPDATE /);
   });
 });

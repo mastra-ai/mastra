@@ -206,7 +206,7 @@ describe('bytes an evented agent turn publishes to the workflow topics', () => {
       historyBytes: 300_000,
     });
 
-    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(30);
+    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(26);
     expect(pubsub.bytes('workflows-finish') / MB, pubsub.breakdown()).toBeLessThan(5.4);
     // Each model step is a nested run that nothing waits for: only the agent's own run announces its end.
     const announced = new Set(pubsub.published.filter(event => event.topic === 'workflows-finish').map(e => e.runId));
@@ -222,7 +222,7 @@ describe('bytes an evented agent turn publishes to the workflow topics', () => {
       historyBytes: 0,
     });
 
-    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(6.5);
+    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(5.5);
     expect(pubsub.bytes('workflows-finish') / MB, pubsub.breakdown()).toBeLessThan(1.6);
   }, 60_000);
 });

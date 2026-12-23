@@ -113,7 +113,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
           HUSKY: 0
-        run: pnpm changeset-cli version
+        run: bash .github/scripts/version-prerelease.sh
 
       - name: Check for changes
         id: check-changes
@@ -127,13 +127,6 @@ jobs:
             git diff --stat
             echo "has_changes=true" >> $GITHUB_OUTPUT
           fi
-
-      - name: Bump mcp-docs-server prerelease version
-        if: steps.ensure-prerelease.outputs.restored != 'true' && steps.check-changes.outputs.has_changes == 'true'
-        run: |
-          cd packages/mcp-docs-server
-          pnpm version prerelease --preid alpha --no-git-checks --no-git-tag-version
-          cd ../..
 
       - name: Commit and push version changes
         if: steps.ensure-prerelease.outputs.restored != 'true' && steps.check-changes.outputs.has_changes == 'true'

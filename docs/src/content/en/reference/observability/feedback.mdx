@@ -56,16 +56,16 @@ await mastra.observability.addFeedback?.({
 
 <PropertiesTable
   content={[
-  { name: 'traceId', type: 'string', description: 'Trace that anchors the feedback target.', isOptional: true },
-  { name: 'spanId', type: 'string', description: 'Span that anchors the feedback target.', isOptional: true },
-  {
-    name: 'correlationContext',
-    type: 'CorrelationContext',
-    description: 'Live span or trace context to emit from without rehydrating the target from storage.',
-    isOptional: true,
-  },
-  { name: 'feedback', type: 'FeedbackInput', description: 'Feedback payload to add.' },
-]}
+    { name: 'traceId', type: 'string', description: 'Trace that anchors the feedback target.', isOptional: true },
+    { name: 'spanId', type: 'string', description: 'Span that anchors the feedback target.', isOptional: true },
+    {
+      name: 'correlationContext',
+      type: 'CorrelationContext',
+      description: 'Live span or trace context to emit from without rehydrating the target from storage.',
+      isOptional: true,
+    },
+    { name: 'feedback', type: 'FeedbackInput', description: 'Feedback payload to add.' },
+  ]}
 />
 
 Without `correlationContext`, each exporter handles the target trace or span at its own destination. `MastraStorageExporter` resolves it from local storage. A failed local lookup doesn't block other exporters. `MastraPlatformExporter` doesn't require local storage. Use `flush()` or `shutdown()` to drain pending deliveries.
@@ -148,24 +148,24 @@ await mastraClient.deleteFeedback({
 
 <PropertiesTable
   content={[
-  {
-    name: 'feedbackIds',
-    type: 'string[]',
-    description: 'Ids of the feedback records to delete. Accepts at most 1,000 ids.',
-  },
-  {
-    name: 'organizationId',
-    type: 'string',
-    description: 'Restricts the delete to records with this organization id.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Restricts the delete to records with this resource id.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'feedbackIds',
+      type: 'string[]',
+      description: 'Ids of the feedback records to delete. Accepts at most 1,000 ids.',
+    },
+    {
+      name: 'organizationId',
+      type: 'string',
+      description: 'Restricts the delete to records with this organization id.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Restricts the delete to records with this resource id.',
+      isOptional: true,
+    },
+  ]}
 />
 
 The OSS HTTP route returns `{ success: boolean }`. `mastraClient.deleteFeedback()` returns `Promise<{ success: boolean } | { accepted: true }>` to also support Platform backends with queued batch deletion. An accepted response means cleanup is queued, and records can remain readable until cleanup runs. See [client deletion response handling](/reference/client-js/observability#deleting-traces). The storage domain method returns `Promise<void>`. Requests with more than 1,000 ids return `400`, and a server running `@mastra/core` older than `1.66.0` returns `501`. ClickHouse vNext, PostgreSQL vNext, DuckDB, and the in-memory store implement deletion. Every other adapter, including LibSQL and MongoDB, throws `OBSERVABILITY_STORAGE_DELETE_FEEDBACK_NOT_IMPLEMENTED`.
@@ -213,33 +213,33 @@ const response = await mastraClient.listFeedback({
 
 <PropertiesTable
   content={[
-  { name: 'mode', type: "'page' | 'delta'", description: "List mode. Defaults to 'page'.", isOptional: true },
-  { name: 'filters', type: 'FeedbackFilter', description: 'Filters for the feedback records.', isOptional: true },
-  {
-    name: 'pagination',
-    type: '{ page?: number; perPage?: number }',
-    description: 'Page-mode pagination. `page` is zero-indexed.',
-    isOptional: true,
-  },
-  {
-    name: 'orderBy',
-    type: "{ field?: 'timestamp'; direction?: 'ASC' | 'DESC' }",
-    description: 'Page-mode sort configuration.',
-    isOptional: true,
-  },
-  {
-    name: 'after',
-    type: 'string',
-    description: 'Delta cursor for incremental polling. Only valid in delta mode.',
-    isOptional: true,
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    description: 'Maximum number of updates to return in delta mode.',
-    isOptional: true,
-  },
-]}
+    { name: 'mode', type: "'page' | 'delta'", description: "List mode. Defaults to 'page'.", isOptional: true },
+    { name: 'filters', type: 'FeedbackFilter', description: 'Filters for the feedback records.', isOptional: true },
+    {
+      name: 'pagination',
+      type: '{ page?: number; perPage?: number }',
+      description: 'Page-mode pagination. `page` is zero-indexed.',
+      isOptional: true,
+    },
+    {
+      name: 'orderBy',
+      type: "{ field?: 'timestamp'; direction?: 'ASC' | 'DESC' }",
+      description: 'Page-mode sort configuration.',
+      isOptional: true,
+    },
+    {
+      name: 'after',
+      type: 'string',
+      description: 'Delta cursor for incremental polling. Only valid in delta mode.',
+      isOptional: true,
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      description: 'Maximum number of updates to return in delta mode.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## OLAP queries
@@ -261,21 +261,21 @@ const response = await mastraClient.getFeedbackAggregate({
 
 <PropertiesTable
   content={[
-  { name: 'feedbackType', type: 'string', description: 'Feedback type to aggregate.' },
-  { name: 'feedbackSource', type: 'string', description: 'Feedback source to aggregate.', isOptional: true },
-  {
-    name: 'aggregation',
-    type: "'sum' | 'avg' | 'min' | 'max' | 'count' | 'count_distinct' | 'last'",
-    description: 'Aggregation to apply.',
-  },
-  { name: 'filters', type: 'FeedbackFilter', description: 'Additional filters.', isOptional: true },
-  {
-    name: 'comparePeriod',
-    type: "'previous_period' | 'previous_day' | 'previous_week'",
-    description: 'Optional period-over-period comparison.',
-    isOptional: true,
-  },
-]}
+    { name: 'feedbackType', type: 'string', description: 'Feedback type to aggregate.' },
+    { name: 'feedbackSource', type: 'string', description: 'Feedback source to aggregate.', isOptional: true },
+    {
+      name: 'aggregation',
+      type: "'sum' | 'avg' | 'min' | 'max' | 'count' | 'count_distinct' | 'last'",
+      description: 'Aggregation to apply.',
+    },
+    { name: 'filters', type: 'FeedbackFilter', description: 'Additional filters.', isOptional: true },
+    {
+      name: 'comparePeriod',
+      type: "'previous_period' | 'previous_day' | 'previous_week'",
+      description: 'Optional period-over-period comparison.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `getFeedbackBreakdown(args)`
@@ -321,72 +321,72 @@ const response = await mastraClient.getFeedbackPercentiles({
 
 <PropertiesTable
   content={[
-  {
-    name: 'feedbackId',
-    type: 'string | null',
-    description: 'Unique ID for this feedback event. The server route generates one when omitted.',
-    isOptional: true,
-  },
-  { name: 'timestamp', type: 'Date', description: 'Time when the feedback was recorded.' },
-  {
-    name: 'traceId',
-    type: 'string | null',
-    description: 'Trace that anchors the feedback target when available.',
-    isOptional: true,
-  },
-  {
-    name: 'spanId',
-    type: 'string | null',
-    description: 'Span that anchors the feedback target when available.',
-    isOptional: true,
-  },
-  {
-    name: 'feedbackSource',
-    type: 'string | null',
-    description: "Optional source metadata, such as 'user', 'qa', 'studio', or 'system'.",
-    isOptional: true,
-  },
-  {
-    name: 'source',
-    type: 'string | null',
-    description: 'Deprecated alias for `feedbackSource`.',
-    isOptional: true,
-  },
-  {
-    name: 'feedbackType',
-    type: 'string',
-    description: "Type of feedback, such as 'rating', 'thumbs', 'comment', or 'correction'.",
-  },
-  {
-    name: 'value',
-    type: 'number | string',
-    description: 'Feedback value. Numeric values support aggregate, breakdown, time series, and percentile queries.',
-  },
-  {
-    name: 'comment',
-    type: 'string | null',
-    description: 'Additional comment or context for the feedback.',
-    isOptional: true,
-  },
-  {
-    name: 'feedbackUserId',
-    type: 'string | null',
-    description: 'User who provided the feedback.',
-    isOptional: true,
-  },
-  {
-    name: 'sourceId',
-    type: 'string | null',
-    description: 'ID of the source record this feedback is linked to, such as an experiment result ID.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown> | null',
-    description: 'User-defined metadata for the feedback record.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'feedbackId',
+      type: 'string | null',
+      description: 'Unique ID for this feedback event. The server route generates one when omitted.',
+      isOptional: true,
+    },
+    { name: 'timestamp', type: 'Date', description: 'Time when the feedback was recorded.' },
+    {
+      name: 'traceId',
+      type: 'string | null',
+      description: 'Trace that anchors the feedback target when available.',
+      isOptional: true,
+    },
+    {
+      name: 'spanId',
+      type: 'string | null',
+      description: 'Span that anchors the feedback target when available.',
+      isOptional: true,
+    },
+    {
+      name: 'feedbackSource',
+      type: 'string | null',
+      description: "Optional source metadata, such as 'user', 'qa', 'studio', or 'system'.",
+      isOptional: true,
+    },
+    {
+      name: 'source',
+      type: 'string | null',
+      description: 'Deprecated alias for `feedbackSource`.',
+      isOptional: true,
+    },
+    {
+      name: 'feedbackType',
+      type: 'string',
+      description: "Type of feedback, such as 'rating', 'thumbs', 'comment', or 'correction'.",
+    },
+    {
+      name: 'value',
+      type: 'number | string',
+      description: 'Feedback value. Numeric values support aggregate, breakdown, time series, and percentile queries.',
+    },
+    {
+      name: 'comment',
+      type: 'string | null',
+      description: 'Additional comment or context for the feedback.',
+      isOptional: true,
+    },
+    {
+      name: 'feedbackUserId',
+      type: 'string | null',
+      description: 'User who provided the feedback.',
+      isOptional: true,
+    },
+    {
+      name: 'sourceId',
+      type: 'string | null',
+      description: 'ID of the source record this feedback is linked to, such as an experiment result ID.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown> | null',
+      description: 'User-defined metadata for the feedback record.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Shared context fields
@@ -395,97 +395,97 @@ Feedback records can include shared observability context fields for filtering, 
 
 <PropertiesTable
   content={[
-  {
-    name: 'entityType',
-    type: 'EntityType | null',
-    description: 'Entity type that produced the signal.',
-    isOptional: true,
-  },
-  {
-    name: 'entityId',
-    type: 'string | null',
-    description: 'ID of the entity that produced the signal.',
-    isOptional: true,
-  },
-  {
-    name: 'entityName',
-    type: 'string | null',
-    description: 'Name of the entity that produced the signal.',
-    isOptional: true,
-  },
-  {
-    name: 'parentEntityType',
-    type: 'EntityType | null',
-    description: 'Entity type of the parent entity.',
-    isOptional: true,
-  },
-  { name: 'parentEntityId', type: 'string | null', description: 'ID of the parent entity.', isOptional: true },
-  { name: 'parentEntityName', type: 'string | null', description: 'Name of the parent entity.', isOptional: true },
-  {
-    name: 'rootEntityType',
-    type: 'EntityType | null',
-    description: 'Entity type of the root entity.',
-    isOptional: true,
-  },
-  { name: 'rootEntityId', type: 'string | null', description: 'ID of the root entity.', isOptional: true },
-  { name: 'rootEntityName', type: 'string | null', description: 'Name of the root entity.', isOptional: true },
-  { name: 'userId', type: 'string | null', description: 'Human end user who triggered execution.', isOptional: true },
-  {
-    name: 'organizationId',
-    type: 'string | null',
-    description: 'Multi-tenant organization or account.',
-    isOptional: true,
-  },
-  { name: 'resourceId', type: 'string | null', description: 'Broader resource context.', isOptional: true },
-  { name: 'runId', type: 'string | null', description: 'Execution run identifier.', isOptional: true },
-  {
-    name: 'sessionId',
-    type: 'string | null',
-    description: 'Session identifier for grouping traces.',
-    isOptional: true,
-  },
-  { name: 'threadId', type: 'string | null', description: 'Conversation thread identifier.', isOptional: true },
-  { name: 'requestId', type: 'string | null', description: 'HTTP request ID for correlation.', isOptional: true },
-  { name: 'environment', type: 'string | null', description: 'Deployment environment.', isOptional: true },
-  { name: 'serviceName', type: 'string | null', description: 'Name of the service.', isOptional: true },
-  {
-    name: 'scope',
-    type: 'Record<string, unknown> | null',
-    description: 'Package, app version, or deployment metadata.',
-    isOptional: true,
-  },
-  {
-    name: 'entityVersionId',
-    type: 'string | null',
-    description: 'Version ID of the entity that produced the signal.',
-    isOptional: true,
-  },
-  {
-    name: 'parentEntityVersionId',
-    type: 'string | null',
-    description: 'Version ID of the parent entity.',
-    isOptional: true,
-  },
-  {
-    name: 'rootEntityVersionId',
-    type: 'string | null',
-    description: 'Version ID of the root entity.',
-    isOptional: true,
-  },
-  {
-    name: 'experimentId',
-    type: 'string | null',
-    description: 'Experiment or eval run identifier.',
-    isOptional: true,
-  },
-  {
-    name: 'executionSource',
-    type: 'string | null',
-    description: 'Source of execution, such as local, cloud, or CI.',
-    isOptional: true,
-  },
-  { name: 'tags', type: 'string[] | null', description: 'Labels for filtering.', isOptional: true },
-]}
+    {
+      name: 'entityType',
+      type: 'EntityType | null',
+      description: 'Entity type that produced the signal.',
+      isOptional: true,
+    },
+    {
+      name: 'entityId',
+      type: 'string | null',
+      description: 'ID of the entity that produced the signal.',
+      isOptional: true,
+    },
+    {
+      name: 'entityName',
+      type: 'string | null',
+      description: 'Name of the entity that produced the signal.',
+      isOptional: true,
+    },
+    {
+      name: 'parentEntityType',
+      type: 'EntityType | null',
+      description: 'Entity type of the parent entity.',
+      isOptional: true,
+    },
+    { name: 'parentEntityId', type: 'string | null', description: 'ID of the parent entity.', isOptional: true },
+    { name: 'parentEntityName', type: 'string | null', description: 'Name of the parent entity.', isOptional: true },
+    {
+      name: 'rootEntityType',
+      type: 'EntityType | null',
+      description: 'Entity type of the root entity.',
+      isOptional: true,
+    },
+    { name: 'rootEntityId', type: 'string | null', description: 'ID of the root entity.', isOptional: true },
+    { name: 'rootEntityName', type: 'string | null', description: 'Name of the root entity.', isOptional: true },
+    { name: 'userId', type: 'string | null', description: 'Human end user who triggered execution.', isOptional: true },
+    {
+      name: 'organizationId',
+      type: 'string | null',
+      description: 'Multi-tenant organization or account.',
+      isOptional: true,
+    },
+    { name: 'resourceId', type: 'string | null', description: 'Broader resource context.', isOptional: true },
+    { name: 'runId', type: 'string | null', description: 'Execution run identifier.', isOptional: true },
+    {
+      name: 'sessionId',
+      type: 'string | null',
+      description: 'Session identifier for grouping traces.',
+      isOptional: true,
+    },
+    { name: 'threadId', type: 'string | null', description: 'Conversation thread identifier.', isOptional: true },
+    { name: 'requestId', type: 'string | null', description: 'HTTP request ID for correlation.', isOptional: true },
+    { name: 'environment', type: 'string | null', description: 'Deployment environment.', isOptional: true },
+    { name: 'serviceName', type: 'string | null', description: 'Name of the service.', isOptional: true },
+    {
+      name: 'scope',
+      type: 'Record<string, unknown> | null',
+      description: 'Package, app version, or deployment metadata.',
+      isOptional: true,
+    },
+    {
+      name: 'entityVersionId',
+      type: 'string | null',
+      description: 'Version ID of the entity that produced the signal.',
+      isOptional: true,
+    },
+    {
+      name: 'parentEntityVersionId',
+      type: 'string | null',
+      description: 'Version ID of the parent entity.',
+      isOptional: true,
+    },
+    {
+      name: 'rootEntityVersionId',
+      type: 'string | null',
+      description: 'Version ID of the root entity.',
+      isOptional: true,
+    },
+    {
+      name: 'experimentId',
+      type: 'string | null',
+      description: 'Experiment or eval run identifier.',
+      isOptional: true,
+    },
+    {
+      name: 'executionSource',
+      type: 'string | null',
+      description: 'Source of execution, such as local, cloud, or CI.',
+      isOptional: true,
+    },
+    { name: 'tags', type: 'string[] | null', description: 'Labels for filtering.', isOptional: true },
+  ]}
 />
 
 ### `FeedbackInput`
@@ -494,38 +494,38 @@ Use `FeedbackInput` with `mastra.observability.addFeedback()`, `recordedTrace.ad
 
 <PropertiesTable
   content={[
-  {
-    name: 'feedbackSource',
-    type: 'string',
-    description: 'Optional source metadata for the feedback.',
-    isOptional: true,
-  },
-  { name: 'source', type: 'string', description: 'Deprecated alias for `feedbackSource`.', isOptional: true },
-  { name: 'feedbackType', type: 'string', description: 'Type of feedback to record.' },
-  { name: 'value', type: 'number | string', description: 'Feedback value to record.' },
-  { name: 'comment', type: 'string', description: 'Additional comment or context.', isOptional: true },
-  { name: 'feedbackUserId', type: 'string', description: 'User who provided the feedback.', isOptional: true },
-  { name: 'userId', type: 'string', description: 'Deprecated alias for `feedbackUserId`.', isOptional: true },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Additional feedback-specific metadata.',
-    isOptional: true,
-  },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description:
-      'Deprecated. The experiment is derived from the target trace or span. Read `correlationContext.experimentId` on the exported event instead.',
-    isOptional: true,
-  },
-  {
-    name: 'sourceId',
-    type: 'string',
-    description: 'ID of the source record this feedback is linked to.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'feedbackSource',
+      type: 'string',
+      description: 'Optional source metadata for the feedback.',
+      isOptional: true,
+    },
+    { name: 'source', type: 'string', description: 'Deprecated alias for `feedbackSource`.', isOptional: true },
+    { name: 'feedbackType', type: 'string', description: 'Type of feedback to record.' },
+    { name: 'value', type: 'number | string', description: 'Feedback value to record.' },
+    { name: 'comment', type: 'string', description: 'Additional comment or context.', isOptional: true },
+    { name: 'feedbackUserId', type: 'string', description: 'User who provided the feedback.', isOptional: true },
+    { name: 'userId', type: 'string', description: 'Deprecated alias for `feedbackUserId`.', isOptional: true },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Additional feedback-specific metadata.',
+      isOptional: true,
+    },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description:
+        'Deprecated. The experiment is derived from the target trace or span. Read `correlationContext.experimentId` on the exported event instead.',
+      isOptional: true,
+    },
+    {
+      name: 'sourceId',
+      type: 'string',
+      description: 'ID of the source record this feedback is linked to.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `FeedbackFilter`
@@ -534,71 +534,71 @@ Use `FeedbackFilter` in `listFeedback()` and OLAP query `filters`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'timestamp',
-    type: '{ start?: Date; end?: Date; startExclusive?: boolean; endExclusive?: boolean }',
-    description: 'Filter by timestamp range.',
-    isOptional: true,
-  },
-  { name: 'traceId', type: 'string', description: 'Filter by trace ID.', isOptional: true },
-  { name: 'spanId', type: 'string', description: 'Filter by span ID.', isOptional: true },
-  {
-    name: 'feedbackType',
-    type: 'string | string[]',
-    description: 'Filter by one or more feedback types.',
-    isOptional: true,
-  },
-  { name: 'feedbackSource', type: 'string', description: 'Filter by feedback source.', isOptional: true },
-  { name: 'source', type: 'string', description: 'Deprecated alias for `feedbackSource`.', isOptional: true },
-  {
-    name: 'feedbackUserId',
-    type: 'string',
-    description: 'Filter by the user who provided the feedback.',
-    isOptional: true,
-  },
-  {
-    name: 'reviewStatus',
-    type: "'needs-review' | 'reviewed'",
-    description: 'Filter by review status.',
-    isOptional: true,
-  },
-  { name: 'entityType', type: 'EntityType', description: 'Filter by entity type.', isOptional: true },
-  { name: 'entityName', type: 'string', description: 'Filter by entity name.', isOptional: true },
-  { name: 'entityVersionId', type: 'string', description: 'Filter by entity version ID.', isOptional: true },
-  { name: 'parentEntityType', type: 'EntityType', description: 'Filter by parent entity type.', isOptional: true },
-  { name: 'parentEntityName', type: 'string', description: 'Filter by parent entity name.', isOptional: true },
-  {
-    name: 'parentEntityVersionId',
-    type: 'string',
-    description: 'Filter by parent entity version ID.',
-    isOptional: true,
-  },
-  { name: 'rootEntityType', type: 'EntityType', description: 'Filter by root entity type.', isOptional: true },
-  { name: 'rootEntityName', type: 'string', description: 'Filter by root entity name.', isOptional: true },
-  { name: 'rootEntityVersionId', type: 'string', description: 'Filter by root entity version ID.', isOptional: true },
-  { name: 'userId', type: 'string', description: 'Filter by human end-user ID.', isOptional: true },
-  { name: 'organizationId', type: 'string', description: 'Filter by organization ID.', isOptional: true },
-  { name: 'resourceId', type: 'string', description: 'Filter by resource ID.', isOptional: true },
-  { name: 'runId', type: 'string', description: 'Filter by run ID.', isOptional: true },
-  { name: 'sessionId', type: 'string', description: 'Filter by session ID.', isOptional: true },
-  { name: 'threadId', type: 'string', description: 'Filter by thread ID.', isOptional: true },
-  { name: 'requestId', type: 'string', description: 'Filter by request ID.', isOptional: true },
-  { name: 'serviceName', type: 'string', description: 'Filter by service name.', isOptional: true },
-  { name: 'environment', type: 'string', description: 'Filter by environment.', isOptional: true },
-  { name: 'executionSource', type: 'string', description: 'Filter by execution source.', isOptional: true },
-  {
-    name: 'experimentId',
-    type: 'string',
-    description: 'Filter by experiment or eval run identifier.',
-    isOptional: true,
-  },
-  {
-    name: 'tags',
-    type: 'string[]',
-    description: 'Filter by tags. Matching records must have all specified tags.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'timestamp',
+      type: '{ start?: Date; end?: Date; startExclusive?: boolean; endExclusive?: boolean }',
+      description: 'Filter by timestamp range.',
+      isOptional: true,
+    },
+    { name: 'traceId', type: 'string', description: 'Filter by trace ID.', isOptional: true },
+    { name: 'spanId', type: 'string', description: 'Filter by span ID.', isOptional: true },
+    {
+      name: 'feedbackType',
+      type: 'string | string[]',
+      description: 'Filter by one or more feedback types.',
+      isOptional: true,
+    },
+    { name: 'feedbackSource', type: 'string', description: 'Filter by feedback source.', isOptional: true },
+    { name: 'source', type: 'string', description: 'Deprecated alias for `feedbackSource`.', isOptional: true },
+    {
+      name: 'feedbackUserId',
+      type: 'string',
+      description: 'Filter by the user who provided the feedback.',
+      isOptional: true,
+    },
+    {
+      name: 'reviewStatus',
+      type: "'needs-review' | 'reviewed'",
+      description: 'Filter by review status.',
+      isOptional: true,
+    },
+    { name: 'entityType', type: 'EntityType', description: 'Filter by entity type.', isOptional: true },
+    { name: 'entityName', type: 'string', description: 'Filter by entity name.', isOptional: true },
+    { name: 'entityVersionId', type: 'string', description: 'Filter by entity version ID.', isOptional: true },
+    { name: 'parentEntityType', type: 'EntityType', description: 'Filter by parent entity type.', isOptional: true },
+    { name: 'parentEntityName', type: 'string', description: 'Filter by parent entity name.', isOptional: true },
+    {
+      name: 'parentEntityVersionId',
+      type: 'string',
+      description: 'Filter by parent entity version ID.',
+      isOptional: true,
+    },
+    { name: 'rootEntityType', type: 'EntityType', description: 'Filter by root entity type.', isOptional: true },
+    { name: 'rootEntityName', type: 'string', description: 'Filter by root entity name.', isOptional: true },
+    { name: 'rootEntityVersionId', type: 'string', description: 'Filter by root entity version ID.', isOptional: true },
+    { name: 'userId', type: 'string', description: 'Filter by human end-user ID.', isOptional: true },
+    { name: 'organizationId', type: 'string', description: 'Filter by organization ID.', isOptional: true },
+    { name: 'resourceId', type: 'string', description: 'Filter by resource ID.', isOptional: true },
+    { name: 'runId', type: 'string', description: 'Filter by run ID.', isOptional: true },
+    { name: 'sessionId', type: 'string', description: 'Filter by session ID.', isOptional: true },
+    { name: 'threadId', type: 'string', description: 'Filter by thread ID.', isOptional: true },
+    { name: 'requestId', type: 'string', description: 'Filter by request ID.', isOptional: true },
+    { name: 'serviceName', type: 'string', description: 'Filter by service name.', isOptional: true },
+    { name: 'environment', type: 'string', description: 'Filter by environment.', isOptional: true },
+    { name: 'executionSource', type: 'string', description: 'Filter by execution source.', isOptional: true },
+    {
+      name: 'experimentId',
+      type: 'string',
+      description: 'Filter by experiment or eval run identifier.',
+      isOptional: true,
+    },
+    {
+      name: 'tags',
+      type: 'string[]',
+      description: 'Filter by tags. Matching records must have all specified tags.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Replace feedback
@@ -673,53 +673,53 @@ The remaining parameters control paging and delta polling:
 
 <PropertiesTable
   content={[
-  {
-    name: 'mode',
-    type: "'page' | 'delta'",
-    description: "List mode. Defaults to 'page'.",
-    isOptional: true,
-  },
-  {
-    name: 'page',
-    type: 'number',
-    description: 'Zero-indexed page number. Page mode only.',
-    isOptional: true,
-    defaultValue: '0',
-  },
-  {
-    name: 'perPage',
-    type: 'number',
-    description: 'Records per page, from 1 to 100. Page mode only.',
-    isOptional: true,
-    defaultValue: '10',
-  },
-  {
-    name: 'field',
-    type: "'timestamp'",
-    description: 'Sort field. Page mode only.',
-    isOptional: true,
-    defaultValue: "'timestamp'",
-  },
-  {
-    name: 'direction',
-    type: "'ASC' | 'DESC'",
-    description: 'Sort direction. Page mode only.',
-    isOptional: true,
-    defaultValue: "'DESC'",
-  },
-  {
-    name: 'after',
-    type: 'string',
-    description: 'Opaque delta cursor returned by the previous delta response. Delta mode only.',
-    isOptional: true,
-  },
-  {
-    name: 'limit',
-    type: 'number',
-    description: 'Maximum number of updates to return, from 1 to 100. Delta mode only.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'mode',
+      type: "'page' | 'delta'",
+      description: "List mode. Defaults to 'page'.",
+      isOptional: true,
+    },
+    {
+      name: 'page',
+      type: 'number',
+      description: 'Zero-indexed page number. Page mode only.',
+      isOptional: true,
+      defaultValue: '0',
+    },
+    {
+      name: 'perPage',
+      type: 'number',
+      description: 'Records per page, from 1 to 100. Page mode only.',
+      isOptional: true,
+      defaultValue: '10',
+    },
+    {
+      name: 'field',
+      type: "'timestamp'",
+      description: 'Sort field. Page mode only.',
+      isOptional: true,
+      defaultValue: "'timestamp'",
+    },
+    {
+      name: 'direction',
+      type: "'ASC' | 'DESC'",
+      description: 'Sort direction. Page mode only.',
+      isOptional: true,
+      defaultValue: "'DESC'",
+    },
+    {
+      name: 'after',
+      type: 'string',
+      description: 'Opaque delta cursor returned by the previous delta response. Delta mode only.',
+      isOptional: true,
+    },
+    {
+      name: 'limit',
+      type: 'number',
+      description: 'Maximum number of updates to return, from 1 to 100. Delta mode only.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Requests that mix modes return `400`, for example `page` or `perPage` with `mode=delta`, or `after` or `limit` without it. The analytics routes take the same JSON bodies as [`getFeedbackAggregate()`](#getfeedbackaggregateargs), [`getFeedbackBreakdown()`](#getfeedbackbreakdownargs), [`getFeedbackTimeSeries()`](#getfeedbacktimeseriesargs), and [`getFeedbackPercentiles()`](#getfeedbackpercentilesargs).

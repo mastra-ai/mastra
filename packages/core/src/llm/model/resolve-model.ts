@@ -98,7 +98,7 @@ export async function resolveModelConfig(
   mastra?: Mastra,
 ): Promise<MastraLanguageModel | MastraLegacyLanguageModel> {
   // If it's a function, resolve it first
-  modelConfig = await resolveDynamicArgument(modelConfig, { requestContext, mastra });
+  modelConfig = await resolveDynamicArgument<MastraModelConfig>(modelConfig, { requestContext, mastra });
 
   if (isIdentifiedModelConfig(modelConfig)) {
     const resolved = await resolveModelConfig(modelConfig.model, requestContext, mastra);
@@ -121,7 +121,11 @@ export async function resolveModelConfig(
   }
 
   // If it's already a LanguageModel, wrap it with the appropriate wrapper
-  if (modelConfig !== null && typeof modelConfig === 'object' && 'specificationVersion' in modelConfig) {
+  if (
+    modelConfig !== null &&
+    (typeof modelConfig === 'object' || typeof modelConfig === 'function') &&
+    'specificationVersion' in modelConfig
+  ) {
     if (modelConfig.specificationVersion === 'v2') {
       return new AISDKV5LanguageModel(modelConfig as LanguageModelV2);
     }

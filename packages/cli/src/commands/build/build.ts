@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { getDeployer } from '@mastra/deployer';
 import {
   analyzeEntryProjectType,
@@ -31,7 +31,7 @@ export async function build({
   debug: boolean;
 }) {
   const rootDir = resolve(root || process.cwd());
-  const mastraDir = dir ? (dir.startsWith('/') ? dir : join(rootDir, dir)) : join(rootDir, 'src', 'mastra');
+  const mastraDir = dir ? (isAbsolute(dir) ? dir : join(rootDir, dir)) : join(rootDir, 'src', 'mastra');
   const outputDirectory = join(rootDir, '.mastra');
   const logger = createLogger(debug);
 

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { RUN_FENCE_CONFLICT_ERROR_ID } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,6 +15,7 @@ import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
+import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
@@ -22,9 +24,10 @@ import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { retryFactoryDecision } from '../work-items/decision-actions.js';
 import { boardRunId } from './board-workflow.js';
 import { DispatcherBoardEngine } from './engine.js';
-import type { FactoryBoardEngine, FactoryCardRuns } from './engine.js';
+import type { FactoryBoardEngine, FactoryCardRuns, FactoryRunFailure } from './engine.js';
 import { createWorkflowBoardEngine, WorkflowBoardEngine } from './workflow-engine.js';
 import type { WorkflowBoardEngineOptions } from './workflow-engine.js';
 
@@ -42,6 +45,7 @@ function replica(
   audit?: AuditRecorder,
   era?: () => string | undefined,
   boards: BoardRegistry = createBoardRegistry(),
+  startsQueued?: () => void,
 ) {
   const transitionService = new FactoryTransitionService({
     storage,
@@ -61,6 +65,7 @@ function replica(
     ...(runs ? { runs } : {}),
     ...(audit ? { audit } : {}),
     ...(era ? { era } : {}),
+    ...(startsQueued ? { startsQueued } : {}),
   };
   const engine = deadlines
     ? createWorkflowBoardEngine({ deadlines })(context)
@@ -80,11 +85,13 @@ async function setup({
   runs,
   era,
   boards,
+  startsQueued,
 }: {
   deadlines?: WorkflowBoardEngineOptions['deadlines'];
   runs?: FactoryCardRuns;
   era?: () => string | undefined;
   boards?: BoardRegistry;
+  startsQueued?: () => void;
 } = {}) {
   const storage = (await createFactoryStorageForTests()).workItems;
   const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
@@ -97,7 +104,18 @@ async function setup({
       return null;
     },
   };
-  const { engine, mastra } = replica(storage, runsUrl, undefined, runs, undefined, deadlines, audit, era, boards);
+  const { engine, mastra } = replica(
+    storage,
+    runsUrl,
+    undefined,
+    runs,
+    undefined,
+    deadlines,
+    audit,
+    era,
+    boards,
+    startsQueued,
+  );
   const prepared = await storage.prepareRunStart({
     orgId: ORG,
     userId: 'user-1',
@@ -924,77 +942,518 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
 
-  /** A hosted kickoff, claimed by its host's dispatcher and, unless `leased`, handed off at `at`. */
-  async function hostedStart(storage: Awaited<ReturnType<typeof setup>>['storage'], at: number, leased = false) {
-    const [claimed] = await storage.claimPendingStarts({
-      ownerId: 'host',
-      now: new Date(),
-      leaseExpiresAt: new Date(at + HOUR),
-      limit: 10,
+  describe("a host reporting its phase run's failure", () => {
+    /**
+     * A card whose phase run a host starts: its kickoff is the card's run, and a dispatcher hands
+     * each attempt to the host, which only records what it was asked to start.
+     */
+    async function hosted() {
+      const woken: number[] = [];
+      const { storage, engine, runsUrl } = await setup({ startsQueued: () => woken.push(Date.now()) });
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:hosted' },
+            title: 'Hosted item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-hosted', branch: 'factory/hosted', threadId: 'thread-hosted' },
+        resourceId: 'resource-hosted',
+        kickoffKey: 'kickoff-hosted',
+        kickoffMessage: 'Plan this.',
+      });
+      await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
+      const started: { attempt: number; resume: boolean }[] = [];
+      const pings: (string | undefined)[] = [];
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: { getSession: async () => undefined } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+        executePhaseKickoff: async ({ record, resume, ping }) => {
+          if (record.kickoffKey === 'kickoff-hosted') {
+            started.push({ attempt: record.attempts, resume });
+            pings.push(ping);
+          }
+          return { runId: `host-run-${record.attempts}` };
+        },
+      });
+      const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      const kickoff = async () =>
+        (await storage.listPendingStarts(ORG, PROJECT_ID)).find(start => start.bindingId === binding.id)!;
+      // As a host tells it: under the key it gave the attempt, naming the binding the kickoff is on.
+      const failed = (attempt: number) =>
+        engine.runFailed(seat, {
+          code: 'run_failed',
+          attempt,
+          terminal: false,
+          decisionId: `kickoff-hosted:resume:${attempt}`,
+          runKey: `kickoff-hosted:resume:${attempt}`,
+          startAgain: { bindingId: binding.id },
+        });
+      // As a host tells of a run that ended without the phase's outcome: the kickoff's attempt it ran.
+      const endedWithoutOutcome = (attempt: number) =>
+        // Named as a host following the README would: no `runEnd` of its own.
+        engine.runEnded({ ...seat, id: binding.id, startAgain: { attempt } }, engine);
+      return {
+        storage,
+        engine,
+        runsUrl,
+        item,
+        binding,
+        seat,
+        dispatcher,
+        started,
+        pings,
+        woken,
+        kickoff,
+        failed,
+        endedWithoutOutcome,
+      };
+    }
+
+    it("starts a host's failed run again after the card's backoff, resumed, until its attempts run out", async () => {
+      const { engine, item, dispatcher, started, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      for (const attempt of [1, 2, 3, 4]) {
+        const verdict = await failed(attempt);
+        if (!verdict || !('retryAt' in verdict)) throw new Error(`attempt ${attempt} was not run again`);
+        const reopened = await kickoff();
+        expect(reopened).toMatchObject({ status: 'retry', attempts: attempt });
+        expect(reopened.availableAt.getTime()).toBe(verdict.retryAt.getTime());
+        expect(woken).toHaveLength(attempt);
+
+        // Not before the card's backoff is over.
+        await dispatcher.runOnce(new Date(verdict.retryAt.getTime() - 1));
+        expect(started).toHaveLength(attempt);
+        await dispatcher.runOnce(verdict.retryAt);
+        expect(await kickoff()).toMatchObject({ status: 'sent', attempts: attempt + 1 });
+      }
+      await expect(failed(5)).resolves.toEqual({ retry: false });
+
+      expect(started).toEqual([
+        { attempt: 1, resume: false },
+        { attempt: 2, resume: true },
+        { attempt: 3, resume: true },
+        { attempt: 4, resume: true },
+        { attempt: 5, resume: true },
+      ]);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 5 });
+      expect(woken).toHaveLength(4);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 5,
+        failure: 'run_failed',
+      });
     });
-    if (!leased) await storage.handOffPendingStart({ ...claimed!, ownerId: 'host' }, new Date(at));
-    return claimed!;
-  }
 
-  it('leaves a card whose hosted run is not yet reported ended to the dispatcher, and settles it once it is', async () => {
-    const { runs } = sweptRuns({ inFlight: false });
-    const { storage, engine, item, binding } = await setup({ runs });
-    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    const claimed = await hostedStart(storage, Date.now() + 5 * HOUR);
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    it("runs a host's phase once more, pinging the agent for its outcome, when a run ends without one, and gives up on the second", async () => {
+      const { engine, item, dispatcher, started, pings, woken, kickoff, endedWithoutOutcome } = await hosted();
+      await dispatcher.runOnce(new Date());
 
-    // The host's run end may start the phase again: the sweep acts on nothing it might replay.
-    await engine.sweep(Date.now() + 7 * HOUR, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+      await expect(endedWithoutOutcome(1)).resolves.toBe(false);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(woken).toHaveLength(1);
+      // Told again, the end is counted once and opens nothing more.
+      await endedWithoutOutcome(1);
+      expect(woken).toHaveLength(1);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
 
-    await storage.endHostedPendingStart({
-      orgId: ORG,
-      factoryProjectId: PROJECT_ID,
-      bindingId: binding.id,
-      attempt: claimed.attempts,
-      status: 'failed',
-      availableAt: new Date(),
-      now: new Date(),
+      await dispatcher.runOnce(new Date(Date.now() + 1));
+      expect(started).toEqual([
+        { attempt: 1, resume: false },
+        { attempt: 2, resume: true },
+      ]);
+      expect(pings[0]).toBeUndefined();
+      expect(pings[1]).toContain('ended without reporting how this phase ended');
+      expect(pings[1]).toContain('`submit_plan`');
+
+      await endedWithoutOutcome(2);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        probes: 2,
+        reason: "The agent's run ended twice before submit_plan ended the phase.",
+      });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toHaveLength(1);
     });
-    await engine.sweep(Date.now() + 8 * HOUR, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
-  });
 
-  it('stops waiting for a hosted run never reported ended once it has had as long as any run', async () => {
-    const { runs } = sweptRuns({ inFlight: false });
-    const { storage, engine, item, binding } = await setup({ runs });
-    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await hostedStart(storage, Date.now() + 5 * HOUR);
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    it("ignores a host's late report that a run ended without an outcome once a later attempt took over", async () => {
+      const { engine, item, dispatcher, started, woken, kickoff, failed, endedWithoutOutcome } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const verdict = await failed(1);
+      if (!verdict || !('retryAt' in verdict)) throw new Error('attempt 1 was not run again');
+      await dispatcher.runOnce(verdict.retryAt);
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      const before = await engine.describe({ workItemId: item.id });
 
-    await engine.sweep(Date.now() + 7 * HOUR, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
-
-    // Its report was lost: the card is not held forever.
-    await engine.sweep(Date.now() + 12 * HOUR, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
-  });
-
-  it('leaves a card to the dispatcher while it holds the lease to start a hosted run again', async () => {
-    const { runs } = sweptRuns({ inFlight: false });
-    const { storage, engine, item, binding } = await setup({ runs });
-    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    const first = await hostedStart(storage, Date.now());
-    await storage.endHostedPendingStart({
-      orgId: ORG,
-      factoryProjectId: PROJECT_ID,
-      bindingId: binding.id,
-      attempt: first.attempts,
-      status: 'retry',
-      availableAt: new Date(),
-      now: new Date(),
+      await expect(endedWithoutOutcome(1)).resolves.toBe(false);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toHaveLength(1);
     });
-    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
-    // Attempt 2 is being dispatched: leased, not yet handed off.
-    await hostedStart(storage, Date.now() + 7 * HOUR, true);
 
-    await engine.sweep(Date.now() + 7 * HOUR, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+    it("starts a host's failed run once however often its failure is told", async () => {
+      const { dispatcher, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+
+      const first = await failed(1);
+      await expect(failed(1)).resolves.toEqual(first);
+      expect(first).toHaveProperty('retryAt');
+      expect(woken).toHaveLength(1);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+    });
+
+    it("ignores a host's late report of an attempt a later one took over from", async () => {
+      const { storage, engine, item, binding, dispatcher, started, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      // Attempt 1's report was lost; its kickoff was opened again and attempt 2 started.
+      await storage.reopenPendingStart({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        attempt: 1,
+        availableAt: new Date(),
+        now: new Date(),
+      });
+      await dispatcher.runOnce(new Date(Date.now() + 1));
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      const before = await engine.describe({ workItemId: item.id });
+
+      await expect(failed(1)).resolves.toBeUndefined();
+
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      expect(woken).toEqual([]);
+      // Attempt 2's own failure is the card's.
+      await expect(failed(2)).resolves.toHaveProperty('retryAt');
+    });
+
+    it("ignores a host's report of an attempt another one took over from while the report waited", async () => {
+      const { storage, runsUrl, engine, item, binding, dispatcher, started, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      await storage.reopenPendingStart({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        attempt: 1,
+        availableAt: new Date(),
+        now: new Date(),
+      });
+      const before = await engine.describe({ workItemId: item.id });
+      // Attempt 1's report is checked against its kickoff, then waits for the card: meanwhile a
+      // dispatcher claims the kickoff, and attempt 2 starts.
+      let raced = false;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'get' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              if (!raced) {
+                raced = true;
+                await dispatcher.runOnce(new Date(Date.now() + 1));
+              }
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      await expect(
+        racer.runFailed(
+          { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
+          {
+            code: 'run_failed',
+            attempt: 1,
+            terminal: true,
+            decisionId: 'host-run',
+            runKey: 'host-run',
+            startAgain: { bindingId: binding.id },
+          },
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(raced).toBe(true);
+      expect(started.map(start => start.attempt)).toEqual([1, 2]);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
+    it("ignores a host's report of a run whose seat was given up", async () => {
+      const { storage, engine, item, binding, dispatcher, woken, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      await storage.revokeRunBinding({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+
+      await expect(failed(1)).resolves.toBeUndefined();
+
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+      expect(woken).toEqual([]);
+    });
+
+    it("ignores a host's reports of a run whose seat was given up while they waited for the card", async () => {
+      const { storage, runsUrl, engine, item, binding, seat, dispatcher } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      // Each report is checked against its kickoff, then waits for the card: meanwhile the seat is given up.
+      let revoke = true;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'get' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              if (revoke) {
+                revoke = false;
+                await target.revokeRunBinding({
+                  orgId: ORG,
+                  factoryProjectId: PROJECT_ID,
+                  bindingId: binding.id,
+                  revokedAt: new Date(),
+                });
+              }
+              return value.apply(target, args);
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      await expect(
+        racer.runFailed(seat, {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: true,
+          decisionId: 'host-run',
+          runKey: 'host-run',
+          startAgain: { bindingId: binding.id },
+        }),
+      ).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
+    it("ignores a host's run end whose seat was given up while the report waited for the card", async () => {
+      const { storage, runsUrl, engine, item, binding, seat, dispatcher } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const before = await engine.describe({ workItemId: item.id });
+      // The report is checked against its kickoff and seat, then waits for the card: meanwhile the seat is given up.
+      let revoke = true;
+      const racing = new Proxy(storage, {
+        get: (target, key) => {
+          const value: unknown = Reflect.get(target, key);
+          if (key === 'listRunBindings' && typeof value === 'function') {
+            return async (...args: unknown[]) => {
+              const seats: unknown = await value.apply(target, args);
+              if (revoke) {
+                revoke = false;
+                await target.revokeRunBinding({
+                  orgId: ORG,
+                  factoryProjectId: PROJECT_ID,
+                  bindingId: binding.id,
+                  revokedAt: new Date(),
+                });
+              }
+              return seats;
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const racer = replica(racing, runsUrl).engine;
+
+      // Ended without an outcome: told in time, the card would probe.
+      await racer.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, racer);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(before);
+    });
+
+    it("doesn't start a host's run again once a person stopped its card", async () => {
+      const { engine, item, seat, dispatcher, woken, kickoff, failed } = await hosted();
+      await dispatcher.runOnce(new Date());
+      await engine.runStopped({ ...seat, runKey: 'kickoff-hosted' });
+
+      await expect(failed(1)).resolves.toEqual({ retry: false });
+      expect(woken).toEqual([]);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
+    it('leaves a failure the card has no kickoff for to its caller', async () => {
+      const { engine, seat, dispatcher, woken } = await hosted();
+      await dispatcher.runOnce(new Date());
+
+      await expect(
+        engine.runFailed(seat, {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: false,
+          decisionId: 'elsewhere',
+          runKey: 'elsewhere',
+          startAgain: { bindingId: 'another-binding' },
+        }),
+      ).resolves.toBeUndefined();
+      expect(woken).toEqual([]);
+    });
+
+    it("opens a failed run's kickoff from the sweep when it was still leased at the failed attempt", async () => {
+      const { runs } = sweptRuns({ inFlight: false });
+      const { storage, runsUrl, item, kickoff } = await hosted();
+      // A host's dispatcher holds the kickoff, at attempt 1, when the run's failure is told.
+      const now = new Date();
+      await storage.claimPendingStarts({
+        ownerId: 'host-worker',
+        now,
+        leaseExpiresAt: new Date(now.getTime() + 24 * 60 * 60_000),
+        limit: 10,
+      });
+      expect(await kickoff()).toMatchObject({ status: 'leased', attempts: 1 });
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const verdict = await replica(lost, runsUrl, undefined, runs).engine.runFailed(
+        { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: false,
+          decisionId: 'host-run',
+          runKey: 'host-run',
+          startAgain: { bindingId: (await kickoff()).bindingId },
+        },
+      );
+      if (!verdict || !('retryAt' in verdict)) throw new Error('the failed run was not run again');
+
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(verdict.retryAt.getTime() + 2 * 60_000, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+    });
+
+    it("opens a failed run's kickoff from the sweep when opening it was lost", async () => {
+      const going = { inFlight: false };
+      const { runs } = sweptRuns(going);
+      const { storage, runsUrl, item, dispatcher, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      // The process told of the failure stops before it opens the kickoff again.
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const crashed = replica(lost, runsUrl, undefined, runs).engine;
+      const verdict = await crashed.runFailed(
+        { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        {
+          code: 'run_failed',
+          attempt: 1,
+          terminal: false,
+          decisionId: 'host-run',
+          runKey: 'host-run',
+          startAgain: { bindingId: (await kickoff()).bindingId },
+        },
+      );
+      if (!verdict || !('retryAt' in verdict)) throw new Error('the failed run was not run again');
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      // Before the next attempt had time to start, the sweep leaves the card be.
+      await sweeper.sweep(verdict.retryAt.getTime(), sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      // Another session's run on the card is no sign the failed run started again.
+      going.inFlight = true;
+      await sweeper.sweep(verdict.retryAt.getTime() + 2 * 60_000, sweeper);
+      going.inFlight = false;
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+      await expect(sweeper.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+
+      // Once the attempt started, the run gets a run's time again.
+      await dispatcher.runOnce(new Date(Date.now() + 60 * 60_000));
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 2 });
+      const due = (await sweeper.describe({ workItemId: item.id }))!.deadlineAt!;
+      await sweeper.sweep(due + 1, sweeper);
+      const repaired = await sweeper.describe({ workItemId: item.id });
+      expect(repaired).toMatchObject({ state: 'running' });
+      expect(repaired!.deadlineAt).toBeGreaterThan(due + 5 * 60 * 60_000);
+    });
+
+    it("keeps a lost reopen due when the sweep can't open the kickoff either", async () => {
+      const { runs } = sweptRuns({ inFlight: false });
+      const { storage, runsUrl, item, binding, seat, dispatcher, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const crashed = replica(lost, runsUrl, undefined, runs).engine;
+      await crashed.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, crashed);
+      const probing = await crashed.describe({ workItemId: item.id });
+      expect(probing).toMatchObject({ state: 'probing', probes: 1 });
+
+      // The sweep's own reopen is lost too: the card keeps waiting on its probe, no end is counted.
+      await crashed.sweep(probing!.deadlineAt! + 1, crashed);
+      const waiting = await crashed.describe({ workItemId: item.id });
+      expect(waiting).toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(waiting!.deadlineAt! + 1, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+      await expect(sweeper.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+    });
+
+    it("opens a probe's kickoff from the sweep when opening it was lost, while another session's run is in flight", async () => {
+      const going = { inFlight: false };
+      const { runs } = sweptRuns(going);
+      const { storage, runsUrl, item, binding, seat, dispatcher, kickoff } = await hosted();
+      await dispatcher.runOnce(new Date());
+      // The process told of the end stops before it opens the kickoff again for the probe.
+      const lost = new Proxy(storage, {
+        get: (target, key) => {
+          if (key === 'reopenPendingStart') return async () => null;
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const crashed = replica(lost, runsUrl, undefined, runs).engine;
+      await crashed.runEnded({ ...seat, id: binding.id, startAgain: { attempt: 1 } }, crashed);
+      const probing = await crashed.describe({ workItemId: item.id });
+      expect(probing).toMatchObject({ state: 'probing', probes: 1 });
+      expect(await kickoff()).toMatchObject({ status: 'sent', attempts: 1 });
+
+      // Another session's run on the card neither extends the probe nor hides the lost reopen.
+      going.inFlight = true;
+      const sweeper = replica(storage, runsUrl, undefined, runs).engine;
+      await sweeper.sweep(probing!.deadlineAt! + 1, sweeper);
+      expect(await kickoff()).toMatchObject({ status: 'retry', attempts: 1 });
+    });
   });
 
   it('flags a probing card once its probe ended unseen', async () => {
@@ -1410,6 +1869,490 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     expect(probing).toMatchObject({ state: 'probing', deadlineAt: expect.any(Number), attempts: 1 });
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
+  });
+
+  describe('deciding whether a failed phase run runs again', () => {
+    /** A card a person started, whose run names the run decision its move queued. */
+    async function started() {
+      const context = await setup();
+      const { storage, engine, item, binding } = context;
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const [decision] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      const failure = (attempt: number, code: FactoryRunFailure['code'] = 'run_failed', terminal = false) => ({
+        code,
+        attempt,
+        terminal,
+        decisionId: decision!.id,
+        runKey: String(decision!.decision.idempotencyKey),
+      });
+      return { ...context, card, failure };
+    }
+
+    it('runs a failed phase again after a doubling backoff, and flags the card after the fifth attempt', async () => {
+      const { engine, item, card, failure } = await started();
+
+      for (const [attempt, backoffMs] of [
+        [1, 1_000],
+        [2, 2_000],
+        [3, 4_000],
+        [4, 8_000],
+      ] as const) {
+        const before = Date.now();
+        const verdict = await engine.runFailed(card, failure(attempt));
+        const after = Date.now();
+        expect(verdict).toEqual({ retryAt: expect.any(Date) });
+        const { retryAt } = verdict as { retryAt: Date };
+        expect(retryAt.getTime()).toBeGreaterThanOrEqual(before + backoffMs);
+        expect(retryAt.getTime()).toBeLessThanOrEqual(after + backoffMs);
+        // The card is running: its next attempt is due. When is the dispatcher's to keep, not the card's.
+        await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+          state: 'running',
+          phase: 'planning',
+          probes: 0,
+          attempts: attempt,
+          deadlineAt: expect.any(Number),
+        });
+      }
+
+      await expect(engine.runFailed(card, failure(5))).resolves.toEqual({ retry: false });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 5,
+        failure: 'run_failed',
+        reason: 'Agent run ended in error',
+      });
+    });
+
+    it("runs no failure again that no attempt can fix, or that its caller can't run again", async () => {
+      const unfixable = await started();
+      await expect(
+        unfixable.engine.runFailed(unfixable.card, unfixable.failure(1, 'run_configuration_invalid')),
+      ).resolves.toEqual({ retry: false });
+      await expect(unfixable.engine.describe({ workItemId: unfixable.item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 1,
+        failure: 'run_configuration_invalid',
+      });
+
+      // Refused by a board rule: the refusal's code is no dispatch failure, and the caller says it's the last.
+      const refused = await started();
+      await expect(refused.engine.runFailed(refused.card, refused.failure(1, 'forbidden', true))).resolves.toEqual({
+        retry: false,
+      });
+      await expect(refused.engine.describe({ workItemId: refused.item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        failure: 'forbidden',
+      });
+
+      // A run the caller can't start again (its decision was overtaken, say) isn't run again either.
+      const ended = await started();
+      await expect(ended.engine.runFailed(ended.card, ended.failure(1, 'run_failed', true))).resolves.toEqual({
+        retry: false,
+      });
+    });
+
+    it('answers a failure told again as it did the first time, counting it once', async () => {
+      const { engine, item, binding, card, failure } = await started();
+      const first = await engine.runFailed(card, failure(2));
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual(first);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+
+      // Told once more after the retry ran and ended without an outcome, it isn't run again a second time.
+      await engine.runEnded({ ...binding, runEnd: 'run-retried' }, engine);
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'probing' });
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retry: false });
+    });
+
+    it('ignores a failed attempt whose queue row another worker claimed again while the report waited', async () => {
+      const { storage, engine, item, card, failure } = await started();
+      const now = Date.now();
+      const claim = (ownerId: string, at: number) =>
+        storage.claimDeferredDecisions({
+          ownerId,
+          now: new Date(at),
+          leaseExpiresAt: new Date(at + 30_000),
+          limit: 10,
+        });
+      await claim('worker-a', now);
+      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2.
+      await claim('worker-b', now + 60_000);
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(1))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+      // Worker B's own failure is the run's.
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+    });
+
+    it("leaves a failure of a run that isn't the card's to its caller, and runs a stopped card's run no more", async () => {
+      const { engine, item, card, failure } = await started();
+      await engine.runFailed(card, failure(3));
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      // Another run's failure, and an earlier attempt told after a later one: the card's run has no say.
+      await expect(engine.runFailed(card, { ...failure(4), runKey: 'another-run' })).resolves.toBeUndefined();
+      await expect(engine.runFailed(card, failure(2))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+
+      // A card a person stopped isn't set going by its run's failure.
+      await engine.runStopped({ ...card, runKey: failure(4).runKey });
+      const stopped = await engine.describe({ workItemId: item.id });
+      await expect(engine.runFailed(card, failure(4))).resolves.toEqual({ retry: false });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(stopped);
+    });
+  });
+
+  describe("a dispatcher retrying a failed phase run on the card's verdict", () => {
+    /** A dispatcher with no session to run in: every attempt it claims fails before a kickoff. */
+    function sessionless(storage: WorkItemsStorage, engine: FactoryBoardEngine) {
+      return new FactoryDecisionDispatcher({
+        controller: { getSession: async () => undefined } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+    }
+    // The dispatcher's clock runs a day ahead: a retry it timed itself would wait a day out,
+    // while one the card timed waits seconds from now.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const ahead = (attempt: number) => new Date(Date.now() + DAY_MS * attempt);
+
+    it("retries a failed run decision when the card says, and stops when the card's attempts run out", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+
+      for (const attempt of [1, 2, 3, 4]) {
+        await dispatcher.runOnce(ahead(attempt));
+        const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+        expect(row).toMatchObject({ status: 'retry', attempts: attempt });
+        expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+        await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+          state: 'running',
+          attempts: attempt,
+        });
+      }
+      await dispatcher.runOnce(ahead(5));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'failed', attempts: 5, failureCode: 'session_unavailable' });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 5,
+        failure: 'session_unavailable',
+      });
+    });
+
+    it("gives a run a person retried after the card's attempts ran out the attempts a first run gets", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      for (const attempt of [1, 2, 3, 4, 5]) await dispatcher.runOnce(ahead(attempt));
+      const [failed] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(failed).toMatchObject({ status: 'failed', attempts: 5 });
+
+      const retried = await retryFactoryDecision({
+        workItems: storage,
+        boards: createBoardRegistry(),
+        boardEngine: engine,
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        decisionId: failed!.id,
+      });
+      expect(retried).toMatchObject({ ok: true });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
+
+      // Its first attempt fails too: the card runs it again, as it would a first run.
+      await dispatcher.runOnce(ahead(6));
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it('lets no dispatcher fail a retried run before the card counts it as a first run', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      for (const attempt of [1, 2, 3, 4, 5]) await dispatcher.runOnce(ahead(attempt));
+      const [failed] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+
+      // Another dispatcher polls while the card is still hearing of the retry.
+      const racing: FactoryBoardEngine = {
+        ...engine,
+        runRetried: async retry => {
+          await dispatcher.runOnce(ahead(6));
+          await engine.runRetried(retry);
+        },
+      };
+      await retryFactoryDecision({
+        workItems: storage,
+        boards: createBoardRegistry(),
+        boardEngine: racing,
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        decisionId: failed!.id,
+      });
+      await dispatcher.runOnce(ahead(7));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it('runs a failed run decision no more once a person stopped its card', async () => {
+      const { storage, engine, item, binding } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = sessionless(storage, engine);
+      await dispatcher.runOnce(ahead(1));
+      const [queued] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(queued).toMatchObject({ status: 'retry', attempts: 1 });
+
+      await engine.runStopped({
+        orgId: ORG,
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        role: binding.role,
+        runKey: String(queued!.decision.idempotencyKey),
+      });
+      await dispatcher.runOnce(ahead(2));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'failed', attempts: 2 });
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        reason: 'Stopped by a person.',
+      });
+    });
+
+    it("doesn't charge the card with an attempt whose lease another worker took over", async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          // This worker stalls past its lease while finding the session: another worker claims the row.
+          getSession: async () => {
+            const later = new Date(ahead(1).getTime() + 60_000);
+            await storage.claimDeferredDecisions({
+              ownerId: 'worker-b',
+              now: later,
+              leaseExpiresAt: new Date(later.getTime() + 30_000),
+              limit: 10,
+            });
+            return undefined;
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'leased', attempts: 2, leaseOwner: 'worker-b' });
+      const record = await engine.describe({ workItemId: item.id });
+      expect(record).toMatchObject({ state: 'running' });
+      expect(record).not.toHaveProperty('attempts', 1);
+    });
+
+    it('retries a run whose attempt lost a race on the card, as a refusal a retry may get past', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          getSession: async () => {
+            throw new FactoryRuleRejectedError('stale', 'The card changed.', false);
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const [row] = await storage.listDeferredDecisions(ORG, PROJECT_ID, { workItemId: item.id });
+      expect(row).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(row!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it("retries a failed phase kickoff when the card says, naming the kickoff's run", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:kicked' },
+            title: 'Kicked item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-kicked', branch: 'factory/kicked', threadId: 'thread-kicked' },
+        resourceId: 'resource-kicked',
+        kickoffKey: 'kickoff-kicked',
+        kickoffMessage: 'Plan this.',
+      });
+      await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
+      const dispatcher = sessionless(storage, engine);
+      const kickoff = async () =>
+        (await storage.listPendingStarts(ORG, PROJECT_ID)).find(start => start.bindingId === binding.id);
+
+      await dispatcher.runOnce(ahead(1));
+
+      const retrying = await kickoff();
+      expect(retrying).toMatchObject({ status: 'retry', attempts: 1 });
+      expect(retrying!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it('counts a failed kickoff attempt of a run a move started, under the run the move named', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      // As a host's preparePhaseKickoff does: the move's run decision becomes a kickoff keyed by it.
+      const [decision] = await storage.claimDeferredDecisions({
+        ownerId: 'host',
+        now: new Date(),
+        leaseExpiresAt: new Date(Date.now() + 30_000),
+        limit: 10,
+      });
+      const { binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {} } },
+        role: 'work',
+        session: { sessionId: 'session-moved', branch: 'factory/moved', threadId: 'thread-moved' },
+        resourceId: 'resource-moved',
+        kickoffKey: decision!.idempotencyKey,
+        kickoffMessage: 'Plan this.',
+      });
+      await storage.completeDeferredDecision(
+        { id: decision!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'host' },
+        new Date(),
+      );
+      const dispatcher = sessionless(storage, engine);
+
+      await dispatcher.runOnce(ahead(1));
+
+      const start = (await storage.listPendingStarts(ORG, PROJECT_ID)).find(row => row.bindingId === binding.id);
+      expect(start).toMatchObject({ status: 'retry', attempts: 1 });
+      // The card's verdict timed it, not the dispatcher's own clock a day ahead.
+      expect(start!.availableAt.getTime()).toBeLessThan(Date.now() + 60_000);
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 1 });
+    });
+
+    it('ignores a failed kickoff attempt another worker claimed again while the report waited', async () => {
+      const { storage, engine, item } = await setup();
+      await engine.requestMove({ ...(await personMove(storage, item.id, 'planning', 'start-1')()), reenter: true });
+      const [decision] = await storage.claimDeferredDecisions({
+        ownerId: 'host',
+        now: new Date(),
+        leaseExpiresAt: new Date(Date.now() + 30_000),
+        limit: 10,
+      });
+      const runKey = String(decision!.idempotencyKey);
+      await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {} } },
+        role: 'work',
+        session: { sessionId: 'session-moved', branch: 'factory/moved', threadId: 'thread-moved' },
+        resourceId: 'resource-moved',
+        kickoffKey: runKey,
+        kickoffMessage: 'Plan this.',
+      });
+      await storage.completeDeferredDecision(
+        { id: decision!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'host' },
+        new Date(),
+      );
+      const now = Date.now();
+      const claim = (ownerId: string, at: number) =>
+        storage.claimPendingStarts({ ownerId, now: new Date(at), leaseExpiresAt: new Date(at + 30_000), limit: 10 });
+      await claim('worker-a', now);
+      // Worker A's lease ran out while its report of attempt 1 was on the way; worker B holds attempt 2
+      // and has already handed its message off.
+      const taken = (await claim('worker-b', now + 60_000)).find(start => start.kickoffKey === runKey);
+      await expect(
+        storage.completePendingStart(
+          { id: taken!.id, orgId: ORG, factoryProjectId: PROJECT_ID, ownerId: 'worker-b' },
+          new Date(now + 60_000),
+        ),
+      ).resolves.toMatchObject({ status: 'sent', attempts: 2 });
+      const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' };
+      const failure = (attempt: number) => ({
+        code: 'run_failed' as const,
+        attempt,
+        terminal: false,
+        decisionId: runKey,
+        runKey,
+      });
+      const recorded = await engine.describe({ workItemId: item.id });
+
+      await expect(engine.runFailed(card, failure(1))).resolves.toBeUndefined();
+      await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(recorded);
+      await expect(engine.runFailed(card, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+    });
+
+    it("doesn't charge the card with a kickoff attempt another worker took over", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:taken' },
+            title: 'Taken item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-taken', branch: 'factory/taken', threadId: 'thread-taken' },
+        resourceId: 'resource-taken',
+        kickoffKey: 'kickoff-taken',
+        kickoffMessage: 'Plan this.',
+      });
+      await engine.adopt({ orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: {
+          // This worker stalls past its lease while finding the session: another worker claims the kickoff.
+          getSession: async () => {
+            const later = new Date(ahead(1).getTime() + 60_000);
+            await storage.claimPendingStarts({
+              ownerId: 'worker-b',
+              now: later,
+              leaseExpiresAt: new Date(later.getTime() + 30_000),
+              limit: 10,
+            });
+            return undefined;
+          },
+        } as never,
+        transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+        boardEngine: engine,
+        storage,
+      });
+
+      await dispatcher.runOnce(ahead(1));
+
+      const start = (await storage.listPendingStarts(ORG, PROJECT_ID)).find(row => row.bindingId === binding.id);
+      expect(start).toMatchObject({ status: 'leased', attempts: 2, leaseOwner: 'worker-b' });
+      const record = await engine.describe({ workItemId: item.id });
+      expect(record).toMatchObject({ state: 'running' });
+      expect(record).not.toHaveProperty('attempts', 1);
+    });
   });
 
   it('keeps the last attempt where it stands when an earlier attempt of the run is told after it', async () => {
@@ -2296,56 +3239,108 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   });
 
   // The run is replaced by rewriting its snapshot, which only a v1 run is stored as.
-  it.skipIf(version === 2)("records no needs-attention entry for a flag the card's run could not keep", async () => {
-    const { engine, mastra, item, binding, audited } = await setup();
-    const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 1,
-      terminal: false,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
-    const before = await workflows.loadWorkflowSnapshot({ workflowName: 'factory-board', runId: boardRunId(item.id) });
-    // The step flags the card, then another process replaces the run before this one is saved.
-    const createRun = engine.workflow.createRun.bind(engine.workflow);
-    vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
-      const run = await createRun(options);
-      const resume = run.resume.bind(run);
-      vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
-        await resume(...args);
-        await workflows.persistWorkflowSnapshot({
-          workflowName: 'factory-board',
-          runId: boardRunId(item.id),
-          snapshot: before!,
-        });
-        throw Object.assign(new Error('The run was replaced.'), { id: 'WORKFLOW_RUN_FENCE_CONFLICT' });
+  it.skipIf(version === 2)(
+    "records the needs-attention entry once, for the flag the card's run kept, when another process replaced it",
+    async () => {
+      const { engine, mastra, item, binding, audited } = await setup();
+      const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 1,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
       });
-      return run;
-    });
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 2,
-      terminal: true,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    expect(audited).toEqual([]);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+      const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
+      const before = await workflows.loadWorkflowSnapshot({
+        workflowName: 'factory-board',
+        runId: boardRunId(item.id),
+      });
+      // The step flags the card, then another process replaces the run before this one is saved.
+      const createRun = engine.workflow.createRun.bind(engine.workflow);
+      vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
+        const run = await createRun(options);
+        const resume = run.resume.bind(run);
+        vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
+          await resume(...args);
+          await workflows.persistWorkflowSnapshot({
+            workflowName: 'factory-board',
+            runId: boardRunId(item.id),
+            snapshot: before!,
+          });
+          throw Object.assign(new Error('The run was replaced.'), { id: RUN_FENCE_CONFLICT_ERROR_ID });
+        });
+        return run;
+      });
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 2,
+        terminal: true,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      // The flag the replaced run lost is no entry; the failure, applied again to the run as it is
+      // now, flags the card in a run that keeps it, and that is the one entry.
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+        state: 'needs_attention',
+        attempts: 2,
+      });
+      expect(audited).toHaveLength(1);
+      expect(audited[0]).toMatchObject({ metadata: { attempts: 2 } });
 
-    // The failure that does flag the card, as the run keeps it, is its one entry.
-    await engine.runFailed(seat, {
-      code: 'run_failed',
-      attempt: 3,
-      terminal: true,
-      decisionId: 'decision-1',
-      runKey: 'decision-1-key',
-    });
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
-    expect(audited).toHaveLength(1);
-    expect(audited[0]).toMatchObject({ metadata: { attempts: 3 } });
-  });
+      // Told again, the failure is counted once, and flags nothing more.
+      await engine.runFailed(seat, {
+        code: 'run_failed',
+        attempt: 2,
+        terminal: true,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      expect(audited).toHaveLength(1);
+    },
+  );
+
+  // The run's save is undone by rewriting its snapshot, which only a v1 run is stored as.
+  it.skipIf(version === 2)(
+    "answers a failure's verdict only once the card's run saved it, when the run was canceled after applying it",
+    async () => {
+      const { engine, mastra, item, binding } = await setup();
+      const seat = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+      const failure = (attempt: number) => ({
+        code: 'run_failed' as const,
+        attempt,
+        terminal: false,
+        decisionId: 'decision-1',
+        runKey: 'decision-1-key',
+      });
+      await engine.runFailed(seat, failure(1));
+      const workflows = (await mastra.getStorage()!.getStore('workflows'))!;
+      const before = await workflows.loadWorkflowSnapshot({
+        workflowName: 'factory-board',
+        runId: boardRunId(item.id),
+      });
+      // The step applies the failure, then the run is canceled before its record is kept.
+      const createRun = engine.workflow.createRun.bind(engine.workflow);
+      vi.spyOn(engine.workflow, 'createRun').mockImplementationOnce(async options => {
+        const run = await createRun(options);
+        const resume = run.resume.bind(run);
+        vi.spyOn(run, 'resume').mockImplementationOnce(async (...args) => {
+          const result = await resume(...args);
+          await workflows.persistWorkflowSnapshot({
+            workflowName: 'factory-board',
+            runId: boardRunId(item.id),
+            snapshot: before!,
+          });
+          return { ...result, status: 'canceled' };
+        });
+        return run;
+      });
+
+      await expect(engine.runFailed(seat, failure(2))).resolves.toEqual({ retryAt: expect.any(Date) });
+      // The verdict answered is the one the run keeps.
+      await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', attempts: 2 });
+    },
+  );
 
   it('tries again when another caller claimed the suspended run between its read and its resume', async () => {
     const { storage, engine, item } = await setup();
@@ -2501,6 +3496,174 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(await engine.describe({ workItemId: item.id })).toMatchObject({
         state: 'needs_attention',
         reason: 'Stopped by a person.',
+      });
+    });
+
+    it("doesn't name a kickoff an earlier phase left waiting on the role's seat as the card's run", async () => {
+      const { storage, engine } = await setup();
+      // Planning's kickoff failed and waits to start again; the card moved on to Execute, which the
+      // same role's seat works.
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:moved-on' },
+            title: 'Moved-on item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-moved-on', branch: 'factory/moved-on', threadId: 'thread-moved-on' },
+        resourceId: 'resource-moved-on',
+        kickoffKey: 'kickoff-planning',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id)!;
+      await storage.failPendingStart({
+        ...claimed,
+        ownerId: 'worker',
+        now,
+        availableAt: new Date(now.getTime() + 60_000),
+        lastError: 'The model broke.',
+        failureCode: 'run_failed',
+        terminal: false,
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await storage.update({ orgId: ORG, userId: 'user-1', id: item.id, patch: { stages: ['execute'] } });
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        phase: 'execute',
+        state: 'awaiting_start',
+      });
+    });
+
+    it('takes on a card whose phase kickoff the dispatcher will start again as running, naming that kickoff', async () => {
+      const { storage, engine } = await setup();
+      // A person's Start, kicked off once: its run failed, and the kickoff waits to start again.
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:started' },
+            title: 'Started item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-started', branch: 'factory/started', threadId: 'thread-started' },
+        resourceId: 'resource-started',
+        kickoffKey: 'kickoff-started',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id);
+      expect(claimed).toBeDefined();
+      await storage.failPendingStart({
+        ...claimed!,
+        ownerId: 'worker',
+        now,
+        availableAt: new Date(now.getTime() + 1_000),
+        lastError: 'The model broke.',
+        failureCode: 'run_failed',
+        terminal: false,
+      });
+      expect((await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['retry'] })).map(s => s.bindingId)).toEqual(
+        [binding.id],
+      );
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
+      });
+      // The run it names is the kickoff's: a failure of that run is the card's, one of another isn't.
+      await engine.runFailed(
+        { ...card(item.id), role: 'work' },
+        { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'another-run', runKey: 'another-run' },
+      );
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running' });
+      await engine.runFailed(
+        { ...card(item.id), role: 'work' },
+        { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'kickoff-started', runKey: 'kickoff-started' },
+      );
+      expect(await engine.describe({ workItemId: item.id })).toMatchObject({
+        state: 'needs_attention',
+        failure: 'run_failed',
+      });
+    });
+
+    it("takes on a card whose phase kickoff a host took, and whose run it hasn't reported ended, as running", async () => {
+      const { storage, engine } = await setup();
+      const { item, binding } = await storage.prepareRunStart({
+        orgId: ORG,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:hosted' },
+            title: 'Hosted item',
+            stages: ['planning'],
+            sessions: {},
+            metadata: { authorTrusted: true },
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-hosted', branch: 'factory/hosted', threadId: 'thread-hosted' },
+        resourceId: 'resource-hosted',
+        kickoffKey: 'kickoff-hosted',
+        kickoffMessage: 'Plan this.',
+      });
+      const now = new Date();
+      const claimed = (
+        await storage.claimPendingStarts({
+          ownerId: 'worker',
+          now,
+          leaseExpiresAt: new Date(now.getTime() + 30_000),
+          limit: 10,
+        })
+      ).find(start => start.bindingId === binding.id);
+      // A host's kickoff from before hosts reported their runs to the board: handed off as `running`.
+      await storage.completePendingStart({ ...claimed!, ownerId: 'worker' }, now);
+      await storage.ops.updateMany('factory_pending_starts', { id: claimed!.id }, { status: 'running' });
+      expect(
+        (await storage.listPendingStarts(ORG, PROJECT_ID, { statuses: ['running'] })).map(s => s.bindingId),
+      ).toEqual([binding.id]);
+
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      expect(await engine.describe({ workItemId: item.id })).toEqual({
+        state: 'running',
+        phase: 'planning',
+        probes: 0,
+        deadlineAt: expect.any(Number),
       });
     });
 
@@ -2832,6 +3995,26 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         deadlineAt: expect.any(Number),
       });
       await expect(engine.adopt(card(item.id))).resolves.toBe(false);
+    });
+
+    it('gives a running card a new deadline once taken on again in a new era, run unchanged', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+      onTestFinished(() => vi.useRealTimers());
+      let era = 'era-1';
+      const runs: FactoryCardRuns = { inFlight: async () => true, stop: async () => false };
+      const { storage, engine, item } = await setup({ runs, era: () => era });
+      await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
+      await engine.adopt(card(item.id));
+      const first = (await engine.describe({ workItemId: item.id }))!.deadlineAt!;
+
+      // The dispatcher ran the card for five hours; switched back, the same run is still going.
+      vi.setSystemTime(Date.now() + 5 * HOUR);
+      era = 'era-3';
+      await expect(engine.adopt(card(item.id))).resolves.toBe(true);
+
+      const again = await engine.describe({ workItemId: item.id });
+      expect(again).toMatchObject({ state: 'running', phase: 'planning' });
+      expect(again!.deadlineAt).toBe(first + 5 * HOUR);
     });
 
     it('keeps a record written before eras, flag and all, in the first era', async () => {

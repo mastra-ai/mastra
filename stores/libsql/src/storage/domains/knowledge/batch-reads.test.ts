@@ -87,6 +87,14 @@ describe('KnowledgeLibSQL batch reads', () => {
     expect(chains[leaves[5]!]).toHaveLength(7);
   });
 
+  it('reads a single deep path in one statement', async () => {
+    const queries = await queriesFor(async () => {
+      const page = await store.getPageByPath({ scopeId, path: paths[5]!, read: 'all' });
+      expect(page?.id).toBe(leaves[5]);
+    });
+    expect(queries).toBe(1);
+  });
+
   it('reads every path in one statement', async () => {
     let found: unknown[] = [];
     expect(await queriesFor(async () => (found = await store.getPagesByPaths({ scopeId, paths, read: 'all' })))).toBe(
@@ -167,4 +175,19 @@ describe('KnowledgeLibSQL batch reads', () => {
     expect(await queriesFor(async () => (nodes = await store.importers!.getNodesByPages(leaves)))).toBe(1);
     expect(nodes).toHaveLength(leaves.length);
   });
+});
+
+it('reports verified limits and resolves 100-level paths', async () => {
+  expect(store).toMatchObject({ knowledgeLimits: { pageDepth: 100, linkRefLength: 8192 } });
+  let parentId = scopeId;
+  const path: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const key = `depth-${i}`;
+    path.push(key);
+    parentId = (await store.createPage({ parentId, key, name: key, provenance })).id;
+  }
+  expect((await store.getPageByPath({ scopeId, path, read: 'all' }))?.id).toBe(parentId);
+  await expect(store.createPage({ parentId, key: 'extra', name: 'extra', provenance })).rejects.toThrow(
+    'more than 100 levels',
+  );
 });

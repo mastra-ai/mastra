@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { KnowledgeImporter } from '../importers/define';
+import type { KnowledgeImporterContext } from '../importers/define';
 import { knowledgeImporterFlushDigest } from '../importers/host';
-import type { KnowledgeImporterContext } from '../importers/types';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
 import { agentRunContext } from './agent-run-context';
@@ -58,6 +59,40 @@ describe('Knowledge semantic search over sequence items', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  it('refuses a property or cursor search when the store does not promise to apply it', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    await append(run, page.ref, 'release notes');
+    const capabilities = { ...store.getCapabilities() };
+    Reflect.deleteProperty(capabilities, 'supportsItemSearchOptions');
+    vi.spyOn(store, 'getCapabilities').mockReturnValue(capabilities);
+    for (const options of [{ properties: { edition: 2 } }, { cursor: 'last' }]) {
+      await expect(run('knowledge_search', { query: 'release', ...options })).rejects.toMatchObject({
+        name: 'KnowledgeUnsupportedCapabilityError',
+      });
+    }
+    expect(itemTexts(await run('knowledge_search', { query: 'release' }))).toEqual(['release notes']);
+  });
+
+  it('filters item properties before ranking and pages beyond fifty even with semantic search enabled', async () => {
+    const run = acme();
+    const page = await log('Releases');
+    for (let i = 0; i < 51; i++) {
+      await append(run, page.ref, `release ${i}`, { properties: { edition: 2 } });
+      await append(run, page.ref, `release launch ${i}`, { properties: { edition: '2' } });
+    }
+    const query = { query: 'release launch', properties: { edition: 2 }, limit: 50 };
+    const first = await run('knowledge_search', query);
+    expect(first.results).toHaveLength(50);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await run('knowledge_search', { ...query, cursor: first.nextCursor });
+    expect(second.results).toHaveLength(1);
+    expect(second.nextCursor).toBeUndefined();
+    expect(new Set([...itemTexts(first), ...itemTexts(second)])).toEqual(
+      new Set(Array.from({ length: 51 }, (_, i) => `release ${i}`)),
+    );
   });
 
   it('finds a sequence item semantically with revision IDs after migration', async () => {
@@ -399,9 +434,19 @@ describe('Knowledge semantic search over sequence items', () => {
     ]);
   });
 
-  it('says items are found by meaning when semantic search is on', async () => {
-    const description = knowledge.createTools().knowledge_search!.description!;
-    expect(description).not.toMatch(/keyword only/);
+  it('describes search the same way whether or not this Knowledge has semantic search', async () => {
+    // A host can list tools from one Knowledge and search through another that has the index,
+    // so the description must not say how matching works.
+    const plain = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    const tool = knowledge.createTools().knowledge_search!;
+    expect(plain.createTools().knowledge_search!.description).toBe(tool.description);
+    const text = JSON.stringify([
+      tool.description,
+      standardSchemaToJSONSchema(tool.inputSchema as never, { io: 'input' }),
+    ]);
+    expect(text).toContain('A search term or short phrase.');
+    expect(text).toContain('Paged search can return fewer items than an unpaged search for the same query.');
+    expect(text).not.toMatch(/keyword|meaning|semantic|hybrid/i);
   });
 
   describe('importer flushes', () => {

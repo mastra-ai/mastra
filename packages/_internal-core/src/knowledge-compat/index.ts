@@ -1,3 +1,4 @@
+import type { MastraError } from '../error';
 import { INDEX_MANIFEST } from './manifest';
 export * from './manifest';
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
@@ -279,7 +280,7 @@ export interface KnowledgePagesCore {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT: number;
   MAX_KNOWLEDGE_PAGE_LINKS: number;
   KnowledgeMoveTooLargeError: new (pageId: string, pages: number) => Error;
-  KnowledgePageDepthError: new (pageId: string) => Error;
+  KnowledgePageDepthError: new (pageId: string, limit?: number) => Error;
   KnowledgePageHasChildrenError: new (pageId: string) => Error;
   KnowledgePageKeyConflictError: new (key: string, parentId: string) => Error;
 }
@@ -500,6 +501,30 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
   if (!key) return 'Knowledge page key must not be empty';
   if (/[/#%]/.test(key)) return `Knowledge page key "${key}" must not contain "/", "#" or "%"`;
   return undefined;
+}
+
+/**
+ * The error class for refused Knowledge input: `id` is stable, `message` is for the calling tool.
+ * The serialized forms carry the id in place of the message, which can quote references and submitted
+ * text. Takes the caller's `MastraError`, so an adapter that bundles this module still throws errors
+ * that are `instanceof` the one from `@mastra/core/error`.
+ */
+export function createKnowledgeInputErrorClass(
+  Base: typeof MastraError,
+): new (id: `KNOWLEDGE_${Uppercase<string>}`, text: string) => MastraError {
+  return class extends Base {
+    constructor(id: `KNOWLEDGE_${Uppercase<string>}`, text: string) {
+      super({ id, domain: 'TOOL', category: 'USER', text });
+    }
+
+    override toJSON() {
+      return { ...super.toJSON(), message: this.id };
+    }
+
+    override toJSONDetails() {
+      return { ...super.toJSONDetails(), message: this.id };
+    }
+  };
 }
 
 /** The fields of a batch page write (core's `KnowledgePageWrite`) the helpers below read. */
@@ -733,5 +758,57 @@ export function compareKnowledgeItemLinkEnds(
   return (
     byCodePoint(a.pageId, b.pageId) ||
     (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
+}
+
+// Keep the adapter-side guard structural so older cores can still read ordinary pages.
+interface StoredPageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  requireStrictPages?: boolean;
+  schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
+}
+export function checkPageRecordPlacement(
+  record: StoredPageFacts | undefined,
+  parent?: StoredPageFacts,
+  current?: StoredPageFacts,
+) {
+  if (
+    current &&
+    ((current.schemaBinding && !record) ||
+      (record &&
+        (record.requireStrictPages !== current.requireStrictPages ||
+          record.schema !== current.schema ||
+          record.type !== current.type ||
+          record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
+  )
+    throw new Error('Page record must preserve the validated binding and collection policy.');
+  if (parent?.requireStrictPages && !(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type))
+    throw new Error('This collection requires a strict page schema with a reviewed revision.');
+}
+export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
+  if (
+    pages.some(
+      page =>
+        page.schema !== undefined ||
+        page.type !== undefined ||
+        page.properties !== undefined ||
+        page.requireStrictPages !== undefined,
+    )
+  )
+    throw new Error('Cannot merge structured pages or strict collections.');
+}
+
+/** Match literal keys, without treating absent properties as JSON null. */
+export function matchesKnowledgeProperties(
+  properties: Record<string, unknown> | null | undefined,
+  filter: Record<string, string | number | boolean | null> | undefined,
+) {
+  return (
+    !filter ||
+    Object.keys(filter).every(
+      key => properties != null && Object.hasOwn(properties, key) && properties[key] === filter[key],
+    )
   );
 }

@@ -19,6 +19,7 @@ import { createSseJsonTransform } from '../utils/stream-transforms';
 import { BaseResource } from './base';
 
 export type KnowledgeTreeResponse = Serialized<KnowledgeTreeChildren>;
+/** Page facts live on `page`; `sequence` describes the separate item collection. */
 export type KnowledgePageResponse = Serialized<KnowledgePageView> & {
   /**
    * Set when the page is a sequence: how it orders its items and the named item schema, resolved from Knowledge

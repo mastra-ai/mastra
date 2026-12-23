@@ -385,7 +385,9 @@ export async function createSourceControlTools({
   const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...cardAssigneeUserIds])];
   const logins =
     guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
-      ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
+      ? await sessionMatch.provider.versionControl
+          .getPullRequestAssigneeLogins({ orgId: identity.orgId, userIds: guidanceUsers })
+          .catch(() => [])
       : [];
   const assignmentGuidance = logins.length
     ? ' Verified linked GitHub participants: ' +

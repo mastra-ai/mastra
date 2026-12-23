@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { coreFeatures } from '@mastra/core/features';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { ResolveResourceIdContext } from '@mastra/core/channels';
@@ -688,7 +689,7 @@ describe('memory owner resolvers', () => {
     vi.unstubAllGlobals();
   });
 
-  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId'>;
+  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId' | 'dispatchAgent'>;
 
   async function installedOwner(owner: 'agent' | 'controller', options: ResolverOptions = {}) {
     vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
@@ -831,6 +832,23 @@ describe('memory owner resolvers', () => {
     ]);
   });
 
+  it('routes inbound messages through the provider dispatchAgent hook', async () => {
+    const pinned = new Agent({ id: 'agent-evented', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
+    const sendMessage = vi.spyOn(pinned, 'sendMessage').mockReturnValue({
+      accepted: Promise.resolve({ action: 'deliver', runId: 'run-2' }),
+    } as never);
+    const dispatchAgent = vi.fn(async () => pinned);
+    const { mastra, channels } = await installedOwner('agent', { dispatchAgent });
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(dispatchAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: threads[0]!.id, resourceId: 'slack:U-SLACK-42' }),
+    );
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(mastra.getAgentById('agent-1').sendMessage).not.toHaveBeenCalled();
+  });
+
   it('keeps the slack:<user id> owner when no resolver is configured', async () => {
     const { mastra, channels } = await installedOwner('agent');
 
@@ -965,5 +983,24 @@ describe('resolveResourceId', () => {
     } finally {
       await new Promise(resolve => slackApi.close(resolve));
     }
+  });
+});
+
+describe('SlackProvider — dispatchAgent on a core without support', () => {
+  afterEach(() => {
+    coreFeatures.add('channel-dispatch-agent');
+  });
+
+  it('throws instead of letting the core ignore the hook', () => {
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).toThrow(
+      'dispatchAgent requires a newer @mastra/core',
+    );
+  });
+
+  it('constructs when the core supports the hook, or when the hook is not set', () => {
+    expect(() => new SlackProvider({ dispatchAgent: () => undefined })).not.toThrow();
+    coreFeatures.delete('channel-dispatch-agent');
+    expect(() => new SlackProvider({})).not.toThrow();
   });
 });

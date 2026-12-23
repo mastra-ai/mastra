@@ -112,6 +112,32 @@ export class HelpDeskImporter extends KnowledgeImporter({
 - **Use `ctx.fetch` and watch `ctx.signal`.** The signal fires when the run is canceled or reaches its time limit. `ctx.fetch` always uses that signal. If you pass your own `signal`, for example `AbortSignal.timeout()`, it's combined with the run's: either one aborts the fetch, so a run that's canceled or out of time never leaves a fetch running. `ctx.fetch` doesn't retry, so handle rate limits and server errors yourself, for example by waiting for the source's `Retry-After` header before trying again.
 - **Throw `KnowledgeImporterSourceError` with the HTTP status** when the source fails. The run ends with a fixed error code, such as `source_auth_failed` for 401 or 403 and `source_rate_limited` for 429, and your error text stays in your own logs.
 
+## Declare a reviewed property schema
+
+Add `propertySchemas` to the importer definition. Use a local key such as `tickets`. For the `help-desk` importer, `tickets` resolves to `help-desk/tickets`. The `incident` type has the qualified identity `help-desk/tickets:incident`. Use `incident` as the local type when writing an item. A standalone `tickets` schema is a different definition.
+
+```ts
+const propertySchemas = {
+  tickets: {
+    strict: true,
+    revision: 'review-1',
+    types: {
+      incident: {
+        propertiesSchema: {
+          type: 'object' as const,
+          properties: { severity: { type: 'string' as const } },
+          required: ['severity'],
+        },
+      },
+    },
+  },
+}
+```
+
+`strict` defaults to `false`. Flexible schemas validate known fields and allow extra metadata. Strict schemas require a declared type with its own properties schema and reject extra fields. A writer can't override strictness.
+
+On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe. Changing a pinned definition, removing its revision, or pinning an existing unversioned definition in place rejects the entire registration. Use a new name or migrate explicitly. Restarting doesn't upgrade stored definitions.
+
 ## Place items in a tree
 
 Set `parent` to another item's `sourceId` to nest pages. You can send a child before its parent. Until the parent is imported, the child waits directly under the target. After the parent is written, Knowledge moves waiting children under it in bounded batches, in the same run or a later one.
@@ -146,6 +172,26 @@ await ctx.items.declare({ sourceId: `folder-${folder.id}`, title: folder.name })
 ```
 
 Upsert the same `sourceId` later to give it a body. Items can also link to each other with `links: [{ sourceId: '42' }]`. Each link becomes a page link after the item it points to is imported, and it follows that page when an import moves it. When a person moves the page, the link keeps its old path until the linking item is imported again. Knowledge writes these links in a `Links:` section it adds after the item's body, and only ever rewrites that section, so the body your importer sent stays as it is. Knowledge repairs links in the same bounded batches as moves.
+
+## Read back what you imported
+
+Some sources can't tell an importer everything it needs on every run, for example when a field is refused or a file can't be read this time. `ctx.items.lookup` and `ctx.knowledge` read back what earlier runs stored. They're read-only, and `undefined` on a host that doesn't support them, so check before you use them:
+
+```typescript
+const stored = (await ctx.items.lookup?.(['meeting:1'])) ?? {}
+const meeting = stored['meeting:1']
+if (meeting?.state === 'live' && !meeting.edited) {
+  // meeting.name, meeting.body (as you sent it, trimmed), meeting.parent and meeting.links (as sourceIds)
+}
+
+const page = meeting && (await ctx.knowledge?.getPage({ id: meeting.pageId }))
+const history = meeting && (await ctx.knowledge?.pageActivity(meeting.pageId))
+```
+
+- **`ctx.items.lookup(sourceIds)`** returns what your binding committed for each item: its page ID, its `state` (`live`, `stub` or `merged`), name, parent and links as source IDs, fingerprint, and body as you sent it, with leading and trailing whitespace removed. It reads committed batches only, never items still waiting in this run's buffer. An item with no page in the target scope is left out. It takes at most 100 distinct source IDs a call. When a person has edited the page body since your binding last wrote it, `edited` is `true` and `body` is the whole current page body. Items your binding last wrote before this was added have no stored baseline. Until the next upsert of the item stores one, `edited` is `true` only when the `Links:` section changed, or the body changed for a body with link markers. Other edits to those pages aren't detected.
+- **`ctx.knowledge`** reads the binding's target page and the pages under it as the importer: `getPage({ id })` or `getPage({ path })`, `listPages({ under })` for child pages (the target page by default), and `pageActivity(pageId)` to see who changed a page and when. Any other page reads as missing, including other pages in the same scope. Lists return at most 100 entries a call, with a `nextCursor`.
+
+Writes still go through `ctx.items` only.
 
 ### Titles and keys that contain `|`
 

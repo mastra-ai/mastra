@@ -63,6 +63,8 @@ export interface AgentChatSlots {
   transcriptStart?: ReactNode;
   /** In place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. */
   welcomeAgentName?: ReactNode;
+  /** In place of the agent's avatar in an empty thread's greeting, such as one tinted with the agent's color. */
+  welcomeAvatar?: ReactNode;
   /** In place of `TranscriptAnnotations`: what selecting text in the transcript offers, and the marks of what was added. */
   transcriptAnnotations?: ReactNode;
   /** In place of `ComposerAnnotations`: the passages waiting in the composer. */
