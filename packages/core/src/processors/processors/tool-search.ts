@@ -442,6 +442,8 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     getMessages?: () => Promise<ProcessInputStepArgs['messages']>;
     /** Messages of an in-flight run not yet saved to memory (the run continues in another process). */
     runMessages?: ProcessInputStepArgs['messages'];
+    /** Each processor's `durableState` as the run last saved it, by processor id. */
+    processorState?: Record<string, Record<string, unknown>>;
     /** Also return the meta-tools: the caller runs a tool call and no `processInputStep` will add them. */
     includeMetaTools?: boolean;
   }): Promise<Record<string, Tool<any, any>>> {
@@ -461,9 +463,11 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       this.store instanceof ContextLoadedToolStore && args?.getMessages ? await args.getMessages() : undefined;
     const loadedNames = new Set(await this.store.getLoadedNames({ threadId, args: undefined, messages }));
     // A non-context store loses its state with the process; tools this run loaded are still
-    // recorded in its own messages.
-    if (args?.runMessages?.length && !(this.store instanceof ContextLoadedToolStore)) {
-      for (const name of deriveLoadedNamesFromMessages({ messages: args.runMessages })) loadedNames.add(name);
+    // recorded in its own messages, or in `durableState` once memory prunes those.
+    if (!(this.store instanceof ContextLoadedToolStore)) {
+      const saved = (args?.processorState?.[this.id]?.loadedToolNames as string[] | undefined) ?? [];
+      const derived = deriveLoadedNamesFromMessages({ messages: args?.runMessages ?? [] });
+      for (const name of [...saved, ...derived]) loadedNames.add(name);
     }
     const catalog = this.catalogForStep(args?.tools);
     const loadedTools = await this.getLoadedTools(catalog, loadedNames, args?.requestContext);
@@ -834,7 +838,13 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     // not visible here. The run's own messages record them, including those memory has already saved.
     if (!(this.store instanceof ContextLoadedToolStore)) {
       const messages = await messageList.getRunResponseMessages();
-      for (const name of deriveLoadedNamesFromMessages({ messages })) loadedToolNames.add(name);
+      const runLoadedNames = new Set([
+        ...((args.durableState?.loadedToolNames as string[] | undefined) ?? []),
+        ...deriveLoadedNamesFromMessages({ messages }),
+      ]);
+      for (const name of runLoadedNames) loadedToolNames.add(name);
+      // Memory can prune the message that loaded a tool, and another process can't read it back then.
+      if (runLoadedNames.size > 0 && args.durableState) args.durableState.loadedToolNames = [...runLoadedNames];
     }
 
     const autoLoad = this.searchConfig.autoLoad;

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import { ToolSearchProcessor } from '../../../processors';
 import type { InputProcessor } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
@@ -47,6 +48,21 @@ const drainResponse: InputProcessor = {
   },
 };
 
+/** Once observed, the saved response also leaves the live context; a restored list then knows it only by id. */
+const pruneResponse = (memory: MockMemory): InputProcessor => ({
+  id: 'prune-response',
+  processInputStep: async ({ messageList }) => {
+    const saved = messageList.clear.response.db();
+    if (saved.length === 0) return;
+    await memory.saveMessages({ messages: saved });
+    messageList.add(saved, 'memory');
+    messageList.removeByIds(
+      saved.map(message => message.id),
+      { pruned: true },
+    );
+  },
+});
+
 const call = (id: string, toolName: string, input: object): LanguageModelV2StreamPart => ({
   type: 'tool-call',
   toolCallId: id,
@@ -74,18 +90,20 @@ describe('ToolSearchProcessor on the evented engine', () => {
   async function run(
     storageMode: 'in-memory' | 'context',
     workers: number,
-    { starterRunsWorkers = workers === 0, drain = false } = {},
+    { starterRunsWorkers = workers === 0, drain = false, prune = false } = {},
   ) {
     const storage = new InMemoryStore();
     const broker = new SerializingPubSub();
     const cache = new InMemoryServerCache();
     const offered: string[][] = [];
     const executed: string[] = [];
+    const toolResults: number[] = [];
 
     const model = new MockLanguageModelV2({
       doStream: async ({ prompt, tools }: { prompt: LanguageModelV2Prompt; tools?: Array<{ name: string }> }) => {
         offered.push((tools ?? []).map(tool => tool.name).sort());
-        const parts = steps[prompt.filter(message => message.role === 'tool').length]!;
+        toolResults.push(prompt.filter(message => message.role === 'tool').length);
+        const parts = steps[offered.length - 1]!;
         return {
           stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
             { type: 'stream-start', warnings: [] },
@@ -101,14 +119,17 @@ describe('ToolSearchProcessor on the evented engine', () => {
       },
     }) as unknown as LanguageModelV2;
 
+    const memory = new MockMemory({ storage });
     const instance = (host: string, options: { workers?: false } = {}) => {
       const agent = new Agent({
         id: 'searcher',
         name: 'Searcher',
         instructions: 'Find a tool.',
         model,
+        ...(prune ? { memory } : {}),
         inputProcessors: [
           ...(drain ? [drainResponse] : []),
+          ...(prune ? [pruneResponse(memory)] : []),
           new ToolSearchProcessor({
             storage: storageMode,
             ttl: 0,
@@ -143,12 +164,15 @@ describe('ToolSearchProcessor on the evented engine', () => {
     if (starterRunsWorkers) await starter.startWorkers();
     for (let i = 1; i <= workers; i++) await instance(`w${i}`).startWorkers();
 
-    const output = await starter.getAgent('searcher').stream('Weather in Oslo?', { maxSteps: steps.length });
+    const output = await starter.getAgent('searcher').stream('Weather in Oslo?', {
+      maxSteps: steps.length,
+      ...(prune ? { memory: { thread: 'thread-1', resource: 'user-1' } } : {}),
+    });
     const errors: string[] = [];
     for await (const chunk of output.fullStream) {
       if (chunk.type === 'tool-error') errors.push(`${chunk.payload.toolName}: ${String(chunk.payload.error)}`);
     }
-    return { errors, text: await output.text, calls: executed.length, offered };
+    return { errors, text: await output.text, calls: executed.length, offered, toolResults };
   }
 
   const meta = ['load_tool', 'search_tools'];
@@ -157,6 +181,7 @@ describe('ToolSearchProcessor on the evented engine', () => {
     text: 'Sunny.',
     calls: 1,
     offered: [meta, meta, ['get_weather', ...meta], ['get_weather', ...meta]],
+    toolResults: [0, 1, 2, 3],
   };
 
   describe.each(['in-memory', 'context'] as const)('storage: %s', storageMode => {
@@ -178,5 +203,9 @@ describe('ToolSearchProcessor on the evented engine', () => {
     it.each([2, 3])('keeps a loaded tool after memory saved the response, with %i workers', async workers => {
       expect(await run(storageMode, workers, { drain: true })).toEqual(expected);
     });
+  });
+
+  it.each([0, 2, 3])('keeps a loaded tool after memory pruned the load_tool result, with %i workers', async workers => {
+    expect(await run('in-memory', workers, { prune: true })).toEqual({ ...expected, toolResults: [0, 0, 0, 0] });
   });
 });

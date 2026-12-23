@@ -1079,6 +1079,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               : undefined,
             rehydrateProcessors: !leavesOutputToCaller,
             getRunMessages,
+            getProcessorState: async () => (await readLLMOutput())?.state?.processorState,
             logger,
             restoreTrace: {
               caller: 'tool-step',
@@ -1204,7 +1205,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         const stepToolMap = hasAuthoritativeToolSnapshot
           ? registryEntry?.tools
           : (rebuiltTools ?? registryEntry?.tools);
-        const offeredToolNames = Object.keys(stepToolMap ?? {});
+        // Rebuilt tools can include one the step removed.
+        const offeredToolNames = Object.keys(stepToolMap ?? {}).filter(name => offered !== false || name !== toolName);
         const availableToolNames = effectiveActiveTools
           ? stepToolMap
             ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))

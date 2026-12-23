@@ -155,5 +155,8 @@ describe('a tool a processor removed from the step, on the evented engine', () =
       expect(loadResult?.output).toMatchObject({ type: 'json', value: { success: true } });
     }
     expect(executed).toEqual(calledTools.filter(name => name === 'find_invoice'));
+    const prompt = JSON.stringify(lastPrompt);
+    expect(prompt).toMatch(/delete_invoice[^.]* not found/);
+    expect(prompt).not.toMatch(/Available tools: [^.]*delete_invoice/);
   });
 });

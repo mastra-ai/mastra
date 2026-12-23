@@ -855,6 +855,8 @@ type ProcessorLoadedToolsProvider = {
     tools?: Record<string, unknown>;
     getMessages?: () => Promise<MastraDBMessage[]>;
     runMessages?: MastraDBMessage[];
+    /** Each input processor's `durableState` as the run last saved it, by processor id. */
+    processorState?: Record<string, Record<string, unknown>>;
     includeMetaTools?: boolean;
   }) => Record<string, ToolToConvert> | Promise<Record<string, ToolToConvert>>;
 };
@@ -5906,6 +5908,7 @@ export class Agent<
     getMemory,
     memoryConfig,
     runMessages,
+    processorState,
     includeMetaTools,
     ...rest
   }: {
@@ -5913,6 +5916,8 @@ export class Agent<
     memoryConfig?: MemoryConfigInternal;
     /** In-flight messages of the run, not yet in memory (durable recovery). */
     runMessages?: MastraDBMessage[];
+    /** Each input processor's `durableState` as the run last saved it, by processor id. */
+    processorState?: Record<string, Record<string, unknown>>;
     /** Also collect the tools a processor adds in `processInputStep` to find and load others. */
     includeMetaTools?: boolean;
     /**
@@ -5978,6 +5983,7 @@ export class Agent<
         tools,
         getMessages,
         runMessages,
+        processorState,
         includeMetaTools,
       });
       if (!loadedTools || Object.keys(loadedTools).length === 0) {
@@ -8283,6 +8289,8 @@ export class Agent<
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     /** @internal In-flight run messages, so recovery can restore processor-loaded tools. */
     runMessages?: MastraDBMessage[];
+    /** Each input processor's `durableState` as the run last saved it, by processor id. */
+    processorState?: Record<string, Record<string, unknown>>;
     /** Also rebuild the tools input processors add per model step, such as `search_tools`. */
     includeMetaTools?: boolean;
     /** @internal Defaults already evaluated for this invocation. */
@@ -8336,6 +8344,7 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
+      processorState: options.processorState,
       includeMetaTools: options.includeMetaTools,
       resolvedAgentTools: options.resolvedAgentTools,
       tracingContext: options.tracingContext,
@@ -8365,6 +8374,7 @@ export class Agent<
     hooks,
     model,
     runMessages,
+    processorState,
     includeMetaTools,
     prepareSpanParent,
     resolvedAgentTools,
@@ -8390,6 +8400,8 @@ export class Agent<
     hooks?: ToolHooks;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
+    /** Each input processor's `durableState` as the run last saved it, by processor id. */
+    processorState?: Record<string, Record<string, unknown>>;
     /** Also rebuild the tools input processors add per model step, such as `search_tools`. */
     includeMetaTools?: boolean;
     prepareSpanParent?: AnySpan;
@@ -8649,6 +8661,7 @@ export class Agent<
           tools: requestResolvedTools,
           memoryConfig,
           runMessages,
+          processorState,
           includeMetaTools,
           runId,
           resourceId,

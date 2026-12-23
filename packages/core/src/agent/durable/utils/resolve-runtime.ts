@@ -1048,6 +1048,8 @@ export async function rebuildRunToolsFromMastra(options: {
    * model step (tool search) are then rebuilt too: that model step may have run in another process.
    */
   getRunMessages?: () => Promise<ReturnType<MessageList['get']['all']['db']> | undefined>;
+  /** Reads the processors' `durableState` the model step saved, which outlives messages memory prunes mid-run. */
+  getProcessorState?: () => Promise<SerializableDurableState['processorState']>;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
   /** The step's own abort signal: the step stops waiting for a build another step started when it fires. */
@@ -1182,6 +1184,7 @@ async function buildRunTools(
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
     const runMessages = await options.getRunMessages?.();
+    const processorState = await options.getProcessorState?.();
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1195,6 +1198,7 @@ async function buildRunTools(
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
         runMessages,
+        processorState,
         includeMetaTools: Boolean(options.getRunMessages),
         prepareSpanParent: restore.span,
       }),
