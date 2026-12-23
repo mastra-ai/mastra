@@ -85,3 +85,12 @@ export const navItemLayoutClasses = ({ isCollapsed, level = 0, size }: NavItemLa
 
 export const navItemClasses = ({ isActive, isCollapsed, isFeatured, level, size }: ItemStyleOptions = {}) =>
   cn(navItemLayoutClasses({ isCollapsed, level, size }), navRowSurfaceClasses({ isActive, isFeatured }));
+
+/**
+ * A row a step quieter than the rows it follows (Show more, View all), brightening on hover like them. Its glyph
+ * takes the label's tone.
+ */
+export const quietRowClasses = cn(
+  navItemLayoutClasses({}),
+  'rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
+);
