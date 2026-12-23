@@ -311,6 +311,37 @@ describe('provisioning protocol', () => {
       }
     });
 
+    describe('deleting a managed index', () => {
+      /** A managed index whose two search indexes are READY, and their ids. */
+      async function readyManaged(name: string): Promise<string[]> {
+        colls.push(name);
+        await a.createIndex({ indexName: name, dimension: 4 });
+        let rows: Document[] = [];
+        await waitFor(async () => {
+          rows = await db.collection(name).listSearchIndexes().toArray();
+          return rows.length === 2 && rows.every(row => row.status === 'READY');
+        });
+        return rows.map(row => row.id);
+      }
+
+      it('leaves nothing behind that a new index with the same name attaches to and then loses', async () => {
+        // The old search indexes usually, but not always, come back with the collection.
+        for (let i = 0; i < 3; i++) {
+          const name = uniqueName('recreate');
+          const oldIds = await readyManaged(name);
+          await a.deleteIndex({ indexName: name });
+          await a.createIndex({ indexName: name, dimension: 4 });
+          const vectorId = await listedId(db, name, `${name}_vector_index`);
+          expect(vectorId).toBeDefined();
+          expect(oldIds).not.toContain(vectorId);
+          // A search index that came back is removed for good a few seconds later.
+          await new Promise(r => setTimeout(r, 10_000));
+          expect(await listedId(db, name, `${name}_vector_index`)).toBe(vectorId);
+          await a.upsert({ indexName: name, vectors: [[1, 0, 0, 0]], ids: ['kept'] });
+        }
+      });
+    });
+
     describe('stale delete and refresh across a delete and recreate', () => {
       /** Park `store`'s delete inside its first transaction attempt, after it read the entry. */
       function parkDelete(store: MongoDBVector) {
