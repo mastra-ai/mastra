@@ -1348,6 +1348,7 @@ To let the model keep talking while a slow tool runs, make that tool non-blockin
 
 ```typescript
 const voice = new GeminiLiveVoice({
+  apiKey: process.env.GOOGLE_API_KEY,
   model: 'gemini-3.8-live',
   toolBehavior: { weather: 'NON_BLOCKING' },
   toolResponseScheduling: { weather: 'WHEN_IDLE' },

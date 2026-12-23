@@ -1033,13 +1033,17 @@ export class GeminiLiveVoice extends MastraVoice<
       if (config.toolResponseScheduling !== undefined) {
         this.options.toolResponseScheduling = config.toolResponseScheduling;
       }
+      if (config.tools !== undefined) {
+        this.options.tools = config.tools;
+      }
       const hasRegisteredTools = !!this.tools && Object.keys(this.tools).length > 0;
+      const behaviorChangesTools = config.toolBehavior !== undefined && !!this.options.tools?.length;
       // `config.tools: []` is the explicit-clear signal; honor it even when the `addTools()`
       // registry is non-empty, otherwise the caller has no way to remove all tools mid-session.
       const isExplicitClear = Array.isArray(config.tools) && config.tools.length === 0;
-      if (config.tools !== undefined || hasRegisteredTools) {
+      if (config.tools !== undefined || hasRegisteredTools || behaviorChangesTools) {
         hasUpdates = true;
-        const declarations = isExplicitClear ? [] : this.buildToolDeclarations(config.tools, this.tools);
+        const declarations = isExplicitClear ? [] : this.buildToolDeclarations(this.options.tools, this.tools);
         if (declarations.length > 0) {
           updateMessage.session.tools = [{ function_declarations: declarations }];
         } else {

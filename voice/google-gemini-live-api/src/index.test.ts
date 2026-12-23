@@ -1207,9 +1207,12 @@ describe('GeminiLiveVoice', () => {
         },
       });
 
-      const connectVoice = async (options: ConstructorParameters<typeof GeminiLiveVoice>[0]) => {
+      const connectVoice = async (
+        options: ConstructorParameters<typeof GeminiLiveVoice>[0],
+        registered: object = weatherTools(),
+      ) => {
         const v = new GeminiLiveVoice({ apiKey: 'k', ...options } as any);
-        v.addTools(weatherTools() as any);
+        v.addTools(registered as any);
         vi.spyOn((v as any).connectionManager, 'waitForOpen').mockResolvedValue(undefined as any);
         (v as any).waitForSessionCreated = vi.fn().mockResolvedValue(undefined);
         await v.connect();
@@ -1274,6 +1277,21 @@ describe('GeminiLiveVoice', () => {
           ['get_weather', undefined],
           ['book_trip', 'SILENT'],
         ]);
+      });
+
+      it.each([
+        ['constructor tools', {}, ['search']],
+        ['constructor and registered tools', weatherTools(), ['search', 'get_weather', 'book_trip']],
+      ])('resends %s when toolBehavior changes', async (_name, registered, names) => {
+        const { v, sent } = await connectVoice({ tools: [{ name: 'search', description: 'Search' }] }, registered);
+        (v as any).state = 'connected';
+
+        const update = v.updateSessionConfig({ toolBehavior: 'NON_BLOCKING' });
+        (v as any).eventManager.getEventEmitter().emit('session.updated', {});
+        await update;
+
+        const tools = sent().at(-1).session.tools[0].function_declarations;
+        expect(tools.map((d: any) => [d.name, d.behavior])).toEqual(names.map(name => [name, 'NON_BLOCKING']));
       });
 
       it('sends the thinking level that extended-thinking models require', async () => {

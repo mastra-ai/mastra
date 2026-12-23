@@ -6,6 +6,7 @@ Added support for the `gemini-3.8-live`, `gemini-3.8-live-extended-thinking` and
 
 ```ts
 const voice = new GeminiLiveVoice({
+  apiKey: process.env.GOOGLE_API_KEY,
   model: 'gemini-3.8-live',
   toolBehavior: { search: 'NON_BLOCKING' },
   toolResponseScheduling: { search: 'WHEN_IDLE' },
