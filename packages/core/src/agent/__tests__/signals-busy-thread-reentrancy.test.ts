@@ -90,7 +90,7 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
   });
 
   for (const method of ['generate', 'stream'] as const) {
-    it.each(['persist', 'discard', 'stale run ID', 'delayed idle persist'] as const)(
+    it.each(['persist', 'discard', 'stale run ID', 'delayed idle persist', 'subscribed idle persist'] as const)(
       `allows another turn after a cross-agent %s during ${method}() (#34302)`,
       async behavior => {
         const started = Promise.withResolvers<void>();
@@ -118,7 +118,10 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
           );
         const saving = Promise.withResolvers<void>();
         const resumeSave = Promise.withResolvers<void>();
-        if (behavior === 'delayed idle persist') {
+        const subscription =
+          behavior === 'subscribed idle persist' ? await worker.subscribeToThread(target) : undefined;
+        const delayed = behavior === 'delayed idle persist' || !!subscription;
+        if (delayed) {
           const save = shared.saveMessages.bind(shared);
           shared.saveMessages = async (...args) => {
             shared.saveMessages = save;
@@ -127,19 +130,26 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
             return save(...args);
           };
         }
-        const pending = behavior === 'delayed idle persist' ? send() : undefined;
+        const pending = delayed ? send() : undefined;
         if (pending) await saving.promise;
         const first = run(worker, method, { memory });
         try {
           await started.promise;
+          const owner = worker.getActiveThreadRunId(target);
           const signal = pending ?? send();
           resumeSave.resolve();
           await signal.persisted;
+          if (delayed) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(owner).toBeTruthy();
+            expect.soft(worker.getActiveThreadRunId(target)).toBe(owner);
+          }
           const discard = behavior === 'discard' || behavior === 'stale run ID';
           expect.soft((await signal.accepted).action).toBe(discard ? 'discard' : 'persist');
           if (discard) expect(signal.persisted).toBeUndefined();
         } finally {
           resumeSave.resolve();
+          subscription?.unsubscribe();
           finish.resolve();
           await first;
         }
