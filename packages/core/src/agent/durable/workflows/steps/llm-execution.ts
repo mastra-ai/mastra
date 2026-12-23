@@ -566,6 +566,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       let request: any = {};
 
+      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
+      let processorRetryCount = 0;
+
       /**
        * Runs the step's terminal error through the output processors, as plain does once nothing
        * recovered the failure. A processor may observe or rewrite it, but a reader must still learn
@@ -575,8 +578,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
        * chunk (an error chunk without an Error) falls back too, since readers fail the step from it.
        * @returns The chunk to publish, and whether it is final here
        */
-      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
-      let processorRetryCount = 0;
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
         chunk: T,
         isValid: (processed: T) => boolean = () => true,
