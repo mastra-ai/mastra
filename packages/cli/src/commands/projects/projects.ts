@@ -20,12 +20,22 @@ export function registerProjectsCommand(program: Command) {
     );
 
   projects
-    .command('create <name>')
-    .description('Create a project')
+    .command('create [name]')
+    .description('Create a project by name, or from a YAML or JSON config')
     .option('--region <region>', 'Region to run the project in')
+    .option('--config <file>', 'Project definition in YAML or JSON')
+    .option('--validate-only', 'Validate the config without starting setup')
+    .option('--no-open', 'Print the setup link without opening a browser')
     .action(
-      wrapAction(async (name: string, _opts, command: Command) => {
-        const opts = options<{ region?: string }>(command);
+      wrapAction(async (name: string | undefined, _opts, command: Command) => {
+        const opts = options<{ region?: string; config?: string; validateOnly?: boolean; open?: boolean }>(command);
+        if (opts.config) {
+          if (name !== undefined || opts.region) throw new Error('Set the name and region in the project config.');
+          const { startProjectSetup } = await import('./setup.js');
+          return startProjectSetup(opts.config, opts);
+        }
+        if (!name || opts.validateOnly || opts.open === false)
+          throw new Error('Pass a project name or --config <file>.');
         const platform = await organizationClient(opts);
         const project = await platform.projects.create({ name, ...(opts.region ? { region: opts.region } : {}) });
         print(opts, project, () =>

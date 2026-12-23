@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from './__fixtures__/platform-api.js';
 
@@ -18,6 +20,20 @@ beforeEach(async () => {
 }, 60_000);
 
 describe('mastra projects', () => {
+  it('validates a config and returns a resumable Studio link without creating the project', async () => {
+    const count = platform.projects.size;
+    const file = join(cli.env.HOME!, 'project.yaml');
+    await writeFile(file, 'version: 1\nproject:\n  name: Research Bot\n');
+    const args = ['projects', 'create', '--config', file];
+    expect(await cli.json([...args, '--validate-only'])).toEqual({ valid: true });
+    cli.env.MASTRA_STUDIO_URL = platform.url;
+    const setup = await cli.json<{ setupUrl: string; setupId: string }>(args);
+    expect(setup.setupUrl).toBe(`${platform.url}/orgs/org_1/projects/create/config/${setup.setupId}`);
+    await writeFile(file, 'version: 2');
+    expect((await cli.run([...args, '--no-open'])).stderr).toContain('Invalid project config');
+    expect(platform.projects.size).toBe(count);
+  }, 120_000);
+
   it('creates, lists and deletes projects in the organization', async () => {
     const listed = await cli.json<{ id: string; slug: string }[]>(['projects', 'list']);
     expect(listed).toContainEqual(expect.objectContaining({ id: projectId, slug: 'research-bot' }));

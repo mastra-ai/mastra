@@ -355,6 +355,16 @@ export async function startPlatformApi() {
       return send(200, { rows });
     }
 
+    if (path === '/v1/project-setups' && method === 'POST') {
+      if (req.headers['x-organization-id'] !== ORG_ID) return send(403, {});
+      if (body.config?.project?.name !== 'Research Bot' || body.config.version !== 1) {
+        return send(400, { detail: 'Invalid project config' });
+      }
+      return body.validateOnly
+        ? send(200, { valid: true })
+        : send(201, { setupId: '45080475-af66-4db4-a95f-e844cfde6509' });
+    }
+
     if (path === '/v1/server/projects') {
       if (method === 'GET') return send(200, { projects: [...projects.values()] });
       const id = `proj_${nextId++}`;
