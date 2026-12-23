@@ -2,24 +2,28 @@
 '@mastra/core': minor
 ---
 
-Added `schemaPredecessors` to `Knowledge` and `validateKnowledgePageRecord()`, so pages stay editable and movable after a compatible change to the property schema they use. List the earlier bindings you have checked; pages keep their original binding and new values follow the current definition. Any definition you don't list is still refused.
+Changed how Knowledge treats pages after you edit the property schema they use. Pages now stay editable, movable and restorable as long as their values fit the current schema, so you can add an optional property without creating a new schema.
 
 ```ts
 new Knowledge({
   storage,
   scopes,
-  propertySchemas: { tickets: ticketsWithOptionalNote },
-  schemaPredecessors: {
-    tickets: { current: currentFingerprint, bindings: [page.schemaBinding] },
+  propertySchemas: {
+    tickets: {
+      strict: true,
+      revision: 'v1',
+      types: {
+        issue: {
+          propertiesSchema: {
+            type: 'object',
+            properties: { count: { type: 'number' }, note: { type: 'string' } }, // `note` is new
+            required: ['count'],
+          },
+        },
+      },
+    },
   },
 });
 ```
 
-Added `currentSchemas` to `createKnowledgeImporterHost()`, so an import that is already running follows a schema change. It runs inside each flush's transaction. Without it, flushes keep using the schemas from construction.
-
-```ts
-createKnowledgeImporterHost(knowledge, {
-  bindings,
-  currentSchemas: async () => ({ propertySchemas, schemaPredecessors }),
-});
-```
+A page whose values don't fit is refused until you replace its properties. Changing `revision` or `strict` still blocks changes to existing pages.

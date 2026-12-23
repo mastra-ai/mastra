@@ -4,7 +4,6 @@ import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from 
 import type { KnowledgeScopeDeclarations } from './declarations';
 import type { KnowledgeImporterBase } from './importers';
 import type { KnowledgeInstructionsOption } from './instructions';
-import type { KnowledgeSchemaPredecessors } from './schema-runtime';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export interface KnowledgeConfig {
@@ -25,15 +24,6 @@ export interface KnowledgeConfig {
    * own, kept as `<importer id>/<name>`, so they need no entry here. Checked when Knowledge is constructed.
    */
   propertySchemas?: Record<string, KnowledgePropertySchema>;
-  /**
-   * Earlier definitions of `propertySchemas` entries, by schema name, that saved pages may still be bound
-   * to. A page bound to a listed definition can be edited and moved: its values are checked against the
-   * current definition and it keeps its binding. Only the definition may differ; the name, type,
-   * `revision` and `strict` must match. Without an entry, a page bound to any other definition is refused.
-   *
-   * @experimental
-   */
-  schemaPredecessors?: Record<string, KnowledgeSchemaPredecessors>;
   storage?: MastraCompositeStore;
   /**
    * Vector store and embedder for semantic search. With both, `knowledge_search` blends keyword and
