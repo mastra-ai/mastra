@@ -26,4 +26,4 @@ new Knowledge({
 });
 ```
 
-A page whose values don't fit is refused until you replace its properties. Changing `revision` or `strict` still blocks changes to existing pages.
+A page whose values don't fit is refused until you replace its properties. Changing `revision` or `strict` still blocks changes to existing pages. Schemas that an importer declares keep their stricter registration rules.
