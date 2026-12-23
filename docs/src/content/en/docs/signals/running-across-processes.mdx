@@ -98,6 +98,12 @@ Mastra coordinates a thread through storage when all of these are true:
 | `LibSQLStore` | With a database file or a remote database, but not with an in-memory database, an embedded replica (`syncUrl`), or a local database passed in as `client` |
 | `InMemoryStore` | When Mastra uses the same store and every PubSub backend stays in the process |
 
+:::warning
+
+All servers that share threads must run a version of `@mastra/core` that coordinates them through storage. Older versions only check the lease, so an old and a new server can run the same thread at the same time. When you upgrade from an older version, stop the old servers before the new ones take traffic.
+
+:::
+
 ### Start a run on a busy thread
 
 A new run waits while another run executes on the thread. Pass an `abortSignal` to stop waiting.
@@ -176,6 +182,8 @@ Use a shared PubSub backend and shared storage on serverless platforms too. Shor
 ## Graceful shutdown
 
 Stop accepting new webhook or signal requests, then let in-flight work settle. The generated Mastra server handles `SIGINT` and `SIGTERM`, stops accepting connections, drains active requests, and calls [`mastra.shutdown()`](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys). If you embed Mastra in your own server, call it from your shutdown hook.
+
+A rolling deploy runs old and new servers side by side. Don't use one for the upgrade that moves your durable agents from leases to [shared storage](#durable-agents-on-shared-storage).
 
 Signal providers have their own lifecycle. Call [`provider.stop()`](/reference/signals/signal-provider#stop) to stop polling and clear in-memory subscriptions. Stop routing webhooks to a [`WebhookSignalProvider`](/reference/signals/webhook-signal-provider) before shutdown so new requests don't arrive while the process exits.
 
