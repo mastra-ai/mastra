@@ -161,7 +161,7 @@ const postedApprovalToolSchema = z.object({
   /** {@link delegatedCallKey} of the sub-agent's own tool call, when the approval came from one. */
   call: z.string().optional(),
 });
-type PostedApprovalTool = z.infer<typeof postedApprovalToolSchema>;
+export type PostedApprovalTool = z.infer<typeof postedApprovalToolSchema>;
 
 /** Short stand-in for a sub-agent's tool call id: Discord rejects buttons over 100 characters. */
 export const delegatedCallKey = (delegatedToolCallId: string) =>

@@ -50,6 +50,7 @@ import {
   postedApprovalTool,
   stripToolPrefix,
 } from './formatting';
+import type { PostedApprovalTool } from './formatting';
 import { ChatChannelGenerativeUIProcessor, GENERATIVE_UI_PROCESSOR_ID, RENDER_CARD_TOOL_NAME } from './generative-ui';
 import {
   buildInlineMediaCheck,
@@ -184,6 +185,21 @@ type PersistedPendingApproval = {
   args: Record<string, unknown>;
 };
 
+/** Whether a clicked card was posted for the call that waits, and not for another one of the same delegation. */
+const isPostedCall = (
+  posted: PostedApprovalTool | undefined,
+  waiting: { toolName?: string; delegatedToolCallId?: string },
+): boolean => {
+  if (!posted || !waiting.delegatedToolCallId) return true;
+  if (posted.call) return delegatedCallKey(waiting.delegatedToolCallId) === posted.call;
+  // The delegation's own card carries no key, but names the sub-agent instead of its tool.
+  return !waiting.toolName || stripToolPrefix(waiting.toolName) === posted.toolName;
+};
+
+/** Whether the sub-agent may have asked for another approval since this card: it's from one, or asks to run one. */
+const mayBeSuperseded = (posted: PostedApprovalTool | undefined): boolean =>
+  !!posted && (!!posted.call || posted.toolName.startsWith('agent-'));
+
 /** What the Memory fallback found for an approval click. */
 type ApprovalLookupResult =
   | {
@@ -197,6 +213,8 @@ type ApprovalLookupResult =
       unattributed: boolean;
     }
   | { status: 'answered' }
+  /** Another call of the same delegation waits now. */
+  | { status: 'superseded' }
   | { status: 'missing' };
 
 type CachedApprovalLookup = {
@@ -995,8 +1013,7 @@ export class AgentChannels {
                 return;
               }
               const posted = postedApprovalTool(event.value);
-              const delegatedCall = posted?.call;
-              card = { threadId: mastraThread.id, messageId, toolCallId, delegatedCall };
+              card = { threadId: mastraThread.id, messageId, toolCallId, delegatedCall: posted?.call };
               if (this.getApprovalLookup(approvalCardKey(card))?.result.status === 'answered') {
                 this.log('info', 'Tool approval already answered', actionEventContext);
                 return;
@@ -1005,22 +1022,20 @@ export class AgentChannels {
               // `sendToolApproval` finds the paused run itself, here or on any other
               // instance, so the click needs no run id. A card this instance posted
               // still names the tool, and who asked for it.
-              const stashed = this.pendingApprovalCards.get(toolCallId);
-              let runId = stashed?.runId;
-              let toolName = stashed?.toolName;
-              let toolArgs = stashed?.args;
+              let stashed = this.pendingApprovalCards.get(toolCallId);
+              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
+              // can see it because the platform posted it to everyone.
+              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
               let requesterId = stashed?.requesterId;
 
               // Every approval a sub-agent asks for resumes the same delegation, so a click on an
-              // earlier card must not answer the one waiting now.
-              if (
-                delegatedCall &&
-                stashed?.delegatedToolCallId &&
-                delegatedCallKey(stashed.delegatedToolCallId) !== delegatedCall
-              ) {
-                this.log('info', 'Ignoring tool approval action: the sub-agent has moved on', actionEventContext);
-                return;
-              }
+              // earlier card must not answer the one waiting now. What this instance remembers may be
+              // the older of the two, when another instance moved the sub-agent on: history decides.
+              const stashIsOtherCall = !!stashed && !isPostedCall(posted, stashed);
+              if (stashIsOtherCall) stashed = undefined;
+              let runId = stashed?.runId;
+              let toolName = stashed?.toolName;
+              let toolArgs = stashed?.args;
 
               // Opt-in: only the person whose message triggered the call may answer.
               // A card this instance didn't post finds them, and a subclass that
@@ -1030,14 +1045,21 @@ export class AgentChannels {
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
               const needsHistory =
                 (requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId);
-              if (delegatedCall || needsHistory) {
+              if (mayBeSuperseded(posted) || stashIsOtherCall || needsHistory) {
                 const { result: lookup } = await this.lookupPersistedApproval({
                   mastra,
                   card,
+                  posted,
                   platform,
                   knownRunId: runId,
                 });
-                if (lookup.status === 'answered') {
+                if (lookup.status === 'superseded' || (stashIsOtherCall && lookup.status !== 'pending')) {
+                  this.log('info', 'Ignoring tool approval action: the sub-agent has moved on', actionEventContext);
+                  return;
+                }
+                // Without the run id, a store that never updates a saved message looks answered too.
+                // Core knows whether the run still waits, so only a click that needs history stops here.
+                if (lookup.status === 'answered' && needsHistory) {
                   this.log('info', 'Tool approval already answered', actionEventContext);
                   return;
                 }
@@ -1069,9 +1091,6 @@ export class AgentChannels {
 
               // Skip the check when either identity is unknown.
               const actorId = event.user?.userId;
-              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
-              // can see it because the platform posted it to everyone.
-              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
               if (cardAnswerer && actorId && cardAnswerer !== actorId) {
                 this.log('info', `Ignoring tool approval action from ${actorId}: only ${cardAnswerer} may answer`, {
                   ...actionEventContext,
@@ -2991,13 +3010,13 @@ export class AgentChannels {
   private async lookupPersistedApproval(args: {
     mastra: Mastra;
     card: ApprovalCardKey;
+    posted?: PostedApprovalTool;
     platform: string;
     /** The run this instance saw post the card; see {@link readPersistedApproval}. */
     knownRunId?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
     const key = approvalCardKey(args.card);
-    // Another instance may have moved a sub-agent on to its next approval, so always read those.
-    const cached = args.card.delegatedCall ? undefined : this.getApprovalLookup(key);
+    const cached = this.getApprovalLookup(key);
     if (cached) return { result: cached.result, cached: true };
     const inFlight = this.approvalLookupsInFlight.get(key);
     if (inFlight) return { result: await inFlight, cached: false };
@@ -3008,17 +3027,20 @@ export class AgentChannels {
       mastra: args.mastra,
       platform: args.platform,
       knownRunId: args.knownRunId,
+      posted: args.posted,
       ...args.card,
     });
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
-      // Not kept for a sub-agent's card: it may be clicked before its approval is stored.
-      if (!args.card.delegatedCall) {
+      // Another instance may move a sub-agent on to its next approval, so one found waiting is read again.
+      // One that looks answered may still go to core, and a failed attempt there can be retried.
+      const superseding = mayBeSuperseded(args.posted);
+      if (!superseding || result.status === 'superseded' || result.status === 'missing') {
+        const short = superseding || result.status === 'missing';
         this.setApprovalLookup(key, {
           result,
-          expiresAt:
-            Date.now() + (result.status === 'missing' ? APPROVAL_LOOKUP_MISSING_TTL_MS : APPROVAL_LOOKUP_TTL_MS),
+          expiresAt: Date.now() + (short ? APPROVAL_LOOKUP_MISSING_TTL_MS : APPROVAL_LOOKUP_TTL_MS),
         });
       }
       return { result, cached: false };
@@ -3054,20 +3076,21 @@ export class AgentChannels {
    * cap: any fixed limit would strand approvals behind it again (#29186). The
    * cost is bounded instead by `lookupPersistedApproval`, which runs this at
    * most once per card per `APPROVAL_LOOKUP_TTL_MS` for pending or answered
-   * approvals and per `APPROVAL_LOOKUP_MISSING_TTL_MS` for unknown ones.
+   * approvals and per `APPROVAL_LOOKUP_MISSING_TTL_MS` for unknown ones. A sub-agent's waiting
+   * approval is read on every click, back to the message that holds it.
    */
   private async readPersistedApproval({
     mastra,
     threadId,
     toolCallId,
-    delegatedCall,
+    posted,
     platform,
     knownRunId,
   }: {
     mastra: Mastra;
     threadId: string;
     toolCallId: string;
-    delegatedCall?: string;
+    posted?: PostedApprovalTool;
     platform: string;
     /**
      * Set when this instance posted the card. A store that never updates a saved
@@ -3108,13 +3131,7 @@ export class AgentChannels {
             | undefined;
           found = pending && Object.values(pending).find(entry => entry.toolCallId === toolCallId);
           if (found) {
-            if (
-              delegatedCall &&
-              found.delegatedToolCallId &&
-              delegatedCallKey(found.delegatedToolCallId) !== delegatedCall
-            ) {
-              return { status: 'answered' };
-            }
+            if (!isPostedCall(posted, found)) return { status: 'superseded' };
             earlier = messages.slice(index + 1);
             break;
           }

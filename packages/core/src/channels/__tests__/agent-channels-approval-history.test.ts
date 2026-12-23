@@ -314,6 +314,60 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     },
   );
 
+  const subAgentApproval = (delegatedToolCallId: string) => {
+    const stored = pendingToolCall('approval-metadata', 1, 'delegation', 'run');
+    const entry = pending('delegation', 'run').pendingToolApprovals.delegation;
+    stored.content.metadata = {
+      pendingToolApprovals: { delegation: { ...entry, toolName: 'refund', delegatedToolCallId } },
+    };
+    return stored;
+  };
+  const subAgentCard = (delegatedToolCallId: string) =>
+    JSON.stringify({ toolName: 'refund', call: delegatedCallKey(delegatedToolCallId) });
+
+  it('approves the current card when this instance remembers an earlier one', async () => {
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), subAgentApproval('second')], 'anyone');
+    (replacement as any).pendingApprovalCards.set('delegation', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: 0,
+      runId: 'run',
+      toolName: 'refund',
+      delegatedToolCallId: 'first',
+    });
+
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    expect(replacement.decisions).toEqual([]);
+    await click('tool_approve:delegation', 'alice', subAgentCard('second'));
+    expect(replacement.decisions).toMatchObject([{ kind: 'approve', toolCallId: 'delegation' }]);
+  });
+
+  it("ignores a repeated click on the delegation's own card once its sub-agent waits", async () => {
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), subAgentApproval('first')], 'anyone');
+    await click('tool_approve:delegation', 'alice', JSON.stringify({ toolName: 'agent-billing', argsSummary: '' }));
+    expect(replacement.decisions).toEqual([]);
+  });
+
+  it("sends on a click on a sub-agent's card when the saved message never got its approval", async () => {
+    const stored = pendingToolCall('approval-metadata', 1, 'delegation', 'run');
+    stored.content.metadata = {};
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), stored], 'anyone');
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    expect(replacement.decisions).toMatchObject([{ kind: 'approve', toolCallId: 'delegation' }]);
+  });
+
+  it("reads history once for repeated clicks on a sub-agent's earlier card", async () => {
+    const { replacement, memory, click } = await setup([user('ask', 0, 'alice'), subAgentApproval('second')], 'anyone');
+    const listMessages = vi.spyOn(memory, 'listMessages');
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    const reads = listMessages.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    expect(listMessages).toHaveBeenCalledTimes(reads);
+    expect(replacement.decisions).toEqual([]);
+  });
+
   it("sends on a click on a sub-agent's card when history has no trace of it", async () => {
     const { replacement, click } = await setup([user('ask', 0, 'alice')], 'anyone');
     await click(
