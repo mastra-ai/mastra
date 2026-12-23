@@ -1028,6 +1028,9 @@ export abstract class MastraBrowser extends MastraBase {
     const currentState = await this.getBrowserState();
     if (currentState && currentState.tabs.length > 0) {
       this.lastBrowserState = currentState;
+      if (this.getScope() === 'thread') {
+        this.threadManager?.updateBrowserState(this.getCurrentThread(), currentState);
+      }
     }
 
     this.status = 'closing';
@@ -1591,7 +1594,8 @@ export abstract class MastraBrowser extends MastraBase {
     // For thread isolation, check thread manager first
     if (threadId && this.threadManager) {
       const savedState = this.threadManager.getSavedBrowserState(threadId);
-      if (savedState) {
+      // In thread scope, lastBrowserState can belong to another thread
+      if (savedState || this.getScope() === 'thread') {
         return savedState;
       }
     }

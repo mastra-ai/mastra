@@ -737,7 +737,7 @@ export class AgentBrowser extends MastraBrowser {
         url: page.url(),
       }));
       const activeUrl = tabs[activeIndex]?.url;
-      const previousState = this.threadManager.getSavedBrowserState(stateKey) ?? this.lastBrowserState;
+      const previousState = this.getLastBrowserState(stateKey);
       const previousUrl = previousState?.tabs[previousState.activeTabIndex]?.url;
       const activeUrlChangeSource =
         this.getActiveUrlChangeSource(activeUrl, stateKey) ??
