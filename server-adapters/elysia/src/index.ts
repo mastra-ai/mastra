@@ -160,15 +160,20 @@ function remapParams(rawParams: Record<string, string>, paramNames: string[]): R
  * has a wildcard or the path can't be lined up with the route.
  */
 function decodePathParams(pathname: string, routePath: string, params: Record<string, string>): Record<string, string> {
-  const pattern = routePath.split('/');
+  if (routePath.includes('*')) return params;
+  // An optional param the request left out has no segment, so it drops out of the pattern.
+  const pattern = routePath.split('/').filter(part => {
+    const optional = /^:([a-zA-Z_][a-zA-Z0-9_]*)\?$/.exec(part)?.[1];
+    return !optional || params[optional] !== undefined;
+  });
   const segments = pathname.split('/');
   if (segments.length > pattern.length && segments.at(-1) === '') segments.pop();
-  if (pattern.includes('*') || segments.length < pattern.length) return params;
+  if (segments.length < pattern.length) return params;
   const offset = segments.length - pattern.length;
   const decoded = { ...params };
   for (let i = 0; i < pattern.length; i++) {
-    const name = /^:([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(pattern[i]!)?.[1];
-    if (!name || !(name in params)) continue;
+    const name = /^:([a-zA-Z_][a-zA-Z0-9_]*)\??$/.exec(pattern[i]!)?.[1];
+    if (!name || params[name] === undefined) continue;
     try {
       decoded[name] = decodeURIComponent(segments[offset + i]!);
     } catch {
