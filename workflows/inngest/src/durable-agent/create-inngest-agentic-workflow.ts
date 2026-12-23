@@ -679,7 +679,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         // prefix is also the serve transport's failure classifier because Inngest
         // StepError serialization drops the MastraError id/details; keep it in sync
         // with durableAgentWorkflowError in workflow.ts.
-        const stopped = await step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
+        const decision = step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
           const { stopWhen } = await restoreRunDefaults({
             mastra,
             runId: state.runId,
@@ -790,6 +790,11 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
               );
             }
           });
+        });
+        const stopped = await decision.catch((error: unknown) => {
+          // stopWhen threw: the step it was asked about completed, and no onStepFinish reported it.
+          recordCompletedStepsUsage(state.runId, mastra, state.accumulatedUsage, state.accumulatedSteps.at(-1)?.usage);
+          throw error;
         });
 
         // stopWhen also runs on the last allowed step: the run stops there either way, but a

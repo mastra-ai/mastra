@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { ChannelOriginBadge } from '../MessageSender';
+import { ChannelOriginBadge } from '@mastra/playground-ui/domains/chat/transcript/components/MessageSender';
 
 describe('ChannelOriginBadge', () => {
   it('renders an unknown platform by its raw name without an icon', () => {

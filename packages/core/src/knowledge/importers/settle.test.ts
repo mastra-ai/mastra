@@ -5,6 +5,7 @@ import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 import { knowledgeImporterFlushDigest } from './host';
+import * as overlay from './overlay';
 import { applyKnowledgeImportFlush } from './sink';
 import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 
@@ -135,6 +136,54 @@ describe('importer settle', () => {
     expect(await page('notion/waiting')).toEqual(waiting);
     expect(await page('notion/later')).toBeTruthy();
   });
+  it('counts both folder absorption moves in timeout counters before the final move', async () => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child', path: ['folder', 'child'] }),
+      upsert({ sourceId: 'item', path: ['folder', 'old'] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const stop = vi.spyOn(storage, 'deletePage').mockRejectedValueOnce(new KnowledgeTransactionDeadlineError());
+    try {
+      await expect(flush([upsert({ sourceId: 'item', path: ['folder'], properties: {} })])).rejects.toThrow();
+      expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('moves=2 linkingVisits=0'));
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it.each(['regather', 'persist'])('keeps timeout counters only for a completed plan: %s', async phase => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child' }),
+      upsert({ sourceId: 'parent' }),
+      upsert({ sourceId: 'ref', links: [{ sourceId: 'child' }] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const timeout = new KnowledgeTransactionDeadlineError();
+    const save = vi.spyOn(storage, 'applyPageWrites').mockRejectedValueOnce(timeout);
+    const gather = vi.spyOn(overlay, 'gatherImportRows');
+    const defer = vi.spyOn(overlay.ImportOverlay.prototype, 'deferLinks');
+    if (phase === 'regather')
+      defer.mockImplementationOnce(() => {
+        gather.mockRejectedValueOnce(timeout);
+        throw new overlay.KnowledgeImportNotGatheredError('late link');
+      });
+    try {
+      await expect(flush([upsert({ sourceId: 'child', parent: 'parent' })])).rejects.toThrow();
+      expect(save).toHaveBeenCalledTimes(phase === 'persist' ? 1 : 0);
+      expect(knowledge.warn).toHaveBeenCalledWith(
+        expect.stringContaining(phase === 'persist' ? 'moves=1 linkingVisits=1' : 'moves=0 linkingVisits=0'),
+      );
+    } finally {
+      save.mockRestore();
+      gather.mockRestore();
+      defer.mockRestore();
+    }
+  });
+
   it('refuses to absorb a folder with structured facts when moving an item', async () => {
     const { knowledge, page, start } = setup();
     const { flush } = await start();
