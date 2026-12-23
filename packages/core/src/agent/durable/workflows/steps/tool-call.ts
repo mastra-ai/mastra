@@ -1403,8 +1403,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (messagesToFlush && processorDataParts.length) {
           const invocation = [...messagesToFlush.get.all.db()].reverse().find(hasInvocation);
           if (invocation) {
-            flushedDataParts = processorDataParts.splice(0);
-            for (const part of flushedDataParts) {
+            // The tool keeps running after a flush it asked for, and the mapping step may rebuild its
+            // list from stored state, so those parts must also stay on the step output.
+            if (!throwOnError) flushedDataParts = processorDataParts.splice(0);
+            for (const part of throwOnError ? processorDataParts : flushedDataParts) {
               persistProcessorDataChunk(messagesToFlush, part.messageId ?? invocation.id, part);
             }
           }
