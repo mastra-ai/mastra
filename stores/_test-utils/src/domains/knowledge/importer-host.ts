@@ -2012,6 +2012,46 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
         });
 
+        it("keeps a person's text that its own page holds in a note, and gives it back on removal", async () => {
+          const { knowledge, run, page, leaveOut, notes } = await start([
+            upsert({ sourceId: 'p1', path: ['old', 'p1'] }),
+            upsert({ sourceId: 'kid', path: ['folder', 'kid'] }),
+          ]);
+          await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'notion/folder',
+            name: 'Folder',
+            body: 'their text',
+            author: 'user:ana',
+          });
+          await run([upsert({ sourceId: 'p1', path: ['folder'] })]);
+          expect(await notes('notion/folder')).toEqual([expect.stringContaining('their text')]);
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', path: ['folder'], body: 'new text' })]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'new text' });
+          expect(await notes('notion/folder')).toEqual([expect.stringContaining('their text')]);
+          await run([{ op: 'remove', sourceId: 'kid' }]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'their text' });
+        });
+
+        it("keeps the page's text when its history is missing", async () => {
+          const { storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+          await edit('their text');
+          await run([{ op: 'declare', item: { sourceId: 'p1', title: 'Renamed' } }]);
+          await leaveOut(['p1']);
+          const history = vi
+            .spyOn(Object.getPrototypeOf(storage) as typeof storage, 'listPageActivity')
+            .mockResolvedValue({ events: [] });
+          try {
+            await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          } finally {
+            history.mockRestore();
+          }
+          expect(await page('notion/p1')).toMatchObject({ body: 'new text' });
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+        });
+
         it("keeps another importer's text", async () => {
           const { run, page, leaveOut, notes } = await start([upsert({ sourceId: 'p1' })]);
           await leaveOut(['p1']);
