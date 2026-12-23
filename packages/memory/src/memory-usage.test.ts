@@ -6,6 +6,17 @@ import { Memory } from './index';
 // The fake embedder reports a different count for each spec version.
 const TOKEN_COUNTS: Record<string, number> = { v1: 33, v2: 55, v3: 42 };
 
+// The AI SDK names itself in the headers it sends to the embedder, except v4.
+const SDK_USER_AGENT: Record<string, unknown> = {
+  v1: undefined,
+  v2: expect.stringMatching(/^ai\/5\./),
+  v3: expect.stringMatching(/^ai\/6\./),
+};
+
+function sdkUserAgent(memory: Memory) {
+  return vi.mocked((memory as any).embedder.doEmbed).mock.calls[0]![0].headers?.['user-agent'];
+}
+
 // Helper to create a Memory instance with specific embedder version
 function createMemoryWithEmbedder(specVersion: 'v1' | 'v2' | 'v3') {
   const tokens = TOKEN_COUNTS[specVersion]!;
@@ -54,6 +65,7 @@ describe('Memory Token Usage', () => {
 
       expect(result.usage).toBeDefined();
       expect(result.usage?.tokens).toBe(expected);
+      expect(sdkUserAgent(memory)).toEqual(SDK_USER_AGENT[input]);
     });
   });
 
@@ -78,6 +90,7 @@ describe('Memory Token Usage', () => {
 
       expect(result.usage).toBeDefined();
       expect(result.usage?.tokens).toBe(expected);
+      expect(sdkUserAgent(memory)).toEqual(SDK_USER_AGENT[input]);
     });
   });
 
