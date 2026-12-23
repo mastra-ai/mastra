@@ -1,4 +1,5 @@
-const DISABLED_VALUES = new Set(['1', 'true', 'yes']);
+// `on` is kept because Mastra Code accepted it before telemetry moved into core.
+const DISABLED_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const DO_NOT_TRACK_UNSET_VALUES = new Set(['0', 'false']);
 
 /**

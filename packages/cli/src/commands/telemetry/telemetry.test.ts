@@ -47,7 +47,7 @@ async function mastra(args: string[], env: Record<string, string> = {}): Promise
 }
 
 async function savedFile(): Promise<unknown> {
-  return JSON.parse(await readFile(join(home, '.mastra', 'analytics.json'), 'utf8'));
+  return JSON.parse(await readFile(join(home, '.mastra', 'telemetry.json'), 'utf8'));
 }
 
 describe('mastra telemetry', () => {
@@ -58,14 +58,14 @@ describe('mastra telemetry', () => {
     await expect(readFile(join(home, '.mastra', 'analytics.json'))).rejects.toThrow();
   });
 
-  it('saves disable and enable in the shared analytics file', async () => {
+  it('saves disable and enable in ~/.mastra/telemetry.json', async () => {
     await mastra(['disable']);
-    expect(await savedFile()).toEqual({ telemetryEnabled: false });
-    expect(await mastra(['status'])).toContain('Telemetry is disabled (saved with `mastra telemetry`).');
+    expect(await savedFile()).toEqual({ enabled: false });
+    expect(await mastra(['status'])).toContain('Telemetry is disabled (saved in ~/.mastra).');
 
     await mastra(['enable']);
-    expect(await savedFile()).toEqual({ telemetryEnabled: true });
-    expect(await mastra(['status'])).toContain('Telemetry is enabled (saved with `mastra telemetry`).');
+    expect(await savedFile()).toEqual({ enabled: true });
+    expect(await mastra(['status'])).toContain('Telemetry is enabled (saved in ~/.mastra).');
   });
 
   it('reports when an environment variable overrides the saved setting', async () => {

@@ -130,7 +130,7 @@ describe('command analytics', () => {
 
     expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ customArgs: [`--token=${API_KEY}`] }));
     const events = await commandEvents();
-    expect(events[0]!.args).toEqual({ dir: 'out' });
+    expect(events[0]!.args).toEqual({ dir: true });
     expect(received.join()).not.toContain(API_KEY);
   });
 
@@ -145,21 +145,34 @@ describe('command analytics', () => {
     expect(received.join()).not.toContain(API_KEY);
   });
 
-  it.each([
-    ['https://git.test/a?token=KEY', 'https://git.test/a'],
-    ['https://git.test/a?token=label@KEY', 'https://[redacted]'],
-    ['https://user:KEY@git.test/a?b=KEY', 'https://[redacted]'],
-    ['postgres://user:/?#KEY@db.test/a', 'postgres://[redacted]'],
-    ['https://user:KEY/@git.test/a', 'https://[redacted]'],
-  ])('removes credentials and query strings from %s in reported errors', async (url, reported) => {
-    const error = new Error(`Could not fetch ${url.replaceAll('KEY', API_KEY)} (404)`);
+  it('sends whether path options were given, not the paths', async () => {
+    analytics.trackCommand({
+      command: 'build',
+      args: {
+        dir: '/Users/jane.doe/clients/acme/src',
+        root: '/Users/jane.doe/clients/acme',
+        envFile: '.env.acme',
+        env: '',
+      },
+    });
 
+    const events = await commandEvents();
+    expect(events[0]!.args).toEqual({ dir: true, root: true, envFile: true, env: false });
+    expect(received.join()).not.toMatch(/jane\.doe|acme/);
+  });
+
+  it.each([
+    [Object.assign(new Error('ENOENT: no such file, open /Users/jane.doe/acme/.env'), { code: 'ENOENT' }), 'ENOENT'],
+    [new TypeError('Could not fetch https://user:KEY@git.test/jane.doe/acme'), 'TypeError'],
+    [Object.assign(new Error('Failed in /Users/jane.doe/acme'), { code: '/Users/jane.doe' }), 'Error'],
+    ['Failed in /Users/jane.doe/acme', 'string'],
+  ])('reports only the error code or class for %s', async (error, reported) => {
     await expect(
-      analytics.trackCommandExecution({ command: 'create', args: {}, execution: () => Promise.reject(error) }),
+      analytics.trackCommandExecution({ command: 'build', args: {}, execution: () => Promise.reject(error) }),
     ).rejects.toBe(error);
 
     const events = await commandEvents();
-    expect(events[0]).toMatchObject({ status: 'error', error: `Could not fetch ${reported} (404)` });
-    expect(received.join()).not.toContain(API_KEY);
+    expect(events[0]).toMatchObject({ status: 'error', error: reported });
+    expect(received.join()).not.toMatch(/jane\.doe|acme|KEY/);
   });
 });

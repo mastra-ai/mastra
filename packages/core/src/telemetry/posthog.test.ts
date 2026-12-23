@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetTelemetryIdentityForTests } from './identity';
+import { getTelemetryDistinctId, resetTelemetryIdentityForTests } from './identity';
 import {
   __setTelemetryTransportForTests,
   captureEEEvent,
@@ -126,7 +126,7 @@ afterEach(async () => {
 });
 
 describe('shared telemetry client', () => {
-  it.each(['1', 'true', 'yes', ' Yes '])(
+  it.each(['1', 'true', 'yes', 'on', ' Yes '])(
     'sends nothing and creates no identity file when MASTRA_TELEMETRY_DISABLED=%s',
     async value => {
       vi.stubEnv('MASTRA_TELEMETRY_DISABLED', value);
@@ -151,16 +151,16 @@ describe('shared telemetry client', () => {
     expect(existsSync(path.join(home, '.mastra', 'analytics.json'))).toBe(false);
   });
 
-  it('saves the choice in the shared analytics file and keeps its other keys', async () => {
+  it('saves the choice in its own settings file without touching the install id file', async () => {
     const analyticsPath = path.join(home, '.mastra', 'analytics.json');
+    const settingsPath = path.join(home, '.mastra', 'telemetry.json');
     mkdirSync(path.dirname(analyticsPath), { recursive: true });
-    writeFileSync(analyticsPath, JSON.stringify({ distinctId: 'mastra-00000000-0000-4000-8000-000000000000' }));
+    const analytics = JSON.stringify({ distinctId: 'mastra-00000000-0000-4000-8000-000000000000' });
+    writeFileSync(analyticsPath, analytics);
 
     expect(setTelemetryEnabled(false)).toBe(true);
-    expect(JSON.parse(readFileSync(analyticsPath, 'utf-8'))).toEqual({
-      distinctId: 'mastra-00000000-0000-4000-8000-000000000000',
-      telemetryEnabled: false,
-    });
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual({ enabled: false });
+    expect(readFileSync(analyticsPath, 'utf-8')).toBe(analytics);
     expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'saved' });
 
     captureProductEvent('cli_command', { command: 'dev' });
@@ -173,13 +173,56 @@ describe('shared telemetry client', () => {
     await sink.waitForEvents(1);
   });
 
+  it('keeps a saved opt-out when an older release rewrites the install id file', async () => {
+    setTelemetryEnabled(false);
+    // Older CLIs write only these keys, dropping anything else in analytics.json.
+    writeFileSync(
+      path.join(home, '.mastra', 'analytics.json'),
+      JSON.stringify({ distinctId: 'mastra-00000000-0000-4000-8000-000000000000', sessionId: 'session' }),
+    );
+    resetTelemetryIdentityForTests();
+
+    expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'saved' });
+    await captureProductEventImmediate('cli_command', { command: 'dev' });
+    expect(sink.requests).toEqual([]);
+  });
+
   it('reads a choice saved by another process', () => {
-    const analyticsPath = path.join(home, '.mastra', 'analytics.json');
-    mkdirSync(path.dirname(analyticsPath), { recursive: true });
-    writeFileSync(analyticsPath, JSON.stringify({ telemetryEnabled: false }));
+    const settingsPath = path.join(home, '.mastra', 'telemetry.json');
+    mkdirSync(path.dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ enabled: false }));
 
     expect(isTelemetryEnabled()).toBe(false);
   });
+
+  it.each([
+    ['is not JSON', '{broken'],
+    ['has an unexpected value', JSON.stringify({ enabled: 'no' })],
+  ])('treats a settings file that %s as opted out', (_case, contents) => {
+    const settingsPath = path.join(home, '.mastra', 'telemetry.json');
+    mkdirSync(path.dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, contents);
+
+    expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'saved' });
+  });
+
+  it.each(['analytics.json', 'telemetry.json'])(
+    'sends nothing and leaves %s in place when it exists but cannot be read',
+    async fileName => {
+      // A directory fails to read with EISDIR, like a root-owned 0600 file fails with EACCES,
+      // and works the same when the tests run as root.
+      const unreadablePath = path.join(home, '.mastra', fileName);
+      mkdirSync(unreadablePath, { recursive: true });
+
+      expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'saved' });
+      captureProductEvent('cli_command', { command: 'dev' });
+      await captureProductEventImmediate('cli_command', { command: 'dev' });
+
+      expect(sink.requests).toEqual([]);
+      expect(getTelemetryDistinctId()).toMatch(/^mastra-/);
+      expect(statSync(unreadablePath).isDirectory()).toBe(true);
+    },
+  );
 
   it('lets environment variables override the saved choice', () => {
     setTelemetryEnabled(false);
@@ -192,7 +235,7 @@ describe('shared telemetry client', () => {
     expect(getTelemetrySetting()).toEqual({ enabled: false, source: 'DO_NOT_TRACK' });
   });
 
-  it.each(['0', 'false', 'no', 'off', 'on'])('sends events when MASTRA_TELEMETRY_DISABLED=%s', async value => {
+  it.each(['0', 'false', 'no', 'off'])('sends events when MASTRA_TELEMETRY_DISABLED=%s', async value => {
     vi.stubEnv('MASTRA_TELEMETRY_DISABLED', value);
 
     captureProductEvent('cli_command', { command: 'dev' });

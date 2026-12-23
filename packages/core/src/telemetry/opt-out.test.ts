@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { parseDoNotTrack, parseTelemetryDisabled, resolveTelemetrySetting } from './opt-out';
 
 describe('parseTelemetryDisabled', () => {
-  it.each(['1', 'true', 'TRUE', 'yes', ' Yes ', '\ttrue\n'])('treats %j as disabled', value => {
+  it.each(['1', 'true', 'TRUE', 'yes', ' Yes ', 'on', 'ON', '\ttrue\n'])('treats %j as disabled', value => {
     expect(parseTelemetryDisabled(value)).toBe(true);
   });
 
-  it.each([undefined, null, '', '   ', '0', 'false', 'no', 'off', 'on', '2'])('treats %j as enabled', value => {
+  it.each([undefined, null, '', '   ', '0', 'false', 'no', 'off', '2'])('treats %j as enabled', value => {
     expect(parseTelemetryDisabled(value)).toBe(false);
   });
 });

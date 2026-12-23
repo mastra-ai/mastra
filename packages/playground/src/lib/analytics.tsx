@@ -18,6 +18,9 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
 
     posthog.init('phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT', {
       api_host: 'https://us.posthog.com',
+      // Clicked elements can show agent, workflow and user content.
+      mask_all_text: true,
+      mask_all_element_attributes: true,
     });
 
     posthog.register({

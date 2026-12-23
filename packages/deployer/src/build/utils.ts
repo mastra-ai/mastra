@@ -390,3 +390,14 @@ export function isBareModuleSpecifier(specifier: string): boolean {
 
   return true;
 }
+
+/**
+ * The `telemetryDisabled` value for Studio's browser analytics: core's decision, so `DO_NOT_TRACK`,
+ * `MASTRA_TELEMETRY_DISABLED` and the saved `mastra telemetry disable` choice all apply.
+ * On an older @mastra/core without that setting, Studio analytics stay off.
+ */
+export async function studioTelemetryDisabled(): Promise<string> {
+  return import('@mastra/core/telemetry')
+    .then(({ getTelemetrySetting }) => (getTelemetrySetting?.().enabled ? '' : '1'))
+    .catch(() => '1');
+}

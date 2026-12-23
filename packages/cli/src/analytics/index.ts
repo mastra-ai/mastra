@@ -60,18 +60,29 @@ type CommandArgKey = (typeof COMMAND_ARG_KEYS)[number];
 /** Rejects objects with any other key, such as a command's raw options. */
 type CommandArgs<Args> = Args & { [Key in Exclude<keyof Args, CommandArgKey>]: never };
 
+/** Options that can hold a local path, so only whether they were given is sent. */
+const PATH_ARG_KEYS: ReadonlySet<string> = new Set(['dir', 'env', 'envFile', 'root']);
+
 function pickCommandArgs(args: object): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(args).filter(([key]) => (COMMAND_ARG_KEYS as readonly string[]).includes(key)),
+    Object.entries(args)
+      .filter(([key]) => (COMMAND_ARG_KEYS as readonly string[]).includes(key))
+      .map(([key, value]) => [key, PATH_ARG_KEYS.has(key) && value !== undefined ? Boolean(value) : value]),
   );
 }
 
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
 /**
- * Errors can quote a URL the user passed, so drop its query string, or all of it when it may hold
- * credentials. Where those end is ambiguous: passwords can contain `/` or `?`, and queries `@`.
+ * Error messages can quote paths, URLs and names, so only the error's code (such as `ENOENT`) or
+ * its class name is sent.
  */
-function stripUrlSecrets(message: string): string {
-  return message.replace(/:\/\/\S+/g, url => (url.includes('@') ? '://[redacted]' : url.replace(/[?#].*/, '')));
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : error.name;
+  }
+  return typeof error;
 }
 
 interface CommandData {
@@ -203,7 +214,7 @@ export class PosthogAnalytics {
     }
 
     if (options.error) {
-      commandData.error = stripUrlSecrets(options.error);
+      commandData.error = options.error;
     }
 
     captureProductEvent('cli_command', {
@@ -246,7 +257,7 @@ export class PosthogAnalytics {
         args,
         durationMs,
         status: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
         origin,
       });
 

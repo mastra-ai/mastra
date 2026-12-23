@@ -2669,7 +2669,7 @@ Prints help message and exits.
 
 ## `mastra telemetry`
 
-Shows or changes whether Mastra sends anonymous telemetry. The choice is saved in `~/.mastra/analytics.json` and applies to the CLI, Mastra servers, Studio, Mastra Code, and Factory. `DO_NOT_TRACK` and `MASTRA_TELEMETRY_DISABLED` override it.
+Shows or changes whether Mastra sends anonymous telemetry. The choice is saved in `~/.mastra/telemetry.json` and applies to the CLI, Mastra servers, Studio, Mastra Code, and Factory run by your user on this machine. `DO_NOT_TRACK` and `MASTRA_TELEMETRY_DISABLED` override it. On a deployed server, set one of those environment variables instead.
 
 ```bash
 mastra telemetry status

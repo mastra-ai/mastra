@@ -11,7 +11,7 @@ function describeSource(setting: TelemetrySetting): string {
     case 'MASTRA_TELEMETRY_DISABLED':
       return 'set by the MASTRA_TELEMETRY_DISABLED environment variable';
     case 'saved':
-      return 'saved with `mastra telemetry`';
+      return 'saved in ~/.mastra';
     case 'default':
       return 'default';
   }
@@ -19,7 +19,7 @@ function describeSource(setting: TelemetrySetting): string {
 
 function saveSetting(enabled: boolean): void {
   if (!setTelemetryEnabled(enabled)) {
-    console.error("Couldn't save the telemetry setting to ~/.mastra/analytics.json.");
+    console.error("Couldn't save the telemetry setting to ~/.mastra/telemetry.json.");
     process.exitCode = 1;
     return;
   }

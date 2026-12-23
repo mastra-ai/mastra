@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -24,16 +24,39 @@ function legacyAnalyticsFilePath(): string {
   return path.join(os.homedir(), '.mastracode', 'analytics.json');
 }
 
-function readAnalyticsRecord(filePath: string): Record<string, unknown> | undefined {
+function settingsFilePath(): string {
+  return path.join(os.homedir(), '.mastra', 'telemetry.json');
+}
+
+type JsonFileRead =
+  | { status: 'ok'; record: Record<string, unknown> }
+  | { status: 'missing' }
+  /** The file exists but can't be read, for example it belongs to another user. */
+  | { status: 'unreadable' }
+  /** The file was read but isn't a JSON object. */
+  | { status: 'corrupt' };
+
+function readJsonFile(filePath: string): JsonFileRead {
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'));
+    text = readFileSync(filePath, 'utf-8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? { status: 'missing' } : { status: 'unreadable' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+      return { status: 'ok', record: parsed as Record<string, unknown> };
     }
   } catch {
-    // Missing or corrupt file: the next source or a fresh id is used.
+    // Not JSON.
   }
-  return undefined;
+  return { status: 'corrupt' };
+}
+
+function readAnalyticsRecord(filePath: string): Record<string, unknown> | undefined {
+  const read = readJsonFile(filePath);
+  return read.status === 'ok' ? read.record : undefined;
 }
 
 /**
@@ -104,7 +127,13 @@ export function getTelemetryDistinctId(): string {
   }
 
   const analyticsPath = analyticsFilePath();
-  const record = readAnalyticsRecord(analyticsPath);
+  const read = readJsonFile(analyticsPath);
+  if (read.status === 'unreadable') {
+    // Never replace a file this process can't read; the id lives for this process only.
+    cachedDistinctId = createTelemetryDistinctId();
+    return cachedDistinctId;
+  }
+  const record = read.status === 'ok' ? read.record : undefined;
   if (isValidTelemetryDistinctId(record?.distinctId)) {
     cachedDistinctId = record.distinctId;
     return cachedDistinctId;
@@ -117,7 +146,7 @@ export function getTelemetryDistinctId(): string {
     return cachedDistinctId;
   }
 
-  if (record === undefined && existsSync(analyticsPath)) {
+  if (read.status === 'corrupt') {
     removeCorruptAnalyticsFile(analyticsPath);
   }
 
@@ -133,23 +162,42 @@ export function getTelemetryDistinctId(): string {
   return cachedDistinctId;
 }
 
-/** The choice saved with `mastra telemetry disable|enable`, or `undefined` when none was saved. */
+/**
+ * The choice saved with `mastra telemetry disable|enable`, or `undefined` when none was saved.
+ *
+ * Kept in `~/.mastra/telemetry.json`, which older releases never rewrite. A settings or install-id
+ * file that exists but can't be read or parsed counts as opted out, so a saved opt-out is never lost.
+ */
 export function getSavedTelemetryEnabled(): boolean | undefined {
   if (!cachedSavedEnabled) {
-    const saved = readAnalyticsRecord(analyticsFilePath())?.telemetryEnabled;
-    cachedSavedEnabled = { value: typeof saved === 'boolean' ? saved : undefined };
+    cachedSavedEnabled = { value: readSavedTelemetryEnabled() };
   }
   return cachedSavedEnabled.value;
 }
 
-/** Saves the telemetry choice in `~/.mastra/analytics.json`, keeping the other keys. Returns whether it was written. */
+function readSavedTelemetryEnabled(): boolean | undefined {
+  if (readJsonFile(analyticsFilePath()).status === 'unreadable') {
+    return false;
+  }
+  const settings = readJsonFile(settingsFilePath());
+  switch (settings.status) {
+    case 'missing':
+      return undefined;
+    case 'ok': {
+      const enabled = settings.record.enabled;
+      if (enabled === undefined) {
+        return undefined;
+      }
+      return enabled === true;
+    }
+    default:
+      return false;
+  }
+}
+
+/** Saves the telemetry choice in `~/.mastra/telemetry.json`. Returns whether it was written. */
 export function saveTelemetryEnabled(enabled: boolean): boolean {
-  const analyticsPath = analyticsFilePath();
-  const written = writeAnalyticsRecord(
-    analyticsPath,
-    { ...(readAnalyticsRecord(analyticsPath) ?? {}), telemetryEnabled: enabled },
-    false,
-  );
+  const written = writeAnalyticsRecord(settingsFilePath(), { enabled }, false);
   cachedSavedEnabled = undefined;
   return written;
 }

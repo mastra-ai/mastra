@@ -323,7 +323,6 @@ describe('dispatchSlashCommand routing', () => {
     expect(mocks.trackCommand).toHaveBeenCalledWith('custom-providers', {
       action: 'attempted',
       threadId: 'thread-1',
-      resourceId: 'resource-1',
       mode: 'build',
     });
   });
@@ -768,7 +767,6 @@ describe('dispatchSlashCommand routing', () => {
     expect(mocks.trackCommand).toHaveBeenCalledWith('new', {
       action: 'attempted',
       threadId: null,
-      resourceId: 'resource-1',
       mode: 'build',
     });
   });

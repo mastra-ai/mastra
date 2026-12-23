@@ -159,7 +159,6 @@ async function bootFactory(factory: FactoryConnectionSettings, themeMode: string
 
   analytics?.capture('mastracode_session_started', {
     mode: session.mode.get(),
-    resourceId: session.identity.getResourceId(),
     runtime: 'factory',
     theme: themeMode,
   });
@@ -241,7 +240,6 @@ async function bootLocal(
 
   analytics?.capture('mastracode_session_started', {
     mode: session.mode.get(),
-    resourceId: session.identity.getResourceId(),
     hasAuthStorage: Boolean(authStorage),
     hasMcp: Boolean(mcpManager),
     theme: themeMode,

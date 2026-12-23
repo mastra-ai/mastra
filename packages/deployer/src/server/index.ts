@@ -27,7 +27,12 @@ import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { timeout } from 'hono/timeout';
-import { escapeStudioHtmlValue, injectStudioHtmlConfig, normalizeStudioBase } from '../build/utils';
+import {
+  escapeStudioHtmlValue,
+  injectStudioHtmlConfig,
+  normalizeStudioBase,
+  studioTelemetryDisabled,
+} from '../build/utils';
 import { describeRoute } from './describe-route';
 import { agentLearningProxyHandler } from './handlers/agent-learning';
 import {
@@ -324,16 +329,6 @@ function explicitlyAcceptsJson(acceptHeader: string | undefined): boolean {
     const qualityValue = Number.parseFloat(quality.slice(2));
     return Number.isNaN(qualityValue) || qualityValue > 0;
   });
-}
-
-/**
- * The opt-out value Studio's browser analytics reads: core's decision, so `DO_NOT_TRACK` and the
- * saved `mastra telemetry disable` choice apply too. On an older @mastra/core without that setting, Studio analytics stay off.
- */
-async function studioTelemetryDisabled(): Promise<string> {
-  return import('@mastra/core/telemetry')
-    .then(({ getTelemetrySetting }) => (getTelemetrySetting?.().enabled ? '' : '1'))
-    .catch(() => '1');
 }
 
 export function getToolExports(tools: Record<string, Function>[]) {
