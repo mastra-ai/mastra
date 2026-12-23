@@ -175,6 +175,7 @@ async function claimedThread(name: string, options: { prepare?: () => Promise<vo
     runId: () => view.activeRunId(),
     sendFromOwner: (signal: Signal) => owner.sendSignal(signal, wake).accepted,
     sendFromElsewhere: (signal: Signal) => senderRuntime.sendSignal(sender, signal, wake, pubsub).accepted,
+    queueFromOwner: (signal: Signal) => owner.queueSignal(signal, target).accepted,
     async idle() {
       await waitForCondition(() => view.activeRunId() === null, 5_000);
       await pubsub.flush();
@@ -213,13 +214,16 @@ describe('a signal sent again under the same id', () => {
       const first = thread.sendFromElsewhere(signal);
       await waitForCondition(() => preparing, 2_000);
 
-      const repeat = await Promise.race([
-        thread[send](signal),
-        new Promise(resolve => setTimeout(() => resolve('still waiting'), 1_000)),
+      const repeat = thread[send](signal);
+      const early = await Promise.race([
+        repeat,
+        new Promise(resolve => setTimeout(() => resolve('still waiting'), 300)),
       ]);
+      // Preparing the run can still fail, so the repeat is not told it was delivered yet.
+      expect(early).toBe('still waiting');
       finishPreparing();
       const { runId } = (await first) as { runId: string };
-      expect(repeat).toMatchObject({ action: 'deliver', runId });
+      await expect(repeat).resolves.toMatchObject({ action: 'deliver', runId });
 
       thread.releaseFirst();
       await thread.idle();
@@ -227,6 +231,120 @@ describe('a signal sent again under the same id', () => {
       expect(thread.getStreamCount()).toBe(1);
     } finally {
       finishPreparing();
+      thread.cleanup();
+    }
+  });
+
+  it.each([
+    ['sendFromOwner', peerIds],
+    ['sendFromElsewhere', peerIds],
+    ['sendFromOwner', undefined],
+    ['sendFromElsewhere', undefined],
+  ] as const)(
+    'gets the failure when that run cannot be prepared, and can be sent again: %s',
+    async (send, attributes) => {
+      const name = `unprepared-${send}-${attributes ? 'peer' : 'plain'}`;
+      let failPreparing!: () => void;
+      let preparations = 0;
+      const failed = new Promise<void>(resolve => (failPreparing = resolve));
+      const thread = await claimedThread(name, {
+        prepare: async () => {
+          if (preparations++ > 0) return;
+          await failed;
+          throw new Error('could not prepare');
+        },
+      });
+      try {
+        const signal = buildSignal(name, undefined, attributes);
+        const first = thread.sendFromElsewhere(signal).catch((error: Error) => error.message);
+        await waitForCondition(() => preparations === 1, 2_000);
+        const repeat = thread[send](signal).then(
+          () => 'delivered',
+          (error: Error) => error.message,
+        );
+        await new Promise(resolve => setTimeout(resolve, 100));
+        failPreparing();
+        expect(await first).toContain('Input processor error');
+        expect(await repeat).toContain('Input processor error');
+        expect(thread.getStreamCount()).toBe(0);
+
+        await thread.idle();
+        await thread[send](signal);
+        await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+        thread.releaseFirst();
+        await thread.idle();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(thread.getStreamCount()).toBe(1);
+      } finally {
+        failPreparing();
+        thread.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    ['with peer ids', peerIds],
+    ['without peer ids', undefined],
+  ] as const)(
+    'is answered once when a repeat also timed out while the run was prepared: %s',
+    async (label, attributes) => {
+      const name = `timed-out-twice-${label.replace(/ /g, '-')}`;
+      let finishPreparing!: () => void;
+      const prepared = new Promise<void>(resolve => (finishPreparing = resolve));
+      const thread = await claimedThread(name, { prepare: () => prepared });
+      try {
+        const signal = buildSignal(name, undefined, attributes);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await expect(thread.sendFromElsewhere(signal)).rejects.toThrow('Claimed thread owner did not accept signal');
+        }
+        finishPreparing();
+        await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+        const runId = thread.runId();
+
+        await expect(thread.sendFromElsewhere(signal)).resolves.toMatchObject({ action: 'deliver', runId });
+        thread.releaseFirst();
+        await thread.idle();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(thread.getStreamCount()).toBe(1);
+      } finally {
+        finishPreparing();
+        thread.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  it('is not queued for a later run while its run is live', async () => {
+    const thread = await claimedThread('queued-live');
+    try {
+      const signal = buildSignal('queued-live');
+      await thread.sendFromElsewhere(signal);
+      await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+
+      await expect(thread.queueFromOwner(signal)).resolves.toMatchObject({ action: 'deliver', runId: thread.runId() });
+      thread.releaseFirst();
+      await thread.idle();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(thread.getStreamCount()).toBe(1);
+    } finally {
+      thread.cleanup();
+    }
+  });
+
+  it('is queued once when it is queued twice', async () => {
+    const thread = await claimedThread('queued-twice');
+    try {
+      await thread.sendFromElsewhere(createSignal({ type: 'user', contents: 'hold the thread' }));
+      await waitForCondition(() => thread.getStreamCount() === 1, 2_000);
+      const signal = buildSignal('queued-twice');
+      const first = await thread.queueFromOwner(signal);
+      await expect(thread.queueFromOwner(signal)).resolves.toEqual(first);
+      thread.releaseFirst();
+      await waitForCondition(() => thread.getStreamCount() === 2, 5_000);
+      await thread.idle();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(thread.getStreamCount()).toBe(2);
+    } finally {
       thread.cleanup();
     }
   });
