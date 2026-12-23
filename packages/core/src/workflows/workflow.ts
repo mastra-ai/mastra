@@ -2381,8 +2381,11 @@ export class Workflow<
     this.executionEngine.__setLogger(logger);
   }
 
-  setStepFlow(stepFlow: StepFlowEntry<TEngineType>[]) {
+  setStepFlow(stepFlow: StepFlowEntry<TEngineType>[], serializedStepFlow?: SerializedStepFlowEntry[]) {
     this.stepFlow = stepFlow;
+    if (serializedStepFlow) {
+      this.serializedStepFlow = serializedStepFlow;
+    }
   }
 
   /**

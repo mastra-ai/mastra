@@ -1,7 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
-import { Run } from '@mastra/core/workflows';
+import { getWorkflowResumeTracingContext } from '@mastra/core/observability';
+import type { SpanSnapshot, SpanType, TracingPolicy } from '@mastra/core/observability';
+import { Run, Workflow } from '@mastra/core/workflows';
 import type { Step, WorkflowResult, WorkflowRunStartOptions } from '@mastra/core/workflows';
 import {
   ApplicationFailure,
@@ -10,7 +12,7 @@ import {
   WorkflowFailedError,
 } from '@temporalio/client';
 import type { Client, WorkflowHandle } from '@temporalio/client';
-import type { WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
+import type { TracingParams, WorkflowFailureDetails } from './transforms/temporal-workflow-runtime';
 import type { TemporalEngineType } from './types';
 import { toWorkflowType } from './utils';
 
@@ -33,6 +35,24 @@ type TemporalRunStartArgs<TState, TInput, TRequestContext> = {
   initialState?: TState;
   requestContext?: RequestContext<TRequestContext>;
 } & WorkflowRunStartOptions;
+
+/** The tracing policy of each nested workflow that has one, by workflow id. */
+function nestedTracingPolicies(steps: Record<string, unknown>, policies: Record<string, TracingPolicy> = {}) {
+  for (const step of Object.values(steps)) {
+    if (step instanceof Workflow) {
+      if (step.options.tracingPolicy) {
+        policies[step.id] = step.options.tracingPolicy;
+      }
+      nestedTracingPolicies(step.steps, policies);
+    }
+  }
+  return policies;
+}
+
+/** The caller's span without its data, which the run span needs only as its parent. */
+function withoutData({ input, output, attributes, ...snapshot }: SpanSnapshot<SpanType>) {
+  return snapshot;
+}
 
 export class TemporalWorkflowStatusUnknownError extends Error {
   constructor(runId: string, cause: unknown, afterResumeSignal = false) {
@@ -118,9 +138,35 @@ export class TemporalRun<
           tracingOptions: args.tracingOptions,
           perStep: args.perStep,
           validateInputs: this.validateInputs,
+          tracing: this.tracingParams(args, requestContext),
         },
       ],
     });
+  }
+
+  /** Asks the Worker for a trace when this Mastra instance has observability. Never fails a start. */
+  private tracingParams(
+    args: TemporalRunStartArgs<TState, TInput, TRequestContext>,
+    requestContext: RequestContext,
+  ): TracingParams | undefined {
+    try {
+      if (!this.executionEngine.mastra?.observability.getSelectedInstance({ requestContext })) {
+        return undefined;
+      }
+      const caller = args.tracingContext?.currentSpan;
+      const callerSnapshot = caller?.isValid ? caller.snapshot() : undefined;
+      return {
+        tracingPolicy: this.tracingPolicy,
+        tracingPolicies: {
+          ...nestedTracingPolicies(this.workflowSteps),
+          ...(this.tracingPolicy && { [this.workflowId]: this.tracingPolicy }),
+        },
+        parent: getWorkflowResumeTracingContext(caller),
+        ...(callerSnapshot && { parentSnapshot: withoutData(callerSnapshot) }),
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   private async awaitResult(
@@ -211,10 +257,11 @@ export class TemporalRun<
 
       if (failure) {
         const steps = toStepResults(input, failure.steps);
+        const trace = failure.traceId ? { traceId: failure.traceId, spanId: failure.spanId } : undefined;
         return (
           failure.tripwire
-            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps }
-            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps }
+            ? { status: 'tripwire', input, tripwire: failure.tripwire, state: initialState, steps, ...trace }
+            : { status: 'failed', input, error: toError(failure.error), state: initialState, steps, ...trace }
         ) as WorkflowResult<TState, TInput, TOutput, TSteps>;
       }
 
@@ -272,6 +319,7 @@ export class TemporalRun<
       | string[];
     label?: string;
     resumeData?: unknown;
+    tracingOptions?: unknown;
   }) {
     const step = Array.isArray(params.step) ? params.step.at(-1) : params.step;
     const stepId = typeof step === 'string' ? step : step?.id;
@@ -284,6 +332,7 @@ export class TemporalRun<
       ...(stepId !== undefined && { step: stepId }),
       ...(params.label !== undefined && { label: params.label }),
       resumeData,
+      ...(params.tracingOptions !== undefined && { tracingOptions: params.tracingOptions }),
     };
   }
 

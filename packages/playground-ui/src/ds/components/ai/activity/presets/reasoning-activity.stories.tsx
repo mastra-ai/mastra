@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { ReasoningActivity } from './reasoning-activity';
 
 const meta = {
@@ -29,18 +29,21 @@ export const Collapsed: Story = {
     const toggle = canvas.getByRole('button', { name: 'Reasoning' });
     await userEvent.click(toggle);
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(canvas.queryByText(Reloaded.args.text)).not.toBeInTheDocument();
+    await waitFor(() => expect(canvas.queryByText(Reloaded.args.text)).not.toBeInTheDocument());
   },
 };
 
+/** Streaming with no text yet, so there is nothing to open. */
 export const WaitingForText: Story = {
   args: { text: '', streaming: true },
 };
 
+/** The text shows as it arrives. */
 export const StreamingText: Story = {
   args: { text: 'The first file contains', streaming: true },
 };
 
+/** The provider kept its reasoning private. */
 export const Redacted: Story = {
   args: { text: '', redacted: true },
 };

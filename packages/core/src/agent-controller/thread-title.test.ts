@@ -96,6 +96,33 @@ describe('AgentController thread titles', () => {
     });
   });
 
+  it("doesn't tell another resource's session that took the same session id about a title", async () => {
+    const answer = Promise.withResolvers<void>();
+    const titleModel = createTextStreamModel('Log parser rewrite');
+    const generate = titleModel.doGenerate.bind(titleModel);
+    titleModel.doGenerate = async options => {
+      await answer.promise;
+      return generate(options);
+    };
+    const { controller, session, memory } = await startThread(titleModel);
+    const threadId = session.thread.getId()!;
+    await controller.deleteSession({ sessionId: 'test-session' });
+    const other = await controller.createSession({
+      id: 'test-session',
+      ownerId: 'other-owner',
+      resourceId: 'other-resource',
+    });
+    const events: AgentControllerEvent[] = [];
+    other.subscribe(event => events.push(event));
+
+    answer.resolve();
+    await vi.waitFor(async () => expect((await memory.getThreadById({ threadId }))?.title).toBe('Log parser rewrite'), {
+      timeout: 10_000,
+    });
+
+    expect(events.filter(event => event.type === 'thread_title_updated')).toEqual([]);
+  });
+
   it('re-names a thread on request, and tells the live session about it', async () => {
     const { controller, session, memory } = await startNamedThread();
     const threadId = session.thread.getId()!;

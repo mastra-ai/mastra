@@ -45,6 +45,19 @@ function notRetryable(error: unknown): boolean {
   return e?.isRetryable === false || e?.lastError?.isRetryable === false;
 }
 
+function inputFailure(error: unknown) {
+  if (error instanceof EmbeddingPaused) return;
+  const e = (error as { lastError?: unknown } | undefined)?.lastError ?? error;
+  const status = (e as { statusCode?: number } | undefined)?.statusCode;
+  const code = (e as { data?: { error?: { code?: unknown } } } | undefined)?.data?.error?.code;
+  if (!notRetryable(e)) return;
+  if ((status === 400 || status === 422) && (code === 'invalid_input' || code === 'context_length_exceeded'))
+    return 'rejected';
+  // A 400 or 422 can identify a bad request rather than a bad input. Isolate it,
+  // but never accept it as a keyword-only source without an explicit code.
+  if (status === 400 || status === 422) return 'isolate';
+}
+
 function pageInput(page: KnowledgePage) {
   const head = sliceByTokens([page.name, page.description].filter(Boolean).join('\n'), 0, MAX_HEAD_TOKENS);
   const room = Math.max(KNOWLEDGE_EMBED_CHUNK_TOKENS - estimateTokenCount(head) - 1, KNOWLEDGE_EMBED_CHUNK_TOKENS / 2);
@@ -91,7 +104,7 @@ export class KnowledgeSemanticIndex {
     private readonly storage: () => Promise<KnowledgeStorage>,
     private readonly embedderOptions?: MastraEmbeddingOptions,
     private readonly backfill = false,
-    private readonly pauseOnError?: (error: unknown) => boolean,
+    private readonly pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean,
   ) {
     if (!embedder.provider || !embedder.modelId)
       throw new Error('Knowledge requires a stable embedding provider and model ID');
@@ -99,7 +112,7 @@ export class KnowledgeSemanticIndex {
 
   // Keep permission to open a replacement local to this backfill, never a
   // mutable flag that concurrent foreground writes could inherit.
-  forBackfill(full = true, pauseOnError?: (error: unknown) => boolean) {
+  forBackfill(full = true, pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean) {
     const index = new KnowledgeSemanticIndex(
       this.vector,
       this.embedder,
@@ -208,37 +221,230 @@ export class KnowledgeSemanticIndex {
     return manifest;
   }
   // Model IDs do not determine dimensions: providers also accept output-size options.
-  // Probe once before the first batch, without sending any Knowledge content.
-  async preflight(manifest: SemanticManifest) {
-    if (manifest.vector.knowledgeIndexOptions) {
+  // Use a real publication when available, otherwise probe before reusing saved work.
+  private observedDimension?: number;
+  async preflight(manifest: SemanticManifest, restarting = false) {
+    if (manifest.vector.knowledgeIndexOptions || restarting) {
       const probe = await this.#retryEmbedding(() => this.#embed('dimension'));
-      manifest.vector.knowledgeIndexOptions(probe.length);
+      manifest.vector.knowledgeIndexOptions?.(probe.length);
+      this.observedDimension = probe.length;
     }
+  }
+  async verifyDimension(manifest: SemanticManifest, dimension: number) {
+    if (this.observedDimension === undefined) await this.preflight(manifest, true);
+    if (this.observedDimension !== dimension) throw new Error(MIGRATE);
+  }
+  async #isLive({ source, digest }: Revision) {
+    const store = await this.storage();
+    if (source.kind === 'page') {
+      const page = await store.getPage({ id: source.id, read: 'all' });
+      return !!page && !page.deletedAt && digest === pageDigest(page);
+    }
+    if (source.kind === 'note') {
+      const note = await store.getNote({ id: source.id, read: 'all' });
+      return !!note && !note.deletedAt && digest === noteDigest(note);
+    }
+    const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
+    return !!item && !item.deletedAt && digest === itemDigest(item);
   }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
     const manifest = await this.manifest();
-    const { source, digest } = revision;
-    const live = async () => {
-      if (this.currentSource && !(await this.currentSource())) return false;
-      const store = manifest.store;
-      if (source.kind === 'page') {
-        const page = await store.getPage({ id: source.id, read: 'all' });
-        return !!page && !page.deletedAt && digest === pageDigest(page);
-      }
-      if (source.kind === 'note') {
-        const note = await store.getNote({ id: source.id, read: 'all' });
-        return !!note && !note.deletedAt && digest === noteDigest(note);
-      }
-      if (source.kind !== 'item') return false;
-      const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
-      return !!item && !item.deletedAt && digest === itemDigest(item);
-    };
+    const live = async () => (!this.currentSource || (await this.currentSource())) && this.#isLive(revision);
     await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
+    if (this.backfill) this.observedDimension = embeddings[0]!.length;
+  }
+  /** Publishes one embed call's sources together and returns the positions it settled. */
+  async #publishTogether(entries: { revision: Revision; embeddings: number[][]; offset: number }[]) {
+    // A targeted job publishes one source, under its own checks.
+    if (entries.length < 2 || this.currentSource) return new Set<number>();
+    const manifest = await this.manifest();
+    const isLive = async (revisions: Revision[]) => {
+      const ids = revisions.flatMap(({ source }) => (source.kind === 'page' ? [source.id] : []));
+      const pages = ids.length ? await manifest.store.getPages({ ids, read: 'all' }) : [];
+      const digests = new Map(pages.map(page => [page.id, pageDigest(page)]));
+      return Promise.all(
+        revisions.map(revision =>
+          revision.source.kind === 'page'
+            ? digests.get(revision.source.id) === revision.digest
+            : this.#isLive(revision),
+        ),
+      );
+    };
+    try {
+      const settled = await manifest.publishTogether(entries, isLive);
+      if (this.backfill && settled.size) this.observedDimension = entries[0]!.embeddings[0]!.length;
+      return settled;
+    } catch {
+      // Publishing one at a time retries, and names the sources that still fail.
+      return new Set<number>();
+    }
   }
   async #retire(source: Source) {
     const manifest = await this.manifest();
     const current = await manifest.state();
     if (current) await manifest.retire(source, current.state.indexName);
+  }
+
+  /** Group a single ordered stream; never let SDK splitting hide a completed prefix. */
+  private async batchLimits() {
+    const model = this.embedder;
+    const size = 'maxEmbeddingsPerCall' in model ? await model.maxEmbeddingsPerCall : undefined;
+    const bytes = await Reflect.get(model, Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall'));
+    const tokens = await Reflect.get(model, Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall'));
+    return {
+      size: size && size > 0 ? Math.min(size, 100) : 1,
+      bytes: Number.isFinite(bytes) ? bytes : Infinity,
+      tokens: Number.isFinite(tokens) ? tokens : Infinity,
+    };
+  }
+
+  /** Publish each completed prefix before sending more inputs, including during bisection. */
+  async documentBatch(acceptRejected = false) {
+    const limits = await this.batchLimits();
+    // A worker can lose its listing cursor after publication. Only reuse an
+    // unfinished full scan, never a deliberate rebuild of an active index.
+    const manifest = this.backfill ? await this.manifest() : undefined;
+    const started = (await manifest?.state())?.state;
+    // A new scan may replace an earlier generation. A resumed scan with
+    // published pages cannot: it would leave the pages before the cursor behind.
+    const mayReplace = manifest?.awaitingFirstPublication;
+    type Document = {
+      revision: Revision;
+      offset: number;
+      remaining: number;
+      failed?: boolean;
+      done: (error?: { cause: unknown; offset: number; rejected: boolean }) => void;
+    };
+    type Entry = { doc: Document; text: string };
+    let pending: Entry[] = [];
+    let bytes = 0,
+      tokens = 0;
+    const fail = async (doc: Document, cause: unknown, rejected: boolean) => {
+      doc.failed = true;
+      if (rejected && acceptRejected) {
+        const { source, digest } = doc.revision;
+        try {
+          const owner = await this.manifest();
+          await owner.discardRejected(doc.revision, async () => (await this.sourceInput(source))?.digest === digest);
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          // Cleanup may already have detached the prefix. Resume at the start of this source.
+          doc.done({ cause: error, offset: 0, rejected: false });
+          return;
+        }
+      }
+      doc.done({ cause, offset: doc.offset, rejected });
+    };
+    const send = async (entries: Entry[]): Promise<void> => {
+      const batch = entries.filter(({ doc }) => !doc.failed);
+      if (!batch.length) return;
+      let vectors: number[][];
+      try {
+        vectors = await this.#retryEmbedding(async () =>
+          batch.length === 1
+            ? [await this.#embed(batch[0]!.text, 1)]
+            : this.#embedMany(
+                batch.map(e => e.text),
+                batch.length,
+              ),
+        );
+      } catch (error) {
+        const failure = inputFailure(error);
+        if (failure === 'isolate' && batch.length > 1) {
+          for (const entry of batch) await send([entry]);
+          return;
+        }
+        const rejected = failure === 'rejected';
+        if (rejected && batch.length > 1) {
+          const mid = Math.floor(batch.length / 2);
+          await send(batch.slice(0, mid));
+          await send(batch.slice(mid));
+          return;
+        }
+        for (const { doc } of batch) if (!doc.failed) await fail(doc, error, rejected);
+        return;
+      }
+      const parts: { doc: Document; revision: Revision; embeddings: number[][]; offset: number }[] = [];
+      for (const [i, { doc }] of batch.entries()) {
+        if (parts.at(-1)?.doc !== doc) parts.push({ doc, revision: doc.revision, embeddings: [], offset: doc.offset });
+        parts.at(-1)!.embeddings.push(vectors[i]!);
+      }
+      const settled = await this.#publishTogether(parts);
+      for (const [i, { doc, revision, embeddings, offset }] of parts.entries()) {
+        try {
+          if (!settled.has(i)) await this.#publish(revision, embeddings, offset);
+          doc.offset += embeddings.length;
+          doc.remaining -= embeddings.length;
+        } catch (error) {
+          doc.failed = true;
+          doc.done({ cause: error, offset: doc.offset, rejected: false });
+        }
+        if (!doc.failed && !doc.remaining) doc.done();
+      }
+    };
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      bytes = 0;
+      tokens = 0;
+      await send(batch);
+    };
+    const add = async (source: KnowledgePage | KnowledgeNote, from: number, done: Document['done']) => {
+      const note = 'text' in source;
+      const input = note ? undefined : pageInput(source);
+      const revision: Revision = note
+        ? { source: { kind: 'note', id: source.id, pageId: source.pageId }, digest: noteDigest(source) }
+        : { source: { kind: 'page', id: source.id }, digest: pageDigest(source) };
+      const texts = note
+        ? [source.text]
+        : input!.allChunks
+            .slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS)
+            .map(chunk => [input!.head, chunk].filter(Boolean).join('\n'));
+      if (manifest && started && !started.ready) {
+        const { batch } = await manifest.active(revision.source, started.indexName);
+        from = 0;
+        if (batch?.digest === revision.digest) {
+          // Publish earlier inputs before a probe can pause at this position.
+          if (this.observedDimension === undefined && pending.length) await flush();
+          if (this.observedDimension === undefined) {
+            try {
+              await this.preflight(manifest, true);
+            } catch (cause) {
+              if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+              done({ cause, offset: 0, rejected: false });
+              return texts.length;
+            }
+          }
+          if (started.dimension === this.observedDimension) {
+            from = batch.ids.length;
+            manifest.beginScan(started.generation, false);
+          } else if (!mayReplace) throw new Error(MIGRATE);
+        }
+      }
+      const doc: Document = { revision, offset: from, remaining: texts.length - from, done };
+      if (doc.remaining <= 0) done();
+      for (const text of texts.slice(from)) {
+        const length = Number.isFinite(limits.bytes) ? new TextEncoder().encode(text).length : 0;
+        const cost = estimateTokenCount(text);
+        if (
+          pending.length &&
+          (pending.length >= limits.size ||
+            bytes + length > limits.bytes ||
+            tokens + cost > Math.min(8192, limits.tokens))
+        )
+          await flush();
+        if (doc.failed) break;
+        if (length > limits.bytes || cost > limits.tokens) {
+          await fail(doc, new Error('Embedding input exceeds the model limit'), true);
+          break;
+        }
+        pending.push({ doc, text });
+        bytes += length;
+        tokens += cost;
+      }
+      return input?.allChunks.length ?? 1;
+    };
+    return { add, flush };
   }
 
   /**
@@ -251,6 +457,14 @@ export class KnowledgeSemanticIndex {
     if (page.isScope || page.deletedAt) {
       await this.removePage(page.id);
       return 0;
+    }
+    if (this.currentSource) {
+      const batch = await this.documentBatch();
+      const count = await batch.add(page, fromChunk, failure => {
+        if (failure) throw failure.cause;
+      });
+      await batch.flush();
+      return count;
     }
     const { head, allChunks } = pageInput(page);
     const chunks = allChunks.slice(0, KNOWLEDGE_MAX_PAGE_CHUNKS);
@@ -366,10 +580,17 @@ export class KnowledgeSemanticIndex {
     const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
     const stored = batches.slice(0, done).flat();
     const vectors = embeddings.slice(0, done).flat() as number[][];
-    for (const [i, entry] of stored.entries())
-      await this.#publish({ source: { kind: 'item', sequenceId, id: entry.item.id }, digest: hash(entry.text) }, [
-        vectors[i]!,
-      ]);
+    const parts = stored.map(({ item, text }, i) => ({
+      revision: { source: { kind: 'item' as const, sequenceId, id: item.id }, digest: hash(text) },
+      embeddings: [vectors[i]!],
+      offset: 0,
+    }));
+    for (let start = 0; start < parts.length; start += 100) {
+      const group = parts.slice(start, start + 100);
+      const settled = await this.#publishTogether(group);
+      for (const [i, { revision, embeddings }] of group.entries())
+        if (!settled.has(i)) await this.#publish(revision, embeddings);
+    }
     if (failed.at !== undefined) {
       const error = failed.error;
       if (error && typeof error === 'object') {
@@ -475,7 +696,7 @@ export class KnowledgeSemanticIndex {
 
   // Intercept doEmbed before the SDK can retry a selected error. Keep the
   // original receiver for providers that use private fields.
-  #sdkModel(): MastraEmbeddingModel<string> {
+  #sdkModel(documentInputs?: number): MastraEmbeddingModel<string> {
     const model = this.embedder;
     const pause = this.pauseOnError;
     if (!pause) return model;
@@ -485,7 +706,11 @@ export class KnowledgeSemanticIndex {
           return await Reflect.apply(target, model, args);
         } catch (error) {
           const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-          if (e?.statusCode !== 429 && e?.lastError?.statusCode !== 429 && pause(error) === true)
+          if (
+            e?.statusCode !== 429 &&
+            e?.lastError?.statusCode !== 429 &&
+            pause(error, documentInputs ? { inputCount: documentInputs } : undefined) === true
+          )
             throw new EmbeddingPaused('Embedding paused', { cause: error });
           throw error;
         }
@@ -534,8 +759,8 @@ export class KnowledgeSemanticIndex {
   }
 
   /** Through the SDK's `embed`, so `maxRetries`, `headers`, `providerOptions` and `telemetry` mean what they do elsewhere. */
-  async #embed(value: string): Promise<number[]> {
-    const model = this.#sdkModel();
+  async #embed(value: string, documentInputs?: number): Promise<number[]> {
+    const model = this.#sdkModel(documentInputs);
     const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
     const options = { value, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
     let embedding: number[] | undefined;
@@ -547,8 +772,8 @@ export class KnowledgeSemanticIndex {
     return embedding;
   }
 
-  async #embedMany(values: string[]): Promise<number[][]> {
-    const model = this.#sdkModel();
+  async #embedMany(values: string[], documentInputs?: number): Promise<number[][]> {
+    const model = this.#sdkModel(documentInputs);
     const { maxRetries, headers, providerOptions, telemetry } = this.embedderOptions ?? {};
     const options = { values, maxRetries, headers, providerOptions, experimental_telemetry: telemetry } as any;
     let embeddings: number[][] | undefined;

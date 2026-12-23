@@ -966,8 +966,13 @@ describe('Mastra Gateway routes with a tenant', () => {
       type: 'api_key',
       key: 'msk_factory',
     });
-    const { models } = (await (await app.request('/web/config/models')).json()) as { models: Array<{ id: string }> };
-    expect(models.map(m => m.id)).toContain('mastra/anthropic/claude-opus-5.5');
+    const { models } = (await (await app.request('/web/config/models')).json()) as {
+      models: Array<{ id: string; deprecated?: true }>;
+    };
+    const deprecatedById = new Map(models.map(m => [m.id, m.deprecated]));
+    expect(deprecatedById.has('mastra/anthropic/claude-opus-5.5')).toBe(true);
+    expect(deprecatedById.get('mastra/anthropic/claude-opus-5.5')).toBeUndefined();
+    expect(deprecatedById.get('mastra/anthropic/claude-opus-4.1')).toBe(true);
   });
 
   it('reuses the key the scope already has', async () => {
@@ -1319,6 +1324,14 @@ describe('GET /web/config/models', () => {
           hasApiKey: true,
           releaseDate: '2026-09-29',
         },
+        // Flagged rather than dropped: sessions already on it keep running.
+        {
+          id: 'anthropic/claude-opus-4-5',
+          modelName: 'claude-opus-4-5',
+          provider: 'anthropic',
+          hasApiKey: true,
+          deprecated: true as const,
+        },
         { id: 'openai/gpt-5.6', modelName: 'gpt-5.6', provider: 'openai', hasApiKey: false },
         { modelName: 'gemini', provider: 'google', hasApiKey: true }, // no id — dropped
       ],
@@ -1337,6 +1350,13 @@ describe('GET /web/config/models', () => {
           releaseDate: '2026-09-29',
           hasApiKey: true,
           reasoningOptions: fableReasoning,
+        },
+        {
+          id: 'anthropic/claude-opus-4-5',
+          provider: 'anthropic',
+          modelName: 'claude-opus-4-5',
+          deprecated: true,
+          hasApiKey: true,
         },
       ],
     });

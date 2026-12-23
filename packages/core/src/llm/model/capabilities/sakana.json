@@ -8,7 +8,7 @@
         "type": "toggle"
       }
     ],
-    "fugu-max-v2.0": [
+    "fugu-max": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]
@@ -20,19 +20,19 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "fugu-max": [
-      {
-        "type": "effort",
-        "values": ["high", "xhigh"]
-      }
-    ],
-    "fugu": [
+    "fugu-max-v2.0": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]
       }
     ],
     "fugu-ultra": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu": [
       {
         "type": "effort",
         "values": ["high", "xhigh"]

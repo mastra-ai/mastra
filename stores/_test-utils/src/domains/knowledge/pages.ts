@@ -53,6 +53,12 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       name: string,
       extra: Partial<{ key: string; description: string; body: string; position: string }> = {},
     ) => store.createPage({ parentId, name, provenance: alex, ...extra });
+    const move = (id: string, parentId: string) =>
+      store.movePage({ id, expectedVersion: 1, parentId, provenance: host });
+    const merge = (sourceId: string, targetId: string) =>
+      store.mergePages({ sourceId, targetId, sourceVersion: 1, provenance: host });
+    const note = (pageId: string, stampScopeIds: string[]) =>
+      store.addNote({ pageId, text: 'n', stampScopeIds, mentions: [], provenance: alex });
     /**
      * Seeds `count` children under `parent` (at `depth`) for the move-cap tests: in batches on stores
      * with `applyPageWrites`, else as concurrent creates with positions worked out up front.
@@ -1742,6 +1748,46 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           store.updatePage({ id: created.id, expectedVersion: 1, name: 'stale', provenance: host }),
           'KnowledgeConflictError',
         );
+      });
+
+      it.each<
+        [what: string, id: string, act: (f: Record<'acme' | 'globex' | 'parent' | 'child', string>) => Promise<unknown>]
+      >([
+        ['an empty key', 'PAGE_KEY_INVALID', f => page(f.acme, 'n', { key: '' })],
+        ['a key with a slash', 'PAGE_KEY_INVALID', f => page(f.acme, 'n', { key: 'private/key' })],
+        ['moving a page under itself', 'PAGE_MOVE_CYCLE', f => move(f.parent, f.parent)],
+        ['moving a page under its child', 'PAGE_MOVE_CYCLE', f => move(f.parent, f.child)],
+        ['moving a scope page', 'SCOPE_PAGE_FIXED', f => move(f.acme, f.globex)],
+        ['merging a page into itself', 'PAGE_MERGE_CYCLE', f => merge(f.parent, f.parent)],
+        ['merging a page into its child', 'PAGE_MERGE_CYCLE', f => merge(f.parent, f.child)],
+        ['merging a scope page', 'SCOPE_PAGE_FIXED', f => merge(f.acme, f.parent)],
+        [
+          'deleting a scope page',
+          'SCOPE_PAGE_FIXED',
+          f => store.deletePage({ id: f.acme, expectedVersion: 1, deletedBy: 'host' }),
+        ],
+        ['a note without stamps', 'NOTE_STAMP_REQUIRED', f => note(f.parent, [])],
+        ['a note stamped with a page', 'NOTE_STAMP_INVALID', f => note(f.parent, [f.child])],
+        [
+          'a restamp without stamps',
+          'NOTE_STAMP_REQUIRED',
+          async f => {
+            const { id, version } = await note(f.parent, [f.acme]);
+            return store.restampNote({ id, expectedVersion: version, stampScopeIds: [], provenance: host });
+          },
+        ],
+      ])('refuses %s with a stable ID and no submitted text in its logged form', async (_what, id, act) => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const parent = await page(acme.id, 'parent');
+        const child = await page(parent.id, 'child');
+        const error = await act({ acme: acme.id, globex: globex.id, parent: parent.id, child: child.id }).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        expect(error).toMatchObject({ id: `KNOWLEDGE_${id}` });
+        const logged = JSON.stringify([error, String(error)]);
+        for (const text of ['private', acme.id, parent.id, child.id]) expect(logged).not.toContain(text);
       });
 
       it('moves a subtree to another scope in one step', async () => {

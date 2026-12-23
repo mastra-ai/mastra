@@ -213,6 +213,11 @@ export interface Standin {
   database: DatabaseState;
   /** Answer every request as the API does when the route isn't mounted for the org. */
   notAvailable: boolean;
+  /**
+   * Refuse an unbounded read (`perPage: false`, `getItemsByVersion`) of more rows than this with 400
+   * `RESULT_TOO_LARGE`, as the Platform does above its cap.
+   */
+  maxRows: number | undefined;
   /** Resolves once every request has finished, including ones the client stopped waiting for. */
   idle(): Promise<void>;
   reset(): void;
@@ -231,6 +236,7 @@ export async function startStandin({ storage, readOnlyToken, allowTenancy }: Sta
     fault: undefined,
     database: 'ready',
     notAvailable: false,
+    maxRows: undefined,
     async idle() {
       while (inFlight.size) await Promise.allSettled([...inFlight]);
     },
@@ -241,6 +247,7 @@ export async function startStandin({ storage, readOnlyToken, allowTenancy }: Sta
       this.fault = undefined;
       this.database = 'ready';
       this.notAvailable = false;
+      this.maxRows = undefined;
     },
   };
 
@@ -319,6 +326,18 @@ export async function startStandin({ storage, readOnlyToken, allowTenancy }: Sta
       const method = (store as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name]!;
       standin.runs.set(op, (standin.runs.get(op) ?? 0) + 1);
       const result = await method.apply(store, args);
+      const unbounded =
+        name === 'getItemsByVersion' ||
+        (first as { pagination?: { perPage?: unknown } } | undefined)?.pagination?.perPage === false;
+      const rows = Array.isArray(result) ? result : Object.values(result ?? {}).find(Array.isArray);
+      if (unbounded && standin.maxRows !== undefined && (rows?.length ?? 0) > standin.maxRows)
+        throw new StorageOperationError(400, {
+          name: 'MastraError',
+          id: 'RESULT_TOO_LARGE',
+          category: 'USER',
+          domain: 'STORAGE',
+          detail: `More than ${standin.maxRows} rows: read them in pages`,
+        });
 
       if (fault && 'runThen' in fault) return answer(faultResponse(fault.runThen));
       if (fault && 'runThenHang' in fault) await sleep(fault.runThenHang);

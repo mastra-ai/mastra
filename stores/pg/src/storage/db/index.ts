@@ -435,6 +435,9 @@ END
 $mastra_timestamps_trigger$;`;
 }
 
+/** How long a concurrent index build may wait on one lock. Doesn't limit the build itself. */
+const INDEX_LOCK_TIMEOUT_MS = 5000;
+
 /**
  * Internal config for PgDB - accepts already-resolved client
  */
@@ -1825,7 +1828,14 @@ export class PgDB extends MastraBase {
     }
   }
 
-  async createIndex(options: CreateIndexOptions): Promise<void> {
+  /**
+   * A concurrent build that stays blocked by another transaction is skipped with a
+   * warning, and the next init rebuilds it. A unique index is never skipped, because
+   * writes would go unchecked without it: its build waits for as long as it takes.
+   *
+   * Returns whether the index is known to be in place.
+   */
+  async createIndex(options: CreateIndexOptions): Promise<boolean> {
     try {
       const {
         name,
@@ -1847,7 +1857,7 @@ export class PgDB extends MastraBase {
       });
 
       const snapshot = this.schemaSnapshot;
-      if (snapshot?.indexes.has(name)) return;
+      if (snapshot?.indexes.has(name)) return true;
 
       const uniqueStr = unique ? 'UNIQUE ' : '';
       const concurrentStr = concurrent && !this.isTableCreatedInThisInit(table) ? 'CONCURRENTLY ' : '';
@@ -1869,9 +1879,9 @@ export class PgDB extends MastraBase {
       const quotedIndexName = `"${parseSqlIdentifier(name, 'index name')}"`;
       const sql = `CREATE ${uniqueStr}INDEX ${concurrentStr}IF NOT EXISTS ${quotedIndexName} ON ${fullTableName} ${methodStr}(${columnsStr})${withStr}${tablespaceStr}${whereStr}`;
 
-      if (await buildIndex(this.client, schemaName, name, () => this.timedIndexBuild(name, sql), this.logger)) {
-        snapshot?.indexes.add(name);
-      }
+      const built = await this.buildIndexOrSkip(name, schemaName, sql, !!concurrentStr && !unique);
+      if (built) snapshot?.indexes.add(name);
+      return built;
     } catch (error) {
       throw new MastraError(
         {
@@ -1900,15 +1910,9 @@ export class PgDB extends MastraBase {
   async createIndexFromStatement(indexName: string, sql: string): Promise<void> {
     const snapshot = this.schemaSnapshot;
     if (snapshot?.indexes.has(indexName)) return;
-    if (
-      await buildIndex(
-        this.client,
-        this.schemaName || 'public',
-        indexName,
-        () => this.timedIndexBuild(indexName, sql),
-        this.logger,
-      )
-    ) {
+    // Doesn't match CREATE UNIQUE INDEX, which must not be skipped.
+    const canSkip = /^\s*CREATE\s+INDEX\s+CONCURRENTLY\b/i.test(sql);
+    if (await this.buildIndexOrSkip(indexName, this.schemaName || 'public', sql, canSkip)) {
       snapshot?.indexes.add(indexName);
     }
   }
@@ -1921,10 +1925,41 @@ export class PgDB extends MastraBase {
     return this.schemaSnapshot?.createdTables.has(tableName) ?? false;
   }
 
-  private async timedIndexBuild(indexName: string, sql: string): Promise<void> {
+  /** Returns whether the index is known to be valid. */
+  private async buildIndexOrSkip(
+    indexName: string,
+    schemaName: string,
+    sql: string,
+    limitLockWait: boolean,
+  ): Promise<boolean> {
+    let lockTimedOut = false;
+    const build = async () => {
+      try {
+        await this.timedIndexBuild(indexName, sql, limitLockWait);
+      } catch (error) {
+        lockTimedOut = limitLockWait && (error as { code?: string } | null)?.code === '55P03';
+        throw error;
+      }
+    };
+    try {
+      return await buildIndex(this.client, schemaName, indexName, build, this.logger);
+    } catch (error) {
+      if (!lockTimedOut) throw error;
+      this.logger.warn(
+        `Index ${indexName} was not built because another transaction is blocking it; skipping until the next startup`,
+      );
+      return false;
+    }
+  }
+
+  private async timedIndexBuild(indexName: string, sql: string, limitLockWait: boolean): Promise<void> {
     const startedAt = Date.now();
     this.logger.info(`Creating index ${indexName}`);
-    await this.client.none(sql);
+    if (limitLockWait && this.client.noneWithLockTimeout) {
+      await this.client.noneWithLockTimeout(sql, INDEX_LOCK_TIMEOUT_MS);
+    } else {
+      await this.client.none(sql);
+    }
     this.logger.info(`Created index ${indexName} in ${Date.now() - startedAt}ms`);
   }
 
