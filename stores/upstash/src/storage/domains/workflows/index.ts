@@ -1,3 +1,4 @@
+import { restoreToolArgsOrder, saveToolArgsOrder } from '@internal/core/tool-args-order';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
@@ -200,7 +201,7 @@ export class WorkflowsUpstash extends WorkflowsStorage {
     return {
       workflowName: row.workflow_name,
       runId: row.run_id,
-      snapshot: parsedSnapshot,
+      snapshot: restoreToolArgsOrder(parsedSnapshot),
       createdAt: ensureDate(row.createdAt)!,
       updatedAt: ensureDate(row.updatedAt)!,
       resourceId: row.resourceId,
@@ -575,14 +576,14 @@ ${SNAPSHOT_IDENTITY_LUA}
         [
           String(legacyKeys.length),
           stepId,
-          JSON.stringify(result),
+          JSON.stringify(result, saveToolArgsOrder),
           JSON.stringify(requestContext),
           now,
           WORKFLOW_NAMESPACE,
           workflowName,
           runId,
           String(Date.now()),
-          state === undefined ? '' : JSON.stringify(state),
+          state === undefined ? '' : JSON.stringify(state, saveToolArgsOrder),
           TABLE_WORKFLOW_SNAPSHOT,
         ],
         check,
@@ -597,7 +598,7 @@ ${SNAPSHOT_IDENTITY_LUA}
       }
 
       const snapshot = typeof data.snapshot === 'string' ? JSON.parse(data.snapshot) : data.snapshot;
-      return snapshot.context;
+      return restoreToolArgsOrder(snapshot.context);
     } catch (error) {
       if (error instanceof MastraError) throw error;
       throw new MastraError(
@@ -774,7 +775,7 @@ ${SNAPSHOT_IDENTITY_LUA}
         [canonicalKey, ...legacyKeys],
         [
           String(legacyKeys.length),
-          JSON.stringify(state),
+          JSON.stringify(state, saveToolArgsOrder),
           now,
           expectedStatusJson,
           WORKFLOW_NAMESPACE,
@@ -798,7 +799,7 @@ ${SNAPSHOT_IDENTITY_LUA}
       }
 
       const snapshot = typeof data.snapshot === 'string' ? JSON.parse(data.snapshot) : data.snapshot;
-      return snapshot;
+      return restoreToolArgsOrder(snapshot);
     } catch (error) {
       if (error instanceof MastraError) throw error;
       throw new MastraError(
@@ -928,7 +929,14 @@ ${SNAPSHOT_IDENTITY_LUA}
         return 1
         `,
         [canonicalKey, ...legacyKeys],
-        [String(legacyKeys.length), JSON.stringify(record), namespace, workflowName, runId, TABLE_WORKFLOW_SNAPSHOT],
+        [
+          String(legacyKeys.length),
+          JSON.stringify(record, saveToolArgsOrder),
+          namespace,
+          workflowName,
+          runId,
+          TABLE_WORKFLOW_SNAPSHOT,
+        ],
         check,
       );
     } catch (error) {
@@ -958,7 +966,9 @@ ${SNAPSHOT_IDENTITY_LUA}
     try {
       const data = await this.getWorkflowRunRecord({ namespace, runId, workflowName });
       if (!data) return null;
-      return typeof data.snapshot === 'string' ? (JSON.parse(data.snapshot) as WorkflowRunState) : data.snapshot;
+      return restoreToolArgsOrder(
+        typeof data.snapshot === 'string' ? (JSON.parse(data.snapshot) as WorkflowRunState) : data.snapshot,
+      );
     } catch (error) {
       throw new MastraError(
         {
