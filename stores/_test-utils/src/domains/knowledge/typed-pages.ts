@@ -30,6 +30,73 @@ export function createKnowledgeTypedPageTests(
       expect(await read(ordinary.id)).toEqual(ordinary);
       return { store, ordinary, read, parentId: scope.id };
     }
+    it('writes page records in a batch, and refuses a batched update that would drop one', async () => {
+      const { store, ordinary, read, parentId } = await setup();
+      if (!store.applyPageWrites) return;
+      expect(store.getCapabilities().supportsBatchedPageRecords).toBe(true);
+      const record = { type: 'issue', properties: { status: 'open', 'a.b': null } };
+      const typed = await store.createPage({ parentId, name: 'Typed', provenance, record });
+      const create = (id: string, position: string) => ({
+        op: 'create' as const,
+        id,
+        scopeId: parentId,
+        parentId,
+        name: id,
+        position,
+        depth: 1,
+        provenance,
+      });
+      await store.applyPageWrites({
+        writes: [
+          { ...create('batch-typed', 'x1'), record },
+          create('batch-plain', 'x2'),
+          {
+            op: 'update',
+            id: typed.id,
+            scopeId: parentId,
+            expectedVersion: 1,
+            body: 'edited',
+            provenance,
+            record: { ...record, properties: { status: 'closed' } },
+          },
+          { op: 'update', id: ordinary.id, scopeId: parentId, expectedVersion: 1, body: 'edited', provenance },
+        ],
+      });
+      expect(await read('batch-typed')).toMatchObject({ ...record, version: 1 });
+      const plain = await read('batch-plain');
+      expect(plain).toMatchObject({ name: 'batch-plain' });
+      expect(plain).not.toHaveProperty('properties');
+      expect(await read(typed.id)).toMatchObject({ type: 'issue', properties: { status: 'closed' }, version: 2 });
+      expect(await read(ordinary.id)).toMatchObject({ body: 'edited' });
+      await store.applyPageWrites({
+        writes: [
+          {
+            op: 'move',
+            id: 'batch-typed',
+            fromScopeId: parentId,
+            scopeId: parentId,
+            parentId: ordinary.id,
+            expectedVersion: 1,
+            depth: 2,
+            position: 'a0',
+            provenance,
+            record,
+          },
+        ],
+      });
+      expect(await read('batch-typed')).toMatchObject({ ...record, parentId: ordinary.id, version: 2 });
+      // An older Core sends no records: a strict collection stays closed to its batches.
+      const queue = await store.createPage({
+        parentId,
+        name: 'Queue',
+        provenance,
+        record: { requireStrictPages: true },
+      });
+      await expect(
+        store.applyPageWrites({ writes: [{ ...create('stray', 'a0'), parentId: queue.id, depth: 2 }] }),
+      ).rejects.toThrow();
+      expect(await read('stray')).toBeNull();
+    });
     it('filters readable pages and their notes by exact properties before ranking and pagination', async () => {
       const { store, parentId } = await setup();
       const properties = { status: 'open', threadId: 't1', 'a.b': false, due: null };

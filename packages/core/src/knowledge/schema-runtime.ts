@@ -43,14 +43,14 @@ export class KnowledgeSchemaRuntime {
 
   constructor(
     config: Record<string, KnowledgePropertySchema>,
-    private readonly getStorage: () => Promise<KnowledgeStorage>,
+    private readonly getStorage: () => Promise<Pick<KnowledgeStorage, 'getSchemas'>>,
     private readonly warn: (message: string) => void,
   ) {
     this.#config = config;
   }
 
   /** Reads the current registration through the write transaction, never the root connection. */
-  inTransaction(storage: KnowledgeStorage): KnowledgeSchemaRuntime {
+  inTransaction(storage: Pick<KnowledgeStorage, 'getSchemas'>): KnowledgeSchemaRuntime {
     return new KnowledgeSchemaRuntime(this.#config, async () => storage, this.warn);
   }
 

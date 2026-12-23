@@ -95,6 +95,67 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     }
   });
 
+  it('saves pages with a type and properties in as few statements, however many there are', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    class Tickets extends KnowledgeImporter({
+      id: 'tickets',
+      label: 'Tickets',
+      propertySchemas: {
+        ticket: {
+          types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+        },
+      },
+    }) {
+      async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'typed-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Tickets({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: query.mock.calls.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    /** The first is plain; half the rest name a schema, half only carry properties. */
+    const typed = (ops: KnowledgeImporterOp[], count: number) =>
+      ops.map((op, i) =>
+        op.op === 'upsert' && i
+          ? {
+              ...op,
+              item: { ...op.item, properties: { count }, ...(i % 2 ? { schema: 'ticket', type: 'issue' } : {}) },
+            }
+          : op,
+      ) as KnowledgeImporterOp[];
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    const taken: number[] = [];
+    for (const n of [5, 20, 40]) {
+      const created = await flush(typed(pages(n, `c${n}`), 1));
+      expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
+      const edited = await flush(typed(pages(n, `c${n}`, 'edited'), 2));
+      expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
+      taken.push(created.statements, edited.statements);
+    }
+    // One more than a plain save: the stored property schemas are read once.
+    expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(62);
+  });
+
   it('saves pages whose name more than 99 pages share in as few statements', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
     await pool.query(`CREATE SCHEMA ${schemaName}`);
