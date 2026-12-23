@@ -515,6 +515,12 @@ type ScopeDeclaration = { source: string; scopes: KnowledgeScopeDeclarations; ex
 
 const CODE_SCOPES_APP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+function isPlainObject(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
 function scopeDeclaration(codeScopes: KnowledgeCodeScopes): ScopeDeclaration {
   const { app, declarations, expectedVersion } = codeScopes ?? {};
   if (typeof app !== 'string' || !CODE_SCOPES_APP.test(app)) {
@@ -523,13 +529,28 @@ function scopeDeclaration(codeScopes: KnowledgeCodeScopes): ScopeDeclaration {
         'digits, dots, dashes or underscores, starting with a letter or digit.',
     );
   }
-  if (!declarations || typeof declarations !== 'object' || Array.isArray(declarations)) {
-    throw new TypeError('PlatformKnowledge `codeScopes.declarations` takes scope declarations keyed by scope pattern.');
+  // A scope missing from the set leaves code, so anything JSON would drop or empty is refused here.
+  if (!isPlainObject(declarations)) {
+    throw new TypeError(
+      'PlatformKnowledge `codeScopes.declarations` takes a plain object of scope declarations keyed by scope pattern.',
+    );
+  }
+  for (const [key, value] of Object.entries(declarations)) {
+    if (!isPlainObject(value)) {
+      throw new TypeError(
+        `PlatformKnowledge \`codeScopes.declarations\` needs an object for "${key}". To drop a scope from code, leave its key out.`,
+      );
+    }
   }
   if (expectedVersion !== undefined && (!Number.isInteger(expectedVersion) || expectedVersion < 0)) {
     throw new TypeError('PlatformKnowledge `codeScopes.expectedVersion` takes the config version a conflict reported.');
   }
-  return { source: app, scopes: declarations, ...(expectedVersion !== undefined && { expectedVersion }) };
+  // Copied, so later edits to the app's object can't change what is sent.
+  return {
+    source: app,
+    scopes: structuredClone({ ...declarations }),
+    ...(expectedVersion !== undefined && { expectedVersion }),
+  };
 }
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
 
