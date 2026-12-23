@@ -208,6 +208,20 @@ describeForAllEngines('model generation span links to the provider response', en
     });
   });
 
+  it('records the cost a custom provider reports under its own name', async () => {
+    const reported = (cost: number) => ({ opper: { cost } });
+    const { generation } = await runTwoSteps({
+      model: scriptedModel(step =>
+        fromParts(step === 1 ? toolCallStep(1, reported(0.25)) : textStep(2, reported(0.5))),
+      ),
+    });
+
+    expect(generation?.attributes?.costContext).toMatchObject({
+      estimatedCost: 0.75,
+      costMetadata: { source: 'provider_reported', sdkCostField: 'opper.cost', reportedStepCount: 2 },
+    });
+  });
+
   it('records no response when the last step is aborted mid-stream', async () => {
     const controller = new AbortController();
     const { generation } = await runTwoSteps({
