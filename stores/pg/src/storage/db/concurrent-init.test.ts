@@ -49,6 +49,13 @@ function captureIndexStatements(client: DbClient) {
     record(args[0]);
     return none(...args);
   };
+  const noneWithLockTimeout = client.noneWithLockTimeout?.bind(client);
+  if (noneWithLockTimeout) {
+    client.noneWithLockTimeout = async (...args) => {
+      record(args[0]);
+      return noneWithLockTimeout(...args);
+    };
+  }
   const transaction = client.tx.bind(client);
   client.tx = callback =>
     transaction(async tx => {
@@ -621,12 +628,13 @@ describe('concurrent first boot (COR-1495)', () => {
   it.each(['recovers', 'exhausts', 'finishes past the observation deadline'] as const)(
     'a real builder %s',
     async scenario => {
+      const isLongBuild = scenario === 'finishes past the observation deadline';
       const name = await schema();
       const lockKey = Math.floor(Math.random() * 1000000000);
       await admin.query(`CREATE TABLE "${name}".items (value text); INSERT INTO "${name}".items VALUES ('indexed')`);
       await admin.query(`CREATE FUNCTION "${name}".locked_value(value text) RETURNS text
       LANGUAGE plpgsql IMMUTABLE PARALLEL UNSAFE AS $$ BEGIN
-        PERFORM pg_advisory_xact_lock(${lockKey}); RETURN value; END $$`);
+        PERFORM ${isLongBuild ? 'pg_sleep(30.1)' : `pg_advisory_xact_lock(${lockKey})`}; RETURN value; END $$`);
       const controller = await admin.connect();
       const pool = new Pool({
         connectionString,
@@ -637,10 +645,10 @@ describe('concurrent first boot (COR-1495)', () => {
       const client = new PoolAdapter(pool);
       const errors: string[] = [];
       const statements = captureIndexStatements(client);
-      const none = client.none.bind(client);
-      client.none = async (...args) => {
+      const build = client.noneWithLockTimeout.bind(client);
+      client.noneWithLockTimeout = async (...args) => {
         try {
-          return await none(...args);
+          return await build(...args);
         } catch (error) {
           if (typeof error === 'object' && error !== null && 'code' in error) errors.push(String(error.code));
           throw error;
@@ -661,14 +669,12 @@ describe('concurrent first boot (COR-1495)', () => {
         for (let attempt = 1; attempt <= (scenario === 'exhausts' ? 3 : 1); attempt++) {
           await waitFor(async () => {
             const { rows } = await admin.query(
-              `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event = 'advisory'`,
-              [`${name}_deadlock`],
+              `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event = $2`,
+              [`${name}_deadlock`, isLongBuild ? 'PgSleep' : 'advisory'],
             );
             return rows.length > 0;
           });
-          if (scenario === 'finishes past the observation deadline') {
-            await delay(30100);
-          } else {
+          if (!isLongBuild) {
             await controller.query(`LOCK TABLE "${name}".items IN ACCESS EXCLUSIVE MODE`);
           }
           await controller.query('COMMIT');

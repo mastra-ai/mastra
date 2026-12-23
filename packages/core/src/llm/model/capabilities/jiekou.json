@@ -89,40 +89,16 @@
     "zai-org/glm-4.7-flash"
   ],
   "reasoning": {
-    "claude-sonnet-4-5-20250929": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
-    "gpt-5.2": [
+    "gpt-5.2-pro": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["medium", "high", "xhigh"]
       }
     ],
-    "gpt-5.2-codex": [
+    "gpt-5.1": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "gpt-5.1-codex": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "gpt-5-nano": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "gpt-5-pro": [
-      {
-        "type": "effort",
-        "values": ["high"]
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "gpt-5-mini": [
@@ -131,16 +107,10 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "o3": [
+    "gemini-3-flash-preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "gpt-5.2-pro": [
-      {
-        "type": "effort",
-        "values": ["medium", "high", "xhigh"]
       }
     ],
     "claude-opus-4-5-20251101": [
@@ -153,22 +123,16 @@
         "min": 1024
       }
     ],
-    "claude-haiku-4-5-20251001": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
-    "gpt-5.1": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "gemini-3-flash-preview": [
+    "gpt-5.1-codex": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "claude-sonnet-4-5-20250929": [
+      {
+        "type": "budget_tokens",
+        "min": 1024
       }
     ],
     "gpt-5.1-codex-mini": [
@@ -185,6 +149,42 @@
       {
         "type": "budget_tokens",
         "min": 1024
+      }
+    ],
+    "gpt-5.2-codex": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "gpt-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "o3": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "claude-haiku-4-5-20251001": [
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
+    "gpt-5-pro": [
+      {
+        "type": "effort",
+        "values": ["high"]
+      }
+    ],
+    "gpt-5-nano": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
     "zai-org/glm-4.5": [
