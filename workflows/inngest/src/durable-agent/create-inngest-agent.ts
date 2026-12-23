@@ -70,6 +70,7 @@ import {
   validateModelTimeoutSettings,
   DurableStepIds,
   fireDurableErrorHooks,
+  adoptResumeReportCallbacks,
   callerReportCallbacks,
   runOptionSources,
 } from '@mastra/core/agent/durable';
@@ -2245,6 +2246,11 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
       // budget on the resume call wins, otherwise the original run's budget from
       // its registry entry (warm) or persisted workflow input (cold).
       const resumedInput = (await resumableSnapshot.catch(() => undefined))?.snapshot?.context?.input;
+      const runSourcesAtResume = resumedInput?.options?.optionSources ?? existingRegistryEntry?.optionSources;
+      const resumeSources = runOptionSources(callbackOptions, resumeMerge.defaults);
+      // A failure reported before a worker runs the resume, such as its deadline, fires the defaults callback
+      // the resume's reader leaves to the run.
+      adoptResumeReportCallbacks(existingEntry, runSourcesAtResume, resumeSources, resumeMerge.defaults);
       const { clear: clearTotalTimeout, deadline: segmentDeadline } = armTotalTimeout(
         existingEntry,
         abortController,
@@ -2305,11 +2311,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
       const resumeSegmentSpan = existingEntry.resumeAgentSpan ?? existingEntry.agentSpan;
       // The run's step fires a default report callback the run took from `defaultOptions`. This resume's
       // reader still fires a callback the resume passed.
-      const reportCallbacks = callerReportCallbacks(
-        callbackOptions,
-        resumedInput?.options?.optionSources ?? existingRegistryEntry?.optionSources,
-        runOptionSources(callbackOptions, resumeMerge.defaults),
-      );
+      const reportCallbacks = callerReportCallbacks(callbackOptions, runSourcesAtResume, resumeSources);
       // Re-subscribe to the stream
       const {
         output,

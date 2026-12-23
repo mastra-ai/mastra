@@ -1290,6 +1290,49 @@ describe('InngestAgent parity surface', () => {
         sendSpy.mockRestore();
       }
     });
+
+    it('calls the onError the Agent defaultOptions give a cold resume when its deadline passes before a worker runs it', async () => {
+      const reported: unknown[] = [];
+      const durableAgent = makeAgentWithDynamicDefaults('default-callbacks-resume-deadline', ({ requestContext }) => ({
+        onError: () => void reported.push(requestContext.get('caller')),
+      }));
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({
+          getStore: async () => ({
+            loadWorkflowSnapshot: vi.fn().mockResolvedValue({
+              value: {},
+              // The run took onError from defaultOptions, so the resume's reader leaves it to the run.
+              context: {
+                input: {
+                  options: { optionSources: { onError: 'defaults' }, modelSettings: { timeout: { totalMs: 50 } } },
+                },
+              },
+              status: 'suspended',
+              suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+              requestContext: { caller: 'starter' },
+            }),
+            deleteWorkflowRunById: vi.fn(),
+          }),
+        }),
+      });
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-deadline-run';
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+
+      const result = await durableAgent.resume(
+        runId,
+        { approved: true },
+        { requestContext: new RequestContext([['caller', 'resumer']]) },
+      );
+      try {
+        await vi.waitFor(() => expect(reported).toHaveLength(1));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(reported).toEqual(['resumer']);
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
   });
 
   it('continues the existing thread run when resume() finds a live continuation', async () => {

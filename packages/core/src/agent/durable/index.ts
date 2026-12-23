@@ -244,6 +244,7 @@ export {
 } from './utils/fire-run-hooks';
 export { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
 export {
+  adoptResumeReportCallbacks,
   callerReportCallbacks,
   restoreRunDefaults,
   runOptionSources,

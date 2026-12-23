@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -106,4 +107,58 @@ describe.each(['warm', 'cold'] as const)('a durable run resumed on a %s process'
       expect(event.error).toMatchObject({ message: expect.stringContaining('unavailable') });
     },
   );
+
+  it("reports a failure before the resume runs to the onError the Agent's defaultOptions give the caller that resumed it", async () => {
+    const storage = new InMemoryStore();
+    const reported: unknown[] = [];
+    const agent = new Agent({
+      id: 'archiver',
+      name: 'Archiver',
+      instructions: 'You archive items.',
+      model: model() as LanguageModelV2,
+      tools: {
+        archive: createTool({
+          id: 'archive',
+          description: 'Archive an item',
+          inputSchema: z.object({ item: z.string() }),
+          requireApproval: true,
+          execute: async () => ({ ok: true }),
+        }),
+      },
+      // A function builds new callbacks on every resolution.
+      defaultOptions: ({ requestContext }) => ({ onError: () => void reported.push(requestContext.get('caller')) }),
+    });
+    const starter = createDurableAgent({ agent, pubsub });
+    new Mastra({ agents: { archiver: starter }, logger: false, storage, pubsub });
+    let suspended = false;
+    const started = await starter.stream('Archive a', {
+      requestContext: new RequestContext([['caller', 'starter']]),
+      onSuspended: () => {
+        suspended = true;
+      },
+    });
+    await vi.waitFor(() => expect(suspended).toBe(true));
+    await ExecutionFence.getLocalActive(started.runId)?.whenSettled;
+
+    let resumer = starter;
+    if (processKind === 'cold') {
+      globalRunRegistry.delete(started.runId);
+      resumer = createDurableAgent({ agent, pubsub });
+      new Mastra({ agents: { archiver: resumer }, logger: false, storage, pubsub });
+    }
+    vi.spyOn(resumer.getWorkflow(), 'createRun').mockRejectedValue(new Error('workflow unavailable'));
+
+    const resumed = await resumer.resume(
+      started.runId,
+      { approved: true },
+      { requestContext: new RequestContext([['caller', 'resumer']]) },
+    );
+    for await (const _ of resumed.fullStream) {
+      // drain
+    }
+
+    await vi.waitFor(() => expect(reported).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(reported).toEqual(['resumer']);
+  });
 });

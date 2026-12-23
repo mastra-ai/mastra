@@ -316,7 +316,7 @@ import { fireDurableAbortHooks, fireDurableErrorHooks } from './durable/utils/fi
 import { DurableProcessorRebuildError, rebuildProcessorPipeline } from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
-import { callerReportCallbacks, resumedRunSources, runOptionSources } from './durable/utils/run-defaults';
+import { adoptResumeReportCallbacks, callerReportCallbacks, runOptionSources } from './durable/utils/run-defaults';
 import { readRunThread, restoreRunMemoryContext } from './durable/utils/run-thread';
 import { hydrateMessageListState, latestMessageListState } from './durable/workflows/shared/message-list-state';
 import type { AgentRunLog, AgentRunOwner } from './execution-engine';
@@ -16203,8 +16203,13 @@ export class Agent<
         reg.toolsSegment = undefined;
         reg.toolsRequestContext = undefined;
       }
-      // A failure reported for this resume fires a defaults callback the resume's reader leaves to the run.
-      reg.optionSources = resumedRunSources(persistedInput?.options?.optionSources, resumeSources);
+      // A failure reported for this resume fires the defaults callback the resume's reader leaves to the run.
+      adoptResumeReportCallbacks(
+        reg,
+        persistedInput?.options?.optionSources,
+        resumeSources,
+        (resolvedOptions as any)[RESOLVED_DEFAULT_OPTIONS],
+      );
     }
 
     // Install a fresh abort controller for the resumed segment. The original

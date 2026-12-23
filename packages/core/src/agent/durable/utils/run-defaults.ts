@@ -133,6 +133,24 @@ export function defaultReportCallbacks(
   return slots;
 }
 
+/**
+ * Has the resumed run fire the report callbacks the resume took from the Agent's `defaultOptions`. The
+ * registry entry holds those resolved for the caller that started the run, and a failure before the
+ * resumed run's first step reports through it.
+ * @param sources Where the run's options came from
+ * @param resumeSources Where the resume's options came from
+ * @param resumeDefaults The Agent's `defaultOptions` the resume resolved
+ */
+export function adoptResumeReportCallbacks(
+  entry: RunRegistryEntry,
+  sources: RunOptionSources | undefined,
+  resumeSources: RunOptionSources | undefined,
+  resumeDefaults: Partial<Record<ReportCallback, unknown>> | undefined,
+) {
+  entry.optionSources = resumedRunSources(sources, resumeSources);
+  Object.assign(entry, defaultReportCallbacks(resumeDefaults, entry.optionSources));
+}
+
 /** The registry slot holding each option `restoreRunDefaults` restores. */
 export const RUN_DEFAULT_SLOTS = {
   stopWhen: 'stopWhen',
