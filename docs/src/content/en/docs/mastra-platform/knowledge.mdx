@@ -146,7 +146,26 @@ Declaring a new scope type needs an organization access token with the `org:sett
 
 When you remove a key from `declarations`, its scope type and pages stay on the instance. If no other app declares that scope type, Platform shows it as no longer in code, and admins can edit or delete it there. This happens when the declaring token has the `org:settings:manage` permission.
 
-An app can't remove its last scope type this way yet. `PlatformKnowledge` refuses an empty `declarations` object, and if you remove `codeScopes`, the scope types it declared stay managed in code.
+To remove the last scope type, keep `app` and pass an empty `declarations` object:
+
+```typescript title="src/mastra/knowledge.ts"
+export const knowledge = new PlatformKnowledge({
+  codeScopes: {
+    app: 'support-app',
+    declarations: {},
+  },
+})
+```
+
+Deploy this once before you remove `codeScopes`. Without this step, removing `codeScopes` sends nothing and the scope types stay managed in code.
+
+The declaring token needs the `org:settings:manage` permission. Without it, the declaration succeeds but releases nothing. Check Platform's Knowledge settings after the deploy.
+
+An older Knowledge service refuses an empty object. Knowledge calls then fail with `KnowledgeScopeDeclarationUnsupportedError`, and nothing changes on the instance.
+
+:::warning
+An empty object releases every scope type the app declared, unless another app declares it too. Admins can then edit or delete those scope types, and deploying your old declarations again may not put them back in code. Don't deploy an empty object by mistake, for example from a config that failed to load.
+:::
 
 To apply a change to a scope type your app manages, set `expectedVersion` to the config version from the error, and deploy once:
 

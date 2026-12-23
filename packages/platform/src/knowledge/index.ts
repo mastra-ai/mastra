@@ -59,7 +59,11 @@ export interface KnowledgeCodeScopes {
    * it, the scope is no longer managed in code.
    */
   app: string;
-  /** Every scope the app declares, keyed by scope pattern. At least one. */
+  /**
+   * Every scope the app declares, keyed by scope pattern. An empty object declares nothing: scopes the
+   * app declared before, and no other app declares, are no longer managed in code, so admins can edit or
+   * delete them.
+   */
   declarations: KnowledgeScopeDeclarations;
   /**
    * Applies changes to scopes already managed in code. Set it to the config version a conflict reported;
@@ -457,18 +461,19 @@ export class KnowledgeScopeDeclarationForbiddenError extends Error {
 }
 
 /**
- * The Knowledge service can't store scopes declared in code yet. Declared scopes are never dropped
- * silently: Knowledge calls fail until the service has the operation or the app stops declaring.
+ * The Knowledge service can't store scopes declared in code yet, or can't take an empty set of them.
+ * Declarations are never dropped silently: Knowledge calls fail until the service supports them or the
+ * app stops sending them.
  *
  * @experimental
  */
 export class KnowledgeScopeDeclarationUnsupportedError extends Error {
   override readonly name = 'KnowledgeScopeDeclarationUnsupportedError';
-  constructor() {
-    super(
-      "This Knowledge service can't store scopes declared in code. Remove the PlatformKnowledge `codeScopes` option " +
-        'and manage these scopes in Platform, or wait for the service to support it.',
-    );
+  constructor(
+    message = "This Knowledge service can't store scopes declared in code. Remove the PlatformKnowledge `codeScopes` option " +
+      'and manage these scopes in Platform, or wait for the service to support it.',
+  ) {
+    super(message);
   }
 }
 
@@ -520,12 +525,6 @@ function scopeDeclaration(codeScopes: KnowledgeCodeScopes): ScopeDeclaration {
   }
   if (!declarations || typeof declarations !== 'object' || Array.isArray(declarations)) {
     throw new TypeError('PlatformKnowledge `codeScopes.declarations` takes scope declarations keyed by scope pattern.');
-  }
-  if (Object.keys(declarations).length === 0) {
-    // The service refuses an empty set. Sending nothing would look as if the last scope had been dropped.
-    throw new TypeError(
-      "PlatformKnowledge `codeScopes.declarations` needs at least one scope: an app can't drop its last one yet.",
-    );
   }
   if (expectedVersion !== undefined && (!Number.isInteger(expectedVersion) || expectedVersion < 0)) {
     throw new TypeError('PlatformKnowledge `codeScopes.expectedVersion` takes the config version a conflict reported.');
@@ -633,6 +632,14 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         if (isUnknownOperation(error)) refusal = new KnowledgeScopeDeclarationUnsupportedError();
         else if (error instanceof KnowledgeScopeDeclarationConflictError) refusal = error;
         else if (status === 403) refusal = new KnowledgeScopeDeclarationForbiddenError((error as Error).message);
+        else if (status === 400 && Object.keys(declaration.scopes).length === 0) {
+          // Older services answer an empty set as a bad request that doesn't say what was wrong with it.
+          refusal = new KnowledgeScopeDeclarationUnsupportedError(
+            `The Knowledge service refused an empty \`codeScopes.declarations\`: ${withoutFullStop((error as Error).message)}. ` +
+              "An older service can't drop an app's last scope. No scopes were released, and Knowledge calls fail until " +
+              'you put back the declarations you had before, or the service supports this.',
+          );
+        }
         if (refusal === undefined) {
           // A failure that may pass (a timeout, a 5xx) is tried again on the next call.
           this.#declared = undefined;
