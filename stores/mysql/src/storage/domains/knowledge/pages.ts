@@ -19,6 +19,7 @@ import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -537,19 +538,21 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map(() => '(?,?,?,?)').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          put,
+          async remove(keys) {
+            const placeholders = keys.map(() => '?').join(',');
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key IN (${placeholders})`, [namespace, ...keys]);
           },
         });
       },

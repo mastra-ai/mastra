@@ -27,6 +27,7 @@ import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -3307,19 +3308,21 @@ export class PgKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map((_, i) => '(' + [1, 2, 3, 4].map(n => `$${i * 4 + n}`).join(',') + ')').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ($1,$2,$3,$4)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=$1 AND record_key=$2`, [namespace, key]);
+          put,
+          async remove(keys) {
+            const placeholders = keys.map((_, i) => `$${i + 2}`).join(',');
+            await run(`DELETE FROM ${table} WHERE ns=$1 AND record_key IN (${placeholders})`, [namespace, ...keys]);
           },
         });
       },
