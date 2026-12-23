@@ -116,6 +116,17 @@ function user(id: string, n: number, userId: string): MastraDBMessage {
   };
 }
 
+// The same message as a live agent-controller session stores it.
+function userSignal(id: string, n: number, userId: string): MastraDBMessage {
+  const message = user(id, n, userId);
+  return {
+    ...message,
+    role: 'signal',
+    type: 'user',
+    content: { ...message.content, metadata: { signal: { id, type: 'user', tagName: 'user' } } },
+  };
+}
+
 function pending(toolCallId: string, runId: string) {
   return { pendingToolApprovals: { [toolCallId]: { toolCallId, runId, toolName: 'refund', args: { amount: 10 } } } };
 }
@@ -1369,6 +1380,25 @@ describe('approvalHold: a message while a run waits on an approval', () => {
 
     expect(channels.decisions).toEqual([]);
     expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+  });
+
+  it('knows who asked when their message is stored as a user signal', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('older', 0, 'bob'),
+      assistant('answer', 1),
+      userSignal('ask', 2, 'alice'),
+      pendingToolCall('approval', 3, 'call-1', 'run-1'),
+    ]);
+    const waitingSince = when(3).getTime();
+
+    await write('bob', waitingSince + 1_000);
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+
+    await write('alice', waitingSince + 2_000);
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toHaveLength(1);
   });
 
   it('declines the approval for anyone once the hold has run out', async () => {

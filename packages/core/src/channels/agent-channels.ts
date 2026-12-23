@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Agent } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
-import { createSignal } from '../agent/signals';
+import { createSignal, isUserAuthoredMessage } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
@@ -3021,8 +3021,8 @@ export class AgentChannels {
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
     const turnBounds = () => {
-      const start = earlier.findIndex(m => m.role === 'user');
-      const end = earlier.findIndex((m, i) => i > start && m.role !== 'user');
+      const start = earlier.findIndex(isUserAuthoredMessage);
+      const end = earlier.findIndex((m, i) => i > start && !isUserAuthoredMessage(m));
       return { start, end };
     };
     for (let page = 0; ; page++) {
