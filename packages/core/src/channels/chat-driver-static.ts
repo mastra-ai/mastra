@@ -188,6 +188,22 @@ export async function runStaticDriver({
   const retireCard = (messageId: string | undefined) =>
     retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
+  // A tool's outcome goes to its answered card. This driver's own running card is retired only once
+  // the outcome landed there; if it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead.
+  const settleOutcome = async (
+    toolMessageId: string | undefined,
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    card?: PendingApprovalRecord,
+  ) => {
+    const landed = await editOrPost(messageId, content, privateTo, card);
+    if (!toolMessageId || toolMessageId === messageId) return;
+    if (landed) await retireCard(toolMessageId);
+    else await editOrPost(toolMessageId, content, privateTo);
+  };
+
   const resetRunState = () => {
     textBuffer = '';
     tracker.reset();
@@ -317,7 +333,6 @@ export async function runStaticDriver({
       const toolMessageId = toolMessageIds.get(enr.toolCallId);
       const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
-      if (toolMessageId !== messageId) await retireCard(toolMessageId);
 
       const result = renderToolEvent({
         kind: 'result',
@@ -332,7 +347,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await editOrPost(messageId, result.message, result.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, result.message, result.privateTo, approvalStash);
       }
       continue;
     }
@@ -355,7 +370,6 @@ export async function runStaticDriver({
       const toolMessageId = toolMessageIds.get(enr.toolCallId);
       const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
-      if (toolMessageId !== messageId) await retireCard(toolMessageId);
 
       const errored = renderToolEvent({
         kind: 'error',
@@ -369,7 +383,7 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await editOrPost(messageId, errored.message, errored.privateTo, approvalStash);
+        await settleOutcome(toolMessageId, messageId, errored.message, errored.privateTo, approvalStash);
       }
       continue;
     }

@@ -430,7 +430,7 @@ export async function runStreamingDriver({
     // The card's audience, not the message's own visibility, keeps the fallback private.
     const privateOnly = !privateTo && fallbackPrivately;
     const target = privateEditTarget(messageId, privateTo, privateIds);
-    await editOrPostMessage({
+    return editOrPostMessage({
       adapter,
       chatThread,
       messageId: target,
@@ -440,6 +440,22 @@ export async function runStreamingDriver({
       privateOnly,
       logger,
     });
+  };
+
+  // A tool's outcome goes to its answered card. This driver's own running card is retired only once
+  // the outcome landed there; if it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead.
+  const settleOutcome = async (
+    toolMessageId: string | undefined,
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    card?: PendingApprovalRecord,
+  ) => {
+    const landed = await editOrPost(messageId, content, privateTo, card);
+    if (!toolMessageId || toolMessageId === messageId) return;
+    if (landed) await retireCard(toolMessageId);
+    else await editOrPost(toolMessageId, content, privateTo);
   };
 
   for await (const chunk of stream) {
@@ -653,7 +669,6 @@ export async function runStreamingDriver({
         const toolMessageId = toolMessageIds.get(enr.toolCallId);
         const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
-        if (toolMessageId !== messageId) await retireCard(toolMessageId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -676,7 +691,8 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(
+            await settleOutcome(
+              toolMessageId,
               messageId,
               result.message,
               privateRecipient(result, chatThread, requesterId),
@@ -699,7 +715,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await editOrPost(messageId, message);
+        await settleOutcome(toolMessageId, messageId, message);
         continue;
       }
 
@@ -737,7 +753,6 @@ export async function runStreamingDriver({
         const toolMessageId = toolMessageIds.get(enr.toolCallId);
         const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
-        if (toolMessageId !== messageId) await retireCard(toolMessageId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
             {
@@ -759,7 +774,8 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(
+            await settleOutcome(
+              toolMessageId,
               messageId,
               result.message,
               privateRecipient(result, chatThread, requesterId),
@@ -781,7 +797,7 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await editOrPost(messageId, message);
+        await settleOutcome(toolMessageId, messageId, message);
         continue;
       }
 

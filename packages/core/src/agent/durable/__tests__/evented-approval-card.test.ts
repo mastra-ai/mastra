@@ -37,6 +37,8 @@ class JsonEventEmitterPubSub extends EventEmitterPubSub {
 function chatPlatform() {
   const posts: Array<{ host: string; content: unknown; id: string; edits?: string }> = [];
   const deleted = new Set<string>();
+  /** Edits these reject, as Slack does once someone deletes the message. */
+  let refuseEdit: (id: string, content: unknown) => boolean = () => false;
   const adapterFor = (host: string) =>
     ({
       name: PLATFORM,
@@ -46,6 +48,7 @@ function chatPlatform() {
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       }),
       editMessage: async (_threadId: string, id: string, content: unknown) => {
+        if (refuseEdit(id, content)) throw new Error('message_not_found');
         posts.push({ host, content, id, edits: id });
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       },
@@ -72,7 +75,16 @@ function chatPlatform() {
     posts
       .filter(post => !post.edits && !deleted.has(post.id))
       .map(post => JSON.stringify(posts.filter(p => p.id === post.id).at(-1)!.content));
-  return { posts, adapterFor, cards, shown, deleted };
+  return {
+    posts,
+    adapterFor,
+    cards,
+    shown,
+    deleted,
+    refuseEdits: (fn: typeof refuseEdit) => {
+      refuseEdit = fn;
+    },
+  };
 }
 
 function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls') {
@@ -333,5 +345,21 @@ describe('the approval card someone answered ends on what the tool did', () => {
         expect(lastEditOf(platform, card)).not.toContain('tool_approve:');
       }, 30_000);
     }
+  }
+
+  for (const streaming of [false, true]) {
+    it(`still shows what the tool did when the answered card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+      const { platform, click } = await runUntilParked({ handOff: true, liveRender: true, streaming });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      const card = platform.cards()[0]!.id;
+      platform.refuseEdits((id, content) => id === card && JSON.stringify(content).includes('deployed'));
+      await click('tool_approve');
+      await untilReplied(platform);
+      await vi.waitFor(() =>
+        expect(platform.shown().filter(message => message.includes('deployed') && !message.includes('⋯'))).toHaveLength(
+          1,
+        ),
+      );
+    }, 30_000);
   }
 });
