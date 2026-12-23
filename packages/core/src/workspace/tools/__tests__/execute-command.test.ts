@@ -596,6 +596,45 @@ describe('executeCommandTool data chunks', () => {
     });
   });
 
+  describe('invocation passthrough', () => {
+    const result = { success: true, exitCode: 0, stdout: '', stderr: '', executionTimeMs: 1 };
+
+    it('tells the sandbox which tool call runs a foreground command', async () => {
+      const executeCommand = vi.fn(async (_cmd: string, _args: string[], _opts?: ExecuteCommandOptions) => result);
+      const { context } = createMockContext({ executeCommand });
+      const agent = { toolCallId: 'call-1', agentId: 'agent-1', threadId: 'thread-1', resourceId: 'user-1' } as any;
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null }, { ...context, runId: 'run-1', agent } as any);
+
+      expect(executeCommand.mock.calls[0]![2]!.invocation).toEqual({
+        toolCallId: 'call-1',
+        agentId: 'agent-1',
+        threadId: 'thread-1',
+        resourceId: 'user-1',
+        runId: 'run-1',
+      });
+    });
+
+    it('tells the process manager which tool call starts a background process', async () => {
+      const sandbox = new LocalSandbox();
+      const spawn = vi.spyOn(sandbox.processes!, 'spawn').mockResolvedValue({ pid: '1' } as any);
+      const context = { workspace: new Workspace({ sandbox }), runId: 'run-1', agent: { toolCallId: 'call-1' } } as any;
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null, background: true }, context);
+
+      expect(spawn.mock.calls[0]![1]!.invocation).toEqual({ toolCallId: 'call-1', runId: 'run-1' });
+    });
+
+    it('passes nothing when there is no tool call', async () => {
+      const executeCommand = vi.fn(async (_cmd: string, _args: string[], _opts?: ExecuteCommandOptions) => result);
+      const { context } = createMockContext({ executeCommand });
+
+      await execute({ command: 'echo hi', timeout: null, cwd: null }, context);
+
+      expect(executeCommand.mock.calls[0]![2]!.invocation).toBeUndefined();
+    });
+  });
+
   describe('abort signal passthrough', () => {
     it('accepts timeout as a numeric string and passes milliseconds to sandbox.executeCommand', async () => {
       let receivedOpts: any;
