@@ -5999,6 +5999,7 @@ export class AgentThreadStreamRuntime {
       } catch (error) {
         // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
         if (!subscription.cancelledSignalIds.has(data.signal.id)) subscription.admittedSignalIds.delete(data.signal.id);
+        state.runInputs.delete(claimedQueuedMessageKey(key, signal.id));
         run.agent
           .__getLogger?.()
           ?.warn?.('Could not store a signal forwarded to a running run', { runId, signalId: signal.id, error });
