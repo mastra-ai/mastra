@@ -14,7 +14,7 @@ export default defineConfig({
           'error',
           {
             selector:
-              "CallExpression[callee.object.name='vi'][callee.property.name=/^(mock|doMock)$/][arguments.0.value=/^@internal.ai-/]",
+              "CallExpression[callee.object.name='vi'][callee.property.name=/^(mock|doMock)$/]:matches([arguments.0.value=/^@internal.ai-/], [arguments.0.source.value=/^@internal.ai-/])",
             message:
               'This mock leaks into other test files. Pass a fake model or embedder instead; the real SDK then makes no network calls.',
           },
