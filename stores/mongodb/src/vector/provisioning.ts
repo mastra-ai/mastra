@@ -50,6 +50,11 @@ export type Verdict =
   | { kind: 'pending' }
   | { kind: 'uncertain'; candidateId: string };
 
+/** Whether the server refused a command for lack of privileges. Shared Atlas clusters answer with a generic code. */
+export function isNotPermitted(err: any): boolean {
+  return err?.code === 13 || (err?.code === 8000 && /user is not allowed to do action/.test(err.message));
+}
+
 /** A listing row that is present and not on its way out. */
 export function isLiveRow(row: SearchIndexRow | undefined): boolean {
   return !!row && row.status !== 'DELETING' && row.status !== 'DOES_NOT_EXIST';

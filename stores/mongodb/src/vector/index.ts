@@ -39,6 +39,7 @@ import {
   idTimestampMs,
   isLiveRow,
   isNewerId,
+  isNotPermitted,
   p4OutcomeOf,
   planOrphanCleanup,
   resolveCreating,
@@ -2118,9 +2119,13 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       if (others.length) throw inUse(others, dropped);
       return true;
     };
+    // List before the check: once another call finishes this delete, the name can be created again,
+    // and a later listing would return the new index's search indexes.
+    const rows = await this.searchIndexesToDrop(collectionName);
     if (!(await stillOurs())) return;
-    await this.dropAllSearchIndexes(collectionName);
-    if (!(await stillOurs('Its search indexes were dropped, but its documents were not.'))) return;
+    const dropped = await this.dropListedSearchIndexes(collectionName, rows);
+    if (!(await stillOurs(dropped ? 'Its search indexes were dropped, but its documents were not.' : undefined)))
+      return;
     try {
       await this.db.collection(collectionName).drop();
     } catch (err: any) {
@@ -2841,39 +2846,57 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     }
   }
 
-  /**
-   * Drop every search index on a collection that is about to be dropped, and wait until they are
-   * gone. A collection dropped with its search indexes leaves them behind for a while: a new
-   * collection with the same name gets them back, and then loses them.
-   */
-  private async dropAllSearchIndexes(collectionName: string): Promise<void> {
-    const collection = this.db.collection<MongoDBDocument>(collectionName);
-    let rows: SearchIndexRow[];
+  /** Every search index on a collection that `deleteIndex` is about to drop; undefined if the user may not list them. */
+  private async searchIndexesToDrop(collectionName: string): Promise<SearchIndexRow[] | undefined> {
     try {
-      rows = await this.listSearchIndexRows(collection, undefined, 'delete');
+      return await this.listSearchIndexRows(this.db.collection(collectionName), undefined, 'delete');
     } catch (err: any) {
       // A server without search (MongoDB 8 and 7 answer with different codes) has no search indexes.
-      if (err?.code === 31082 || err?.code === 6047401) return;
+      if (err?.code === 31082 || err?.code === 6047401) return [];
+      if (isNotPermitted(err)) return undefined;
       throw err;
     }
-    const ids = new Set<string>();
-    for (const { name, id } of rows) {
-      if (!id) continue;
-      await this.dropSearchIndexById(collectionName, name, id);
-      ids.add(id);
+  }
+
+  /**
+   * Drop the listed search indexes of a collection that is about to be dropped, and wait until they
+   * are gone. A collection dropped with its search indexes leaves them behind for a while: a new
+   * collection with the same name gets them back, and then loses them. Returns whether it dropped any.
+   */
+  private async dropListedSearchIndexes(collectionName: string, rows: SearchIndexRow[] | undefined): Promise<boolean> {
+    const warnLeft = (reason: string) =>
+      this.logger.warn(
+        `dropping collection "${collectionName}" with its search indexes, because ${reason}. An index created under the same name now may lose its search indexes.`,
+      );
+    if (!rows) {
+      warnLeft('the user is not allowed to list them');
+      return false;
     }
+    const ids = new Set<string>();
+    try {
+      for (const { name, id } of rows) {
+        if (!id) continue;
+        await this.dropSearchIndexById(collectionName, name, id);
+        ids.add(id);
+      }
+    } catch (err) {
+      if (!isNotPermitted(err)) throw err;
+      warnLeft('the user is not allowed to drop them');
+      return ids.size > 0;
+    }
+    const collection = this.db.collection<MongoDBDocument>(collectionName);
     const deadline = Date.now() + (this.testHooks?.dropWaitMs ?? DROP_WAIT_MS);
     while (ids.size) {
       const left = (await this.listSearchIndexRows(collection, undefined, 'delete')).filter(r => r.id && ids.has(r.id));
-      if (!left.length) return;
+      if (!left.length) return true;
       if (Date.now() >= deadline) {
-        this.logger.warn(
-          `search indexes ${left.map(r => `"${r.name}"`).join(', ')} of "${collectionName}" are still being removed; dropping the collection anyway. An index created under the same name now may lose its search indexes.`,
-        );
-        return;
+        const names = left.map(r => `"${r.name}"`).join(', ');
+        warnLeft(`${names} are still being removed`);
+        return true;
       }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
+    return false;
   }
 
   /**
