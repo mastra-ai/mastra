@@ -266,6 +266,9 @@ function layoutLinkEnds(
   return { points, reach };
 }
 
+/** The circle for the root scopes not drawn hangs off the centre, but it stands for roots, not for children. */
+const isRootsRest = (id: string) => id.startsWith(`${REST_PREFIX}${ROOTS_REST_KEY}`);
+
 /**
  * How many circles the centre's children take on the first ring. Every one of them draws as a circle there, so
  * the child count says how many before the level loads.
@@ -276,7 +279,7 @@ function centerCircles(byId: ReadonlyMap<string, KnowledgePagePayload>, shape: G
   let loading = false;
   for (const id of shape.depth.keys()) {
     const page = byId.get(id);
-    if (!page || page.parentId !== shape.center || id === shape.center) continue;
+    if (!page || page.parentId !== shape.center || id === shape.center || isRootsRest(id)) continue;
     if (isChildPlaceholder(page)) loading = true;
     else drawn++;
   }
@@ -289,7 +292,9 @@ export function firstRingCircles(pages: readonly KnowledgePagePayload[], shape: 
   const byId = new Map(liveOnly(pages).map(page => [page.id, page]));
   const others = [...shape.depth].filter(
     ([id, at]) =>
-      at === 1 && shape.form.get(id) === 'full' && !(shape.center && byId.get(id)?.parentId === shape.center),
+      at === 1 &&
+      shape.form.get(id) === 'full' &&
+      (isRootsRest(id) || !(shape.center && byId.get(id)?.parentId === shape.center)),
   ).length;
   return others + centerCircles(byId, shape);
 }
@@ -337,7 +342,7 @@ export function radialLayout(
   const firstRing = shape.center ? (kids.get(shape.center) ?? []) : (kids.get(null) ?? []);
   firstRing.forEach(weigh);
   // The same goes for the centre's own children: their share of the first ring comes from how many there are.
-  const isCenterChild = (id: string) => !!shape.center && byId.get(id)?.parentId === shape.center;
+  const isCenterChild = (id: string) => !!shape.center && byId.get(id)?.parentId === shape.center && !isRootsRest(id);
   const centerKids = firstRing.filter(isCenterChild);
   const besideKids = firstRing.filter(id => !isCenterChild(id));
   const kidCircles = centerKids.length ? centerCircles(byId, shape) : 0;
