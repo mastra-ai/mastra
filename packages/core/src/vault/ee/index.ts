@@ -10,7 +10,11 @@ export type { LocalEncryptionKey } from './encryption';
 
 /** Bindings use only their own grants. Other sessions check agent-owned, then user-owned grants. */
 /** `environment` only owns grants: every agent in that environment may use them, after its own grants. */
-export type VaultSubject = { kind: 'user' | 'agent' | 'environment' | 'sandbox' | 'server'; id: string };
+/** `workload` is named background code, such as an importer or a scheduled job. It uses only its own grants. */
+export type VaultSubject = {
+  kind: 'user' | 'agent' | 'workload' | 'environment' | 'sandbox' | 'server';
+  id: string;
+};
 
 export interface VaultScope {
   orgId: string;
@@ -18,8 +22,14 @@ export interface VaultScope {
   environmentId?: string;
 }
 
-/** Trusted identity. Both IDs identify an agent acting for a user. */
-export type VaultPrincipal = { userId: string; agentId?: string } | { agentId: string; userId?: string };
+/**
+ * Trusted identity. `userId` with `agentId` identifies an agent acting for a user. `workloadId` identifies background
+ * code acting for no one else; take it from registered code, never from a request.
+ */
+export type VaultPrincipal =
+  | { userId: string; agentId?: string; workloadId?: never }
+  | { agentId: string; userId?: string; workloadId?: never }
+  | { workloadId: string; userId?: never; agentId?: never };
 
 export type VaultTarget = { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string };
 
@@ -315,13 +325,14 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-/** A grant is owned by exactly one user or one agent. */
+/** A grant has exactly one owner. */
 type OwnerScope = VaultScope &
   (
-    | { userId: string; agentId?: never; environmentOwned?: never }
-    | { agentId: string; userId?: never; environmentOwned?: never }
+    | { userId: string; agentId?: never; workloadId?: never; environmentOwned?: never }
+    | { agentId: string; userId?: never; workloadId?: never; environmentOwned?: never }
+    | { workloadId: string; userId?: never; agentId?: never; environmentOwned?: never }
     /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
-    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never }
+    | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never; workloadId?: never }
   );
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */

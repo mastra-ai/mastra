@@ -342,6 +342,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { isRunStateKey } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import type { RunHooks } from './run-hooks';
@@ -9747,7 +9748,12 @@ export class Agent<
       workspace,
       toolPayloadTransform,
       toolSchemaCompat: this.#toolSchemaCompat,
-      ...(options.disableBackgroundTasks || options.backgroundTaskPolicy?.allowToolDispatch === false
+      // A producer-mode manager (workers off on this process) refuses tasks bound to
+      // this run's in-process executor, so this run treats background tasks as off:
+      // no `_background` override for the model, and tools run inline.
+      ...(options.disableBackgroundTasks ||
+      options.backgroundTaskPolicy?.allowToolDispatch === false ||
+      this.#mastra?.backgroundTaskManager?.config.mode === 'producer'
         ? {}
         : {
             backgroundTaskManager: this.#mastra?.backgroundTaskManager,
@@ -15651,11 +15657,14 @@ export class Agent<
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
       // The agent is rebuilt with the caller's context plus the run's saved values (caller wins),
-      // as the resumed segment below is; scopes stay on the run's own context.
+      // as the resumed segment below is; scopes stay on the run's own context. Values saved at the
+      // latest suspension replace the start values, as an earlier tool may have changed them (#33699).
       if (options?.requestContext && snapshotRequestContext) {
-        for (const [key, value] of snapshotRequestContext.entries()) {
-          if (key === MASTRA_SCOPES_KEY) continue;
-          if (!options.requestContext.has(key)) options.requestContext.set(key, value);
+        const callerKeys = new Set(options.requestContext.keys());
+        const suspendedEntries = Object.entries(withoutLiveRequestKeys(snapshot?.requestContext ?? {}));
+        for (const [key, value] of [...snapshotRequestContext.entries(), ...suspendedEntries]) {
+          if (key === MASTRA_SCOPES_KEY || isRunStateKey(key)) continue;
+          if (!callerKeys.has(key)) options.requestContext.set(key, value);
         }
       }
       const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);

@@ -1,5 +1,38 @@
 # @mastra/server
 
+## 1.92.0-alpha.12
+
+### Minor Changes
+
+- Observability read routes now use the reader configured with `new Observability({ reader })`, after the server's auth and permission checks: ([#33708](https://github.com/mastra-ai/mastra/pull/33708))
+
+  ```ts
+  new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+    reader: project.getObservabilityReader(),
+  });
+  ```
+
+  - **Reads** (trace, span, score, feedback, metric and log lists, queries, aggregates and discovery) are answered by the reader. It gets only the params the route declares, and of the caller's headers only `accept`, so no credential for your app reaches it. A `scorerId`, `feedbackType` or `level` filter is sent as repeated query params (`?scorerId=a&scorerId=b`), even with one value. If the reader answers with another error, the app keeps its status and passes a JSON body on, without the reader's other headers such as `set-cookie`; any other body (such as an HTML error page) is replaced with the app's own JSON error. A `.` or `..` path param answers 400, so it can't point the reader at a path outside the route's. If the reader's credentials are refused (401 or 403), the app answers 502, so Studio doesn't report an expired session.
+  - **Writes** (adding scores and feedback) run the app's own route: they're written to the app's observability store and handed to the exporters, and feedback records the signed-in user as its author. The reader never sees them.
+  - **Deletes, trace scoring, replacing feedback and updating its review status** answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` while a reader is configured, since the reader only reads and the app's own store isn't what it returns.
+
+  The POST observability query, aggregate, breakdown, timeseries, percentiles and trace query discovery routes now ignore query params, with or without a reader: send their input in the body. Before, a query param could fill a body field the caller left out, unvalidated.
+
+  With a reader, the trace list routes answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED` to the legacy `dateRange` and `name` filters (sent by client-js's deprecated `getTraces()`), rather than an unfiltered list: use `startedAt`, and `entityId` with `entityType`. Without a reader, they work as before.
+
+  Reads scoped by the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by your app's tenants. With auth configured (`server.auth` or `studio.auth`), the reader only answers signed-in users, so the dev playground's auth bypass doesn't reach it. Without auth, it answers every caller, like the app's other routes, and logs a warning the first time.
+
+  The built-in MCP server lists its observability tools from the reader's capabilities, so its trace and span query tools are offered when the reader answers them. If the reader doesn't answer within five seconds, the observability tools are left out of that listing, and the next listing asks the reader again. A listing without the `observability` and `observability_analytics` toolsets doesn't ask the reader.
+
+### Patch Changes
+
+- Fixed the Vault route being added to every server. `POST /vault/requests/submit` is now mounted, and listed in the OpenAPI document and `GET /system/api-schema`, only when `vault` is set on `Mastra`. The route still requires a signed-in user. ([#34266](https://github.com/mastra-ai/mastra/pull/34266))
+- Updated dependencies [[`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`d64f1d2`](https://github.com/mastra-ai/mastra/commit/d64f1d28d12a10213f8578a41e7a2fea09fe9927), [`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`4debf72`](https://github.com/mastra-ai/mastra/commit/4debf7240e7609c0058d2ea9844ba1e6edc963c4), [`2a8ae46`](https://github.com/mastra-ai/mastra/commit/2a8ae468cb90095a47698df079cb8af92235e0c5), [`4bf8b94`](https://github.com/mastra-ai/mastra/commit/4bf8b94578a3a795156750b0c6093c8a24b7f10d), [`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`98da857`](https://github.com/mastra-ai/mastra/commit/98da85750dc0885bb331920303765336713f4b94), [`1cb89da`](https://github.com/mastra-ai/mastra/commit/1cb89da68f489f90dff4b3ece06db84eb33228f7), [`e2ea225`](https://github.com/mastra-ai/mastra/commit/e2ea225fda3beeeb1d8cdd0ed254f75140c60fea), [`9e8a12a`](https://github.com/mastra-ai/mastra/commit/9e8a12a168181c72bdca6edacb2c46c02e9c90e7), [`c22b6d1`](https://github.com/mastra-ai/mastra/commit/c22b6d11ba46e8ddc88de8cd206c91a9a66bf106), [`e9b5e3d`](https://github.com/mastra-ai/mastra/commit/e9b5e3d06e1286e6cb72ca24d58051032d7a1279), [`5aa7eae`](https://github.com/mastra-ai/mastra/commit/5aa7eae7b5def772acdc3e8977723b88e6d6b982), [`c6a2d0b`](https://github.com/mastra-ai/mastra/commit/c6a2d0b041fc76035066a62dea4924c59912be36), [`0353292`](https://github.com/mastra-ai/mastra/commit/0353292b7c5449f0724c58a7f2664ba1621d5233), [`d9b03c8`](https://github.com/mastra-ai/mastra/commit/d9b03c8310093b7c27c8f7733d20b96d6b590def), [`0396e4c`](https://github.com/mastra-ai/mastra/commit/0396e4cdf30e10c0539627ac25bb38faacdda81e), [`d376d00`](https://github.com/mastra-ai/mastra/commit/d376d0030cf66d6d0d0794ee51f955f06941faeb), [`791969d`](https://github.com/mastra-ai/mastra/commit/791969de57241cb4d04910e8fbbad91bb67321ca)]:
+  - @mastra/core@1.92.0-alpha.12
+  - @mastra/schema-compat@1.5.0-alpha.4
+  - @mastra/mcp@2.13.3-alpha.6
+
 ## 1.92.0-alpha.11
 
 ### Patch Changes

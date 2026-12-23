@@ -397,6 +397,7 @@ export class MastraProject {
    *
    * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
    * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   * A read of every row (`perPage: false`, `getItemsByVersion`) is sent as requests of 500 rows.
    *
    * @example
    * ```ts

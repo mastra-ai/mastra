@@ -41,16 +41,10 @@
     "Qwen4-35B-A3B"
   ],
   "reasoning": {
-    "Hy4-flash": [
+    "Qwen4-35B-A3B": [
       {
         "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "Qwen3.8-Flash-Next": [
@@ -59,10 +53,10 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "Qwen4-35B-A3B": [
+    "Qwen3.8-27B": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium"]
       }
     ],
     "DeepSeek-V4-Flash-Vision-Exp": [
@@ -71,19 +65,25 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "DeepSeek-V4.1-Flash": [
+    "Hy4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "DeepSeek-V4-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "Qwen3.8-27B": [
+    "GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["low", "medium"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-Flash": [
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]

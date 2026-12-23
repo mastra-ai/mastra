@@ -19,6 +19,7 @@ import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -537,19 +538,25 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map(() => '(?,?,?,?)').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          put,
+          async remove(keys) {
+            // Looks up each key. A long IN list can scan the table and lock other namespaces' rows.
+            await run(
+              `DELETE m FROM JSON_TABLE(?, '$[*]' COLUMNS (record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin PATH '$')) k
+              STRAIGHT_JOIN ${table} m ON m.ns=? AND m.record_key=k.record_key`,
+              [JSON.stringify(keys), namespace],
+            );
           },
         });
       },
