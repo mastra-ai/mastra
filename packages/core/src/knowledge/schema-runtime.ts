@@ -65,7 +65,7 @@ export class KnowledgeSchemaRuntime {
 
   /** Reads the current registration through the write transaction, never the root connection. */
   inTransaction(storage: KnowledgeStorage): KnowledgeSchemaRuntime {
-    return new KnowledgeSchemaRuntime(this.#config, async () => storage, this.warn);
+    return new KnowledgeSchemaRuntime(this.#config, async () => storage, this.warn, this.predecessors);
   }
 
   /** The schema `name` resolves to, or null when neither config nor the store declares it. */
