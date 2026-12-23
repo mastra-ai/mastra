@@ -424,6 +424,7 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         args: enr.args,
         toolCallId: enr.toolCallId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
       });
       approvalsShown.add(enr.toolCallId);
       const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
@@ -440,6 +441,7 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         startedAt: Date.now(),
         runId: chunk.runId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!finalMessageId && privateIds.has(finalMessageId),

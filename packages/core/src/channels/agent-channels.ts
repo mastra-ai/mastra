@@ -46,6 +46,7 @@ import {
   formatArgsSummary,
   formatToolApproved,
   formatToolDenied,
+  delegatedCallKey,
   postedApprovalTool,
   stripToolPrefix,
 } from './formatting';
@@ -178,6 +179,7 @@ type PersistedPendingApproval = {
   toolCallId: string;
   runId: string;
   parentRunId?: string;
+  delegatedToolCallId?: string;
   toolName: string;
   args: Record<string, unknown>;
 };
@@ -202,11 +204,14 @@ type CachedApprovalLookup = {
   expiresAt: number;
 };
 
-/** Identifies one approval card: tool call ids alone can repeat across threads and runs. */
-type ApprovalCardKey = { threadId: string; messageId: string; toolCallId: string };
+/**
+ * Identifies one approval card: tool call ids alone can repeat across threads and runs, and one
+ * message can show several approvals of the same sub-agent in turn.
+ */
+type ApprovalCardKey = { threadId: string; messageId: string; toolCallId: string; delegatedCall?: string };
 
-const approvalCardKey = ({ threadId, messageId, toolCallId }: ApprovalCardKey) =>
-  JSON.stringify([threadId, messageId, toolCallId]);
+const approvalCardKey = ({ threadId, messageId, toolCallId, delegatedCall }: ApprovalCardKey) =>
+  JSON.stringify([threadId, messageId, toolCallId, delegatedCall]);
 
 /** Platforms whose chat-SDK adapters render interactive approval buttons. */
 const APPROVAL_BUTTON_PLATFORMS = new Set(['slack', 'discord', 'teams', 'gchat', 'google-chat', 'telegram']);
@@ -989,7 +994,9 @@ export class AgentChannels {
                 this.log('warn', 'No mapped channel thread found for tool approval action', actionEventContext);
                 return;
               }
-              card = { threadId: mastraThread.id, messageId, toolCallId };
+              const posted = postedApprovalTool(event.value);
+              const delegatedCall = posted?.call;
+              card = { threadId: mastraThread.id, messageId, toolCallId, delegatedCall };
               if (this.getApprovalLookup(approvalCardKey(card))?.result.status === 'answered') {
                 this.log('info', 'Tool approval already answered', actionEventContext);
                 return;
@@ -1003,7 +1010,17 @@ export class AgentChannels {
               let toolName = stashed?.toolName;
               let toolArgs = stashed?.args;
               let requesterId = stashed?.requesterId;
-              const posted = postedApprovalTool(event.value);
+
+              // Every approval a sub-agent asks for resumes the same delegation, so a click on an
+              // earlier card must not answer the one waiting now.
+              if (
+                delegatedCall &&
+                stashed?.delegatedToolCallId &&
+                delegatedCallKey(stashed.delegatedToolCallId) !== delegatedCall
+              ) {
+                this.log('info', 'Ignoring tool approval action: the sub-agent has moved on', actionEventContext);
+                return;
+              }
 
               // Opt-in: only the person whose message triggered the call may answer.
               // A card this instance didn't post finds them, and a subclass that
@@ -1011,7 +1028,9 @@ export class AgentChannels {
               // the request is checked there even when this instance knows who asked,
               // so every instance refuses the same unclear request.
               const requesterOnly = adapterConfig?.toolApprovers === 'requester';
-              if ((requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId)) {
+              const needsHistory =
+                (requesterOnly && (!requesterId || !chatThread.isDM)) || (this.dispatchNeedsRunId && !runId);
+              if (delegatedCall || needsHistory) {
                 const { result: lookup } = await this.lookupPersistedApproval({
                   mastra,
                   card,
@@ -1022,7 +1041,7 @@ export class AgentChannels {
                   this.log('info', 'Tool approval already answered', actionEventContext);
                   return;
                 }
-                if (lookup.status === 'missing' && !runId) {
+                if (lookup.status === 'missing' && !runId && needsHistory) {
                   this.log('info', 'No pending approval found', actionEventContext);
                   return;
                 }
@@ -2977,7 +2996,8 @@ export class AgentChannels {
     knownRunId?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
     const key = approvalCardKey(args.card);
-    const cached = this.getApprovalLookup(key);
+    // Another instance may have moved a sub-agent on to its next approval, so always read those.
+    const cached = args.card.delegatedCall ? undefined : this.getApprovalLookup(key);
     if (cached) return { result: cached.result, cached: true };
     const inFlight = this.approvalLookupsInFlight.get(key);
     if (inFlight) return { result: await inFlight, cached: false };
@@ -2993,10 +3013,14 @@ export class AgentChannels {
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
-      this.setApprovalLookup(key, {
-        result,
-        expiresAt: Date.now() + (result.status === 'missing' ? APPROVAL_LOOKUP_MISSING_TTL_MS : APPROVAL_LOOKUP_TTL_MS),
-      });
+      // Not kept for a sub-agent's card: it may be clicked before its approval is stored.
+      if (!args.card.delegatedCall) {
+        this.setApprovalLookup(key, {
+          result,
+          expiresAt:
+            Date.now() + (result.status === 'missing' ? APPROVAL_LOOKUP_MISSING_TTL_MS : APPROVAL_LOOKUP_TTL_MS),
+        });
+      }
       return { result, cached: false };
     } finally {
       this.approvalLookupsInFlight.delete(key);
@@ -3036,12 +3060,14 @@ export class AgentChannels {
     mastra,
     threadId,
     toolCallId,
+    delegatedCall,
     platform,
     knownRunId,
   }: {
     mastra: Mastra;
     threadId: string;
     toolCallId: string;
+    delegatedCall?: string;
     platform: string;
     /**
      * Set when this instance posted the card. A store that never updates a saved
@@ -3082,6 +3108,13 @@ export class AgentChannels {
             | undefined;
           found = pending && Object.values(pending).find(entry => entry.toolCallId === toolCallId);
           if (found) {
+            if (
+              delegatedCall &&
+              found.delegatedToolCallId &&
+              delegatedCallKey(found.delegatedToolCallId) !== delegatedCall
+            ) {
+              return { status: 'answered' };
+            }
             earlier = messages.slice(index + 1);
             break;
           }

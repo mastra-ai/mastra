@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import { chatModule } from './chat-lazy';
@@ -154,8 +155,17 @@ export const CONTINUE_RUN_ACTION_ID = 'run_continue';
 export const CONTINUE_RUN_MESSAGE = 'Continue.';
 
 /** The tool an approval card asks about, carried on its buttons so any instance can name it on a click. */
-const postedApprovalToolSchema = z.object({ toolName: z.string(), argsSummary: z.string() });
+const postedApprovalToolSchema = z.object({
+  toolName: z.string(),
+  argsSummary: z.string().optional(),
+  /** {@link delegatedCallKey} of the sub-agent's own tool call, when the approval came from one. */
+  call: z.string().optional(),
+});
 type PostedApprovalTool = z.infer<typeof postedApprovalToolSchema>;
+
+/** Short stand-in for a sub-agent's tool call id: Discord rejects buttons over 100 characters. */
+export const delegatedCallKey = (delegatedToolCallId: string) =>
+  createHash('sha256').update(delegatedToolCallId).digest('hex').slice(0, 7);
 
 /** The tool an approval card's button carries, or undefined for a card posted without one. */
 export function postedApprovalTool(value: string | undefined): PostedApprovalTool | undefined {
@@ -174,11 +184,16 @@ export function formatToolApproval(
   argsSummary: string,
   toolCallId: string,
   useCards: boolean,
+  delegatedToolCallId?: string,
 ): PostableMessage {
   const header = formatToolHeader(toolName, argsSummary);
 
   if (useCards) {
-    const value = JSON.stringify({ toolName, argsSummary } satisfies PostedApprovalTool);
+    // A click on a sub-agent's card reads the args from the thread's history, so its button leaves them out.
+    const posted: PostedApprovalTool = delegatedToolCallId
+      ? { toolName, call: delegatedCallKey(delegatedToolCallId) }
+      : { toolName, argsSummary };
+    const value = JSON.stringify(posted);
     return ui().Card({
       children: [
         ui().CardText(header),
