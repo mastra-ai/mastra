@@ -1,5 +1,5 @@
 ---
-'@mastra/core': patch
+'@mastra/core': minor
 ---
 
 Added a `requestContext` option to `abortThreadStream()`. Pass it when the agent's `memory` is a function that reads the request context, so that a server can stop a run on another server:
