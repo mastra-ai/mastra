@@ -40,6 +40,7 @@ import {
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
+import { parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -2465,11 +2466,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               // points into. The lookup and the check after it still decide whether the edit is allowed.
               const addresses = run.addressesOf(args.page);
               if (!addresses.length) throw existing;
-              // There's no parent or key to match yet. A missing page inside a scope is just missing.
-              if (args.parent || args.key || !args.scope) throw args.page.includes('#') ? existing : notItsPlace();
-              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
-              const scope = (named?.isScope && named.address) || args.scope;
-              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+              if (args.parent || args.key) {
+                // The page isn't there to compare with, but a path reference says its key and parent itself.
+                const parsed = args.page.includes('#') ? parseKnowledgePageRef(args.page) : undefined;
+                if (!parsed) throw notItsPlace();
+                const above = parsed.path.slice(0, -1);
+                const parent = above.length ? `${parsed.scope}#${above.join('/')}` : parsed.scope;
+                if (args.key && args.key !== parsed.path.at(-1)) throw existing;
+                if (args.parent && args.parent !== parent) throw existing;
+              }
+              if (args.scope) {
+                const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+                const scope = (named?.isScope && named.address) || args.scope;
+                if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+              }
             } else {
               await checkScope(await run.scopeOf(existing));
               await checkPlace(existing);

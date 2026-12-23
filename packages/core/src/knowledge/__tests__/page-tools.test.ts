@@ -236,6 +236,24 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
   });
 
+  it.each([{ key: 'refund-policy' }, { parent: 'policy:acme' }, { parent: 'policy:acme', key: 'refund-policy' }])(
+    'a first edit of a declared page in an uncreated scope may repeat its place: %o (#33688)',
+    async same => {
+      for (const other of [{ key: 'other' }, { parent: 'kb-internal:acme' }]) {
+        await expect(
+          admin().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, ...other, body: 'x' }),
+        ).rejects.toThrow(/not found/);
+      }
+      await expect(
+        support().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, body: 'x' }),
+      ).rejects.toThrow(/not found|needs editor/);
+      expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+
+      await admin().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, body: 'First.' });
+      expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
+    },
+  );
+
   it('reading a scope that was never created is not found and creates nothing', async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);
     const before = await store.getScopesByAddress(['team-public:acme:made-up', 'policy:acme']);
