@@ -546,7 +546,7 @@ try {
 | `KNOWLEDGE_PAGE_REQUIRED` | `knowledge_page` | A move, merge or delete came without `page`. |
 | `KNOWLEDGE_PAGE_CREATE_FIELDS_REQUIRED` | `knowledge_page` | A create came without `scope` or `name`. |
 | `KNOWLEDGE_PAGE_EDIT_EMPTY` | `knowledge_page` | An edit changes nothing. |
-| `KNOWLEDGE_PAGE_EDIT_PLACEMENT` | `knowledge_page` | An edit passed `parent`, `key` or another scope. Use a move. |
+| `KNOWLEDGE_PAGE_EDIT_PLACEMENT` | `knowledge_page` | An edit passed a `parent`, `key` or scope other than the page's own. Use a move. |
 | `KNOWLEDGE_PAGE_FACTS_NOT_WRITE` | `knowledge_page` | Page properties, schema or type came with an operation other than `write`. |
 | `KNOWLEDGE_PAGE_PATH_TAKEN` | `knowledge_page` | A page already exists at the path. |
 | `KNOWLEDGE_PAGE_PATH_CHANGED` | `knowledge_page` | Another write changed the path during the create. Try again. |

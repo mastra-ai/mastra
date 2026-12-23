@@ -123,6 +123,21 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect((await thread())?.body).toBe('Notes');
   });
 
+  it('an edit of a nested scope page takes its actual parent; a refused first edit creates no thread (#33688)', async () => {
+    await expect(
+      call('knowledge_page', { op: 'write', page: 'thread:t-1', parent: 'org:acme', body: 'x' }),
+    ).rejects.toThrow('Editing a page takes only its current parent and key, or neither');
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+
+    await call('knowledge_page', { op: 'write', page: 'thread:t-1', body: 'Notes' });
+    await call('knowledge_page', { op: 'write', page: 'thread:t-1', parent: 'resource:u-1', body: 'More' });
+    expect((await thread())?.body).toBe('More');
+    await expect(
+      call('knowledge_page', { op: 'write', page: 'thread:t-1', parent: 'org:acme', body: 'x' }),
+    ).rejects.toThrow('Editing a page takes only its current parent and key, or neither');
+  });
+
   it('an edit of the uncreated thread by a name variant takes its own scope and creates it; another scope is refused first', async () => {
     await expect(
       call('knowledge_page', { op: 'write', page: 'Thread:t-1', scope: 'org:acme', body: 'x' }),
