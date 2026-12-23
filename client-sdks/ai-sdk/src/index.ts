@@ -18,6 +18,8 @@ export type {
   AgentDataPartWithAncestry,
   AgentStepDataPartWithAncestry,
   AgentStreamAncestryEntry,
+  AgentRunSnapshot,
+  AgentStepSnapshot,
 } from './transformers';
 
 export { toAISdkStream, toAISdkV5Stream } from './convert-streams';

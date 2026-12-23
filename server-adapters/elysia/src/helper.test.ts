@@ -27,6 +27,12 @@ describe('getMastraOpenAPIDoc', () => {
   });
 
   describe('Basic functionality', () => {
+    it('leaves out Vault routes when no Vault is configured', () => {
+      const paths = Object.keys(getMastraOpenAPIDoc(server).paths);
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.filter(path => path.includes('/vault/'))).toEqual([]);
+    });
+
     it('should return OpenAPI documentation object with paths, components, and info', () => {
       const result = getMastraOpenAPIDoc(server);
 
