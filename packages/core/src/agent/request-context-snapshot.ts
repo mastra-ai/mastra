@@ -35,6 +35,48 @@ export const MASTRA_DURABLE_AUTO_RESUME_KEY = 'mastra__durableAutoResume';
 export const MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY = 'mastra__durableCallOutputProcessors';
 
 /**
+ * Whether a request-context key holds framework run state (live instances, per-execution ids,
+ * per-segment flags) rather than run input. Such keys are never persisted as run input nor copied
+ * from a snapshot onto a caller's context.
+ */
+export function isRunStateKey(key: string): boolean {
+  // Holds a live MastraMemory instance, which stringifies into a large, method-less
+  // husk of the memory and its storage adapter. Persisting that would bloat the
+  // workflow input and hand the resumed run an object whose methods are gone; the
+  // resumed agent resolves memory from its own config instead.
+  if (key === MASTRA_INHERITED_MEMORY_KEY) return true;
+  // Framework-managed per-run memory context is rebuilt from persisted run
+  // state. A caller may carry a parent run's serializable value here.
+  if (key === 'MastraMemory') return true;
+  // Never persist the framework-managed bearer token in durable workflow
+  // input; a resumed authenticated request supplies its own fresh token.
+  if (key === MASTRA_AUTH_TOKEN_KEY) return true;
+  // The merged version overrides (Mastra defaults < requestContext <
+  // call-site) are framework state written during prep (step 3). Persisting
+  // the merged value would freeze the preparing process's defaults over the
+  // executing worker's. The caller's own versions entry is re-added at the
+  // call site.
+  if (key === MASTRA_VERSIONS_KEY) return true;
+  // Execution ids are claimed per execution. A persisted id would be restored
+  // over a later execution's id (e.g. the recovered one) and fence it out.
+  if (key === MASTRA_DURABLE_EXECUTIONS_KEY) return true;
+  // A segment's spans belong to the execution that carried them, not to the run's input.
+  if (key === MASTRA_DURABLE_SEGMENTS_KEY) return true;
+  if (key === MASTRA_DURABLE_AUTO_RESUME_KEY) return true;
+  // Like the auto-resume flag, it describes one resumed segment, not the run's input.
+  if (key === MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY) return true;
+  // The channel render context holds live platform adapters, the chat-SDK
+  // thread and bound driver callbacks (`wrapStream`, `post`, ...). It is
+  // per-run state, not run input: JSON has no way to carry those methods, so a
+  // replica that restored it would call `render.wrapStream` on a husk and fail.
+  // The resumed run rebuilds it from its thread instead.
+  // Spelled as a literal rather than importing CHAT_CHANNEL_RENDER_CONTEXT_KEY:
+  // this module must not pull the channel layer (and its chat drivers) in.
+  if (key === '__mastra_chat_channel_render') return true;
+  return false;
+}
+
+/**
  * JSON-safe snapshot of `requestContext.entries()`, for a run that continues
  * somewhere the live context can't follow: a durable step, or a claimed
  * thread owner in another process. Best-effort: entries that fail a JSON
@@ -49,39 +91,7 @@ export function snapshotRequestContextEntries(
   const out: Record<string, unknown> = {};
   let any = false;
   for (const [key, value] of requestContext.entries()) {
-    // Holds a live MastraMemory instance, which stringifies into a large, method-less
-    // husk of the memory and its storage adapter. Persisting that would bloat the
-    // workflow input and hand the resumed run an object whose methods are gone; the
-    // resumed agent resolves memory from its own config instead.
-    if (key === MASTRA_INHERITED_MEMORY_KEY) continue;
-    // Framework-managed per-run memory context is rebuilt from persisted run
-    // state. A caller may carry a parent run's serializable value here.
-    if (key === 'MastraMemory') continue;
-    // Never persist the framework-managed bearer token in durable workflow
-    // input; a resumed authenticated request supplies its own fresh token.
-    if (key === MASTRA_AUTH_TOKEN_KEY) continue;
-    // The merged version overrides (Mastra defaults < requestContext <
-    // call-site) are framework state written during prep (step 3). Persisting
-    // the merged value would freeze the preparing process's defaults over the
-    // executing worker's. The caller's own versions entry is re-added at the
-    // call site.
-    if (key === MASTRA_VERSIONS_KEY) continue;
-    // Execution ids are claimed per execution. A persisted id would be restored
-    // over a later execution's id (e.g. the recovered one) and fence it out.
-    if (key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
-    // A segment's spans belong to the execution that carried them, not to the run's input.
-    if (key === MASTRA_DURABLE_SEGMENTS_KEY) continue;
-    if (key === MASTRA_DURABLE_AUTO_RESUME_KEY) continue;
-    // Like the auto-resume flag, it describes one resumed segment, not the run's input.
-    if (key === MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY) continue;
-    // The channel render context holds live platform adapters, the chat-SDK
-    // thread and bound driver callbacks (`wrapStream`, `post`, ...). It is
-    // per-run state, not run input: JSON has no way to carry those methods, so a
-    // replica that restored it would call `render.wrapStream` on a husk and fail.
-    // The resumed run rebuilds it from its thread instead.
-    // Spelled as a literal rather than importing CHAT_CHANNEL_RENDER_CONTEXT_KEY:
-    // this module must not pull the channel layer (and its chat drivers) in.
-    if (key === '__mastra_chat_channel_render') continue;
+    if (isRunStateKey(key as string)) continue;
     // Serialize each entry exactly once with a bounded pass: a shared-reference
     // graph would otherwise make JSON.stringify expand exponentially and wedge
     // the event loop on every durable step, and reading the value twice (probe
