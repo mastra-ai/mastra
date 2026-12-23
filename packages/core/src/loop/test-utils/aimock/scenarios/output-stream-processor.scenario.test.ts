@@ -1234,6 +1234,64 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
   });
 
+  it('a stream processor sees how many rewrites were already asked for and can stop at its own limit (#31506)', async () => {
+    const counts: number[] = [];
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, abort, retryCount }) => {
+        if (part.type === 'text-delta') {
+          counts.push(retryCount);
+          abort('Be polite', { retry: retryCount < 1 });
+        }
+        return part;
+      },
+    };
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 3,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Whatever, it was the Visa.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect([...new Set(counts)]).toEqual([0, 1]);
+    expect(output.tripwire).toMatchObject({ reason: 'Be polite', processorId: 'tone-check' });
+  });
+
+  it('a processor that judges the whole reply so far does not see the rejected draft again (#31506)', async () => {
+    const toneCheck: Processor = {
+      id: 'tone-check',
+      processOutputStream: async ({ part, streamParts, abort }) => {
+        const reply = streamParts.map(p => (p.type === 'text-delta' ? p.payload.text : '')).join('');
+        if (reply.includes('Whatever')) abort('Be polite', { retry: true });
+        return part;
+      },
+    };
+
+    const { output, chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      collectChunks: true,
+      maxProcessorRetries: 1,
+      outputProcessors: [toneCheck],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Whatever, it was the Visa.' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'It was the Visa on file.' });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(chunks!.map(c => c.type)).not.toContain('tripwire');
+    expect(await output.text).toBe('It was the Visa on file.');
+  });
+
   it('a rejected draft leaves nothing held for the rewrite and closes its spans (#31506)', async () => {
     const { observability, ended } = captureOutcomeEvents();
     const toneCheck: Processor = {

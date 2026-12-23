@@ -585,6 +585,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             createObservabilityContext(tracingContext),
             requestContext,
             messageList,
+            processorRetryCount,
           );
           const processed = part as unknown as T | null | undefined;
           return {
@@ -1436,6 +1437,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               if (!pubsub) return;
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 await processAndEmitChunk(data as ChunkType, {
+                  retryCount: processorRetryCount,
                   runner: getToolResultRunner(),
                   processorStates: registryEntry.processorStates,
                   requestContext,
@@ -2466,7 +2468,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
                 requestContext,
                 messageList,
-                0,
+                processorRetryCount,
                 outputStreamWriter,
               );
               for (const r of released) {
@@ -2622,6 +2624,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                     try {
                       await processAndEmitChunk(stepStartChunk, {
+                        retryCount: processorRetryCount,
                         runner: getToolResultRunner(),
                         processorStates: registryEntry.processorStates,
                         // No tracing context: the consumer pipeline owns the
@@ -2927,6 +2930,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     try {
                       collectedByProcessors = true;
                       await processAndEmitChunk(clientChunk, {
+                        retryCount: processorRetryCount,
                         runner: getToolResultRunner(),
                         processorStates: registryEntry.processorStates,
                         observabilityContext: createObservabilityContext(
@@ -3795,7 +3799,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
                   requestContext,
                   messageList,
-                  0,
+                  processorRetryCount,
                   outputStreamWriter,
                 );
                 for (const r of released) {
@@ -3898,6 +3902,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
                 if (pubsub) {
                   for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
+                }
+                // Stream processors judge the retry on its own parts, not the rejected draft's.
+                for (const state of registryEntry.processorStates.values()) {
+                  state.streamParts.splice(processorPartCounts.get(state) ?? 0);
                 }
               }
               // The run goes on, so only this attempt's spans end.

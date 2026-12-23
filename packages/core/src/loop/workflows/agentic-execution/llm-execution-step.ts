@@ -2570,6 +2570,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             // per-chunk processor pass; the deferred-error branch below runs
             // processors on the error once recovery has been ruled out.
             deferErrorChunks: true,
+            processorRetryCount: inputData.processorRetryCount,
             // Stream processors run per step, so their spans belong under the step span.
             tracingContext: modelSpanTracker?.getTracingContext() ?? tracingContext,
             processorStates,
@@ -3520,6 +3521,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
               requestContext,
               messageList,
+              inputData.processorRetryCount,
             );
 
             if (processedErrorChunk) {
@@ -3815,6 +3817,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // eager dispatch off for the whole turn, and a `processToolResult` tripwire bails at
         // the `toolResultTripwireFromStream` return above.
         await discardAttemptEagerWork();
+        if (streamRetryTripwire) {
+          // Stream processors judge the retry on its own parts, not the rejected draft's.
+          for (const state of processorStates?.values() ?? []) {
+            state.streamParts.splice(processorPartCounts.get(state) ?? 0);
+          }
+        }
         if (runAbortSignal?.aborted) {
           await options?.onAbort?.({
             steps: inputData?.output?.steps ?? [],
