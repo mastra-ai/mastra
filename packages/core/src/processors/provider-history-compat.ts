@@ -1235,54 +1235,6 @@ export const toolCallEmptyInput: CompatRule = {
   },
 };
 
-/**
- * History conversion sorts tool-call input keys alphabetically so the prompt is stable for caching.
- * Models see their earlier calls in that order while the tool schema lists the keys in declaration
- * order, and some (e.g. OpenAI reasoning models) then write a call that mixes both orders into broken
- * JSON (#33168). This puts each call's top-level keys back in the order of the tool's schema, with
- * keys the schema doesn't declare after them in their existing order. The result is still deterministic.
- */
-function toolPropertyOrder(tool: unknown): string[] | undefined {
-  const params =
-    (tool as { parameters?: unknown; inputSchema?: unknown } | undefined)?.parameters ??
-    (tool as { inputSchema?: unknown } | undefined)?.inputSchema;
-  const json = (params as { jsonSchema?: unknown } | undefined)?.jsonSchema ?? params;
-  const properties = (json as { properties?: unknown } | undefined)?.properties;
-  return properties && typeof properties === 'object' ? Object.keys(properties) : undefined;
-}
-
-export const toolCallSchemaKeyOrder: CompatRule = {
-  name: 'tool-call-schema-key-order',
-  applyToPrompt({ prompt, tools }) {
-    if (!tools) return undefined;
-    let changed = false;
-    const next = prompt.map(message => {
-      if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
-      let messageChanged = false;
-      const content = message.content.map(part => {
-        if (part.type !== 'tool-call' || !part.input || typeof part.input !== 'object' || Array.isArray(part.input)) {
-          return part;
-        }
-        const order = toolPropertyOrder(tools[part.toolName]);
-        if (!order) return part;
-        const input = part.input as Record<string, unknown>;
-        const keys = Object.keys(input);
-        const ordered = [
-          ...order.filter(key => Object.hasOwn(input, key)),
-          ...keys.filter(key => !order.includes(key)),
-        ];
-        if (ordered.every((key, i) => key === keys[i])) return part;
-        messageChanged = true;
-        return { ...part, input: Object.fromEntries(ordered.map(key => [key, input[key]])) };
-      });
-      if (!messageChanged) return message;
-      changed = true;
-      return { ...message, content };
-    });
-    return changed ? (next as LanguageModelV2Prompt) : undefined;
-  },
-};
-
 // ---------------------------------------------------------------------------
 // Default rule set
 // ---------------------------------------------------------------------------
@@ -1293,7 +1245,6 @@ export const toolCallSchemaKeyOrder: CompatRule = {
  */
 export const DEFAULT_COMPAT_RULES: CompatRule[] = [
   stripForeignProviderExecutedTools,
-  toolCallSchemaKeyOrder,
   anthropicToolIdFormat,
   cerebrasStripReasoningContent,
   // Both reactive Anthropic rules match the same "cannot be modified" 400 and `processAPIError` stops

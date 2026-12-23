@@ -291,7 +291,7 @@ export function aiV5ModelMessageToV2PromptMessage(modelMessage: AIV5Type.ModelMe
         roleContent[role].push({
           ...part,
           toolName: sanitizeToolName(part.toolName),
-          input: sortKeysDeep(part.input ?? {}),
+          input: part.input ?? {},
         });
         break;
       }
