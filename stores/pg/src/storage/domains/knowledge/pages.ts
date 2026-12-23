@@ -2027,7 +2027,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
        GROUP BY a."pageId"
        HAVING MAX(a."seq") FILTER (WHERE (a."action" = 'page-created' AND a."provenance"->>'author' = $3)
            OR (a."action" = 'note-added' AND a."noteId" = ANY($2::text[])))
-         > COALESCE(MAX(a."seq") FILTER (WHERE a."action" = 'page-updated' AND a."provenance"->>'author' IS DISTINCT FROM $3), 0)`,
+         > COALESCE(MAX(a."seq") FILTER (WHERE (a."action" = 'page-updated' OR (a."action" = 'note-removed' AND a."noteId" LIKE 'knowledge-import-original:%')) AND a."provenance"->>'author' IS DISTINCT FROM $3), 0)`,
       [input.pageIds, input.noteIds, input.author],
     );
     return rows.map(row => String(row.pageId));

@@ -779,9 +779,11 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
   /**
    * Of these pages, the ones nobody but `author` has written since `author` created them, or since
-   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing. A page whose
-   * history doesn't show where that started is left out. Order edits as they were saved, not by
-   * their timestamps: one that waited for the page's lock can carry the earlier time.
+   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing, with one
+   * exception: someone else removing a note whose id starts with `knowledge-import-original:`. That
+   * note said whose text the page holds. A page whose history doesn't show where that started is left
+   * out. Order edits as they were saved, not by their timestamps: one that waited for the page's lock
+   * can carry the earlier time.
    *
    * @experimental
    */

@@ -1721,7 +1721,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
        GROUP BY pageId
        HAVING MAX(CASE WHEN (action = 'page-created' AND json_extract(provenance, '$.author') = ?3)
            OR (action = 'note-added' AND noteId IN (SELECT value FROM json_each(?2))) THEN seq END)
-         > COALESCE(MAX(CASE WHEN action = 'page-updated' AND json_extract(provenance, '$.author') IS NOT ?3 THEN seq END), 0)`,
+         > COALESCE(MAX(CASE WHEN (action = 'page-updated' OR (action = 'note-removed' AND noteId LIKE 'knowledge-import-original:%')) AND json_extract(provenance, '$.author') IS NOT ?3 THEN seq END), 0)`,
       [jsonList(input.pageIds), jsonList(input.noteIds), input.author],
     );
     return rows.map(row => String(row.pageId));

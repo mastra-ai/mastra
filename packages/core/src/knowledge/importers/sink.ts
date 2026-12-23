@@ -89,12 +89,14 @@ const REMOVED_BODIES = new Set([REMOVED_PARENT_BODY, REMOVED_FOLDER_BODY, REMOVE
 export const ORIGINAL_BODY_NOTE = 'The body this page had before an importer took it over:\n\n';
 /** Every heading a kept-body note has been written with, newest first; removal recognizes them all. */
 const ORIGINAL_BODY_NOTE_HEADINGS = [ORIGINAL_BODY_NOTE, 'Written by hand before an importer took over this page:\n\n'];
+/** How kept-body note ids start. Stores match it too, in `getPagesWrittenOnlyBy`. */
+const ORIGINAL_BODY_NOTE_ID = 'knowledge-import-original:';
 /**
  * Kept-body notes on a page have ids starting with this. Each takeover writes a new one and removes
  * the earlier, so removal finds the body from the latest takeover. Notes written before takeovers
  * had their own id used the prefix alone.
  */
-const originalBodyNotePrefix = (pageId: string) => `knowledge-import-original:${pageId}`;
+const originalBodyNotePrefix = (pageId: string) => `${ORIGINAL_BODY_NOTE_ID}${pageId}`;
 const isKeptBodyNote = (pageId: string, note: KnowledgeNote) => {
   const prefix = originalBodyNotePrefix(pageId);
   return note.id === prefix || note.id.startsWith(`${prefix}:`);
@@ -909,10 +911,17 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     } while (cursor);
     if (!ascending) events.reverse();
     let only = false;
+    // Someone else removing a kept-body note counts as an edit: removal may have put that text back
+    // on the page, and then only the note showed it wasn't this binding's.
     for (const event of events) {
       if (event.action === 'page-created') only = event.provenance.author === author;
       else if (event.action === 'note-added' && event.noteId === kept) only = true;
-      else if (event.action === 'page-updated' && event.provenance.author !== author) only = false;
+      else if (
+        event.provenance.author !== author &&
+        (event.action === 'page-updated' ||
+          (event.action === 'note-removed' && event.noteId?.startsWith(ORIGINAL_BODY_NOTE_ID)))
+      )
+        only = false;
     }
     return only;
   };
