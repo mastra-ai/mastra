@@ -32,12 +32,12 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "moonshotai/Kimi-K2.6": [
+    "Qwen/Qwen3.8-Flash": [
       {
         "type": "toggle"
       }
     ],
-    "deepseek-ai/DeepSeek-V3.2": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
@@ -54,7 +54,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.8-Flash": [
+    "deepseek-ai/DeepSeek-V3.2": [
       {
         "type": "toggle"
       }
