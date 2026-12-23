@@ -2942,11 +2942,17 @@ export class AgentController<TState = {}> {
     // Another process may have saved a different model on the thread, as for a normal turn.
     await session.model.syncFromPersisted();
     const binding: ControllerRunBinding = { ...identity, pins: {} };
+    // Without the earlier run's controller entry, a thread the session has left is read again rather than
+    // taken from that run's view, which keeps the model the thread had then.
+    const wakeContext = new RequestContext(earlierRunContext.entries());
+    const earlierController = wakeContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    wakeContext.delete('controller');
     // As in `buildAgentMessageStreamOptions`: the turn may be queued, so building it fixes no model.
     let handedOut = false;
-    const requestContext = await this.buildRequestContext(session, earlierRunContext, {
+    const requestContext = await this.buildRequestContext(session, wakeContext, {
       resourceId,
       threadId,
+      ...(earlierController?.threadOwnerId && { threadOwnerId: earlierController.threadOwnerId }),
       modeId,
       execution: true,
       run: binding,

@@ -16,7 +16,9 @@ const getMock = useLoopScenarioAimock();
 async function setup(engine: 'default' | 'evented') {
   const llm = getMock();
   llm.on({ endpoint: 'chat' }, { content: 'Done.' });
-  const model = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` })('m');
+  const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+  const model = ({ requestContext }: { requestContext: RequestContext }) =>
+    provider((requestContext.get('controller') as any)?.session.modelId ?? 'm');
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
   let firstRunRequestContext: RequestContext | undefined;
@@ -54,6 +56,7 @@ async function setup(engine: 'default' | 'evented') {
   const requests = () =>
     llm.getRequests().map(req => ({
       tools: (((req.body as any).tools ?? []) as any[]).map(t => t.function?.name ?? t.name).sort(),
+      model: (req.body as any).model,
       body: JSON.stringify(req.body),
     }));
   await session.sendMessage({ content: 'Start.' });
@@ -87,22 +90,33 @@ describe('the turn a finished background task wakes on a controller thread (#329
     }, 30_000);
   }
 
-  it('runs on the model another process saved on the thread', async () => {
-    const { agent, mastra, storage, threadId, modelIds, notify } = await setup('default');
-    try {
-      const store = (await storage.getStore('memory'))!;
-      const thread = (await store.getThreadById({ threadId }))!;
-      await store.updateThread({
-        id: threadId,
-        title: thread.title ?? '',
-        metadata: { ...thread.metadata, currentModelId: 'm2' },
-      });
-      await notify(agent);
-      await vi.waitFor(() => expect(modelIds).toEqual(['m', 'm2']), { timeout: 10_000 });
-    } finally {
-      await mastra.shutdown();
-    }
-  }, 30_000);
+  it.each([
+    ['', false],
+    [' after the session moved to another thread', true],
+  ])(
+    'runs on the model another process saved on the thread%s',
+    async (_name, moved) => {
+      const { agent, session, mastra, storage, threadId, modelIds, requests, notify } = await setup('default');
+      try {
+        if (moved) await session.thread.create();
+        const store = (await storage.getStore('memory'))!;
+        const thread = (await store.getThreadById({ threadId }))!;
+        await store.updateThread({
+          id: threadId,
+          title: thread.title ?? '',
+          metadata: { ...thread.metadata, currentModelId: 'm2' },
+        });
+        await notify(agent);
+        await vi.waitFor(() => expect(requests()).toHaveLength(2), { timeout: 10_000 });
+        expect(requests().map(request => request.model)).toEqual(['m', 'm2']);
+        expect(modelIds).toEqual(['m', 'm2']);
+        if (moved) expect(session.model.get()).toBe('m');
+      } finally {
+        await mastra.shutdown();
+      }
+    },
+    30_000,
+  );
 
   it('has them after the session moved to another thread', async () => {
     const { agent, session, mastra, requests, notify } = await setup('default');

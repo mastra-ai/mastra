@@ -4079,6 +4079,10 @@ class SessionState<TState = unknown> {
       source.threadId = input!.threadId;
       source.persistSetting = input!.persistSetting;
       source.selection = input!.selection;
+    } else if (input && source !== this.#source) {
+      // An earlier run can still hold this source, with the model the thread had then. Runs in progress
+      // have their own model fixed, so only later ones see the change.
+      source.selection = { ...source.selection!, modelId: input.selection.modelId };
     }
     const retainedSource = source;
     if (source === this.#source) this.captureSelection();
