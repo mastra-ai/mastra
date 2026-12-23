@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { buildMessagesFromChunks } from '../../../loop/workflows/agentic-execution/build-messages-from-chunks';
 import { toolCallSchemaKeyOrder } from '../../../processors/provider-history-compat';
+import { convertFullStreamChunkToMastra } from '../../../stream/aisdk/v5/transform';
 import { MessageList } from '../message-list';
+import { withStreamedToolArgsOrder } from '../utils/tool-args-order';
 
 const RAW = '{"zip":"75001","options":{"units":"c","days":[{"to":2,"from":1}]},"city":"Paris"}';
 const SORTED = '{"city":"Paris","options":{"days":[{"from":1,"to":2}],"units":"c"},"zip":"75001"}';
@@ -105,6 +107,43 @@ describe('tool argument key order', () => {
       expect(inputs(prompt)).toEqual([RAW]);
       expect(signature('tool-call')).toBe('call-signature');
       expect(signature('tool-result')).toBe('result-signature');
+    }
+  });
+
+  it.each([
+    { provider: 'google', call: { serverToolCallId: 'call-1' }, result: { serverToolCallId: 'call-1' } },
+    { provider: 'openai', call: { itemId: 'tsc_1' }, result: { itemId: 'tso_1' } },
+  ])('keeps a hosted $provider tool_search call and its order', async ({ provider, call, result: resultItem }) => {
+    const args = { queries: ['cache'], filter: { tag: 'a', group: 'b' }, call_id: null };
+    const built = responseMessages({
+      args,
+      call: { toolName: 'tool_search', providerExecuted: true, providerMetadata: { [provider]: call } },
+      result: { ...result, toolName: 'tool_search', providerMetadata: { [provider]: resultItem } },
+    });
+
+    for (const list of [listOf(built), reload(listOf(built))]) {
+      expect(inputs((await list.get.all.aiV5.llmPrompt()) as any[])).toEqual([JSON.stringify(args)]);
+    }
+  });
+
+  it.each([
+    { name: 'no order for arguments that cannot be parsed', input: RAW.slice(0, -10), sent: '{}', saved: false },
+    { name: 'the written order of repaired arguments', input: RAW.replace('"zip"', 'zip'), sent: RAW, saved: true },
+  ])('saves $name', async ({ input, sent, saved }) => {
+    const chunk = withStreamedToolArgsOrder(
+      convertFullStreamChunkToMastra(
+        { type: 'tool-call', toolCallId: 'call-1', toolName: 'weather', input },
+        {
+          runId: 'run-1',
+        },
+      ) as any,
+    ) as any;
+    const built = responseMessages({ call: chunk.payload, result });
+
+    expect(Boolean(chunk.payload.argsParseError)).toBe(!saved);
+    expect(JSON.stringify([chunk, built]).includes('toolArgsOrder')).toBe(saved);
+    for (const list of [listOf(built), reload(listOf(built))]) {
+      expect(inputs((await list.get.all.aiV5.llmPrompt()) as any[])).toEqual([sent]);
     }
   });
 

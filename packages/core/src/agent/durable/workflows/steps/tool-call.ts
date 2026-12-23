@@ -57,6 +57,7 @@ import { isProcessorWorkflow } from '../../../../processors/is-processor-workflo
 import { ProcessorRunner } from '../../../../processors/runner';
 import { RequestContext } from '../../../../request-context';
 import { persistProcessorDataChunk } from '../../../../stream/base/output';
+import { formatInvalidToolArgsMessage } from '../../../../stream/tool-call-args';
 import type { ChunkType } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import {
@@ -179,6 +180,7 @@ const durableToolCallInputSchema = z.object({
   toolName: z.string(),
   scopeGrant: z.object({ version: z.literal(1), scopes: z.array(z.string()) }).optional(),
   args: z.record(z.string(), z.any()).optional(),
+  argsParseError: z.string().optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
@@ -1188,11 +1190,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
 
       // Preserve parse failure as a tool error, before approval hooks or argument spreading.
       if (args === null || args === undefined) {
-        const error = serializeError(
-          new Error(
-            `Tool "${toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
-          ),
-        );
+        const error = serializeError(new Error(formatInvalidToolArgsMessage(toolName, typedInput.argsParseError)));
         await publishUnrunToolError(error);
         return { ...typedInput, error, ...(processorDataParts.length ? { processorDataParts } : {}) };
       }

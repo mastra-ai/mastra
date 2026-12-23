@@ -259,6 +259,7 @@ const durableLLMOutputSchema = z.object({
       toolCallId: z.string(),
       toolName: z.string(),
       args: z.record(z.string(), z.any()).optional(),
+      argsParseError: z.string().optional(),
       providerMetadata: z.record(z.string(), z.any()).optional(),
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
@@ -3084,6 +3085,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       toolCallId: payload.toolCallId,
                       toolName: payload.toolName,
                       args: payload.args,
+                      ...(payload.argsParseError ? { argsParseError: payload.argsParseError } : {}),
                       // The published chunk's metadata holds the argument order, which the result chunk repeats.
                       providerMetadata: (clientChunk.payload as ToolCallPayload).providerMetadata,
                       providerExecuted: payload.providerExecuted,
