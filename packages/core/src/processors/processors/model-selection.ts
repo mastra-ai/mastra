@@ -6,7 +6,6 @@ import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import type { Mastra } from '../../mastra';
 import { resolveObservabilityContext } from '../../observability';
 import { executeWithContext } from '../../observability/utils';
-import type { RequestContext } from '../../request-context';
 import type { Processor, ProcessInputArgs, ProcessInputStepArgs, ProcessInputStepResult } from '../index';
 
 /** A model the router may switch to, matching what a step may override. */
@@ -175,12 +174,12 @@ type SelectionState = {
 const FELL_BACK_KEY = '__modelSelectionFellBack';
 
 /**
- * The request-context entry that carries each router's decision, by processor id, to a process
- * that runs later steps of the run without having run `processInput()`, such as a durable run
- * continuing on another worker. It holds a choice name or a model id, never a model instance or
- * config, because the request context is persisted with the run.
+ * Set in `durableState` by `processInput()`, so a process that runs later steps of the run without
+ * having run it, such as a durable run continuing on another worker, applies the same decision. It
+ * holds a choice name or a model id, never a model instance or config, because `durableState` is
+ * saved with the run.
  */
-const DECISIONS_KEY = 'mastra__modelSelection';
+const DECISION_KEY = '__modelSelectionDecision';
 
 type CarriedDecision = { choice: string } | { model: string };
 
@@ -326,8 +325,6 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
       return messages;
     }
     routerState.decided = true;
-    // A reused request context may still hold this router's decision for an earlier request.
-    this.carry(rest.requestContext, {});
 
     const text = latestUserText(messages);
     if (!text) {
@@ -346,7 +343,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
 
       const decision = await this.decide(result);
       routerState.model = decision.model;
-      this.carry(rest.requestContext, decision);
+      this.carry(args.durableState, decision);
       await this.report(decision);
     } catch (error) {
       // Fail open: routing is an optimisation, so a router failure must not fail the request.
@@ -372,7 +369,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
     // A process that did not run processInput() for this run takes the decision it carried.
     const routerState = (args.state[STATE_KEY] ??= {
       decided: true,
-      model: this.carried(args.requestContext),
+      model: this.carried(args.durableState),
     }) as SelectionState;
     if (!routerState.model || args.durableState[FELL_BACK_KEY]) {
       return {};
@@ -390,10 +387,9 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
     return { model: routerState.model };
   }
 
-  /** Records the decision for later steps on other processes, replacing any earlier one of this router. */
-  private carry(requestContext: RequestContext | undefined, decision: ModelSelectionDecision): void {
-    if (!requestContext) return;
-    const carried =
+  /** Records the decision for later steps on other processes. */
+  private carry(durableState: Record<string, unknown>, decision: ModelSelectionDecision): void {
+    const carried: CarriedDecision | undefined =
       decision.model === undefined
         ? undefined
         : this.models && decision.choice !== undefined
@@ -401,14 +397,11 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
           : typeof decision.model === 'string'
             ? { model: decision.model }
             : undefined;
-    const decisions = (requestContext.getRaw(DECISIONS_KEY) ?? {}) as Record<string, CarriedDecision>;
-    if (!carried && !(this.id in decisions)) return;
-    const { [this.id]: _previous, ...others } = decisions;
-    requestContext.setRaw(DECISIONS_KEY, carried ? { ...others, [this.id]: carried } : others);
+    if (carried) durableState[DECISION_KEY] = carried;
   }
 
-  private carried(requestContext: RequestContext | undefined): SelectableModel | undefined {
-    const decision = (requestContext?.getRaw(DECISIONS_KEY) as Record<string, CarriedDecision> | undefined)?.[this.id];
+  private carried(durableState: Record<string, unknown>): SelectableModel | undefined {
+    const decision = durableState[DECISION_KEY] as CarriedDecision | undefined;
     if (!decision) return undefined;
     // Take only a decision this router could have made: one of its own choices, or a model id from its select.
     if ('choice' in decision) {
