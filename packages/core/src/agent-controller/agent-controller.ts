@@ -2001,15 +2001,14 @@ export class AgentController<TState = {}> {
    * it applies from the thread's next run: a run in progress finishes on the model
    * it started with. Returns whether the switch reached a live session.
    *
-   * `metadata` is saved with the selection, and an `undefined` value removes its key. If a live
-   * session rejects the switch, those keys get their previous values back.
+   * `metadata` is saved in the same write as the selection, and an `undefined` value removes its key.
    */
   async setThreadModel({
     resourceId,
     threadId,
     modelId,
     thinkingLevel,
-    metadata = {},
+    metadata,
   }: {
     resourceId: string;
     threadId: string;
@@ -2022,16 +2021,7 @@ export class AgentController<TState = {}> {
     for (const pending of this.#sessionsById.values()) {
       const live = await pending.catch(() => undefined);
       if (live?.identity.getResourceId() === resourceId && live.thread.getId() === threadId) {
-        await this.writeThreadMetadataValues(threadId, metadata);
-        try {
-          await live.model.switch(modelId, { thinkingLevel });
-        } catch (error) {
-          await this.writeThreadMetadataValues(
-            threadId,
-            Object.fromEntries(Object.keys(metadata).map(key => [key, thread.metadata?.[key]])),
-          );
-          throw error;
-        }
+        await live.model.switch(modelId, { thinkingLevel, metadata });
         return { live: true };
       }
     }

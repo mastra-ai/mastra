@@ -222,31 +222,44 @@ describe('PUT /web/config/session-model', () => {
   });
 
   it('saves the pick on the stored thread when the session is not live on this server', async () => {
-    const { controller, session, metadata } = await controllerSession(SESSION_ID);
+    const { controller, session, memory } = await controllerSession(SESSION_ID);
     await session.thread.setSettingsOn({
       threadId: 'chat-thread',
-      settings: { [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' } },
+      settings: {
+        factorySessionId: SESSION_ID,
+        [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+      },
     });
+    await controller.deleteSession({ sessionId: SESSION_ID });
+    const setThreadModel = vi.spyOn(controller, 'setThreadModel');
     const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
 
     const chosen = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
 
     expect(chosen.status).toBe(200);
-    const saved = await metadata();
-    expect(saved).toMatchObject({ factoryModelSelection: { kind: 'pack', packId: 'owner-pack' } });
+    expect(await setThreadModel.mock.results[0]?.value).toEqual({ live: false });
+    const saved = (await memory.getThreadById({ threadId: 'chat-thread' }))?.metadata;
+    expect(saved).toMatchObject({
+      factoryModelSelection: { kind: 'pack', packId: 'owner-pack' },
+      currentModelId: 'anthropic/claude-opus-4-6',
+      thinkingLevel: 'high',
+    });
     expect(saved).not.toHaveProperty(MODEL_FALLBACK_STATE_KEY);
     expect(await catalogSelection(app)).toEqual({ kind: 'pack', packId: 'owner-pack' });
   });
 
-  it("refuses a stored thread that isn't the session's own", async () => {
-    const { controller, metadata } = await controllerSession('someone-else');
+  it.each([
+    ['is on another resource', 'someone-else'],
+    ['only matches the session id by its resource', SESSION_ID],
+  ])('refuses a stored thread that %s', async (_, resourceId) => {
+    const { controller, metadata } = await controllerSession(resourceId);
     const before = await metadata();
     const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
 
     const refused = await putSelection(
       app,
       { kind: 'pack', packId: 'owner-pack' },
-      { sessionId: SESSION_ID, resourceId: 'someone-else' },
+      { sessionId: SESSION_ID, resourceId },
     );
 
     expect(refused.status).toBe(409);

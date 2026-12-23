@@ -26,7 +26,7 @@ import { defineOperation, json, OperationError } from '../api/operation.js';
 import type { FactoryOperation, OperationCaller, OperationContext, OperationInput } from '../api/operation.js';
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
-import { listFactorySessionThreads } from '../session/session-threads.js';
+import { listOwnFactorySessionThreads } from '../session/session-threads.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import type {
   ConfigRoutesDeps,
@@ -162,7 +162,7 @@ async function storedSessionThread(
   const { queryThreads, queryThreadById } = controller;
   const row = await sourceControlSessions?.getBySessionId(sessionId);
   if (!row || !queryThreads || !queryThreadById) return undefined;
-  const threads = await listFactorySessionThreads(
+  const threads = await listOwnFactorySessionThreads(
     {
       queryThreads: args => queryThreads.call(controller, args),
       queryThreadById: args => queryThreadById.call(controller, args),
