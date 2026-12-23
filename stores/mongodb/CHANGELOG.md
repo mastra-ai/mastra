@@ -1,5 +1,24 @@
 # @mastra/mongodb
 
+## 1.30.0-alpha.5
+
+### Patch Changes
+
+- Made `knowledge.reembed()` faster on databases with network latency. Pages, notes and timeline items embedded in one call are now stored together instead of one at a time, and index records are written in one statement per batch. ([#34336](https://github.com/mastra-ai/mastra/pull/34336))
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+
+## 1.30.0-alpha.4
+
+### Patch Changes
+
+- Fixed a notification summary being posted twice when two dispatches run over the same due notifications at once, for example two instances whose schedulers fire the same tick, or one dispatch step that is delivered twice. Each dispatch now claims a notification's due summary before sending it, and only the dispatch that claims it summarizes it. The summary signal id is now derived from the notifications it summarizes, so a summary that is still sent twice is written as one message. ([#34290](https://github.com/mastra-ai/mastra/pull/34290))
+
+  Notifications storage gains `claimNotificationSummary({ threadId, id, now })`, a conditional write that clears `summaryAt` only while the summary is due. The PostgreSQL, LibSQL and MongoDB adapters implement it natively. Other adapters fall back to a read then a write, which is not atomic.
+
+- Updated dependencies [[`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`d64f1d2`](https://github.com/mastra-ai/mastra/commit/d64f1d28d12a10213f8578a41e7a2fea09fe9927), [`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`4debf72`](https://github.com/mastra-ai/mastra/commit/4debf7240e7609c0058d2ea9844ba1e6edc963c4), [`2a8ae46`](https://github.com/mastra-ai/mastra/commit/2a8ae468cb90095a47698df079cb8af92235e0c5), [`4bf8b94`](https://github.com/mastra-ai/mastra/commit/4bf8b94578a3a795156750b0c6093c8a24b7f10d), [`0945e49`](https://github.com/mastra-ai/mastra/commit/0945e493ff3ab42cf117ac415d74c4a2351130cc), [`98da857`](https://github.com/mastra-ai/mastra/commit/98da85750dc0885bb331920303765336713f4b94), [`1cb89da`](https://github.com/mastra-ai/mastra/commit/1cb89da68f489f90dff4b3ece06db84eb33228f7), [`e2ea225`](https://github.com/mastra-ai/mastra/commit/e2ea225fda3beeeb1d8cdd0ed254f75140c60fea), [`c22b6d1`](https://github.com/mastra-ai/mastra/commit/c22b6d11ba46e8ddc88de8cd206c91a9a66bf106), [`e9b5e3d`](https://github.com/mastra-ai/mastra/commit/e9b5e3d06e1286e6cb72ca24d58051032d7a1279), [`5aa7eae`](https://github.com/mastra-ai/mastra/commit/5aa7eae7b5def772acdc3e8977723b88e6d6b982), [`c6a2d0b`](https://github.com/mastra-ai/mastra/commit/c6a2d0b041fc76035066a62dea4924c59912be36), [`0353292`](https://github.com/mastra-ai/mastra/commit/0353292b7c5449f0724c58a7f2664ba1621d5233), [`d9b03c8`](https://github.com/mastra-ai/mastra/commit/d9b03c8310093b7c27c8f7733d20b96d6b590def), [`0396e4c`](https://github.com/mastra-ai/mastra/commit/0396e4cdf30e10c0539627ac25bb38faacdda81e), [`d376d00`](https://github.com/mastra-ai/mastra/commit/d376d0030cf66d6d0d0794ee51f955f06941faeb), [`791969d`](https://github.com/mastra-ai/mastra/commit/791969de57241cb4d04910e8fbbad91bb67321ca)]:
+  - @mastra/core@1.92.0-alpha.12
+
 ## 1.30.0-alpha.3
 
 ### Patch Changes

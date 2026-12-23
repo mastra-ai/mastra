@@ -22,11 +22,11 @@ it('rejects the whole batch when a concurrent writer wins the namespace lock', a
         async read(keys) {
           return keys.flatMap(key => records.get(key) ?? []);
         },
-        async put(record) {
-          records.set(record.key, record);
+        async put(written) {
+          for (const record of written) records.set(record.key, record);
         },
-        async remove(key) {
-          records.delete(key);
+        async remove(keys) {
+          for (const key of keys) records.delete(key);
         },
       },
     );

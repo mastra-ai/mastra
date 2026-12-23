@@ -10,6 +10,7 @@ import {
   knowledgeSearchWords,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import { KnowledgeToolInputError } from '../../../knowledge/tool-input-error';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from './base';
 import {
   assertKnowledgeNoteTextWithinBound,
@@ -315,7 +316,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     occurredAt?: Date;
     provenance: KnowledgeProvenance;
   }): KnowledgePage {
-    if (!fields.name.trim()) throw new Error('Knowledge page name must not be empty');
+    if (!fields.name.trim())
+      throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
     assertKnowledgePageDescriptionWithinBound(fields.description || undefined);
     const id = fields.id ?? crypto.randomUUID();
     if (this.#pages.has(id)) throw new KnowledgeConflictError(id);
@@ -365,7 +367,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   ): void {
     for (const template of templates) {
       const problem = knowledgePageKeyProblem(template.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       let page = this.#childByKey(parentId, template.key);
       if (!page) {
         page = this.#newPage({
@@ -891,7 +893,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       throw new KnowledgePageDepthError(id, EXTENDED_KNOWLEDGE_LIMITS.pageDepth);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       if (this.#childByKey(parent.id, input.key)) throw new KnowledgePageKeyConflictError(input.key, parent.id);
     }
     checkPageRecordPlacement(input.record, parent);
@@ -911,7 +913,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #updatePage(input: Parameters<Store['updatePage']>[0]) {
     const page = this.#livePage(input.id);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
-    if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
+    if (input.name !== undefined && !input.name.trim())
+      throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
     checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
     if (input.record) Object.assign(page, clone(input.record));
@@ -938,7 +941,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
    */
   #checkCarry(pageId: string, subtree: Subtree, parent: KnowledgePage, rootCounts: boolean, rootKey?: string): void {
     if (subtree.some(entry => entry.page.id === parent.id)) {
-      throw new Error(`Knowledge page ${pageId} can't move under itself or its own subtree`);
+      throw new KnowledgeToolInputError(
+        rootCounts ? 'KNOWLEDGE_PAGE_MOVE_CYCLE' : 'KNOWLEDGE_PAGE_MERGE_CYCLE',
+        `Knowledge page ${pageId} can't move under itself or its own subtree`,
+      );
     }
     const live = subtree.filter(entry => !entry.page.deletedAt && (rootCounts || entry.relativeDepth > 0));
     if (live.length > MAX_KNOWLEDGE_MOVE_PAGES) throw new KnowledgeMoveTooLargeError(pageId, live.length);
@@ -967,11 +973,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
 
   #movePage(input: Parameters<Store['movePage']>[0]) {
     const page = this.#livePage(input.id);
-    if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
+    if (page.isScope)
+      throw new KnowledgeToolInputError('KNOWLEDGE_SCOPE_PAGE_FIXED', `Knowledge scope page ${page.id} can't be moved`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
     }
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
@@ -1003,7 +1010,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #mergePages(input: Parameters<Store['mergePages']>[0]) {
     const source = this.#livePage(input.sourceId);
     const target = this.#livePage(input.targetId);
-    if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
+    if (source.isScope || target.isScope)
+      throw new KnowledgeToolInputError('KNOWLEDGE_SCOPE_PAGE_FIXED', "Knowledge scope pages can't be merged");
     this.#checkVersion(source.id, source.version, input.sourceVersion);
     const subtree = this.#subtree(source);
     this.#checkCarry(source.id, subtree, target, false);
@@ -1063,7 +1071,11 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
 
   #deletePage(input: Parameters<Store['deletePage']>[0], retire = false) {
     const page = this.#livePage(input.id);
-    if (page.isScope !== retire) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
+    if (page.isScope !== retire)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_SCOPE_PAGE_FIXED',
+        `Knowledge scope page ${page.id} can't be deleted`,
+      );
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
     const now = this.#now();
@@ -1127,9 +1139,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   #checkStamps(stampScopeIds: string[]): void {
-    if (!stampScopeIds.length) throw new Error('A Knowledge note needs at least one stamp scope');
+    if (!stampScopeIds.length)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_NOTE_STAMP_REQUIRED',
+        'A Knowledge note needs at least one stamp scope',
+      );
     for (const id of stampScopeIds) {
-      if (!this.#page(id).isScope) throw new Error(`Knowledge note stamp ${id} is not a scope page`);
+      if (!this.#page(id).isScope)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_NOTE_STAMP_INVALID',
+          `Knowledge note stamp ${id} is not a scope page`,
+        );
     }
   }
 

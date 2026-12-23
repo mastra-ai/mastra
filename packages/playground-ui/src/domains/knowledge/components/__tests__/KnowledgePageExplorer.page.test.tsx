@@ -114,6 +114,14 @@ const source: KnowledgeExplorerSource = {
           provenance: { author: 'admin' },
           createdAt: '2026-10-29T10:00:00.000Z',
         },
+        {
+          id: 'a0',
+          action: 'page-restored',
+          scopeId: 'org',
+          pageId: 'refund',
+          provenance: { author: 'admin' },
+          createdAt: '2026-10-28T10:00:00.000Z',
+        },
       ],
     }),
 };
@@ -302,6 +310,13 @@ describe('KnowledgePageExplorer page view', () => {
         'admin',
         expect.stringMatching(/.+/),
       ]);
+    });
+
+    it('says in words that a deleted page was restored', () => {
+      renderWithProviders(<Host initial="refund" initialView="page" />);
+      const activity = within(within(pageView()).getByRole('region', { name: 'Activity' }));
+      const [, restored] = activity.getAllByRole('listitem');
+      expect(within(restored).getByText('Page restored')).toBeTruthy();
     });
   });
 
