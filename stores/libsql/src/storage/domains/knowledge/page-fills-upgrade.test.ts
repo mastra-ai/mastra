@@ -14,7 +14,7 @@ import { KnowledgeLibSQL, LibSQLStore } from '../../index';
 vi.setConfig({ testTimeout: 60_000 });
 
 const TABLE = 'mastra_knowledge_importer_page_fills';
-const INDEXES = ['idx_kimp_page_fills_source', 'idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
+const INDEXES = ['idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-page-fills-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -147,6 +147,19 @@ it.each(INDEXES)('treats a table without the index %s as unsupported until the u
   await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
   await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
   await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+});
+
+it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
+  await open();
+  const add = (page: string, state: string) =>
+    sql(
+      url,
+      `INSERT INTO "${TABLE}" (pageId, owner, bindingId, sourceId, token, bodyHash, state) VALUES ('${page}', 'core', 'b', 's', '${page}', 'h', '${state}')`,
+    );
+  await add('edited', 'edited');
+  await add('gone', 'unavailable');
+  await add('current', 'waiting');
+  await expect(add('second', 'waiting')).rejects.toThrow('UNIQUE');
 });
 
 it('refuses a table with other columns, and changes nothing in it', async () => {

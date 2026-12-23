@@ -14,7 +14,7 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
 const pool = new Pool({ connectionString });
 const TABLE = 'mastra_knowledge_importer_page_fills';
-const INDEXES = [`${TABLE}_reported`, `${TABLE}_source`, `${TABLE}_waiting`];
+const INDEXES = [`${TABLE}_reported`, `${TABLE}_waiting`];
 
 let schemaName: string;
 let count = 0;
@@ -178,6 +178,19 @@ it.each(INDEXES)('treats a table without the index %s as unsupported until the u
   await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
   await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
   await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+});
+
+it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
+  await open();
+  const add = (page: string, state: string) =>
+    pool.query(
+      `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ($1, 'core', 'b', 's', $1, 'h', $2)`,
+      [page, state],
+    );
+  await add('edited', 'edited');
+  await add('gone', 'unavailable');
+  await add('current', 'waiting');
+  await expect(add('second', 'waiting')).rejects.toThrow('unique');
 });
 
 it('refuses a table with other columns, and changes nothing in it', async () => {

@@ -12,12 +12,7 @@ const TABLE = PG_KNOWLEDGE_PAGE_FILLS_TABLE;
 
 const COLUMNS = ['page_id', 'owner', 'binding_id', 'source_id', 'token', 'body_hash', 'state'];
 /** Every index, and whether it is unique. */
-const INDEXES = {
-  [`${TABLE}_pkey`]: true,
-  [`${TABLE}_source`]: true,
-  [`${TABLE}_waiting`]: false,
-  [`${TABLE}_reported`]: false,
-};
+const INDEXES = { [`${TABLE}_pkey`]: true, [`${TABLE}_waiting`]: true, [`${TABLE}_reported`]: false };
 
 export const pgKnowledgePageFillsTable = (schemaName?: string) =>
   schemaName ? `"${schemaName}"."${TABLE}"` : `"${TABLE}"`;
@@ -35,9 +30,8 @@ export function pgKnowledgePageFillsDDL(schemaName?: string): string[] {
       body_hash text NOT NULL,
       state text NOT NULL
     )`,
-    // A page whose text will never arrive keeps its row, and must not stop its source being saved again.
-    `CREATE UNIQUE INDEX IF NOT EXISTS ${TABLE}_source ON ${table} (owner, binding_id, source_id COLLATE "C") WHERE state <> 'unavailable'`,
-    `CREATE INDEX IF NOT EXISTS ${TABLE}_waiting ON ${table} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS ${TABLE}_waiting ON ${table} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
     `CREATE INDEX IF NOT EXISTS ${TABLE}_reported ON ${table} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
   ];
 }

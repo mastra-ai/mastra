@@ -13,7 +13,7 @@ export const LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE = 'mastra_knowledge_importer_page
 const TABLE = LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE;
 
 const COLUMNS = ['pageId', 'owner', 'bindingId', 'sourceId', 'token', 'bodyHash', 'state'];
-const INDEXES = ['idx_kimp_page_fills_source', 'idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
+const INDEXES = ['idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
 
 export const KNOWLEDGE_PAGE_FILLS_DDL = [
   `CREATE TABLE IF NOT EXISTS "${TABLE}" (
@@ -25,9 +25,8 @@ export const KNOWLEDGE_PAGE_FILLS_DDL = [
     bodyHash TEXT NOT NULL,
     state TEXT NOT NULL
   )`,
-  // A page whose text will never arrive keeps its row, and must not stop its source being saved again.
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_source ON "${TABLE}" (owner, bindingId, sourceId) WHERE state <> 'unavailable'`,
-  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${TABLE}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
+  // One waiting page for each source item. Its earlier pages can still have rows in another state.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${TABLE}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
   `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${TABLE}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
 ];
 
