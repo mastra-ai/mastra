@@ -30,7 +30,8 @@ AzureVoice (Main Class)
 /src
   ├── index.ts          # Main AzureVoice class implementation
   ├── voices.ts         # Static voice definitions (~200+ voices)
-  └── index.test.ts     # Integration test suite
+  ├── index.test.ts     # Tests that need no API key
+  └── index.e2e.test.ts # Tests against the real Azure API
 ```
 
 ## Class: AzureVoice
@@ -317,7 +318,7 @@ Supports both ESM and CommonJS consumers.
 
 ## Testing Strategy
 
-The test suite (`index.test.ts`) covers:
+The test suite (`index.test.ts` and `index.e2e.test.ts`) covers:
 
 1. **Initialization Tests**
    - Default parameter initialization

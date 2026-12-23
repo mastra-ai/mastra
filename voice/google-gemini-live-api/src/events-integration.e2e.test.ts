@@ -192,7 +192,7 @@ testMode('GeminiLiveVoice native-audio behavioral signals — Issue #17021', () 
 if (!hasApiKey) {
   console.log(`
 ╔════════════════════════════════════════════════════════════════╗
-║  events-integration.test.ts SKIPPED — no API key configured    ║
+║  events-integration.e2e.test.ts SKIPPED — no API key configured║
 ╚════════════════════════════════════════════════════════════════╝
 
 Set one of:

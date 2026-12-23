@@ -38,6 +38,9 @@ const isPackageE2eTest = file =>
   ((file.startsWith('packages/') || file.startsWith('client-sdks/')) && file.includes('.e2e.')) ||
   file.startsWith('packages/evals/src/scorers/llm/') ||
   file.startsWith('packages/rag/src/');
+// These call the real voice services, so they need API keys that PR checks don't have. Vitest All Tests runs
+// them by hand (`e2e:voice/*`); the other voice tests are `unit:voice/*` and run with the unit tests.
+const isLiveVoiceTest = file => file.startsWith('voice/') && file.includes('.e2e.');
 const isExternalE2eTest = file => file.startsWith('e2e-tests/') || file.startsWith('packages/playground/e2e/');
 
 /**
@@ -238,7 +241,9 @@ function routeTests({
   const tierInput = { ...tiers, changedFiles, fullSuite };
   // The full suite runs every test itself, so it carries no selection.
   const unitTiers = selectUnitTests({
-    files: fullSuite ? [] : affectedTests.filter(file => !isPackageE2eTest(file) && !isExternalE2eTest(file)),
+    files: fullSuite
+      ? []
+      : affectedTests.filter(file => !isPackageE2eTest(file) && !isExternalE2eTest(file) && !isLiveVoiceTest(file)),
     ...tierInput,
   });
   const e2eTiers = selectUnitTests({ files: fullSuite ? [] : affectedTests.filter(isPackageE2eTest), ...tierInput });
