@@ -116,9 +116,10 @@ function setupRegistry(overrides: Record<string, any> = {}) {
   return { messageList, saveQueueManager, bgManager, entry };
 }
 
-function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any) {
+function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any, actor?: unknown) {
   const step = createDurableToolCallStep();
   return (step as any).execute({
+    actor,
     inputData: input ?? baseInput(),
     mastra: { getLogger: () => undefined },
     suspend: vi.fn(),
@@ -170,6 +171,37 @@ describe('durable tool-call background task dispatch', () => {
       mastra: { backgroundTask: { taskId: 'task-abc', status: 'running' } },
     });
     expect(waitForCompletion).not.toHaveBeenCalled();
+    expect(result.providerMetadata.mastra.backgroundTask).not.toHaveProperty('callTranscript');
+  });
+
+  it('marks the placeholder when the call passed its own transcript transform', async () => {
+    setupRegistry();
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      disposition: 'deferred',
+      timeoutMs: 30_000,
+      maxRetries: 2,
+    } as any);
+    const mockTask = { id: 'task-abc' };
+    vi.mocked(createBackgroundTask).mockReturnValue({
+      dispatch: vi.fn().mockResolvedValue({ task: mockTask, fallbackToSync: false }),
+      checkIfRunning: vi.fn().mockResolvedValue(false),
+      restart: vi.fn(),
+      task: mockTask,
+      cancel: vi.fn(),
+      waitForCompletion: vi.fn(),
+    } as any);
+
+    const result = await executeStep(
+      mockPubsub(),
+      makeInitData({
+        options: { requireToolApproval: false, transform: { targets: ['transcript'], callTranscript: true } },
+      }),
+    );
+
+    expect(result.providerMetadata).toMatchObject({
+      mastra: { backgroundTask: { taskId: 'task-abc', status: 'running', callTranscript: true } },
+    });
   });
 
   it('waits for an awaited task and returns its authoritative result', async () => {
@@ -1612,7 +1644,11 @@ describe('background results applied on a worker that did not start the run', ()
    * registry has no live conversation. Saves replace whole messages, as storage adapters do.
    */
   async function setup(
-    hooks: { duringRecall?: () => void; flushDelay?: (taskIds: string[]) => Promise<void> } = {},
+    hooks: {
+      duringRecall?: () => void;
+      flushDelay?: (taskIds: string[]) => Promise<void>;
+      actor?: unknown;
+    } = {},
     initOverrides: Record<string, any> = {},
   ) {
     const store = new Map<string, any>([
@@ -1681,7 +1717,13 @@ describe('background results applied on a worker that did not start the run', ()
         } as any;
       });
       setupRegistry({ messageList: undefined, memory, saveQueueManager, backgroundTaskManager: bgManager });
-      await executeStep(mockPubsub(), makeInitData(initOverrides), { ...baseInput(), toolCallId });
+      await executeStep(
+        mockPubsub(),
+        makeInitData(initOverrides),
+        { ...baseInput(), toolCallId },
+        undefined,
+        hooks.actor,
+      );
     }
 
     // The manager records a task's terminal status before it calls `onResult`.
@@ -1732,6 +1774,20 @@ describe('background results applied on a worker that did not start the run', ()
     expect(memory.recall).not.toHaveBeenCalled();
     expect(saveQueueManager.flushMessages).not.toHaveBeenCalled();
     expect(storedResults()).toEqual(['Background task started', 'Background task started']);
+  });
+
+  it("checks memory access as this segment's caller, not the actor the run started with", async () => {
+    const caller = { type: 'user', id: 'user-2' };
+    const { finish } = await setup(
+      { actor: caller },
+      { options: { requireToolApproval: false, actor: { type: 'system', id: 'scheduler' } } },
+    );
+
+    await finish('t-a');
+
+    const actors = vi.mocked(authorizeDurableMemory).mock.calls.map(([, args]) => (args as any).actor);
+    expect(actors.length).toBeGreaterThan(0);
+    expect(actors.every(actor => actor === caller)).toBe(true);
   });
 
   it('saves results one at a time so a slow save does not put back a newer result', async () => {

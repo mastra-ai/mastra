@@ -277,10 +277,10 @@ export async function runDurableFinishSideEffects({
   await foldBackgroundResults(registryEntry, messageList);
   // So is one whose task ran in another process: its onResult could only write to the stored thread,
   // which this run's final save would overwrite with the placeholder.
-  const foldStored = () =>
+  const foldStored = (list: MessageList = messageList) =>
     registryEntry?.backgroundTaskManager
       ? foldStoredBackgroundResults({
-          list: messageList,
+          list,
           runId,
           agentId: initData.agentId,
           registryEntry,
@@ -519,11 +519,12 @@ export async function runDurableFinishSideEffects({
   // memory, so resolve the final response text before persistence runs.
   const outputText = resolveOutputText(messageList);
   const outputTextChanged = outputText !== outputTextBeforeProcessing;
-  const finishMessages = {
-    all: messageList.get.all.aiV5.model(),
-    user: messageList.get.input.aiV5.model(),
-    nonUser: messageList.get.response.aiV5.model(),
-  };
+  const buildFinishMessages = (list: MessageList) => ({
+    all: list.get.all.aiV5.model(),
+    user: list.get.input.aiV5.model(),
+    nonUser: list.get.response.aiV5.model(),
+  });
+  let finishMessages = buildFinishMessages(messageList);
 
   const saveQueueManager = registryEntry?.saveQueueManager ?? rebuiltSaveQueueManager;
   const memory = registryEntry?.memory ?? rebuiltMemory;
@@ -552,6 +553,9 @@ export async function runDurableFinishSideEffects({
   ) {
     await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
     if (!durableState.threadExists) await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
+    // The save marks response messages as stored, so keep a copy to rebuild the finish event from
+    // if a background result is folded in after it.
+    const preSaveState = registryEntry?.backgroundTaskManager ? messageList.serialize() : undefined;
     try {
       if (!durableState.threadExists) {
         await memory.createThread?.({
@@ -572,6 +576,14 @@ export async function runDurableFinishSideEffects({
           beforePersist: assertOwned,
           throwOnError: true,
         });
+        if (preSaveState) {
+          const finishList = new MessageList({
+            threadId: durableState.threadId,
+            resourceId: durableState.resourceId,
+          }).deserialize(preSaveState);
+          await foldStored(finishList);
+          finishMessages = buildFinishMessages(finishList);
+        }
       }
     } catch (error) {
       if (isExecutionFenceError(error)) throw error;

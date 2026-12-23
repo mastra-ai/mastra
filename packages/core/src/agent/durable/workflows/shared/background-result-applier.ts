@@ -155,6 +155,8 @@ export async function foldStoredBackgroundResults({
       if (appliesBackgroundResultLocally(registryEntry, backgroundTask.taskId)) continue;
       const task = await bgManager.getTask(backgroundTask.taskId).catch(() => null);
       if (!task || !FINISHED_TASK_STATUSES.has(task.status)) continue;
+      // The call that started it passed its own transcript transform; only that run can apply it.
+      if (backgroundTask.callTranscript && (task.runId !== runId || !registryEntry?.toolPayloadTransform)) continue;
 
       const { toolCallId, toolName, args, approval } = part.toolInvocation as typeof part.toolInvocation & {
         approval?: unknown;

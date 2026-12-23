@@ -447,10 +447,20 @@ describe('runDurableFinishSideEffects', () => {
     it('saves again with the result of a task that finished during the final save', async () => {
       const { flushMessages, saved } = setup(saves => (saves === 0 ? 'running' : 'completed'));
 
-      await finish();
+      const result = await finish();
 
       expect(flushMessages).toHaveBeenCalledTimes(2);
       expect(saved).toEqual(['Background task started', { waitedMs: 3000 }]);
+      // The finish event reports what was saved, not the placeholder from before the late result.
+      const finishedToolOutputs = (messages: any[] | undefined) =>
+        (messages ?? [])
+          .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+          .filter((part: any) => part.type === 'tool-result')
+          .map((part: any) => part.output);
+      expect(finishedToolOutputs(result.finishMessages?.nonUser)).toEqual([
+        { type: 'json', value: { waitedMs: 3000 } },
+      ]);
+      expect(JSON.stringify(result.finishMessages?.all)).not.toContain('Background task started');
     });
 
     it('saves once when the task is still running', async () => {

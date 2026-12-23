@@ -2451,7 +2451,12 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ...typedInput.providerMetadata,
             mastra: {
               ...(typeof typedInput.providerMetadata?.mastra === 'object' ? typedInput.providerMetadata.mastra : {}),
-              backgroundTask: { taskId, status },
+              backgroundTask: {
+                taskId,
+                status,
+                // Only this run's registry holds the call's transform, so another run must not fold it.
+                ...(status === 'running' && agentOptions?.transform?.callTranscript ? { callTranscript: true } : {}),
+              },
             },
           },
           tool,
@@ -2884,7 +2889,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   initData.requestContextEntries,
                   requestContext,
                   getLiveRunRequestContext(registryEntry, runId, requestContext),
-                  scopeGrant,
+                  effectiveScopeGrant(),
                 );
                 const checks = getDurableMemoryAuthorizationChecks(
                   getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2899,7 +2904,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       agentId: initData.agentId,
                       requestContext: authorizationRequestContext,
                       permission,
-                      actor: agentOptions.actor,
+                      actor,
                     });
                   }
                   return true;
