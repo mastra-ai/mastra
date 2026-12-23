@@ -291,7 +291,9 @@ describe('a wait for a run on another server, when the broker or the database do
 
   it('sees at once that the run ended before the subscription was open', async () => {
     const held = await heldThread();
-    vi.spyOn(held.pubsub, 'subscribe').mockImplementation(async () => void (await held.leave()));
+    vi.spyOn(held.pubsub, 'subscribe').mockImplementation(async () => {
+      await held.leave();
+    });
 
     held.waits['a turn']();
     await vi.advanceTimersByTimeAsync(0);
