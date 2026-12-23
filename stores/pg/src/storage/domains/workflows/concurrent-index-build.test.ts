@@ -169,7 +169,7 @@ describe('workflow snapshot expression index build on an existing table', () => 
     const name = 'wf_blocked_unique_idx';
     const reader = await connect();
     const pool = new Pool({ connectionString, max: 1 });
-    let build: Promise<void> | undefined;
+    let build: Promise<boolean> | undefined;
     try {
       await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
       await reader.query(`SELECT count(*) FROM ${table}`);

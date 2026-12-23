@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PoolAdapter } from './client';
 
 const direct = 'postgresql://postgres:postgres@localhost:5437/postgres';
@@ -7,6 +7,18 @@ const pooled = 'postgresql://postgres:postgres@localhost:6433/postgres';
 
 describe('noneWithLockTimeout', () => {
   const table = `lock_timeout_probe_${Date.now()}`;
+
+  // PgBouncer reaches Postgres through this Toxiproxy proxy.
+  beforeAll(async () => {
+    const proxies = 'http://localhost:8475/proxies';
+    await fetch(`${proxies}/pg`, { method: 'DELETE' });
+    const created = await fetch(proxies, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'pg', listen: '0.0.0.0:5432', upstream: 'db:5432', enabled: true }),
+    });
+    if (!created.ok) throw new Error(`toxiproxy create failed: ${created.status} ${await created.text()}`);
+  });
 
   afterAll(async () => {
     const pool = new Pool({ connectionString: direct });

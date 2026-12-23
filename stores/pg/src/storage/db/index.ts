@@ -1832,8 +1832,10 @@ export class PgDB extends MastraBase {
    * A concurrent build that stays blocked by another transaction is skipped with a
    * warning, and the next init rebuilds it. A unique index is never skipped, because
    * writes would go unchecked without it: its build waits for as long as it takes.
+   *
+   * Returns whether the index is known to be in place.
    */
-  async createIndex(options: CreateIndexOptions): Promise<void> {
+  async createIndex(options: CreateIndexOptions): Promise<boolean> {
     try {
       const {
         name,
@@ -1855,7 +1857,7 @@ export class PgDB extends MastraBase {
       });
 
       const snapshot = this.schemaSnapshot;
-      if (snapshot?.indexes.has(name)) return;
+      if (snapshot?.indexes.has(name)) return true;
 
       const uniqueStr = unique ? 'UNIQUE ' : '';
       const concurrentStr = concurrent && !this.isTableCreatedInThisInit(table) ? 'CONCURRENTLY ' : '';
@@ -1877,9 +1879,9 @@ export class PgDB extends MastraBase {
       const quotedIndexName = `"${parseSqlIdentifier(name, 'index name')}"`;
       const sql = `CREATE ${uniqueStr}INDEX ${concurrentStr}IF NOT EXISTS ${quotedIndexName} ON ${fullTableName} ${methodStr}(${columnsStr})${withStr}${tablespaceStr}${whereStr}`;
 
-      if (await this.buildIndexOrSkip(name, schemaName, sql, !!concurrentStr && !unique)) {
-        snapshot?.indexes.add(name);
-      }
+      const built = await this.buildIndexOrSkip(name, schemaName, sql, !!concurrentStr && !unique);
+      if (built) snapshot?.indexes.add(name);
+      return built;
     } catch (error) {
       throw new MastraError(
         {
