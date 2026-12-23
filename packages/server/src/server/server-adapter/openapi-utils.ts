@@ -243,6 +243,148 @@ export function hoistSchemaDefinitions(schema: unknown, components: OpenAPICompo
   return rootIsReferenced ? { $ref: componentRef(names[names.length - 1]!) } : rewriteRefs(root, rewrite);
 }
 
+// Shorter schemas stay inline: a ref saves little and makes the document harder to read.
+const MIN_SHARED_SCHEMA_LENGTH = 200;
+const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', 'dependentSchemas', ...DEFINITION_KEYWORDS]);
+const SCHEMA_KEYWORDS = new Set([
+  'items',
+  'prefixItems',
+  'additionalProperties',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'propertyNames',
+  'contains',
+  'anyOf',
+  'oneOf',
+  'allOf',
+  'not',
+  'if',
+  'then',
+  'else',
+]);
+
+type SchemaVisitor = (schema: any, name: string) => any;
+
+/** Rebuilds a schema from its visited subschemas. Data such as `default` and `enum` is kept as is. */
+function mapSubschemas(schema: any, name: string, visit: SchemaVisitor): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  const result: Record<string, any> = Object.create(null);
+  for (const [keyword, value] of Object.entries<any>(schema)) {
+    if (SCHEMA_MAP_KEYWORDS.has(keyword) && value && typeof value === 'object') {
+      const entries = Object.create(null);
+      for (const [key, child] of Object.entries(value)) entries[key] = visit(child, key);
+      result[keyword] = entries;
+    } else if (SCHEMA_KEYWORDS.has(keyword)) {
+      result[keyword] = Array.isArray(value) ? value.map(child => visit(child, name)) : visit(value, name);
+    } else {
+      result[keyword] = value;
+    }
+  }
+  return result;
+}
+
+/** Rebuilds an operation from its visited parameter, request body and response schemas. */
+function mapOperationSchemas(operation: any, visit: SchemaVisitor): any {
+  const mapContent = (holder: any) => {
+    if (!holder?.content) return holder;
+    const content: Record<string, any> = {};
+    for (const [mediaType, media] of Object.entries<any>(holder.content)) {
+      content[mediaType] = media?.schema ? { ...media, schema: visit(media.schema, 'Schema') } : media;
+    }
+    return { ...holder, content };
+  };
+
+  const result = { ...operation };
+  if (result.parameters) {
+    result.parameters = result.parameters.map((parameter: any) =>
+      parameter?.schema ? { ...parameter, schema: visit(parameter.schema, parameter.name ?? 'Schema') } : parameter,
+    );
+  }
+  if (result.requestBody) result.requestBody = mapContent(result.requestBody);
+  if (result.responses) {
+    result.responses = Object.fromEntries(
+      Object.entries(result.responses).map(([status, response]) => [status, mapContent(response)]),
+    );
+  }
+  return result;
+}
+
+/**
+ * Moves every schema that `paths` and `components` repeat into `components` and replaces each
+ * copy with a ref. Updates both maps in place, without changing the schema objects they hold.
+ */
+function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPIComponentSchemas): void {
+  // A ref can also point inside a component. Leave those components as they are, so it still resolves.
+  const pinned = new Set<string>();
+  rewriteRefs([paths, components], ref => {
+    const [, name] = /^#\/components\/schemas\/([^/]+)\//.exec(ref) ?? [];
+    if (name) pinned.add(name.replace(/~1/g, '/').replace(/~0/g, '~'));
+    return ref;
+  });
+
+  const keys = new WeakMap<object, string | undefined>();
+  const keyOf = (schema: any): string | undefined => {
+    if (!schema || typeof schema !== 'object') return undefined;
+    if (!keys.has(schema)) {
+      const key = JSON.stringify(schema);
+      // Moving a schema with its own base URI or anchor would change what refs resolve to.
+      const shareable = key.length >= MIN_SHARED_SCHEMA_LENGTH && !/"\$(?:id|anchor|dynamicAnchor)":/.test(key);
+      keys.set(schema, shareable ? key : undefined);
+    }
+    return keys.get(schema);
+  };
+
+  const names = new Map<string, string>();
+  const existing = Object.entries(components).filter(([name]) => !pinned.has(name));
+  for (const [name, schema] of existing) {
+    const key = keyOf(schema);
+    if (key && !names.has(key)) names.set(key, name);
+  }
+
+  const visitAll = (visit: SchemaVisitor) => {
+    const visitedComponents = existing.map(([name, schema]) => [name, mapSubschemas(schema, name, visit)] as const);
+    const visitedPaths = Object.entries(paths).map(([path, item]) => {
+      const visited = Object.create(null);
+      for (const [method, operation] of Object.entries(item)) visited[method] = mapOperationSchemas(operation, visit);
+      return [path, visited] as const;
+    });
+    return { visitedComponents, visitedPaths };
+  };
+
+  // Look inside only the first copy, so a schema that repeats just because its parent does isn't shared.
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  const count: SchemaVisitor = (schema, name) => {
+    const key = keyOf(schema);
+    if (key && (seen.has(key) || names.has(key))) {
+      repeated.add(key);
+      return schema;
+    }
+    if (key) seen.add(key);
+    mapSubschemas(schema, name, count);
+    return schema;
+  };
+  visitAll(count);
+
+  const share: SchemaVisitor = (schema, name) => {
+    const key = keyOf(schema);
+    if (!key || !repeated.has(key)) return mapSubschemas(schema, name, share);
+    let component = names.get(key);
+    if (!component) {
+      const base = toComponentName(name);
+      component = base;
+      for (let suffix = 2; component in components; suffix++) component = `${base}_${suffix}`;
+      names.set(key, component);
+      components[component] = {}; // Reserve the name while the nested schemas are visited.
+      components[component] = mapSubschemas(schema, name, share);
+    }
+    return { $ref: componentRef(component) };
+  };
+  const { visitedComponents, visitedPaths } = visitAll(share);
+  for (const [name, schema] of visitedComponents) components[name] = schema;
+  for (const [path, item] of visitedPaths) paths[path] = item;
+}
+
 function toComponentSchema(
   schema: PublicSchema<unknown>,
   components?: OpenAPIComponentSchemas,
@@ -371,6 +513,8 @@ export function generateOpenAPIDocument(
     // Convert Zod schemas to JSON Schema
     paths[openapiPath][route.method.toLowerCase()] = convertToJsonSchema(route.openapi, componentSchemas);
   });
+
+  shareRepeatedSchemas(paths, componentSchemas);
 
   return {
     openapi: '3.1.0',
@@ -532,6 +676,8 @@ export function convertCustomRoutesToOpenAPIPaths(
 
     paths[openapiPath][method] = operation;
   }
+
+  if (componentSchemas) shareRepeatedSchemas(paths, componentSchemas);
 
   return paths;
 }
