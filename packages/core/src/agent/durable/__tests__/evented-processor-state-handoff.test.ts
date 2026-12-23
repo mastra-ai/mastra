@@ -12,9 +12,12 @@ import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import { TokenLimiter } from '../../../processors';
 import type { InputProcessor, OutputProcessor } from '../../../processors';
+import { ProcessorStepSchema } from '../../../processors/step-schema';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
+import { createStep, createWorkflow } from '../../../workflows';
 import { Agent } from '../../agent';
 
 type Process = 'A' | 'B';
@@ -184,6 +187,36 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
     expect(result.modelCalls).toBe(2);
     expect(log).toEqual([`step:1@${hosts[0]}`, `step:2@${hosts[1]}`]);
+  });
+
+  it.each([
+    { where: 'on one process', hosts: ['A', 'A'] as Process[], inWorkflow: false },
+    { where: 'on another process', hosts: ['A', 'B'] as Process[], inWorkflow: false },
+    {
+      where: 'on another process inside a workflow used as a processor',
+      hosts: ['A', 'B'] as Process[],
+      inWorkflow: true,
+    },
+  ])("counts TokenLimiter's limit across the run's steps $where", async ({ hosts, inWorkflow }) => {
+    const limiter = () => {
+      const processor = new TokenLimiter({ limit: 15 });
+      if (!inWorkflow) return processor;
+      return createWorkflow({
+        id: 'limiting',
+        options: { validateInputs: false },
+        inputSchema: ProcessorStepSchema,
+        outputSchema: ProcessorStepSchema,
+      })
+        .then(createStep(processor))
+        .commit();
+    };
+
+    // Ten tokens a step: the first step's text fits under the limit, the second's does not.
+    const result = await run({ hosts, outputProcessors: () => [limiter()] });
+
+    expect(result.modelCalls).toBe(2);
+    expect(result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([TEXT]);
+    expect(result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached')).toHaveLength(1);
   });
 
   it("keeps a processor's state to the process it ran in", async () => {

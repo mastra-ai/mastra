@@ -320,6 +320,7 @@ export function serializeDurableOptions(options: {
   hasErrorProcessors?: boolean;
   optionSources?: SerializableDurableOptions['optionSources'];
   callOutputProcessors?: boolean;
+  streamThreadTitle?: boolean;
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
   skipBgTaskWait?: boolean;
@@ -363,6 +364,7 @@ export function serializeDurableOptions(options: {
     hasErrorProcessors: options.hasErrorProcessors,
     optionSources: options.optionSources,
     callOutputProcessors: options.callOutputProcessors,
+    streamThreadTitle: options.streamThreadTitle,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,
     skipBgTaskWait: options.skipBgTaskWait,

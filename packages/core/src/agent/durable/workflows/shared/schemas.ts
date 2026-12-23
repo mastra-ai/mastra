@@ -110,6 +110,8 @@ export type AccumulatedUsage = {
   totalTokens: number | undefined;
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
+  cacheCreationInputTokens5m?: number;
+  cacheCreationInputTokens1h?: number;
   reasoningTokens?: number;
 };
 
@@ -122,6 +124,8 @@ export const accumulatedUsageSchema = z.object({
   totalTokens: z.number().optional(),
   cachedInputTokens: z.number().optional(),
   cacheCreationInputTokens: z.number().optional(),
+  cacheCreationInputTokens5m: z.number().optional(),
+  cacheCreationInputTokens1h: z.number().optional(),
   reasoningTokens: z.number().optional(),
 }) as z.ZodType<AccumulatedUsage>;
 

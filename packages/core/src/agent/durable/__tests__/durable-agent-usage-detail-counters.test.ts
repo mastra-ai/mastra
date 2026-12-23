@@ -88,11 +88,28 @@ const DETAIL_KEYS = [
   'cacheCreationInputTokens5m',
   'cacheCreationInputTokens1h',
 ] as const;
-const ASSERTED_DETAIL_KEYS = ['reasoningTokens', 'cachedInputTokens', 'cacheCreationInputTokens'] as const;
 const EXPECTED_DETAILS: Record<Exclude<Variant, 'details-absent'>, Record<string, number>> = {
-  'details-present': { reasoningTokens: 555, cachedInputTokens: 777, cacheCreationInputTokens: 1221 },
-  'details-known-then-omitted': { reasoningTokens: 5, cachedInputTokens: 7, cacheCreationInputTokens: 11 },
-  'details-omitted-then-known': { reasoningTokens: 550, cachedInputTokens: 770, cacheCreationInputTokens: 1210 },
+  'details-present': {
+    reasoningTokens: 555,
+    cachedInputTokens: 777,
+    cacheCreationInputTokens: 1221,
+    cacheCreationInputTokens5m: 1443,
+    cacheCreationInputTokens1h: 1887,
+  },
+  'details-known-then-omitted': {
+    reasoningTokens: 5,
+    cachedInputTokens: 7,
+    cacheCreationInputTokens: 11,
+    cacheCreationInputTokens5m: 13,
+    cacheCreationInputTokens1h: 17,
+  },
+  'details-omitted-then-known': {
+    reasoningTokens: 550,
+    cachedInputTokens: 770,
+    cacheCreationInputTokens: 1210,
+    cacheCreationInputTokens5m: 1430,
+    cacheCreationInputTokens1h: 1870,
+  },
 };
 
 type Usage = Record<string, number | undefined>;
@@ -136,6 +153,23 @@ function toolResultCount(request: CapturedRequest): number {
   return count;
 }
 
+/** Providers report the cache-write split per TTL in Anthropic's provider metadata, not in the usage. */
+function finishPart(finishReason: 'stop' | 'tool-calls', usage: Usage) {
+  const { cacheCreationInputTokens5m, cacheCreationInputTokens1h, ...counts } = usage;
+  const cacheCreation = {
+    ...(cacheCreationInputTokens5m !== undefined && { ephemeral_5m_input_tokens: cacheCreationInputTokens5m }),
+    ...(cacheCreationInputTokens1h !== undefined && { ephemeral_1h_input_tokens: cacheCreationInputTokens1h }),
+  };
+  return {
+    type: 'finish' as const,
+    finishReason,
+    usage: counts,
+    ...(Object.keys(cacheCreation).length > 0 && {
+      providerMetadata: { anthropic: { usage: { cache_creation: cacheCreation } } },
+    }),
+  };
+}
+
 function textTape(text: string, usage: Usage): ModelTape {
   return [
     { type: 'stream-start', warnings: [] },
@@ -143,7 +177,7 @@ function textTape(text: string, usage: Usage): ModelTape {
     { type: 'text-start', id: 't85-text' },
     { type: 'text-delta', id: 't85-text', delta: text },
     { type: 'text-end', id: 't85-text' },
-    { type: 'finish', finishReason: 'stop', usage },
+    finishPart('stop', usage),
   ];
 }
 
@@ -158,7 +192,7 @@ function toolTape(callId: string, n: number, usage: Usage): ModelTape {
       input: JSON.stringify({ n }),
       providerExecuted: false,
     },
-    { type: 'finish', finishReason: 'tool-calls', usage },
+    finishPart('tool-calls', usage),
   ];
 }
 
@@ -221,7 +255,7 @@ function assertHarnessChecks(where: string, surfaces: Surfaces) {
     }
   } else {
     const expected = EXPECTED_DETAILS[variant];
-    for (const key of ASSERTED_DETAIL_KEYS) {
+    for (const key of DETAIL_KEYS) {
       expect(usage?.[key], `${where}: ${key} sums only the calls that report it`).toBe(expected[key]);
       expect(usageKeys.includes(key), `${where}: ${key} stays present after it is first reported`).toBe(true);
     }
@@ -254,6 +288,7 @@ describe('T85 detail usage counters', () => {
   ] as const) {
     it(`${variant}: every harness check holds on every engine`, async () => {
       const logs = new Map<ParityEngine, Commit[]>();
+      const hookTotals = new Map<ParityEngine, Usage>();
       const results = await expectEngineParity({
         engines: ENGINES,
         model: script(variant),
@@ -267,6 +302,7 @@ describe('T85 detail usage counters', () => {
             model,
             tools: { step: createStepTool(log) },
             memory: new MockMemory(),
+            runHooks: { onFinish: ({ totalUsage }) => void hookTotals.set(engine, totalUsage) },
           }) as unknown as Agent<string, any, any>;
         },
         input: 'Go.',
@@ -292,6 +328,12 @@ describe('T85 detail usage counters', () => {
           modelCalls: result!.requests.length,
           variant,
         });
+        // Run hooks carry the token counts, not the provider's raw usage of the last step.
+        const { raw: _raw, ...counts } = usage ?? {};
+        expect(
+          canonical(hookTotals.get(engine)),
+          `${engine}: runHooks onFinish totalUsage has the run's counts`,
+        ).toEqual(canonical(counts));
 
         observed[engine] = {
           variant,
@@ -340,14 +382,14 @@ function createRecoveryModel(variant: Variant, modelCalls: Map<number, number>, 
                 toolName: 'step',
                 input: JSON.stringify({ n: completed + 1 }),
               },
-              { type: 'finish', finishReason: 'tool-calls', usage },
+              finishPart('tool-calls', usage),
             ]
           : [
               ...head,
               { type: 'text-start', id: 't85-recover-text' },
               { type: 'text-delta', id: 't85-recover-text', delta: 'done' },
               { type: 'text-end', id: 't85-recover-text' },
-              { type: 'finish', finishReason: 'stop', usage },
+              finishPart('stop', usage),
             ];
       return { stream: convertArrayToReadableStream(parts as any[]), rawCall: { rawPrompt: null, rawSettings: {} } };
     },
