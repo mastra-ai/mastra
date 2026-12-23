@@ -1100,6 +1100,11 @@ export class ExecutionFence implements RunFenceScope {
     };
   }
 
+  get runFence(): RunFence | undefined {
+    if (this.generation === undefined) return undefined;
+    return { runId: this.runId, generation: this.generation, ownerId: this.executionId };
+  }
+
   isLost(): boolean {
     return this.#lossError !== undefined;
   }

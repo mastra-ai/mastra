@@ -19,16 +19,20 @@ type SignalQueueOwner = {
   getMemory: (options: { requestContext?: RequestContext }) => Promise<MastraMemory | undefined>;
 };
 
-/** The memory domain of `memory`'s storage, when it keeps pending signals. */
-export async function pendingSignalsStoreOf(memory: MastraMemory | undefined): Promise<MemoryStorage | undefined> {
+/** `memory`'s storage, or `undefined` for a memory without storage, which keeps nothing. */
+export function memoryStorageOf(memory: MastraMemory | undefined): MastraMemory['storage'] | undefined {
   if (!memory) return undefined;
-  let storage: MastraMemory['storage'];
   try {
-    storage = memory.storage;
+    return memory.storage;
   } catch {
-    // A memory without storage keeps nothing.
     return undefined;
   }
+}
+
+/** The memory domain of `memory`'s storage, when it keeps pending signals. */
+export async function pendingSignalsStoreOf(memory: MastraMemory | undefined): Promise<MemoryStorage | undefined> {
+  const storage = memoryStorageOf(memory);
+  if (!storage) return undefined;
   const store = await storage.getStore('memory');
   return store?.supportsPendingSignals ? store : undefined;
 }
