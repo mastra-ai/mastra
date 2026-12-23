@@ -404,12 +404,15 @@ export class MastraAuthWorkos
 
   /**
    * Service accounts have no memberships to look up, so a trusted organization
-   * claim decides on its own whether the token matches the pin.
+   * claim decides on its own whether the token matches the pin. The user always
+   * lists memberships, even if none, so callers don't look up other organizations.
    */
   private async resolveTrustedJwtUser(jwtUser: WorkOSUser): Promise<WorkOSUser | null> {
     if (this.pinnedOrganizationId) {
       if (!jwtUser.organizationId) return this.pinToOrganization(jwtUser);
       if (jwtUser.organizationId !== this.pinnedOrganizationId) return null;
+      const pinned = await this.pinToOrganization(jwtUser).catch(() => null);
+      return pinned ?? { ...jwtUser, memberships: [] };
     }
     return this.attachMembershipsIfNeeded(jwtUser);
   }
