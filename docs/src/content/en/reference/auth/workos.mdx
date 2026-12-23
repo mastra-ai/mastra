@@ -74,6 +74,14 @@ You can omit the constructor parameters if the required environment variables (`
       defaultValue: 'process.env.WORKOS_REDIRECT_URI',
     },
     {
+      name: 'organizationId',
+      type: 'string',
+      description:
+        'Restricts sign-in to active members of one WorkOS organization. Memberships are looked up even when `fetchMemberships` is `false`, and cached for 60 seconds. When unset, any user in the WorkOS project can sign in.',
+      isOptional: true,
+      defaultValue: 'process.env.WORKOS_ORGANIZATION_ID',
+    },
+    {
       name: 'fetchMemberships',
       type: 'boolean',
       description:
