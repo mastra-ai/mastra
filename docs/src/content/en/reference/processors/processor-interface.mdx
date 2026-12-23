@@ -1962,7 +1962,7 @@ Every processor method also receives `durableState`, which holds the processor's
 - **Stored**: Durable runs save it in the run's workflow storage, so keep secrets and personal data out of it.
 - **Read-only during tool calls**: `processToolResult`, and `processOutputStream` for a tool call's chunks, receive a copy they can't change. Tool calls run side by side, possibly in different processes, so writing to it throws.
 - **Shared by id**: Processors that share an `id` share one `durableState`.
-- **Call-time output processors**: On a durable agent, output processors passed to `stream()` or `generate()` run in the process that called the agent, and their `durableState` stays in that process.
+- **Call-time output processors**: On a durable agent, output processors passed to `stream()` or `generate()` run in the process that called the agent, and their `durableState` stays in that process. So does the `durableState` of an agent's own processor that shares an id with one of them.
 
 Keep caches and live objects, such as clients, timers, and open streams, in `state`, and look them up or rebuild them when `state` is empty.
 
