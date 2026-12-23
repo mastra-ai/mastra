@@ -774,6 +774,18 @@ describe('branch mutation integrity', () => {
     expect(stored.messages.map(item => item.createdAt)).toEqual([at(0), at(10), at(20)]);
   });
 
+  it('keeps a reply after the user message it answers when both have the same timestamp', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    // Equal timestamps sort by ID, and this reply's ID sorts first.
+    const user = message('user', 'ordinary', forkTime);
+    const reply = message('reply', 'ordinary', forkTime);
+
+    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+
+    const recalled = await memory.recall({ threadId: 'ordinary', resourceId });
+    expect(recalled.messages.map(item => item.id)).toEqual(['user', 'reply']);
+  });
+
   it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const at = (ms: number) => new Date(forkTime.getTime() + ms);

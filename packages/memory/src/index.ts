@@ -1695,6 +1695,7 @@ export class Memory extends MastraMemory {
     const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const generatedLowerBoundByThread = new Map<string, number>();
+    const acceptedTimesByThread = new Map<string, Set<number>>();
     const validatedMessages: MastraDBMessage[] = [];
 
     for (const inputMessage of messages) {
@@ -1754,8 +1755,11 @@ export class Memory extends MastraMemory {
             generatedLowerBoundByThread.get(message.threadId)! + 1,
             (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
           );
-          if (message.createdAt.getTime() < minimumTimestamp) {
-            message = { ...message, createdAt: new Date(minimumTimestamp) };
+          let timestamp = Math.max(message.createdAt.getTime(), minimumTimestamp);
+          // Rows sharing a millisecond sort by ID, which could put this one before the input it answers.
+          while (acceptedTimesByThread.get(message.threadId)?.has(timestamp)) timestamp++;
+          if (message.createdAt.getTime() !== timestamp) {
+            message = { ...message, createdAt: new Date(timestamp) };
           }
         }
       }
@@ -1765,6 +1769,10 @@ export class Memory extends MastraMemory {
       if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
         message = { ...message, createdAt: existing.createdAt };
       }
+
+      const acceptedTimes = acceptedTimesByThread.get(message.threadId!) ?? new Set<number>();
+      acceptedTimes.add(new Date(message.createdAt).getTime());
+      acceptedTimesByThread.set(message.threadId!, acceptedTimes);
 
       const previousAccepted = latestTupleByThread.get(message.threadId!);
       const previousGenerated = latestGeneratedTupleByThread.get(message.threadId!);
