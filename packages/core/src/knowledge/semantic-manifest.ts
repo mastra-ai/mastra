@@ -489,6 +489,21 @@ export class SemanticManifest {
     }
     return remaining;
   }
+  // Unlike retirement, the rejected revision is still live. Detach only its
+  // exact row, leaving earlier generations and concurrent publications alone.
+  async discardRejected(revision: Revision, live: () => Promise<boolean>) {
+    const state = (await this.state())?.state;
+    this.checkScan(state);
+    if (!(await live())) throw new Error('Source changed during backfill');
+    if (!state) return;
+    const { indexName } = state;
+    const { batch, row } = await this.active(revision.source, indexName);
+    if (!row || batch?.digest !== revision.digest) return;
+    const debt = `debt:${indexName}:${batch.ids[0]}`;
+    if (!(await this.commitFor(indexName, [drop(row), add(debt, batch)], undefined, live))) throw new Error(MIGRATE);
+    const [record] = await this.read([debt]);
+    if (record) await this.clean(record);
+  }
   async retire(source: Source, indexName: string, inspected?: { version: string; isCurrent: () => Promise<boolean> }) {
     const { row } = await this.active(source, indexName);
     if (!row || (inspected && row.version !== inspected.version)) return false;

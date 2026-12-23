@@ -867,7 +867,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
             : fallbackMessage,
       );
       error.name = typeof serialized.details?.name === 'string' ? serialized.details.name : 'Error';
-      return markErrorForStreamRejection(error);
+      return withRunUsage(markErrorForStreamRejection(error), runUsageOf(workflowError), false);
     }
     const error = new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
     const { status, code, expose } = serialized as { status?: unknown; code?: unknown; expose?: unknown };

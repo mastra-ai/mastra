@@ -2227,6 +2227,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "releaseDate": {
                 "type": "string"
               },
+              "deprecated": {
+                "type": "boolean",
+                "const": true
+              },
               "hasApiKey": {
                 "type": "boolean",
                 "const": true

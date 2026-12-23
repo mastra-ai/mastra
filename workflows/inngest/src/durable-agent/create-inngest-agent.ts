@@ -1484,6 +1484,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         { agent, logger: mastra?.getLogger?.(), entry },
         error,
         entry?.completedStepsUsage,
+        entry?.failedStepUsage,
       ),
     ]);
     if (settled.status === 'rejected') throw settled.reason;

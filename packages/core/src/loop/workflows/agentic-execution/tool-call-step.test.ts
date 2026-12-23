@@ -888,6 +888,7 @@ describe('createToolCallStep background task stream replay', () => {
     expect(backgroundTaskManager.resume).toHaveBeenCalledWith('task-resumed-awaited', { approved: true });
     expect(backgroundTaskManager.waitForNextTask).toHaveBeenCalledWith(['task-resumed-awaited'], {
       abortSignal: undefined,
+      settlesOn: expect.any(Function),
     });
     expect(controller.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tool-result' }));
   });
@@ -1006,6 +1007,7 @@ describe('createToolCallStep background task stream replay', () => {
     );
     expect(backgroundTaskManager.waitForNextTask).toHaveBeenCalledWith(['task-awaited'], {
       abortSignal: undefined,
+      settlesOn: expect.any(Function),
     });
     expect(tools['background-tool'].execute).toHaveBeenCalledOnce();
     expect(tools['background-tool'].onOutput).toHaveBeenCalledWith({
@@ -1070,6 +1072,7 @@ describe('createToolCallStep background task stream replay', () => {
     });
     expect(backgroundTaskManager.waitForNextTask).toHaveBeenCalledWith(['task-aborted'], {
       abortSignal: abortController.signal,
+      settlesOn: expect.any(Function),
     });
   });
 

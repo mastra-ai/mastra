@@ -20,6 +20,7 @@ import {
   CONTINUATION_STOP_CAUSE_KEY,
   DELEGATION_BAILED_KEY,
   DRAIN_PENDING_SIGNALS_KEY,
+  FAILED_STEP_USAGE_KEY,
   RESOURCE_ID_KEY,
   STEP_ACTIVE_TOOLS_KEY,
   STEP_PROVIDER_METADATA_KEY,
@@ -669,6 +670,8 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       const shouldEmitStepFinish = typedInputData.stepResult?.reason !== 'tripwire' || hasSteps;
 
       if (shouldEmitStepFinish) {
+        // onStepFinish reports the step's usage from here on.
+        rest.tracingScope?.delete(FAILED_STEP_USAGE_KEY);
         if (typedInputData.stepResult?.reason !== 'retry') messageList.markStepCompleted();
         await outputWriter({
           type: 'step-finish',
