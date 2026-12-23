@@ -3099,7 +3099,8 @@ export class Mastra<
    * ```
    */
   public getAgentController(key: string): AgentController<any> | undefined {
-    return this.#harnesses[key];
+    // Own keys only: a plain-object lookup would resolve inherited names such as `toString` to a function.
+    return Object.prototype.hasOwnProperty.call(this.#harnesses, key) ? this.#harnesses[key] : undefined;
   }
 
   /**
@@ -3118,7 +3119,7 @@ export class Mastra<
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
     if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
-    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
+    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.getAgentController(id);
   }
 
   /**
