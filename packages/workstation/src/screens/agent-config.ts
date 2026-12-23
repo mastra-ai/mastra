@@ -609,7 +609,13 @@ export class AgentConfig extends Screen {
       }
       case 'skillIds': {
         const ids = this.#value('skillIds') ?? [];
-        const gone = config.skills.filter(skill => ids.includes(skill.id) && skill.label === skill.id).length;
+        // Only the whole catalog can tell a gone skill from one on another page.
+        const skills = this.#skills;
+        const known =
+          skills.items && skills.page === 0 && !skills.hasMore
+            ? new Set(skills.items.map(skill => skill.id))
+            : undefined;
+        const gone = known ? ids.filter(id => !known.has(id)).length : 0;
         return `${ids.length} attached${gone ? ` · ${gone} gone` : ''}`;
       }
       case 'builtinTools':
@@ -669,7 +675,7 @@ export class AgentConfig extends Screen {
   #hints(): string {
     switch (this.#mode.kind) {
       case 'fields':
-        return `↑↓ field · Enter edit · u revert field · Ctrl+S review & save · r reload${this.#conflict ? ' Platform values' : ''} · Esc back`;
+        return `↑↓ field · Enter edit · u revert field · Ctrl+S review & save · r reload${this.#conflict ? ' Platform values' : ''} · Esc back to chat`;
       case 'text':
       case 'block-text':
         return 'Enter new line · Esc done (kept in the draft, not saved)';

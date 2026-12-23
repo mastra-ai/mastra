@@ -57,6 +57,18 @@ describe('terminalInput', () => {
     expect(terminalInput('\x1b[57441u', normal)).toBe('');
   });
 
+  it('sends Kitty keys as they are to a program that turned the protocol on', () => {
+    const kitty = { ...normal, keyboardFlags: 1 };
+    expect(terminalInput('\x1b[13;2u', normal)).toBe('\r');
+    expect(terminalInput('\x1b[13;2u', kitty)).toBe('\x1b[13;2u');
+    expect(terminalInput('\x1b[13;5u', kitty)).toBe('\x1b[13;5u');
+    expect(terminalInput('a', kitty)).toBe('a');
+    // Releases only when it asked for them too.
+    expect(terminalInput('\x1b[97;1:3u', kitty)).toBe('');
+    expect(terminalInput('\x1b[97;1:3u', { ...normal, keyboardFlags: 3 })).toBe('\x1b[97;1:3u');
+    expect(terminalInput('\x1b[57441u', kitty)).toBe('');
+  });
+
   it('brackets a paste only when the program asked', () => {
     const paste = '\x1b[200~line 1\nline 2\x1b[201~';
     expect(terminalInput(paste, nvim)).toBe(paste);

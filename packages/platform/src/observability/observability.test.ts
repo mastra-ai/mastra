@@ -446,6 +446,26 @@ describe('project observability region', () => {
     expect(observability.endpoint).toBe(eu.url);
   });
 
+  it('uses the production Platform’s own endpoints when it is the API and none are configured', async () => {
+    const { api, project } = await regionalSetup();
+    // The production API's origin, answered by the fake Platform.
+    const production = 'https://platform.mastra.ai';
+    const fetchVia: typeof fetch = (input, init) => {
+      const request = new Request(input, init);
+      if (!request.url.startsWith(`${production}/`)) throw new Error(`Unexpected request to ${request.url}`);
+      return fetch(new Request(`${api.url}${request.url.slice(production.length)}`, request));
+    };
+
+    const observability = await project('proj-a', {
+      apiUrl: production,
+      observabilityEndpoints: undefined,
+      fetch: fetchVia,
+    }).getObservability();
+
+    expect(observability.region).toBe('eu');
+    expect(observability.endpoint).toBe('https://observability.eu.mastra.ai');
+  });
+
   it('rejects unsafe endpoints', async () => {
     const { project } = await regionalSetup();
     const attempt = (url: string) =>

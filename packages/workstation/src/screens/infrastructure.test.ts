@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectId, resourceId, startTestPlatform } from '../test-server.js';
-import { renderApp } from '../test-terminal.js';
+import { environmentsByProject, projectId, resourceId, startTestPlatform } from '../test-server.js';
+import { renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { Infrastructure } from './infrastructure.js';
 
@@ -52,6 +52,10 @@ async function see(app: TestApp, check: () => void) {
   }
 }
 
+/** A left click at a 0-based frame row and column. */
+const click = (app: TestApp, row: number, col: number) =>
+  app.stdin.write(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`);
+
 async function press(app: TestApp, input: string, expected: string | RegExp) {
   app.stdin.write(input);
   await see(app, () => expect(frame(app)).toMatch(expected));
@@ -64,26 +68,30 @@ async function jump(app: TestApp, query: string, expected: string | RegExp) {
 }
 
 /** Opens the project, then Infrastructure, with focus in the section. */
-async function openInfrastructure(size?: { columns: number; rows: number }) {
-  server = await startTestPlatform();
-  const app = renderApp({ platform: server.platform, resourceId }, size ?? { columns: 120, rows: 40 });
+async function openInfrastructure(
+  size?: { columns: number; rows: number },
+  options: Partial<Parameters<typeof renderApp>[0]> = {},
+) {
+  server ??= await startTestPlatform();
+  const app = renderApp({ platform: server.platform, resourceId, ...options }, size ?? { columns: 120, rows: 40 });
   apps.push(app);
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓ move');
-  await press(app, '3', 'project-wide · 2 environments');
+  await press(app, '3', 'Project-wide · 2 environments');
   await press(app, '\r', 'Variables');
   return { app, infrastructure: server.infrastructure };
 }
 
-const order = ['Environments', 'Deploys', 'Databases', 'Files', 'Sandboxes', 'Browsers', 'Memory', 'Knowledge'];
+// The tabs in rail order; the section opens on Environments.
+const order = ['Deploys', 'File systems', 'Sandboxes', 'Browsers', 'Databases', 'Environments'];
 const positions = new WeakMap<TestApp, number>();
 
 /** Moves through the category tabs with ←→ to `label`, then waits for `expected`. */
 async function category(app: TestApp, label: string, expected: string | RegExp) {
-  const from = positions.get(app) ?? 0;
+  const from = positions.get(app) ?? order.indexOf('Environments');
   const to = order.indexOf(label);
   for (let step = from; step !== to; step += to > from ? 1 : -1) app.stdin.write(to > from ? keys.right : keys.left);
   positions.set(app, to);
@@ -96,15 +104,16 @@ describe('Infrastructure', () => {
   it('shows project and environment resources with useful details, never values, credentials or escapes', async () => {
     const { app, infrastructure } = await openInfrastructure();
     const start = app.frames.length;
-    expect(frame(app)).toContain('LOG_LEVEL, OPENAI_API_KEY (values');
+    // Variable names show as chips; their values never do.
+    expect(frame(app)).toMatch(/◇ not in use\s+Enter switches to it/);
+    expect(frame(app)).toMatch(/LOG_LEVEL\s+OPENAI_API_KEY/);
+    expect(frame(app)).toContain('2 set, values hidden');
+    expect(frame(app)).not.toMatch(/health\s+█/);
 
-    await category(app, 'Deploys', 'needs an environment');
-    expect(frame(app)).toContain(
-      'Deploys belong to an environment. Press Ctrl+K and choose one; nothing has been loaded.',
-    );
+    await category(app, 'Deploys', 'Choose the environment to show deploys for');
     expect(infrastructure.requests().some(request => request.includes('/deploys'))).toBe(false);
 
-    await jump(app, 'production', 'environment production · 3 deploys');
+    await press(app, '\r', /\[production\]\s+staging\s+· 3 deploys/);
     await press(app, keys.down, /ID\s+dep-2/);
     expect(frame(app)).toContain('Build failed: missing OPENAI_API_KEY');
     await press(app, '\r', 'Deploy logs');
@@ -119,7 +128,7 @@ describe('Infrastructure', () => {
     expect(flat(app)).toContain('redis://[redacted]@cache.internal:6379?token=[redacted]');
     expect(frame(app)).toContain('Not requested here; credentials are');
 
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     await press(app, keys.down, /ID\s+fs-broken/);
     expect(frame(app)).toContain('Bucket quota exceeded');
     expect(frame(app)).toContain('Browsable once the file system is ready.');
@@ -128,17 +137,89 @@ describe('Infrastructure', () => {
     await press(app, '\r', 'Recordings');
     await see(app, () => expect(frame(app)).toContain('rec-live · rrweb · recording'));
 
-    await category(app, 'Memory', '3 memory instances');
-    await press(app, keys.down, /ID\s+mem-new/);
-    expect(frame(app)).toMatch(/Scope\s+environment staging/);
-    await category(app, 'Knowledge', '2 knowledge instances');
-    await press(app, keys.down, /Error\s+Index creation failed/);
-
     const everything = since(app, start);
     for (const secret of secrets) expect(everything).not.toContain(secret);
     const requests = infrastructure.requests();
     expect(requests.filter(request => !request.startsWith('GET '))).toEqual([]);
     expect(requests.some(request => request.includes('/connection'))).toBe(false);
+  });
+
+  it('sums up each listing’s health and history, draws a deploy’s stages, and g hides the summary', async () => {
+    const { app } = await openInfrastructure();
+    await category(app, 'Deploys', 'Choose the environment to show deploys for');
+    await press(app, '\r', /\[production\]\s+staging\s+· 3 deploys/);
+    // Three deploys: one running, one failed, one stopped, with the newest running.
+    expect(frame(app)).toMatch(/health\s+█+\s+● 1 running\s+✕ 1 failed\s+○ 1 stopped/);
+    expect(frame(app)).toMatch(/history ○─+✕─+●  12-10 → 12-12  last failure/);
+    // The running deploy has passed every stage; the failed one ends on its failure.
+    expect(frame(app)).toMatch(/●─●─●─●─●  running · stage 5 of 5/);
+    await press(app, keys.down, /ID\s+dep-2/);
+    expect(frame(app)).toMatch(/●─●─●─●─✕  failed/);
+    // Rows tell their status apart without color too.
+    expect(frame(app)).toMatch(/▸✕ failed/);
+    // A click still lands on the row under it, below the summary.
+    const rows = frame(app).split('\n');
+    const row = rows.findIndex(line => line.includes('stopped') && line.includes('dep-1'));
+    click(app, row, rows[row]!.indexOf('dep-1'));
+    await see(app, () => expect(frame(app)).toMatch(/ID\s+dep-1/));
+    expect(detail(app)).toMatch(/^○stoppedIDdep-1/);
+
+    await press(app, 'g', /Esc navigation/);
+    expect(frame(app)).not.toContain('history ');
+    await press(app, 'g', 'history ');
+  });
+
+  it('picks an environment with a click, a key or Enter, never needing Ctrl+K', async () => {
+    const { app, infrastructure } = await openInfrastructure();
+    // Environment categories list the environments to choose from until one is chosen.
+    await category(app, 'Deploys', 'Choose the environment to show deploys for');
+    expect(frame(app)).toMatch(/› production\s+production · iad/);
+    await press(app, keys.down, /› staging\s+preview · ams/);
+    const row = (text: string) =>
+      frame(app)
+        .split('\n')
+        .findIndex(line => line.includes(text));
+    const column = (text: string) => frame(app).split('\n')[row(text)]!.indexOf(text);
+    // A click on a row selects it, and a second click chooses it.
+    click(app, row('production  production'), column('production  production') + 1);
+    await see(app, () => expect(frame(app)).toMatch(/› production\s+production · iad/));
+    click(app, row('› production'), column('production  production') + 1);
+    await see(app, () => expect(frame(app)).toMatch(/Environment\s+\[production\]\s+staging\s+· 3 deploys/));
+
+    // The chips on the status line switch environments with one click.
+    const chips = row('Environment [production]');
+    click(app, chips, frame(app).split('\n')[chips]!.lastIndexOf('staging') + 1);
+    await see(app, () => expect(frame(app)).toContain('No deploys in this environment.'));
+    // `e` moves to the next environment, wrapping around.
+    await press(app, 'e', '3 deploys');
+    expect(infrastructure.requests().filter(request => request.includes('/deploys'))).toHaveLength(2);
+
+    // In Environments, Enter uses the selected one.
+    await category(app, 'Environments', 'Project-wide · 2 environments · using production');
+    await press(app, keys.down, /ID\s+env-staging/);
+    expect(frame(app)).toContain('Enter use environment');
+    await press(app, '\r', 'using staging');
+    await category(app, 'Deploys', 'No deploys in this environment.');
+  });
+
+  it('says a project with no environments has none to choose from', async () => {
+    const saved = environmentsByProject[projectId];
+    environmentsByProject[projectId] = [];
+    try {
+      server = await startTestPlatform();
+      const app = renderApp({ platform: server.platform, resourceId }, { columns: 120, rows: 40 });
+      apps.push(app);
+      await press(app, '', "doesn't say how to start Mastra Code");
+      await press(app, '\x01', 'Managed agents');
+      await press(app, keys.escape, '↑↓ move');
+      await press(app, '3', 'No environments in this project.');
+      await press(app, '\r', 'No environments in this project.');
+      positions.set(app, order.indexOf('Environments'));
+      await category(app, 'Deploys', 'This project has no environments yet, so it has no deploys.');
+      expect(frame(app)).not.toContain('Choose the environment');
+    } finally {
+      environmentsByProject[projectId] = saved!;
+    }
   });
 
   it('pages sandboxes without fetching every page and keeps the selection by ID across a refresh', async () => {
@@ -161,21 +242,22 @@ describe('Infrastructure', () => {
 
   it('isolates a failing category and keeps rows marked stale when a refresh fails', async () => {
     const { app, infrastructure } = await openInfrastructure();
+    await jump(app, 'production', 'Environment: production');
     infrastructure.fail(projectId, 'databases', 503);
-    infrastructure.fail(projectId, 'memory', 403);
+    infrastructure.fail(projectId, 'deploys', 403);
     await category(app, 'Databases', 'Resource service unavailable');
-    await category(app, 'Memory', 'Access denied');
-    await category(app, 'Knowledge', '2 knowledge instances');
-    expect(frame(app)).toContain('kn-docs');
+    await category(app, 'Deploys', 'Access denied');
+    await category(app, 'Sandboxes', '7 sandboxes');
+    expect(frame(app)).toContain('sbx-3');
 
-    await category(app, 'Memory', 'Access denied');
-    infrastructure.fail(projectId, 'memory', undefined);
-    await press(app, 'r', '3 memory instances');
+    await category(app, 'Deploys', 'Access denied');
+    infrastructure.fail(projectId, 'deploys', undefined);
+    await press(app, 'r', '3 deploys');
 
-    infrastructure.fail(projectId, 'memory', 503);
+    infrastructure.fail(projectId, 'deploys', 503);
     await press(app, 'r', 'Stale: refresh failed');
     expect(flat(app)).toContain('(503):Resourceserviceunavailable');
-    expect(frame(app)).toContain('staging-chat');
+    expect(frame(app)).toContain('dep-2');
   });
 
   it('never shows the previous environment after switching while its read is still pending', async () => {
@@ -193,29 +275,29 @@ describe('Infrastructure', () => {
 
   it.each(['older rows', 'a failure'] as const)('ignores a superseded read that answers late with %s', async late => {
     const { app, infrastructure } = await openInfrastructure();
-    await category(app, 'Memory', '3 memory instances');
-    const reads = () => infrastructure.requests().filter(request => request.endsWith('/memory')).length;
+    await category(app, 'Databases', '3 databases');
+    const reads = () => infrastructure.requests().filter(request => request.endsWith('/databases')).length;
 
-    const releaseFirst = infrastructure.hold('memory');
+    const releaseFirst = infrastructure.hold('databases');
     const before = reads();
-    await press(app, 'r', 'memory');
+    await press(app, 'r', 'databases');
     await vi.waitFor(() => expect(reads()).toBe(before + 1));
-    const releaseSecond = infrastructure.hold('memory');
-    await press(app, 'r', 'memory');
+    const releaseSecond = infrastructure.hold('databases');
+    await press(app, 'r', 'databases');
     await vi.waitFor(() => expect(reads()).toBe(before + 2));
 
-    const memory = infrastructure.resources[projectId]!.memory;
-    memory.push({ ...memory[0]!, id: 'mem-late', name: 'late-chat' });
+    const databases = infrastructure.resources[projectId]!.databases;
+    databases.push({ ...databases[0]!, id: 'db-late', name: 'late-db' });
     releaseSecond();
-    await see(app, () => expect(frame(app)).toContain('4 memory instances'));
+    await see(app, () => expect(frame(app)).toContain('4 databases'));
     const answered = app.frames.length;
-    if (late === 'a failure') infrastructure.fail(projectId, 'memory', 503);
-    else memory.pop();
+    if (late === 'a failure') infrastructure.fail(projectId, 'databases', 503);
+    else databases.pop();
     releaseFirst();
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(since(app, answered)).not.toContain('Stale');
-    expect(since(app, answered)).not.toContain('3 memory instances');
-    expect(frame(app)).toContain('late-chat');
+    expect(since(app, answered)).not.toContain('3 databases');
+    expect(frame(app)).toContain('late-db');
   });
 
   it('re-reads a provisioning resource while visible and stops polling after leaving', async () => {
@@ -249,29 +331,66 @@ describe('Infrastructure', () => {
     await category(app, 'Databases', '3 databases');
     await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
 
-    await press(app, '\x10', 'Enter switch project');
-    app.stdin.write('\x1b[B');
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await new Promise(resolve => setTimeout(resolve, 100));
     const hidden = reads();
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(reads()).toBe(hidden);
 
-    await press(app, '\x10', 'Enter switch project');
-    app.stdin.write('\x1b[A');
-    await press(app, '\r', '▸ Local project');
+    await switchProject(app, 'Local project');
     expect(frame(app)).toContain('3 databases');
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(hidden + 1));
+  });
+
+  it('reads file systems and browser sessions with a Platform API key entered in place, shared with Knowledge', async () => {
+    const saved = new Map<string, string | undefined>();
+    const apiKeyStore = {
+      load: async (organizationId: string) => saved.get(organizationId),
+      save: async (organizationId: string, key: string | undefined) => void saved.set(organizationId, key),
+    };
+    server = await startTestPlatform();
+    // The workspace proxy and Knowledge refuse the CLI sign-in, as the real services do.
+    server.infrastructure.requireApiKey('sk_org_key');
+    server.knowledge.requireApiKey('sk_org_key');
+    const { app, infrastructure } = await openInfrastructure(undefined, { apiKeyStore });
+    await jump(app, 'production', 'Environment: production');
+    await category(app, 'File systems', '2 file systems');
+    expect(frame(app)).toContain('k API key');
+    await press(app, '\r', 'File systems need a Platform API key');
+    expect(frame(app)).not.toContain('Signed out');
+
+    await press(app, 'k', 'API key ›');
+    await press(app, 'sk_wrong', '••••••••');
+    expect(frame(app)).not.toContain('sk_wrong');
+    await press(app, '\r', 'was refused; k replaces it.');
+    await press(app, 'k', 'API key ›');
+    await press(app, 'sk_org_key', '••••••••••');
+    await press(app, '\r', 'files · assets · / · page 1 · 7 entries');
+    expect(infrastructure.proxyCredentials().at(-1)).toBe('sk_org_key');
+
+    await press(app, keys.escape, '2 file systems');
+    await category(app, 'Browsers', '2 browser sessions');
+    expect(saved.get([...saved.keys()][0]!)).toBe('sk_org_key');
+
+    // The same key reads Knowledge, without asking again.
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '4', 'Knowledge instances are project-wide;');
+    await press(app, '\r', 'kn-docs');
+    await press(app, '\r', 'Knowledge › kn-docs');
+    await press(app, '\r', /▸● ▾ Acme/);
+    expect(server.knowledge.credentials().at(-1)).toBe('sk_org_key');
   });
 
   it('browses a file system page by page and previews files within a byte limit', async () => {
     const { app, infrastructure } = await openInfrastructure();
     await jump(app, 'production', 'Environment: production');
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     const start = app.frames.length;
     await press(app, '\r', 'files · assets · / · page 1 · 7 entries');
+    // The page sums up what it holds before the list.
+    expect(frame(app)).toMatch(/3 folders · 4 files · 290\.7 KiB\s+█+ ● log ● md ● png\s+biggest big\.log/);
 
-    await press(app, keys.down, /▸ many\//);
+    await press(app, keys.down, /▸ ▪ many\//);
     await press(app, '\r', /\/many\/ · page 1 · more · 50 entries/);
     await press(app, 'n', /page 2 · 10 entries/);
     expect(frame(app)).toContain('file-59.txt');
@@ -281,11 +400,13 @@ describe('Infrastructure', () => {
     const open = async (name: string, expected: string) => {
       const rows = frame(app).split('\n');
       const from = rows.findIndex(row => row.includes('│ ▸ '));
-      const to = rows.findIndex(row => row.includes(`  ${name} `) || row.includes(`▸ ${name} `));
+      const to = rows.findIndex(row => row.includes(`▪ ${name} `) || row.includes(`· ${name} `));
       expect(to).toBeGreaterThan(0);
       const step = to > from ? keys.down : keys.up;
       for (let moves = Math.abs(to - from); moves > 0; moves--) app.stdin.write(step);
-      await see(app, () => expect(frame(app)).toContain(`▸ ${name}`));
+      await see(app, () =>
+        expect(frame(app)).toMatch(new RegExp(`▸ [▪·] ${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`)),
+      );
       app.stdin.write('\r');
       const wanted = expected.replace(/\s/g, '');
       // A directory changes the location line; a file fills the preview pane.
@@ -298,7 +419,7 @@ describe('Infrastructure', () => {
     await open('README.md', 'Images and guides served by the support agent.');
 
     await open('notes/', 'files · assets · /notes/');
-    await see(app, () => expect(frame(app)).toContain('▸ evil.txt'));
+    await see(app, () => expect(frame(app)).toContain('▸ · evil.txt'));
     app.stdin.write('\r');
     await see(app, () => expect(detail(app)).toContain('DATABASE_URL=postgres://[redacted]@db.internal/prod'));
     expect(frame(app)).toContain('before');
@@ -359,16 +480,18 @@ describe('Infrastructure', () => {
     );
     await press(app, keys.escape, 'Enter logs');
 
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     await press(app, '\r', 'files · assets · / · page 1 · 7 entries');
     const select = async (name: string) => {
       const rows = frame(app).split('\n');
       const from = rows.findIndex(row => row.includes('│ ▸ '));
-      const to = rows.findIndex(row => row.includes(`  ${name} `) || row.includes(`▸ ${name} `));
+      const to = rows.findIndex(row => row.includes(`▪ ${name} `) || row.includes(`· ${name} `));
       expect(to).toBeGreaterThan(0);
       const step = to > from ? keys.down : keys.up;
       for (let moves = Math.abs(to - from); moves > 0; moves--) app.stdin.write(step);
-      await see(app, () => expect(frame(app)).toContain(`▸ ${name}`));
+      await see(app, () =>
+        expect(frame(app)).toMatch(new RegExp(`▸ [▪·] ${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`)),
+      );
     };
     // big.log's preview is requested, then README.md is opened before it answers.
     await late(
@@ -399,8 +522,13 @@ describe('Infrastructure', () => {
 
   it('stays usable on a small terminal', async () => {
     const { app } = await openInfrastructure({ columns: 80, rows: 24 });
-    expect(frame(app)).toContain('‹ Environments 1/8 ›');
-    await press(app, keys.right, '‹ Deploys 2/8 ›');
-    expect(frame(app)).toContain('Choose an environment');
+    // Six tabs fit 80 columns whole, in rail order.
+    expect(frame(app)).toContain('Deploys  File systems  Sandboxes  Browsers  Databases  Environments');
+    await press(app, keys.left, '3 databases');
+    await press(app, keys.left, 'Choose the environment to show browser sessions for');
+    // At the 70-column minimum the strip doesn't fit, so it shows the open tab with its place.
+    app.resize(70, 24);
+    await see(app, () => expect(frame(app)).toContain('‹ Browsers 4/6 ›'));
+    expect(frame(app)).toMatch(/› production\s+production · iad/);
   });
 });

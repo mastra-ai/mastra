@@ -89,6 +89,22 @@ describe('approvalsFilePolicy', () => {
     await expect(policy.onToolApproval(approval('call-1'))).resolves.toBe('deny');
   });
 
+  it('asks again when a later tool call reuses an answered id', async () => {
+    // Some providers number tool calls per message, so `call-1` can come back in a later turn.
+    policy = approvalsFilePolicy(path, { pollMs: 10 });
+    const first = policy.onToolApproval(approval('call-1'));
+    await writeFile(path, line({ toolCallId: 'call-1', decision: 'approve' }));
+    await expect(first).resolves.toBe('approve');
+
+    let decided: string | undefined;
+    const second = Promise.resolve(policy.onToolApproval(approval('call-1'))).then(d => (decided = d));
+    await new Promise(r => setTimeout(r, 60));
+    expect(decided).toBeUndefined();
+
+    await appendFile(path, line({ toolCallId: 'call-1', decision: 'deny' }));
+    await expect(second).resolves.toBe('deny');
+  });
+
   it('reads an answer only once its line is terminated', async () => {
     policy = approvalsFilePolicy(path, { pollMs: 10 });
     let decided: string | undefined;

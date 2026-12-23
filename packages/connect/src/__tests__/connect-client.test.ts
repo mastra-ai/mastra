@@ -178,6 +178,30 @@ describe('ConnectClient.listConnections', () => {
   });
 });
 
+describe('ConnectClient.listOrganizationConnections', () => {
+  it('reads the org-wide listing, by provider when asked, and leaves end-user connections out', async () => {
+    const { fetchMock, calls } = recordingFetch(() =>
+      Response.json({
+        connections: [
+          connection('c_shared', 'github'),
+          { ...connection('c_user', 'github'), resourceId: 'user_42' },
+          { ...connection('c_global', 'github'), resourceId: null },
+        ],
+      }),
+    );
+    const client = makeClient(fetchMock);
+
+    const github = await client.listOrganizationConnections({ providerKey: 'github' });
+    await client.listOrganizationConnections();
+
+    expect(github.map(c => c.id)).toEqual(['c_shared', 'c_global']);
+    expect(calls.map(c => `${c.url.pathname}${c.url.search}`)).toEqual([
+      '/v2/connections?providerKey=github',
+      '/v2/connections',
+    ]);
+  });
+});
+
 describe('ConnectClient credentials and context', () => {
   it('parses an oauth2 credential and the connection context', async () => {
     const { fetchMock, calls } = recordingFetch(({ url }) => {

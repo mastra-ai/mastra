@@ -14,6 +14,8 @@ import { messageText } from '../conversation.js';
 import { formatTime, payloadText, redactValue, wrapLines } from '../format.js';
 import type { MemoryLink } from '../navigation.js';
 import type { Theme } from '../theme.js';
+import { activityPanel, conversationPanel } from './browse-charts.js';
+import type { Turn } from './browse-charts.js';
 import { BrowseScreen } from './browse.js';
 import type { BrowseRow, Level } from './browse.js';
 import { clean, orDash } from './infrastructure.js';
@@ -117,7 +119,7 @@ export class Memory extends BrowseScreen {
         if (!instanceId) {
           this.banner = {
             kind: 'pending',
-            message: "The managed agents' memory is not set up yet, so this conversation has no hosted memory to read.",
+            message: "The managed agents' memory is not set up yet, so this thread has no hosted memory to read.",
           };
         } else {
           this.banner = undefined;
@@ -165,7 +167,7 @@ export class Memory extends BrowseScreen {
       id: instance.id,
       name,
       status: clean(instance.status),
-      cells: [name, clean(instance.status), agents ? 'agents' : orDash(instance.environmentId)],
+      cells: [name, clean(instance.status), agents ? 'agents' : 'your code'],
       details: [
         ['Name', name],
         ['ID', clean(instance.id)],
@@ -190,6 +192,14 @@ export class Memory extends BrowseScreen {
       empty: resourceId ? `No threads for ${clean(resourceId)}.` : 'This instance has no threads yet.',
       widths: [18, 14, 19],
       header: ['title', 'user', 'updated'],
+      panel: (rows, width, theme) =>
+        activityPanel(
+          'activity',
+          'threads',
+          rows.flatMap(row => (row.at ? [{ at: Date.parse(row.at), group: row.cells[1] ?? '' }] : [])),
+          width,
+          theme,
+        ),
       keys: [
         {
           key: 'f',
@@ -234,6 +244,7 @@ export class Memory extends BrowseScreen {
       id: thread.id,
       name: title,
       status: 'ready',
+      at: thread.updatedAt,
       cells: [title, clean(thread.resourceId), time(thread.updatedAt)],
       details: [
         ['Title', thread.title ? clean(thread.title) : '—'],
@@ -258,12 +269,20 @@ export class Memory extends BrowseScreen {
     thread: Pick<MemoryThread, 'id' | 'resourceId'> & { title?: string | null },
     agent?: { id: string; name: string },
   ): Level {
+    // What the conversation chart needs of each loaded message, by message ID.
+    const turns = new Map<string, Turn>();
     return {
       crumb: thread.title ? clean(thread.title) : clean(thread.id),
       noun: 'messages',
       empty: 'This thread has no messages.',
       widths: [10, 8, 30],
       header: ['role', 'at', 'text'],
+      panel: (rows, width, theme) =>
+        conversationPanel(
+          rows.flatMap(row => turns.get(row.id) ?? []),
+          width,
+          theme,
+        ),
       keys: [
         {
           key: 'o',
@@ -288,16 +307,19 @@ export class Memory extends BrowseScreen {
             const text = shownText(message);
             const first = text.split('\n')[0] ?? '';
             const hidden = message.parts.filter(part => part.type === 'reasoning').length;
+            const role = message.role === 'signal' && message.type ? message.type : message.role;
+            turns.set(message.id, {
+              role,
+              length: text.length,
+              at: new Date(message.createdAt).getTime(),
+              tools: message.parts.filter(part => part.type.startsWith('tool')).length,
+            });
             return {
               id: message.id,
               name: clean(message.id),
               status: message.role === 'assistant' ? 'ready' : 'queued',
               // Managed agents store what the user sent as a `signal` of type `user`.
-              cells: [
-                clean(message.role === 'signal' && message.type ? message.type : message.role),
-                clock(message.createdAt),
-                first,
-              ],
+              cells: [clean(role), clock(message.createdAt), first],
               details: [
                 ['Message', clean(message.id)],
                 ['Role', clean(message.role)],

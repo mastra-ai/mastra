@@ -195,6 +195,14 @@ export class Dialog {
     else this.#focus = Math.max(0, Math.min(this.#fields.length + 1, this.#focus + direction));
   }
 
+  /** The keys the dialog takes, for the footer under it. */
+  get keys(): string {
+    if (this.#busy) return 'Working…';
+    return this.#list()
+      ? '↑↓ select · Enter choose · Esc cancel'
+      : 'Tab next · Shift+Tab back · Enter on a button · Esc cancel';
+  }
+
   /** The box, ready to lay over the frame. Rows map to click targets until the next render. */
   render(theme: Theme, columns: number): { lines: string[]; width: number } {
     const width = Math.min(BOX, columns - 4);
@@ -258,8 +266,6 @@ export class Dialog {
           push(text, { kind: 'choice', index });
         }
       });
-      push('');
-      push(paint(this.#busy ? 'Working…' : '↑↓ select · Enter choose · Esc cancel', { color: theme.muted }));
     } else {
       if (this.#message) push(paint(safeText(this.#message), { color: theme.warning }));
       if (this.#error)

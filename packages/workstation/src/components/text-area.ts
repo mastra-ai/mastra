@@ -7,13 +7,22 @@ import { paint } from './style.js';
 /**
  * Multi-line input. Enter starts a new line; like the single-line field it leaves Escape, Tab,
  * paging and every control chord to its owner, so finishing an edit is the owner's key.
+ *
+ * With `onSubmit` it is a prompt, as in Mastra Code: Enter sends; Shift+Enter, Alt+Enter or Ctrl+J
+ * start a new line.
  */
 export class TextArea {
   #lines: string[][] = [[]];
   #row = 0;
   #column = 0;
 
-  constructor(private readonly options: { placeholder?: string; onChange?: (value: string) => void } = {}) {}
+  constructor(
+    private readonly options: {
+      placeholder?: string;
+      onChange?: (value: string) => void;
+      onSubmit?: (value: string) => void;
+    } = {},
+  ) {}
 
   get value(): string {
     return this.#lines.map(line => line.join('')).join('\n');
@@ -51,7 +60,11 @@ export class TextArea {
   handleKey(data: string): boolean {
     const line = this.#lines[this.#row]!;
     this.#column = Math.min(this.#column, line.length);
-    if (isKey(data, 'enter')) return (this.#insert('\n'), true);
+    const { onSubmit } = this.options;
+    // Ctrl+J arrives as a bare line feed, which also matches Enter.
+    if (onSubmit && data !== '\n' && isKey(data, 'enter')) return (onSubmit(this.value), true);
+    if (isKey(data, 'enter') || isKey(data, 'shift+enter') || isKey(data, 'alt+enter'))
+      return (this.#insert('\n'), true);
     if (isKey(data, 'left')) {
       if (this.#column > 0) this.#column--;
       else if (this.#row > 0) this.#column = this.#lines[--this.#row]!.length;

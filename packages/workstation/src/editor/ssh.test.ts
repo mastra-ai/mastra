@@ -65,6 +65,7 @@ async function open(
   options: {
     lease?: (publicKey: string, signal?: AbortSignal) => Promise<SshLease>;
     command?: string;
+    tty?: boolean;
     knownHosts?: string;
     signal?: AbortSignal;
   } = {},
@@ -75,19 +76,24 @@ async function open(
     knownHosts: options.knownHosts ?? join(mkdtempSync(join(tmpdir(), 'workstation-known-')), 'known_hosts'),
     hostAlias: `mastra-sandbox-${sandboxId}`,
     command: options.command,
+    ...(options.tty === false ? { tty: false } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
   connections.push(connection);
   return connection;
 }
 
-function runSsh(connection: SshConnection): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runSsh(
+  connection: SshConnection,
+  stdin?: Buffer,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const child = spawn(connection.file, connection.args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(connection.file, connection.args, { stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (stdin) child.stdin!.end(stdin);
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', data => (stdout += String(data)));
-    child.stderr.on('data', data => (stderr += String(data)));
+    child.stdout!.on('data', data => (stdout += String(data)));
+    child.stderr!.on('data', data => (stderr += String(data)));
     child.on('close', code => resolve({ code, stdout, stderr }));
   });
 }
@@ -162,6 +168,23 @@ describe('connectSsh', () => {
     // A later session trusts the host key it saved.
     const later = await runSsh(await open({ command: 'echo again', knownHosts }));
     expect(later).toMatchObject({ code: 0, stdout: expect.stringContaining('again') });
+  });
+
+  it.skipIf(!withSshd)('carries binary stdin intact to a command run without a terminal', async () => {
+    useBridge('sshd');
+    // Every byte value, as an archive has: a terminal would translate some of them.
+    const data = Buffer.concat([Buffer.from(Array.from({ length: 256 }, (_, i) => i)), randomBytes(256 * 1024)]);
+    const digest = createHash('sha256').update(data).digest('hex');
+
+    const connection = await open({
+      command: 'f=$(mktemp); cat > "$f"; (sha256sum "$f" || shasum -a 256 "$f") | cut -c1-64; wc -c < "$f"; rm -f "$f"',
+      tty: false,
+    });
+    expect(connection.args).toContain('-T');
+    expect(connection.args).not.toContain('-t');
+    const result = await runSsh(connection, data);
+    expect(result.code).toBe(0);
+    expect(result.stdout.split(/\s+/).filter(Boolean)).toEqual([digest, String(data.length)]);
   });
 
   it('carries bytes both ways, in order, through a tunnel', async () => {

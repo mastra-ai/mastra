@@ -6,12 +6,13 @@ import { MastraPlatform } from '../mastra-platform';
 import { FILE_PREVIEW_DEFAULT_BYTES, FILE_PREVIEW_MAX_BYTES } from './inspection';
 
 const TOKEN = 'session-a';
+const API_KEY = 'sk_org_key';
 const ORG = 'org_1';
 
 type Bucket = { id: string; projectId: string; bucketName: string; status: string; error: string | null };
 
 /** Every request either stand-in received, without bodies or credentials. */
-type Seen = { method: string; path: string; range?: string };
+type Seen = { method: string; path: string; range?: string; auth?: string };
 
 function listen(handler: (req: IncomingMessage, res: ServerResponse) => void) {
   const server = createServer(handler);
@@ -63,12 +64,13 @@ function platformStandIn(redirectTarget: () => string) {
 
   function handler(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url!, 'http://local');
-    seen.push({ method: req.method!, path: url.pathname, range: req.headers.range });
+    seen.push({ method: req.method!, path: url.pathname, range: req.headers.range, auth: req.headers.authorization });
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) return json(401, { error: { message: 'no', type: 'auth' } });
+    if (req.headers.authorization !== `Bearer ${TOKEN}` && req.headers.authorization !== `Bearer ${API_KEY}`)
+      return json(401, { error: { message: 'no', type: 'auth' } });
 
     const record = url.pathname.match(/^\/v1\/server\/projects\/([^/]+)\/buckets\/([^/]+)$/);
     if (record) {
@@ -241,6 +243,22 @@ describe('project.inspectFilesystem', () => {
       'file:/utf8.txt',
     ]);
     expect(fsRequests().map(request => request.path)).toEqual(['/v1/e2b/projects/proj_a/fs/bucket-a/']);
+  });
+
+  it('reads with another credential through withAccessToken, leaving the original on its own', async () => {
+    const original = project();
+    const keyed = original.withAccessToken(API_KEY);
+    expect(keyed.projectId).toBe('proj_a');
+    expect(keyed.organizationId).toBe(ORG);
+
+    const inspector = await keyed.inspectFilesystem('fs_a');
+    await inspector.readPreview({ path: '/README.md' });
+    expect(fsRequests().length).toBeGreaterThan(0);
+    expect(new Set(standIn.seen.map(request => request.auth))).toEqual(new Set([`Bearer ${API_KEY}`]));
+
+    standIn.reset();
+    await (await original.inspectFilesystem('fs_a')).listDirectory();
+    expect(new Set(standIn.seen.map(request => request.auth))).toEqual(new Set([`Bearer ${TOKEN}`]));
   });
 
   it("refuses another project's file system before touching any file", async () => {

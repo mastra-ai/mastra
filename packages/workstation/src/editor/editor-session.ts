@@ -1,9 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import { shellQuote, STEP_TIMEOUT_SECONDS } from '../coding/run-bridge.js';
-import type { CodingExec } from '../coding/run-bridge.js';
-import { vimString } from './follow.js';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative } from 'node:path';
+import { shellQuote, STEP_TIMEOUT_SECONDS } from './exec.js';
+import type { SandboxExec, SandboxExecResult } from './exec.js';
+import { NVIM_PROFILE, PROFILE_OSC, profilePath } from './profile.js';
 import { TerminalPane } from './terminal-pane.js';
 import type { PtySpawn } from './terminal-pane.js';
+
+/** A Vim string literal for any text. */
+const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 /** A Neovim release for Linux, and the SHA-256 of each archive the editor may install from it. */
 export interface NvimRelease {
@@ -27,6 +34,8 @@ export interface EditorConnectRequest {
   sandboxId: string;
   /** The command to run in the sandbox, through the sandbox user's shell. */
   command: string;
+  /** False for a run that carries data on stdin rather than a terminal session; true by default. */
+  tty?: boolean;
   signal?: AbortSignal;
 }
 
@@ -68,8 +77,10 @@ if [ ! -x "$dir/bin/nvim" ]; then
   url="https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-linux-$arch.tar.gz"
   stage="$dir.partial"
   rm -rf "$stage" "$stage.tar.gz" && mkdir -p "$stage" || exit 4
-  if ! curl -fsSL -o "$stage.tar.gz" "$url"; then
-    rm -rf "$stage" "$stage.tar.gz"; echo "Couldn't download $url" >&2; exit 4
+  if [ "$NVIM_ARCHIVE_STDIN" = 1 ]; then
+    cat > "$stage.tar.gz" || { rm -rf "$stage" "$stage.tar.gz"; exit 4; }
+  elif ! curl -fsSL -o "$stage.tar.gz" "$url"; then
+    rm -rf "$stage" "$stage.tar.gz"; echo "Couldn't download $url" >&2; printf 'arch=%s\\n' "$arch"; exit 5
   fi
   if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$stage.tar.gz"); else got=$(shasum -a 256 "$stage.tar.gz"); fi
   got=\${got%% *}
@@ -82,6 +93,85 @@ if [ ! -x "$dir/bin/nvim" ]; then
   echo installed=1
 fi
 printf 'nvim=%s\\n' "$dir/bin/nvim"`;
+
+// The Workstation's profile, written once per version beside the install and moved in whole.
+const INSTALL_PROFILE = `f="$HOME/$PROFILE_PATH"
+if [ ! -f "$f" ]; then
+  mkdir -p "$(dirname "$f")" && printf '%s' "$PROFILE" > "$f.partial" && mv "$f.partial" "$f" || exit 4
+fi
+printf 'profile=%s\\n' "$f"`;
+
+/** Lines of a file the user asked the agent about, from the editor's `Ask`. */
+export interface EditorAsk {
+  /** Absolute path in the sandbox; undefined for a buffer with no file. */
+  path?: string;
+  cwd: string;
+  startLine: number;
+  endLine: number;
+  filetype: string;
+  text: string;
+  /** The selection was longer than the profile sends. */
+  truncated?: boolean;
+}
+
+/** An `ask` message from the profile, or undefined when the data isn't one. */
+export function parseAsk(data: string): EditorAsk | undefined {
+  const [kind, encoded] = data.split(';', 2);
+  if (kind !== 'ask' || !encoded) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  const ask = value as Record<string, unknown>;
+  const line = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n > 0;
+  if (!line(ask.startLine) || !line(ask.endLine) || typeof ask.text !== 'string' || typeof ask.cwd !== 'string')
+    return undefined;
+  return {
+    ...(typeof ask.path === 'string' ? { path: ask.path } : {}),
+    cwd: ask.cwd,
+    startLine: ask.startLine as number,
+    endLine: ask.endLine as number,
+    filetype: typeof ask.filetype === 'string' ? ask.filetype : '',
+    text: ask.text,
+    ...(ask.truncated === true ? { truncated: true } : {}),
+  };
+}
+
+/**
+ * The prompt an `ask` leaves for the user to finish: the lines in a code fence, named by file and
+ * `where` they are ("the project's sandbox"), and the notice that says so.
+ */
+export function askPrompt(ask: EditorAsk, where: string): { prompt: string; notice: string } {
+  const file = ask.path ? relative(ask.cwd, ask.path) || ask.path : 'an unsaved buffer';
+  const lines = ask.startLine === ask.endLine ? `line ${ask.startLine}` : `lines ${ask.startLine}-${ask.endLine}`;
+  const fence = '`'.repeat(Math.max(3, ...[...ask.text.matchAll(/`+/g)].map(run => run[0].length + 1)));
+  const prompt = [
+    `About ${file}, ${lines}, in ${where}${ask.path ? ` (${ask.path})` : ''}:`,
+    '',
+    `${fence}${ask.filetype}`,
+    ask.text,
+    fence,
+    ...(ask.truncated ? ['(The selection was longer; this is its start.)'] : []),
+    '',
+    '',
+  ].join('\n');
+  return { prompt, notice: `✦ ${lines} of ${basename(file)} are in the prompt; add your question` };
+}
+
+async function installProfile(exec: SandboxExec): Promise<string> {
+  const result = await exec(INSTALL_PROFILE, {
+    env: { PROFILE: NVIM_PROFILE, PROFILE_PATH: profilePath() },
+    timeoutSeconds: STEP_TIMEOUT_SECONDS,
+  });
+  const path = /^profile=(.+)$/m.exec(result.stdout)?.[1];
+  if (result.exitCode !== 0 || !path) {
+    throw new Error(`Couldn't write the editor's profile: ${result.stderr.trim() || `exit ${result.exitCode}`}`);
+  }
+  return path;
+}
 
 // What changed under $DIR since HEAD, tracked or new, each with HEAD's copy (empty for a new file)
 // under $OUT/<n>/ with the file's own name, so the base side gets the same syntax. Names are read
@@ -105,7 +195,7 @@ export interface EditorSessionOptions {
   sandboxId: string;
   /** Where Neovim starts; the sandbox user's home when it's gone. */
   cwd: string;
-  exec: CodingExec;
+  exec: SandboxExec;
   connect: EditorConnect;
   /** Starts the local `ssh` (or a stand-in) under a PTY; see `loadPty()`. */
   spawn: PtySpawn;
@@ -113,6 +203,10 @@ export interface EditorSessionOptions {
   rows: number;
   /** The release to install in a sandbox without Neovim; `NVIM_RELEASE` by default. */
   nvim?: NvimRelease;
+  /** Fetches the release here for a sandbox that can't download it; from GitHub by default. */
+  nvimArchive?: NvimArchive;
+  /** Which of the profile's palettes to paint with; dark by default. */
+  theme?: 'dark' | 'light';
   /** What opening is doing, for a status line (an install takes a while). */
   onStep?: (step: string) => void;
   signal?: AbortSignal;
@@ -133,23 +227,110 @@ export function checkNvimRelease(release: NvimRelease): void {
   }
 }
 
-/** The sandbox's Neovim, installing `release` when it has none; returns the binary's path. */
-export async function installNvim(exec: CodingExec, sandboxId: string, release: NvimRelease): Promise<string> {
+/** Runs `command` in a sandbox with `stdin` as its input, for data too big to put in an exec. */
+export type SandboxPipe = (command: string, stdin: Buffer) => Promise<SandboxExecResult>;
+
+/** The release's archive for a Linux arch, fetched on this machine. */
+export type NvimArchive = (release: NvimRelease, arch: 'x86_64' | 'arm64') => Promise<Buffer>;
+
+/** Where a release's archive for `arch` is published. */
+export const nvimArchiveUrl = (release: NvimRelease, arch: 'x86_64' | 'arm64') =>
+  `https://github.com/neovim/neovim/releases/download/${release.version}/nvim-linux-${arch}.tar.gz`;
+
+/** Downloads the archive here, kept under `~/.cache` once it matches its pin. */
+export const downloadNvimArchive: NvimArchive = async (release, arch) => {
+  const cached = join(homedir(), '.cache', 'mastra-workstation', `nvim-${release.version}-linux-${arch}.tar.gz`);
+  const saved = await readFile(cached).catch(() => undefined);
+  if (saved && sha256(saved) === release.sha256[arch]) return saved;
+  const url = nvimArchiveUrl(release, arch);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Couldn't download ${url}: ${response.status}`);
+  const archive = Buffer.from(await response.arrayBuffer());
+  if (sha256(archive) === release.sha256[arch]) {
+    await mkdir(dirname(cached), { recursive: true });
+    await writeFile(cached, archive).catch(() => undefined);
+  }
+  return archive;
+};
+
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+
+/**
+ * The sandbox's Neovim, installing `release` when it has none; returns the binary's path. A sandbox that
+ * can't download the release (agent sandboxes don't reach GitHub) gets the archive from `carry`, fetched
+ * on this machine and checked against the pin on both sides.
+ */
+export async function installNvim(
+  exec: SandboxExec,
+  sandboxId: string,
+  release: NvimRelease,
+  carry?: { pipe: SandboxPipe; archive: NvimArchive },
+): Promise<string> {
   checkNvimRelease(release);
-  const installed = await exec(INSTALL_NVIM, {
-    env: {
-      NVIM_VERSION: release.version,
-      NVIM_SHA256_X86_64: release.sha256.x86_64,
-      NVIM_SHA256_ARM64: release.sha256.arm64,
-    },
-    timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
-  });
+  const env = {
+    NVIM_VERSION: release.version,
+    NVIM_SHA256_X86_64: release.sha256.x86_64,
+    NVIM_SHA256_ARM64: release.sha256.arm64,
+  };
+  let installed = await exec(INSTALL_NVIM, { env, timeoutSeconds: INSTALL_TIMEOUT_SECONDS });
+  const arch = /^arch=(x86_64|arm64)$/m.exec(installed.stdout)?.[1] as 'x86_64' | 'arm64' | undefined;
+  if (installed.exitCode === 5 && arch && carry) {
+    const archive = await carry.archive(release, arch);
+    const got = sha256(archive);
+    if (got !== release.sha256[arch]) {
+      throw new Error(`${nvimArchiveUrl(release, arch)} has SHA-256 ${got}, not the pinned ${release.sha256[arch]}`);
+    }
+    // The pin is checked above, so the values are safe to set in the command.
+    const assign = Object.entries({ ...env, NVIM_ARCHIVE_STDIN: '1' })
+      .map(([name, value]) => `${name}=${shellQuote(value)}`)
+      .join(' ');
+    installed = await carry.pipe(`${assign} sh -c ${shellQuote(INSTALL_NVIM)}`, archive);
+  }
   const nvim = /^nvim=(.+)$/m.exec(installed.stdout)?.[1];
   if (installed.exitCode !== 0 || !nvim) {
     const detail = installed.stderr.trim().split('\n').slice(-2).join('\n');
     throw new Error(`Couldn't install Neovim in sandbox ${sandboxId}${detail ? `: ${detail}` : '.'}`);
   }
   return nvim;
+}
+
+/** Runs `command` over `connect` without a terminal, writing `stdin` to it. */
+async function pipeTo(
+  connect: EditorConnect,
+  sandboxId: string,
+  command: string,
+  stdin: Buffer,
+  signal?: AbortSignal,
+): Promise<SandboxExecResult> {
+  const launch = await connect({ sandboxId, command, tty: false, ...(signal ? { signal } : {}) });
+  try {
+    return await new Promise((resolve, reject) => {
+      const child = spawn(launch.file, launch.args, {
+        cwd: launch.cwd,
+        env: { ...process.env, ...launch.env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: INSTALL_TIMEOUT_SECONDS * 1000,
+      });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      child.stdout.on('data', chunk => stdout.push(chunk));
+      child.stderr.on('data', chunk => stderr.push(chunk));
+      // The far end may exit before reading it all; its exit code says what happened.
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(stdin);
+      child.on('error', reject);
+      child.on('close', code => {
+        const err = Buffer.concat(stderr).toString('utf8');
+        resolve({
+          exitCode: code,
+          stdout: Buffer.concat(stdout).toString('utf8'),
+          stderr: launch.failure && code !== 0 ? `${err}${launch.failure}` : err,
+        });
+      });
+    });
+  } finally {
+    launch.close();
+  }
 }
 
 export type EditorDiff =
@@ -163,7 +344,7 @@ export type EditorDiff =
  */
 export class EditorSession {
   readonly #launch: EditorLaunch;
-  readonly #exec: CodingExec;
+  readonly #exec: SandboxExec;
   readonly #nvim: string;
   readonly #socket: string;
   #ready?: Promise<void>;
@@ -173,7 +354,7 @@ export class EditorSession {
     readonly cwd: string,
     readonly pane: TerminalPane,
     launch: EditorLaunch,
-    exec: CodingExec,
+    exec: SandboxExec,
     nvim: string,
     socket: string,
   ) {
@@ -185,10 +366,19 @@ export class EditorSession {
 
   static async open(options: EditorSessionOptions): Promise<EditorSession> {
     options.onStep?.('Checking for Neovim in the coding sandbox…');
-    const nvim = await installNvim(options.exec, options.sandboxId, options.nvim ?? NVIM_RELEASE);
+    const [nvim, profile] = await Promise.all([
+      installNvim(options.exec, options.sandboxId, options.nvim ?? NVIM_RELEASE, {
+        archive: async (release, arch) => {
+          options.onStep?.(`Bringing Neovim ${release.version} in from this machine…`);
+          return (options.nvimArchive ?? downloadNvimArchive)(release, arch);
+        },
+        pipe: (command, stdin) => pipeTo(options.connect, options.sandboxId, command, stdin, options.signal),
+      }),
+      installProfile(options.exec),
+    ]);
     options.onStep?.('Connecting over SSH…');
     const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
-    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
+    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec env MASTRA_WORKSTATION_THEME=${options.theme ?? 'dark'} ${shellQuote(nvim)} -u ${shellQuote(profile)} --listen ${shellQuote(socket)}`;
     const launch = await options.connect({ sandboxId: options.sandboxId, command, signal: options.signal });
     let pane: TerminalPane;
     try {
@@ -231,9 +421,10 @@ export class EditorSession {
       env: { DIR: dir, OUT: `${this.#socket}.diff`, LIMIT: String(DIFF_FILES) },
       timeoutSeconds: STEP_TIMEOUT_SECONDS,
     });
-    if (result.exitCode === 3) return { status: 'unavailable', message: `${dir} no longer exists in the sandbox.` };
+    if (result.exitCode === 3)
+      return { status: 'unavailable', message: `Nothing to diff: ${dir} no longer exists in the sandbox.` };
     if (result.exitCode === 4)
-      return { status: 'unavailable', message: `${dir} isn't a git repository, so there's no base to diff against.` };
+      return { status: 'unavailable', message: `No base to diff against: ${dir} isn't a git repository.` };
     if (result.exitCode !== 0)
       return { status: 'unavailable', message: result.stderr.trim() || `The diff exited with ${result.exitCode}.` };
     const pairs = [...result.stdout.matchAll(/^file=(.*)\tbase=(.*)$/gm)].map(match => ({
@@ -244,13 +435,21 @@ export class EditorSession {
     const commands = pairs.flatMap(({ file, base }) => [
       `'tabedit ' . fnameescape(${vimString(file)})`,
       `'diffthis'`,
-      `'vertical diffsplit ' . fnameescape(${vimString(base)})`,
+      `'leftabove vertical diffsplit ' . fnameescape(${vimString(base)})`,
       `'setlocal nomodifiable readonly'`,
       `'wincmd p'`,
     ]);
     await this.remote(`execute([${commands.join(', ')}])`);
     const counts = [...result.stdout.matchAll(/^count=(\d+)$/gm)];
     return { status: 'opened', files: Number(counts.at(-1)?.[1] ?? pairs.length), shown: pairs.length };
+  }
+
+  /** Called with each selection the user asks the agent about; returns an unsubscribe function. */
+  onAsk(listener: (ask: EditorAsk) => void): () => void {
+    return this.pane.onOsc(PROFILE_OSC, data => {
+      const ask = parseAsk(data);
+      if (ask) listener(ask);
+    });
   }
 
   /** Ends Neovim and the connection. */

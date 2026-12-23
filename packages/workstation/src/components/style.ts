@@ -22,7 +22,9 @@ export function paint(text: string, style: Style = {}): string {
 /** Truncates to `width` columns with an ellipsis; `pad` fills the rest with spaces. */
 export function fitLine(line: string, width: number, pad = false): string {
   if (width <= 0) return '';
-  return truncateToWidth(line, width, '…', pad);
+  // The width math counts a tab as 3 columns and a terminal moves it up to 8: a stray one would
+  // overflow, wrap and scroll the screen.
+  return truncateToWidth(line.includes('\t') ? line.replace(/\t/g, '   ') : line, width, '…', pad);
 }
 
 /** Keeps the end of a line instead of the start, like a path shown from the right. */

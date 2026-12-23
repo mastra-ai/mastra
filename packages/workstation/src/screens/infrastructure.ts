@@ -9,30 +9,25 @@ import type {
   PlatformEnvironment,
   PlatformFilesystemInspector,
   PlatformFilesystemRecord,
-  PlatformKnowledgeInstance,
-  PlatformMemoryInstance,
   PlatformSandboxRecord,
 } from '@mastra/platform';
+import { colorFor, hbar, stackedBar } from '../components/charts.js';
 import { errorState, stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
+import { chipAt, environmentChips } from '../components/environment-chips.js';
+import type { EnvironmentChip } from '../components/environment-chips.js';
 import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
-import { block, columns, fitLine, paint } from '../components/style.js';
+import { block, columns, fitLine, paint, rule } from '../components/style.js';
 import { redactText, safeText } from '../conversation.js';
 import { fit, formatAgo, formatTime, formatWhen, maxPayloadCharacters, wrapLines } from '../format.js';
 import type { WorkspaceScope } from '../navigation.js';
+import { PlatformKey } from '../platform-key.js';
 import type { Theme } from '../theme.js';
+import { deployLifecycle, healthColor, healthGlyph, healthStrip } from './infrastructure-charts.js';
 
-export type CategoryId =
-  | 'environments'
-  | 'deploys'
-  | 'databases'
-  | 'filesystems'
-  | 'sandboxes'
-  | 'browsers'
-  | 'memory'
-  | 'knowledge';
+export type CategoryId = 'environments' | 'deploys' | 'databases' | 'filesystems' | 'sandboxes' | 'browsers';
 
 const categories: {
   id: CategoryId;
@@ -43,27 +38,23 @@ const categories: {
   header: string[];
 }[] = [
   // prettier-ignore
-  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7], header: ['name', 'type', 'region'] },
-  // prettier-ignore
   { id: 'deploys', label: 'Deploys', noun: 'deploys', environment: true, columns: [10, 8, 16, 12], header: ['status', 'id', 'branch', 'created'] },
   // prettier-ignore
-  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14], header: ['name', 'kind', 'status', 'environment'] },
-  // prettier-ignore
-  { id: 'filesystems', label: 'Files', noun: 'file systems', environment: true, columns: [14, 13], header: ['name', 'status'] },
+  { id: 'filesystems', label: 'File systems', noun: 'file systems', environment: true, columns: [14, 13], header: ['name', 'status'] },
   // prettier-ignore
   { id: 'sandboxes', label: 'Sandboxes', noun: 'sandboxes', environment: true, columns: [12, 13, 12], header: ['id', 'status', 'created'] },
   // prettier-ignore
   { id: 'browsers', label: 'Browsers', noun: 'browser sessions', environment: true, columns: [10, 9, 12], header: ['id', 'status', 'started'] },
   // prettier-ignore
-  { id: 'memory', label: 'Memory', noun: 'memory instances', environment: false, columns: [14, 13, 12], header: ['name', 'status', 'environment'] },
+  { id: 'databases', label: 'Databases', noun: 'databases', environment: false, columns: [12, 7, 13, 14], header: ['name', 'kind', 'status', 'scope'] },
   // prettier-ignore
-  { id: 'knowledge', label: 'Knowledge', noun: 'knowledge instances', environment: false, columns: [12, 13, 6], header: ['id', 'status', 'region'] },
+  { id: 'environments', label: 'Environments', noun: 'environments', environment: false, columns: [16, 11, 7], header: ['name', 'type', 'region'] },
 ];
 
 /** Statuses that change on their own; while one is on screen the panel re-reads itself. */
 const transitional = new Set(['provisioning', 'queued', 'uploading', 'starting', 'building', 'deploying']);
 
-type Action = 'logs' | 'files' | 'recordings';
+type Action = 'logs' | 'files' | 'recordings' | 'use';
 
 /** One row, already reduced to terminal-safe text, so rendering never sees raw records. */
 export interface Item {
@@ -73,6 +64,35 @@ export interface Item {
   details: [string, string][];
   action?: Action;
   environmentId?: string;
+  /** When it was created or started, for the health history. */
+  at?: string | null;
+  /** Deploys draw their progress through the build stages over their details. */
+  kind?: 'deploy';
+  /** Short names drawn as chips over the details, such as an environment's variable names. */
+  chips?: string[];
+  /** A small bar after the cells, when the list draws one: see {@link Gauge}. */
+  gauge?: Gauge;
+}
+
+/** Theme colors a gauge segment can take, so rows are built without a theme. */
+export type Tone = 'success' | 'error' | 'warning' | 'muted' | 'accent' | 'highlight' | 'secondary' | 'borderMuted';
+
+/**
+ * A bar drawn in a list row. `share` splits the full width by the segments (pass/fail of one
+ * experiment); `size` draws the segments as long as their total, against the longest row in the list.
+ */
+export interface Gauge {
+  scale: 'share' | 'size';
+  segments: { value: number; tone: Tone }[];
+}
+
+/** One gauge as `width` cells: a split bar, or a bar sized against `max` on a faint track. */
+export function gaugeCells(gauge: Gauge | undefined, width: number, max: number, theme: Theme): string {
+  const total = gauge ? gauge.segments.reduce((sum, segment) => sum + Math.max(0, segment.value), 0) : 0;
+  if (!gauge || total <= 0 || width <= 0) return ' '.repeat(Math.max(0, width));
+  const length = gauge.scale === 'share' ? width : Math.max(1, Math.round((total / Math.max(total, max)) * width));
+  const segments = gauge.segments.map(segment => ({ value: Math.max(0, segment.value), color: theme[segment.tone] }));
+  return stackedBar(segments, length) + paint('·'.repeat(width - length), { color: theme.borderMuted });
 }
 
 interface Listing {
@@ -127,13 +147,6 @@ function bytes(size: number | null | undefined): string {
   return `${(size / 1024 / 1024).toFixed(1)} MiB`;
 }
 
-function statusColor(status: string, theme: Theme): string {
-  if (['ready', 'running', 'success'].includes(status)) return theme.success;
-  if (['failed', 'crashed', 'error'].includes(status)) return theme.error;
-  if (transitional.has(status) || status === 'recording' || status === 'paused') return theme.warning;
-  return theme.muted;
-}
-
 /** Long diagnostic text keeps its end, where the latest output and the failure usually are. */
 function diagnosticLines(text: string): string[] {
   const safe = safeText(redactText(text));
@@ -170,15 +183,49 @@ export class Infrastructure extends Screen {
   #listLayout?: { top: number; start: number; count: number; listWidth: number };
   /** Whether the last render showed the compact `‹ Label i/n ›` tab line instead of every label. */
   #tabsCompact = false;
+  /** Where the last render put the environment chips on the status line. */
+  #chips: EnvironmentChip[] = [];
+  /** The environment list's own state while it loads or when it failed, from the workspace. */
+  #environmentState?: ViewState = { kind: 'loading', message: 'Loading environments…' };
+  /** The highlighted row of the environment picker shown before an environment is chosen. */
+  #pickerCursor = 0;
+  /** Where the last render put the picker's rows, so clicks can land on them. */
+  #pickerLayout?: { top: number; count: number };
+  /** Whether the health strip shows over listings; `g` hides it for more rows. */
+  #graphs = true;
+  /** The open API key field, from `k`. */
+  #keyEditor?: ReturnType<PlatformKey['editor']>;
+  /** Bumped when the API key changes, so file systems reopen with it. */
+  #keyVersion = 0;
 
   constructor(
     env: Env,
     private readonly project: MastraProject,
     scope: WorkspaceScope,
+    /** Changes the workspace's environment, as the environment chips and picker do. */
+    private readonly onScope: (scope: WorkspaceScope) => void = () => {},
+    /** File systems and browser sessions are read through the workspace proxy, which needs an API key. */
+    private readonly key: PlatformKey = new PlatformKey(project),
   ) {
     super(env);
     this.#scope = scope;
+    key.onChange(() => {
+      this.#keyVersion++;
+      for (const listing of [...this.#listings.keys()])
+        if (listing.startsWith('browsers')) this.#listings.delete(listing);
+      if (this.#files) {
+        const { filesystemId, name, path } = this.#files;
+        this.#files = { filesystemId, name, path, cursors: [undefined], cursor: 0 };
+      }
+      if (this.#attached) this.#attachRequest++;
+      this.changed();
+    });
     this.changed();
+  }
+
+  /** Whether what's on screen is read through the workspace proxy, so `k` sets the key for it. */
+  #proxied(): boolean {
+    return Boolean(this.#files) || this.#category === 'browsers' || this.#category === 'filesystems';
   }
 
   /** Reads and polling happen only while this section is on screen. */
@@ -210,7 +257,27 @@ export class Infrastructure extends Screen {
   /** The workspace's environment list, used to name the environment a resource belongs to. */
   set environments(environments: PlatformEnvironment[]) {
     this.#environments = environments;
+    this.#pickerCursor = Math.min(this.#pickerCursor, Math.max(0, environments.length - 1));
     this.env.invalidate();
+  }
+
+  /** Whether the workspace's environment list is still loading or failed (undefined once listed). */
+  set environmentState(state: ViewState | undefined) {
+    this.#environmentState = state;
+    this.env.invalidate();
+  }
+
+  #use(environment: PlatformEnvironment | undefined) {
+    if (!environment || environment.id === this.#scope.environmentId) return;
+    this.onScope({ environmentId: environment.id, environmentName: environment.name });
+  }
+
+  /** `e` moves to the next environment, wrapping, so an environment category never needs Ctrl+K. */
+  #nextEnvironment() {
+    const environments = this.#environments;
+    if (!environments.length) return;
+    const index = environments.findIndex(item => item.id === this.#scope.environmentId);
+    this.#use(environments[(index + 1) % environments.length]);
   }
 
   protected override onRefresh(): void {
@@ -297,17 +364,10 @@ export class Infrastructure extends Screen {
         return { items: result.sandboxes.map(sandboxItem), hasMore: result.hasMore, total: result.total };
       }
       case 'browsers': {
-        const result = await project.browsers.listPage(environmentId!, { page: page + 1, signal });
+        await this.key.ready;
+        const result = await this.key.project.browsers.listPage(environmentId!, { page: page + 1, signal });
         return { items: result.browserSessions.map(browserItem), hasMore: result.hasMore };
       }
-      case 'memory':
-        return all(
-          (await project.memoryInstances.list()).map(item =>
-            memoryItem(item, this.#environmentName(item.environmentId)),
-          ),
-        );
-      case 'knowledge':
-        return all((await project.knowledgeInstances.list()).map(knowledgeItem));
     }
   }
 
@@ -355,7 +415,7 @@ export class Infrastructure extends Screen {
         })
         .catch(error => {
           if (controller.signal.aborted) return;
-          const failure = errorState(error);
+          const failure = category === 'browsers' ? this.key.failure(error, 'Browser sessions') : errorState(error);
           const previous = this.#listings.get(key);
           this.#listings.set(key, {
             key,
@@ -401,8 +461,8 @@ export class Infrastructure extends Screen {
                   ? { lines: diagnosticLines(text) }
                   : { state: { kind: 'empty', message: 'This deploy wrote no logs.' } as ViewState },
               )
-          : this.project.browsers
-              .recordings(item.id)
+          : this.key.ready
+              .then(() => this.key.project.browsers.recordings(item.id))
               .then(recordings =>
                 recordings.length
                   ? { lines: recordings.map(recordingLine) }
@@ -410,16 +470,21 @@ export class Infrastructure extends Screen {
               );
       request
         .then(result => done({ state: undefined, lines: undefined, ...result }))
-        .catch(error => done({ state: errorState(error), lines: undefined }));
+        .catch(error =>
+          done({
+            state: item.action === 'logs' ? errorState(error) : this.key.failure(error, 'Browser sessions'),
+            lines: undefined,
+          }),
+        );
       return () => controller.abort();
     });
 
     const files = this.#files;
-    this.effect('files-open', [files?.filesystemId, this.refreshes], () => {
+    this.effect('files-open', [files?.filesystemId, this.refreshes, this.#keyVersion], () => {
       if (!files) return;
       let cancelled = false;
-      this.project
-        .inspectFilesystem(files.filesystemId)
+      this.key.ready
+        .then(() => this.key.project.inspectFilesystem(files.filesystemId))
         .then(inspector => {
           if (cancelled || this.#files?.filesystemId !== files.filesystemId) return;
           this.#files = { ...this.#files, inspector, openState: undefined };
@@ -427,7 +492,7 @@ export class Infrastructure extends Screen {
         })
         .catch(error => {
           if (cancelled || this.#files?.filesystemId !== files.filesystemId) return;
-          this.#files = { ...this.#files, openState: errorState(error) };
+          this.#files = { ...this.#files, openState: this.key.failure(error, 'File systems') };
           this.changed();
         });
       return () => {
@@ -457,7 +522,7 @@ export class Infrastructure extends Screen {
           })
           .catch(error => {
             if (controller.signal.aborted || this.#files?.path !== path) return;
-            this.#files = { ...this.#files, listState: errorState(error) };
+            this.#files = { ...this.#files, listState: this.key.failure(error, 'File systems') };
             this.changed();
           });
         return () => controller.abort();
@@ -481,7 +546,7 @@ export class Infrastructure extends Screen {
         })
         .catch(error => {
           if (controller.signal.aborted || this.#files?.previewPath !== path) return;
-          this.#files = { ...this.#files, previewState: errorState(error) };
+          this.#files = { ...this.#files, previewState: this.key.failure(error, 'File systems') };
           this.changed();
         });
       return () => controller.abort();
@@ -489,7 +554,24 @@ export class Infrastructure extends Screen {
   }
 
   handleKey(data: string): boolean {
+    if (this.#keyEditor) {
+      if (isKey(data, 'escape')) this.#keyEditor = undefined;
+      else if (!this.#keyEditor.field.handleKey(data)) return !isKey(data, 'tab');
+      this.changed();
+      return true;
+    }
+    if (data === 'k' && this.#proxied()) {
+      this.#keyEditor = this.key.editor(() => (this.#keyEditor = undefined));
+      this.changed();
+      return true;
+    }
     if (this.#files) return this.#filesKey(data);
+    if (!this.#key()) return this.#pickerKey(data);
+    if (data === 'g') {
+      this.#graphs = !this.#graphs;
+      this.changed();
+      return true;
+    }
     const items = this.#items();
     const cursor = this.#cursor();
     const key = this.#key();
@@ -513,7 +595,8 @@ export class Infrastructure extends Screen {
       const item = items[cursor];
       if (!item?.action) return true;
       this.#detailScroll = 0;
-      if (item.action === 'files') {
+      if (item.action === 'use') this.#use(this.#environments.find(environment => environment.id === item.id));
+      else if (item.action === 'files') {
         this.#files = { filesystemId: item.id, name: item.cells[0]!, path: '/', cursors: [undefined], cursor: 0 };
       } else {
         this.#attached = { itemId: item.id, title: item.action === 'logs' ? 'Deploy logs' : 'Recordings' };
@@ -526,6 +609,24 @@ export class Infrastructure extends Screen {
       this.#pages.set(key, listing.page - 1);
       this.#closeAttached();
     } else if (data === 'r') this.#reload();
+    else if (data === 'e' && this.#definition().environment) this.#nextEnvironment();
+    else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
+    this.changed();
+    return true;
+  }
+
+  /** Before an environment is chosen, an environment category lists the environments to pick from. */
+  #pickerKey(data: string): boolean {
+    const last = this.#environments.length - 1;
+    if (isKey(data, 'escape')) return false;
+    if (isKey(data, 'left') || isKey(data, 'right')) {
+      const index = categories.findIndex(item => item.id === this.#category);
+      const next = Math.max(0, Math.min(categories.length - 1, index + (isKey(data, 'left') ? -1 : 1)));
+      this.#category = categories[next]!.id;
+    } else if (isKey(data, 'up')) this.#pickerCursor = Math.max(0, this.#pickerCursor - 1);
+    else if (isKey(data, 'down')) this.#pickerCursor = Math.max(0, Math.min(last, this.#pickerCursor + 1));
+    else if (isKey(data, 'enter')) this.#use(this.#environments[this.#pickerCursor]);
+    else if (data === 'e') this.#nextEnvironment();
     else return isKey(data, 'tab') || /^[0-9]$/.test(data) ? false : /^[\x20-\x7e]$/.test(data);
     this.changed();
     return true;
@@ -590,8 +691,8 @@ export class Infrastructure extends Screen {
 
   /** A click on the tab line opens that category; on a row it selects, and again it opens, like Enter. */
   click(row: number, col: number): boolean {
+    if (this.#files) return false;
     const layout = this.#listLayout;
-    if (!layout) return false;
     if (row === 0) {
       if (this.#tabsCompact) {
         // The compact tab line is `‹ Label i/n ›`: its left edge goes back, the rest goes forward.
@@ -612,7 +713,23 @@ export class Infrastructure extends Screen {
       }
       return false;
     }
-    if (col >= layout.listWidth) return false;
+    if (row === 1) {
+      const chip = chipAt(this.#chips, col);
+      if (!chip) return false;
+      this.#use(chip.environment);
+      this.changed();
+      return true;
+    }
+    const picker = this.#pickerLayout;
+    if (picker) {
+      if (row < picker.top || row >= picker.top + picker.count) return false;
+      const index = row - picker.top;
+      if (index === this.#pickerCursor) this.#use(this.#environments[index]);
+      else this.#pickerCursor = index;
+      this.changed();
+      return true;
+    }
+    if (!layout || col >= layout.listWidth) return false;
     if (row < layout.top || row >= layout.top + layout.count) return false;
     const index = layout.start + (row - layout.top);
     if (!this.#items()[index]) return false;
@@ -633,25 +750,37 @@ export class Infrastructure extends Screen {
     return true;
   }
 
-  render(width: number, height: number, _focused: boolean): string[] {
+  render(width: number, height: number, focused: boolean): string[] {
+    const editor = this.#keyEditor;
+    if (!editor) return this.#render(width, height);
+    const { theme } = this.env;
+    const lines = [
+      rule(width, theme.accent),
+      ` ${paint(`${editor.label} › `, { color: theme.accent })}${editor.field.render(width - editor.label.length - 4, focused, theme)}`,
+      rule(width, theme.accent),
+      fitLine(paint(`${editor.help} · Enter ${editor.action} · Esc cancel`, { color: theme.muted }), width),
+    ];
+    const screen = this.#render(width, Math.max(2, height - lines.length));
+    return block([...screen.slice(0, -1), ...lines, screen.at(-1)!], height);
+  }
+
+  #render(width: number, height: number): string[] {
     const { theme } = this.env;
     this.#height = height;
     this.#listLayout = undefined;
+    this.#pickerLayout = undefined;
+    this.#chips = [];
     if (this.#files) return block(this.#renderFiles(width, height), height);
     const definition = this.#definition();
     const key = this.#key();
     const listing = key ? this.#listings.get(key) : undefined;
     const items = listing?.items ?? [];
     const cursor = this.#cursor();
-    const environment = this.#scope.environmentName ?? this.#scope.environmentId;
-
     const tabs = tabLine(theme, width, this.#category, this.#listings, this.#scope.environmentId);
     this.#tabsCompact = categories.map(item => item.label).join('  ').length + 2 > width;
-    const scopeText = definition.environment
-      ? environment
-        ? `environment ${clean(environment)}`
-        : 'needs an environment'
-      : 'project-wide';
+    const using = this.#scope.environmentName ?? this.#scope.environmentId;
+    const scopeText = definition.environment ? '' : 'Project-wide';
+    const usingText = this.#category === 'environments' && using ? ` · using ${clean(using)}` : '';
     const pages =
       listing && (listing.page > 0 || listing.hasMore)
         ? ` · page ${listing.page + 1}${listing.hasMore ? ', more' : ''}`
@@ -664,21 +793,31 @@ export class Infrastructure extends Screen {
           : '';
     const updated = listing?.loadedAt ? ` · updated ${formatAgo(listing.loadedAt)}` : '';
     const loading = listing && !listing.token && items.length ? ' · refreshing…' : '';
-    const status = fitLine(paint(`${scopeText}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
+    const statusText = `${scopeText}${count}${usingText}${pages}${updated}${loading}`;
+    let status: string;
+    if (definition.environment && this.#environments.length) {
+      const chips = environmentChips(theme, width, this.#environments, this.#scope.environmentId, {
+        suffix: key ? statusText : '',
+      });
+      this.#chips = chips.chips;
+      status = chips.line;
+    } else status = fitLine(paint(statusText.replace(/^ · /, ''), { color: theme.muted }), width);
     const stale = listing?.staleReason
       ? wrapLines(`● Stale: refresh failed — ${listing.staleReason}`, width - 1)
           .slice(0, 2)
           .map(line => fitLine(paint(line, { color: theme.error }), width))
       : [];
 
-    const bodyHeight = Math.max(1, height - 4 - stale.length);
+    // Environments are always ready; their strip would say nothing, so it isn't drawn.
+    const health =
+      this.#graphs && key && key !== 'environments' && height >= 18 && !(listing?.state && !items.length)
+        ? healthStrip(items, width, theme)
+        : [];
+    const above = stale.length + health.length;
+    const bodyHeight = Math.max(1, height - 4 - above);
     let body: string[];
-    if (!key) {
-      body = stateView(theme, width, {
-        kind: 'scope',
-        message: `${definition.label} belong to an environment. Press Ctrl+K and choose one; nothing has been loaded.`,
-      });
-    } else if (listing?.state && !items.length) {
+    if (!key) body = this.#picker(width, bodyHeight, 3 + stale.length);
+    else if (listing?.state && !items.length) {
       body = stateView(theme, width, listing.state);
     } else {
       const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
@@ -686,12 +825,12 @@ export class Infrastructure extends Screen {
       const hasHeader = Boolean(definition.header);
       const start = listWindowStart(cursor, items.length, bodyHeight, hasHeader);
       this.#listLayout = {
-        top: 3 + stale.length + (hasHeader ? 1 : 0),
+        top: 3 + above + (hasHeader ? 1 : 0),
         start,
         count: Math.max(0, Math.min(Math.max(1, bodyHeight - (hasHeader ? 1 : 0)), items.length - start)),
         listWidth,
       };
-      const list = itemList(theme, items, cursor, definition.columns, listWidth, bodyHeight, definition.header);
+      const list = itemList(theme, items, cursor, definition.columns, listWidth, bodyHeight, definition.header, true);
       const detail = this.#detail(items[cursor], detailWidth, bodyHeight);
       body = columns(
         [
@@ -702,30 +841,108 @@ export class Infrastructure extends Screen {
         bodyHeight,
       );
     }
-    const hints = [
+    let hints = [
       '←→ category',
       '↑↓ select',
       items[cursor]?.action === 'logs' ? 'Enter logs' : '',
       items[cursor]?.action === 'files' ? 'Enter browse files' : '',
       items[cursor]?.action === 'recordings' ? 'Enter recordings' : '',
+      items[cursor]?.action === 'use' ? 'Enter use environment' : '',
+      this.#proxied() ? 'k API key' : '',
+      !key && this.#environments.length ? 'Enter choose' : '',
+      definition.environment && this.#environments.length > 1 ? 'e next environment' : '',
       listing?.hasMore ? 'n next page' : '',
       listing && listing.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
       this.#attached ? 'Esc close' : 'Esc navigation',
     ]
       .filter(Boolean)
       .join(' · ');
+    // The graphs toggle is a nicety: it shows only where the essential hints leave room.
+    const graphsHint = key && items.length >= 2 ? ' · g graphs' : '';
+    if (graphsHint && hints.length + graphsHint.length <= width) hints += graphsHint;
     return block(
-      [tabs, status, ...stale, '', ...block(body, bodyHeight), fitLine(paint(hints, { color: theme.muted }), width)],
+      [
+        tabs,
+        status,
+        ...stale,
+        ...health,
+        '',
+        ...block(body, bodyHeight),
+        fitLine(paint(hints, { color: theme.muted }), width),
+      ],
       height,
     );
+  }
+
+  /** An environment category's body until an environment is chosen: the environments to choose from. */
+  #picker(width: number, height: number, top: number): string[] {
+    const { theme } = this.env;
+    const noun = this.#definition().noun;
+    if (!this.#environments.length)
+      return stateView(
+        theme,
+        width,
+        this.#environmentState ?? {
+          kind: 'empty',
+          message: `This project has no environments yet, so it has no ${noun}. Deploying creates one (\`mastra deploy\`).`,
+        },
+      );
+    const lines = [fitLine(paint(`Choose the environment to show ${noun} for:`, { color: theme.secondary }), width)];
+    const count = Math.max(0, Math.min(this.#environments.length, height - 1));
+    this.#pickerLayout = { top: top + 1, count };
+    this.#environments.slice(0, count).forEach((environment, index) => {
+      const selected = index === this.#pickerCursor;
+      const text = `${selected ? '›' : ' '} ${clean(environment.name)}  ${paint(
+        [environment.type, environment.region].filter(Boolean).map(clean).join(' · '),
+        { color: theme.muted },
+      )}`;
+      lines.push(fitLine(selected ? paint(text, { color: theme.accent, bold: true }) : text, width));
+    });
+    return lines;
   }
 
   #detail(item: Item | undefined, width: number, height: number): string[] {
     const { theme } = this.env;
     if (!item) return [];
-    const lines: string[] = [];
+    const inUse = item.action === 'use' && item.id === this.#scope.environmentId;
+    const lines: string[] =
+      item.kind === 'deploy'
+        ? [deployLifecycle(item.status, width, theme), '']
+        : item.action === 'use'
+          ? [
+              fitLine(
+                inUse
+                  ? paint(' ◆ in use ', { color: theme.accent, inverse: true, bold: true }) +
+                      paint('  Deploys, file systems and the rest read from here', { color: theme.muted })
+                  : paint(' ◇ not in use ', { color: theme.muted, inverse: true }) +
+                      paint('  Enter switches to it', { color: theme.muted }),
+                width,
+              ),
+              '',
+            ]
+          : [
+              fitLine(
+                paint(` ${healthGlyph(item.status)} ${item.status} `, {
+                  color: healthColor(item.status, theme),
+                  inverse: true,
+                  bold: true,
+                }) + (item.at ? paint(`  ${formatAgo(item.at)}`, { color: theme.muted }) : ''),
+                width,
+              ),
+              '',
+            ];
+    if (item.chips?.length) {
+      lines.push(
+        ...wrapLines(
+          item.chips
+            .map(chip => paint(` ${chip} `, { color: theme.secondary, background: theme.toolBackground }))
+            .join(' '),
+          width,
+        ),
+        '',
+      );
+    }
     const labelWidth = Math.min(16, Math.max(...item.details.map(([label]) => label.length)) + 1);
     for (const [label, value] of item.details) {
       const wrapped = wrapLines(value, Math.max(1, width - labelWidth));
@@ -789,12 +1006,13 @@ export class Infrastructure extends Screen {
       files.page?.hasMore ? 'n next page' : '',
       pageNumber > 1 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
+      'k API key',
       'Esc close files',
     ]
       .filter(Boolean)
       .join(' · ');
-    return [status, '', ...block(body, bodyHeight), '', fitLine(paint(hints, { color: theme.muted }), width)];
+    const summary = files.inspector && !files.openState ? directorySummary(entries, width, theme) : '';
+    return [status, summary, ...block(body, bodyHeight), '', fitLine(paint(hints, { color: theme.muted }), width)];
   }
 
   #previewLines(width: number, height: number): string[] {
@@ -876,11 +1094,29 @@ export function itemList(
   width: number,
   height: number,
   header?: string[],
+  /** Mark each row with a glyph for its status (● ◌ ✕ ○), readable without color. */
+  glyphs = false,
+  /** Draws each row's gauge in a column this wide after the cells, when it fits. */
+  gaugeWidth = 0,
 ): string[] {
+  const cellsWidth = 3 + widths.reduce((sum, cell) => sum + cell + 1, 0);
+  // The gauge narrows to the room left after the cells, and is left out below six cells.
+  gaugeWidth = Math.min(gaugeWidth, width - cellsWidth);
+  const gauges = gaugeWidth >= 6 && items.some(item => item.gauge);
+  const max = Math.max(
+    0,
+    ...items.map(item => (item.gauge?.scale === 'size' ? item.gauge.segments.reduce((sum, s) => sum + s.value, 0) : 0)),
+  );
   const head = header
     ? [
         fitLine(
-          paint(`   ${header.map((cell, i) => fit(cell, widths[i] ?? 10)).join(' ')}`, { color: theme.muted }),
+          paint(
+            `   ${header
+              .slice(0, gauges ? undefined : widths.length)
+              .map((cell, i) => fit(cell, widths[i] ?? gaugeWidth))
+              .join(' ')}`,
+            { color: theme.muted },
+          ),
           width,
         ),
       ]
@@ -894,12 +1130,19 @@ export function itemList(
     const firstWidth = widths[0] ?? 12;
     return fitLine(
       paint(isCursor ? '▸' : ' ', { color: theme.accent, background }) +
-        paint('● ', { color: statusColor(item.status, theme), background }) +
+        paint(`${glyphs ? healthGlyph(item.status) : '●'} `, { color: healthColor(item.status, theme), background }) +
         paint(fit(first, firstWidth), { color: isCursor ? theme.accent : theme.text, bold: isCursor, background }) +
-        paint(rest.map((cell, i) => ` ${fit(cell, widths[i + 1] ?? 10)}`).join(''), {
-          color: theme.secondary,
-          background,
-        }),
+        paint(
+          Array.from(
+            { length: Math.max(rest.length, widths.length - 1) },
+            (_, i) => ` ${fit(rest[i] ?? '', widths[i + 1] ?? 10)}`,
+          ).join(''),
+          {
+            color: theme.secondary,
+            background,
+          },
+        ) +
+        (gauges ? paint(' ', { background }) + gaugeCells(item.gauge, gaugeWidth, max, theme) : ''),
       width,
     );
   });
@@ -914,22 +1157,73 @@ function fileList(
   height: number,
 ): string[] {
   const start = Math.max(0, Math.min(cursor - Math.floor(height / 2), entries.length - height));
+  // Files carry a bar of their size against the biggest on the page, when there's room.
+  const biggest = Math.max(0, ...entries.map(entry => (entry.type === 'file' ? (entry.size ?? 0) : 0)));
+  const barWidth = width >= 40 && biggest > 0 ? 6 : 0;
   return entries.slice(start, start + height).map((entry, index) => {
     const isCursor = start + index === cursor;
     const background = isCursor ? theme.selectedBackground : undefined;
     const name = clean(entry.type === 'directory' ? `${entry.name}/` : entry.name);
     const size = entry.type === 'file' ? bytes(entry.size) : '';
+    const bar = entry.type === 'file' && biggest > 0 && entry.size ? hbar(entry.size / biggest, barWidth) : '';
     return fitLine(
       paint(isCursor ? '▸ ' : '  ', { color: theme.accent, background }) +
-        paint(fit(name, Math.max(1, width - 13)), {
+        paint(entry.type === 'directory' ? '▪ ' : '· ', {
+          color: entry.type === 'directory' ? theme.highlight : colorFor(fileKind(entry.name), theme.palette),
+          background,
+        }) +
+        paint(fit(name, Math.max(1, width - 15 - (barWidth ? barWidth + 1 : 0))), {
           color: entry.type === 'directory' ? theme.highlight : isCursor ? theme.accent : theme.text,
           bold: isCursor,
           background,
         }) +
+        (barWidth
+          ? paint(` ${bar.padEnd(barWidth)}`, { color: colorFor(fileKind(entry.name), theme.palette), background })
+          : '') +
         paint(` ${size.padStart(10)}`, { color: theme.muted, background }),
       width,
     );
   });
+}
+
+/** A file's kind for coloring: its extension, or `file` without one. */
+function fileKind(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : 'file';
+}
+
+/** What the page of a directory holds: folders, files, their total size by kind, and the biggest. */
+function directorySummary(entries: FilesystemDirectoryPage['entries'], width: number, theme: Theme): string {
+  const folders = entries.filter(entry => entry.type === 'directory').length;
+  const files = entries.filter(entry => entry.type === 'file');
+  if (!entries.length) return '';
+  const total = files.reduce((sum, entry) => sum + (entry.size ?? 0), 0);
+  const kinds = new Map<string, number>();
+  for (const entry of files)
+    kinds.set(fileKind(entry.name), (kinds.get(fileKind(entry.name)) ?? 0) + (entry.size ?? 0));
+  const sorted = [...kinds].filter(([, size]) => size > 0).sort((a, b) => b[1] - a[1]);
+  const biggest = files.reduce<(typeof files)[number] | undefined>(
+    (top, entry) => ((entry.size ?? 0) > (top?.size ?? -1) ? entry : top),
+    undefined,
+  );
+  const counts = paint(
+    `${folders} ${folders === 1 ? 'folder' : 'folders'} · ${files.length} ${files.length === 1 ? 'file' : 'files'}${total ? ` · ${bytes(total)}` : ''}`,
+    { color: theme.secondary },
+  );
+  const mix = sorted.length
+    ? `  ${stackedBar(
+        sorted.map(([kind, value]) => ({ value, color: colorFor(kind, theme.palette) })),
+        Math.min(16, Math.max(6, sorted.length * 3)),
+      )} ${sorted
+        .slice(0, 4)
+        .map(([kind]) => paint(`● ${kind}`, { color: colorFor(kind, theme.palette) }))
+        .join(' ')}`
+    : '';
+  const top =
+    biggest && files.length > 1 && biggest.size
+      ? paint(`  biggest ${clean(biggest.name)}`, { color: theme.muted })
+      : '';
+  return fitLine(` ${counts}${mix}${top}`, width);
 }
 
 function recordingLine(recording: PlatformBrowserRecording): string {
@@ -942,6 +1236,8 @@ function environmentItem(environment: PlatformEnvironment): Item {
     id: environment.id,
     status: 'ready',
     cells: [clean(environment.name), clean(environment.type), orDash(environment.region)],
+    action: 'use',
+    chips: names?.map(clean),
     details: [
       ['ID', clean(environment.id)],
       ['Type', clean(environment.type)],
@@ -950,7 +1246,7 @@ function environmentItem(environment: PlatformEnvironment): Item {
       ['Server URL', orDash(environment.customServerUrl ?? environment.instanceUrl)],
       [
         'Variables',
-        names === undefined ? 'not returned' : names.length ? `${names.map(clean).join(', ')} (values hidden)` : 'none',
+        names === undefined ? 'not returned' : names.length ? `${names.length} set, values hidden` : 'none',
       ],
       ['Created', formatWhen(typeof environment.createdAt === 'string' ? environment.createdAt : null)],
     ],
@@ -963,6 +1259,8 @@ function deployItem(deploy: PlatformDeploy): Item {
     id: deploy.id,
     status: deploy.status,
     environmentId: deploy.environmentId,
+    at: deploy.createdAt,
+    kind: 'deploy',
     action: 'logs',
     cells: [
       clean(deploy.status),
@@ -988,6 +1286,7 @@ function databaseItem(database: PlatformDatabase, environment: string): Item {
     id: database.id,
     status: database.status,
     environmentId: database.environmentId ?? undefined,
+    at: database.createdAt,
     cells: [clean(database.name), clean(database.kind), clean(database.status), environment],
     details: [
       ['ID', clean(database.id)],
@@ -1009,6 +1308,7 @@ function filesystemItem(filesystem: PlatformFilesystemRecord): Item {
     id: filesystem.id,
     status: filesystem.status,
     environmentId: filesystem.environmentId,
+    at: filesystem.createdAt,
     ...(ready ? { action: 'files' as const } : {}),
     cells: [clean(filesystem.name ?? filesystem.id), clean(filesystem.status)],
     details: [
@@ -1031,6 +1331,7 @@ function sandboxItem(sandbox: PlatformSandboxRecord): Item {
     id: sandbox.id,
     status: sandbox.status,
     environmentId: sandbox.environmentId,
+    at: sandbox.createdAt,
     cells: [clean(sandbox.id), clean(sandbox.status), formatAgo(sandbox.createdAt)],
     details: [
       ['ID', clean(sandbox.id)],
@@ -1051,6 +1352,7 @@ function browserItem(session: PlatformBrowserSession): Item {
     id: session.id,
     status: session.status,
     environmentId: session.environmentId,
+    at: session.startedAt,
     action: 'recordings',
     cells: [clean(session.id), clean(session.status), formatAgo(session.startedAt)],
     details: [
@@ -1066,40 +1368,6 @@ function browserItem(session: PlatformBrowserSession): Item {
       ['Started', formatWhen(session.startedAt)],
       ...(session.error ? [['Error', clean(session.error)] as [string, string]] : []),
       ['Live view', 'Not opened from here.'],
-    ],
-  };
-}
-
-function memoryItem(instance: PlatformMemoryInstance, environment: string): Item {
-  return {
-    id: instance.id,
-    status: instance.status,
-    cells: [clean(instance.name), clean(instance.status), environment],
-    details: [
-      ['ID', clean(instance.id)],
-      ['Status', clean(instance.status)],
-      ['Scope', instance.environmentId ? `environment ${environment}` : 'project'],
-      ['Region', orDash(instance.region)],
-      ['Created', formatWhen(instance.createdAt)],
-      ['Updated', formatWhen(instance.updatedAt)],
-      ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
-    ],
-  };
-}
-
-function knowledgeItem(instance: PlatformKnowledgeInstance): Item {
-  return {
-    id: instance.id,
-    status: instance.status,
-    cells: [clean(instance.id), clean(instance.status), orDash(instance.region)],
-    details: [
-      ['ID', clean(instance.id)],
-      ['Status', clean(instance.status)],
-      ['Database', orDash(instance.projectDatabaseId)],
-      ['Region', orDash(instance.region)],
-      ['Created', formatWhen(instance.createdAt)],
-      ['Updated', formatWhen(instance.updatedAt)],
-      ...(instance.error ? [['Error', clean(instance.error)] as [string, string]] : []),
     ],
   };
 }

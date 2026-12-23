@@ -8,6 +8,7 @@ import {
   hasDotSegment,
   linkConnectionToProject,
   listIntegrations,
+  listOrganizationConnections,
   listProjectConnections,
   platformFetch,
   proxyRequest,
@@ -173,6 +174,15 @@ export class ConnectClient {
   /** Links an org connection to a project. Idempotent. */
   async linkConnection(connectionId: string, input: { projectId?: string } = {}): Promise<void> {
     return linkConnectionToProject(this.#client, this.#requireProject(input.projectId), connectionId);
+  }
+
+  /**
+   * Lists the organization's shared connections, linked to a project or not,
+   * optionally only one provider's. End-user connections are left out. Use it
+   * to offer existing accounts for `linkConnection`.
+   */
+  listOrganizationConnections(input: { providerKey?: string } = {}): Promise<ProjectConnection[]> {
+    return listOrganizationConnections(this.#client, input.providerKey);
   }
 
   listIntegrations(): Promise<IntegrationCatalogEntry[]> {

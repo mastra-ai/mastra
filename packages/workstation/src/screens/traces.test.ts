@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from '../test-server.js';
-import { renderApp } from '../test-terminal.js';
+import { fixtureMastraCode, renderApp, switchProject } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
 const keys = {
@@ -10,7 +10,6 @@ const keys = {
   down: '\x1b[B',
   right: '\x1b[C',
   ctrlK: '\x0b',
-  ctrlP: '\x10',
 };
 
 const apps: TestApp[] = [];
@@ -67,7 +66,7 @@ async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}
   server = await startTestPlatform(options);
   const app = track(renderApp({ platform: server.platform, resourceId }));
   // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
-  await press(app, '', 'Ask in plain language');
+  await press(app, '', "doesn't say how to start Mastra Code");
   await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return app;
@@ -87,11 +86,20 @@ const lineOf = (app: App, text: string) =>
     .split('\n')
     .find(line => line.includes(text)) ?? '';
 
+/** The environment chip row with `chip` current, then the status line containing `status`. */
+const scoped = (chip: string, status: string) =>
+  new RegExp(`\\[${chip}\\][^\\n]*\\n.*${status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+
+/** A left click at a 0-based frame row and column. */
+const click = (app: App, row: number, col: number) =>
+  app.stdin.write(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`);
+
 describe('Traces', () => {
   it('opens a trace, walks its span tree and shows a span’s payload only when asked', async () => {
     const app = await openProject();
     await openTraces(app);
-    expect(frame(app)).toContain('us region · all environments · no filters · page 1 of 2 · 33 traces');
+    expect(frame(app)).toMatch(scoped('All', 'us region · no filters · page 1 of 2 · 33 traces'));
+    expect(frame(app)).toContain('Environment [All] production  staging');
 
     await press(app, keys.down, /▸|agent run: Support/);
     await press(app, '\r', 'trace trace-support · 3 spans');
@@ -143,7 +151,8 @@ describe('Traces', () => {
     await press(app, '/', 'filter ›');
     await press(app, ' agent:support', 'agent:support');
     await press(app, '\r', 'status:error agent:support');
-    await vi.waitFor(() => expect(frame(app)).toContain('No traces match these filters.'));
+    // No failures is good news, and reads that way.
+    await vi.waitFor(() => expect(frame(app)).toContain('✦ No failed traces match these filters. Nothing is on fire.'));
     const query = requests().at(-1)!.query;
     expect(query).toMatchObject({ status: 'error', entityType: 'agent', entityId: 'support' });
     expect(query.environment).toBeUndefined();
@@ -161,7 +170,7 @@ describe('Traces', () => {
     const app = await openProject();
     await jump(app, 'staging', 'Environment: staging');
     await openTraces(app, 'agent run: Publisher');
-    expect(frame(app)).toContain('us region · environment staging');
+    expect(frame(app)).toMatch(scoped('staging', 'us region'));
     expect(frame(app)).not.toContain('nightly-sync');
     expect(frame(app)).not.toContain('agent run: Support');
     // Staging is the older environment and in the EU, but production decides where spans are stored.
@@ -211,14 +220,13 @@ describe('Traces', () => {
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Loading traces…');
 
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     const switched = app.frames.length;
     resume();
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'EU concierge');
-    expect(frame(app)).toContain('eu region · all environments');
+    expect(frame(app)).toMatch(scoped('All', 'eu region · no filters'));
+    expect(frame(app)).toContain('preview-two');
     expect(app.frames.slice(switched).some(item => item.includes('agent run: Support'))).toBe(false);
     const second = requests().filter(request => request.project === secondProjectId);
     expect(second.length).toBeGreaterThan(0);
@@ -237,7 +245,7 @@ describe('Traces', () => {
     server!.failObservability(projectId, 401);
     await press(app, '\r', /./);
     await press(app, 'r', 'Signed out');
-    await see(app, () => expect(flat(app)).toContain('mastraauthlogin'));
+    await see(app, () => expect(flat(app)).toContain('Ctrl+K›Signin'));
     expect(frame(app)).not.toContain('Access denied');
 
     server!.failObservability(projectId, undefined);
@@ -251,9 +259,7 @@ describe('Traces', () => {
 
   it('asks for setup instead of querying another region when the project’s region has no endpoint', async () => {
     const app = await openProject({ observabilityRegions: ['us'] });
-    await press(app, keys.ctrlP, 'Enter switch project');
-    app.stdin.write(keys.down);
-    await press(app, '\r', '▸ Second project');
+    await switchProject(app, 'Second project');
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Setup required');
     expect(frame(app)).toContain('No observability endpoint is configured for region "eu"');
@@ -272,8 +278,8 @@ describe('Traces', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('● Ready'));
 
     await press(app, '/trace', '/trace');
-    await press(app, '\r', 'No trace is indexed for this conversation’s latest run yet');
-    expect(frame(app)).toContain('linked conversation · all environments');
+    await press(app, '\r', 'No trace is indexed for this thread’s latest run yet');
+    expect(frame(app)).toContain('this thread · all environments');
     // Another Support trace exists, but it belongs to a different thread: it is not substituted.
     expect(frame(app)).not.toContain('agent run: Support');
     const lookup = requests().at(-1)!;
@@ -288,28 +294,167 @@ describe('Traces', () => {
 
     // Leaving the linked trace steps back through the lookup to the selected environment's traces.
     await escape(app, `trace ${traceId}`);
-    expect(frame(app)).toContain('linked conversation · all environments');
-    await press(app, keys.escape, 'us region · environment staging');
+    expect(frame(app)).toContain('this thread · all environments');
+    await press(app, keys.escape, scoped('staging', 'us region'));
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Publisher'));
+  });
+
+  it('charts the loaded traces over the list, and g hides the charts for more rows', async () => {
+    const app = await openProject();
+    await openTraces(app);
+    await vi.waitFor(() => expect(frame(app)).toContain('── pulse'));
+    expect(frame(app)).toContain('25 traces on this page');
+    expect(lineOf(app, 'outcome')).toMatch(/● \d+ ok/);
+    expect(lineOf(app, 'latency')).toMatch(/p50 \S+ · p95 \S+/);
+    expect(frame(app)).toMatch(/ agents\s+\S+\s+● health-check 22/);
+    // A click still lands on the trace drawn under it, below the charts.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('agent run: Support'));
+    click(app, row, lineOf(app, 'agent run: Support').indexOf('agent run'));
+    click(app, row, lineOf(app, 'agent run: Support').indexOf('agent run'));
+    await vi.waitFor(() => expect(frame(app)).toContain('trace trace-support · 3 spans'));
+    await press(app, keys.escape, '── pulse');
+    await press(app, 'g', '↑↓ select');
+    expect(frame(app)).not.toContain('── pulse');
+    await press(app, 'g', '── pulse');
+  });
+
+  it('shows where a trace spent its time, and w turns the span tree into a waterfall', async () => {
+    const app = await openProject();
+    await openTraces(app);
+    await press(app, keys.down, /▸|agent run: Support/);
+    await press(app, '\r', 'trace trace-support · 3 spans');
+    await vi.waitFor(() => expect(frame(app)).toContain('Run          run-support'));
+    expect(frame(app)).toContain('◷ 4.0s · ✦ 1 model call · 1 tool call · ✓ clean run · slowest llm:');
+    // The root's details split its time between its children and itself.
+    await see(app, () => expect(frame(app)).toMatch(/Where the time went[\s\S]*● model 2\.0s  ● itself 2\.0s/));
+    // The root covers the whole trace.
+    expect(frame(app)).toMatch(/Timeline\s+█+\s+100% · from \+0ms/);
+
+    await press(app, 'w', 'w details');
+    expect(frame(app)).not.toContain('[Overview]');
+    // Each span is a bar placed where it ran: the tool call starts after the trace does.
+    const tool = lineOf(app, 'tool: lookup-order');
+    const root = lineOf(app, 'agent run: Support');
+    expect(tool.indexOf('█')).toBeGreaterThan(root.indexOf('█'));
+    // A click picks the span under it, and w goes back to its details.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('tool: lookup-order'));
+    click(app, row, tool.indexOf('tool:'));
+    await press(app, 'w', '[Overview]');
+    await vi.waitFor(() => expect(frame(app)).toContain('Name         tool: lookup-order'));
+  });
+
+  it('charts logs by level, names the loudest message, and v shows one level at a time', async () => {
+    const app = await openProject();
+    await jump(app, 'Logs', scoped('All', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('── levels'));
+    expect(frame(app)).toContain('✕ 1 error on this page · v shows one level');
+
+    await press(app, 'v', 'level:error');
+    await vi.waitFor(() => expect(frame(app)).not.toContain('nightly-sync started'));
+    expect(frame(app)).toContain('Connection refused');
+    const logReads = () => requests().filter(request => request.path === '/api/observability/logs');
+    expect(logReads().at(-1)!.query.level).toBe('error');
+    // Filtered to one level, the panel stops suggesting it.
+    expect(frame(app)).not.toContain('v shows one level');
+
+    await press(app, 'v', 'level:warn');
+    await vi.waitFor(() => expect(frame(app)).toContain('Publisher is waiting for approval'));
+    await press(app, 'v', 'level:info');
+    await press(app, 'v', 'level:debug');
+    await vi.waitFor(() => expect(frame(app)).toContain('No debug logs recorded for this selection'));
+    await press(app, 'v', 'level:fatal');
+    await vi.waitFor(() => expect(frame(app)).toContain('✦ No fatal logs recorded for this selection, all quiet'));
+    await press(app, 'v', scoped('All', 'logs · page 1'));
+    await vi.waitFor(() => expect(logReads().at(-1)!.query.level).toBeUndefined());
+  });
+
+  it('lists the project’s scores from the rail, opens a score’s trace and returns to the scores', async () => {
+    const app = await openProject();
+    await jump(app, 'Scores', scoped('All', 'scores · page 1 of 1 · 2 scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    expect(lineOf(app, 'Answer relevancy')).toContain('0.92');
+    // Each scorer is summarized over the list, with a meter only for scores on a 0–1 scale.
+    expect(lineOf(app, '── scorers')).toContain('2 scores on this page');
+    expect(frame(app)).toMatch(/● Answer relevancy\s+n 1\s+avg 0\.92/);
+    expect(frame(app)).toContain('Toxicity');
+    // The selected score's reason is shown, redacted like every other recorded text.
+    await vi.waitFor(() => expect(frame(app)).toContain('Answered with the order status.'));
+    expect(frame(app)).not.toContain('sk-score-secret');
+    expect(requests().at(-1)!.path).toBe('/api/observability/scores');
+
+    await press(app, '\r', 'trace trace-support · 3 spans');
+    // The trace's own scores are read exactly by trace ID.
+    await press(app, 's', 'scores for trace trace-support');
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    expect(frame(app)).not.toContain('Toxicity');
+    const scoreReads = requests().filter(request => request.path === '/api/observability/scores');
+    expect(scoreReads.at(-1)!.query.traceId).toBe('trace-support');
+    await escape(app, 'scores for trace');
+    expect(frame(app)).toContain('trace trace-support · 3 spans');
+    await press(app, keys.escape, scoped('All', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Toxicity'));
+    // The rail opened Scores, so Esc goes back to navigation rather than to the trace list.
+    await press(app, keys.escape, '↑↓ move');
+  });
+
+  it('keeps the selected environment on the scores and logs the rail opens', async () => {
+    const app = await openProject();
+    await jump(app, 'staging', 'Environment: staging');
+    await jump(app, 'Scores', scoped('staging', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Toxicity'));
+    expect(frame(app)).not.toContain('Answer relevancy');
+    expect(requests().at(-1)!.query.environment).toBe('staging');
+
+    await jump(app, 'Logs', scoped('staging', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Publisher is waiting for approval'));
+    expect(frame(app)).not.toContain('nightly-sync started');
+    await press(app, '\r', 'trace trace-staging');
+    await press(app, keys.escape, scoped('staging', 'logs'));
+  });
+
+  it('switches environments from the chips over traces, logs and scores, without Ctrl+K', async () => {
+    const app = await openProject();
+    await jump(app, 'Scores', scoped('All', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    // One click on a chip filters the list to that environment.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('[All] production'));
+    const line = frame(app).split('\n')[row]!;
+    click(app, row, line.lastIndexOf('staging') + 2);
+    await see(app, () => expect(frame(app)).toMatch(scoped('staging', 'scores')));
+    await vi.waitFor(() => expect(frame(app)).not.toContain('Answer relevancy'));
+    expect(frame(app)).toContain('Toxicity');
+    const scoreReads = () => requests().filter(request => request.path === '/api/observability/scores');
+    expect(scoreReads().at(-1)!.query.environment).toBe('staging');
+    // The workspace scope moved with it, so Logs opens on staging too.
+    await jump(app, 'Logs', scoped('staging', 'logs'));
+    // `e` steps past the last environment back to all of them.
+    await press(app, 'e', scoped('All', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('nightly-sync started'));
+    await press(app, 'e', scoped('production', 'logs'));
   });
 });
 
-describe('Diagnose from Traces', () => {
-  /** Traces with Operator reachable through the scripted Gateway, at a size the hints fit on one line. */
-  async function openWithOperator() {
+describe('Diagnose from Traces', { timeout: 60_000 }, () => {
+  /** Traces with Mastra Code (the stand-in) beside them, at a size the hints fit on one line. */
+  async function openWithMastraCode() {
     server = await startTestPlatform();
+    const mastraCode = fixtureMastraCode();
     const app = track(
-      renderApp(
-        { platform: server.platform, resourceId, assistant: server.assistantGateway },
-        { columns: 140, rows: 40 },
-      ),
+      renderApp({ platform: server.platform, resourceId, mastraCode: mastraCode.options }, { columns: 140, rows: 40 }),
     );
-    await press(app, '', 'Ask in plain language');
-    return app;
+    await see(app, () => expect(frame(app)).toContain('Fixture Mastra Code'));
+    return { app, sent: mastraCode.sent };
   }
 
   async function failedTraces(app: App) {
-    await press(app, keys.escape, '↑↓ move');
+    // Mastra Code has the keys until Ctrl+\ hands them back.
+    await press(app, '\x1c', '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     await press(app, '\r', '↑↓ select · Enter open');
@@ -318,68 +463,34 @@ describe('Diagnose from Traces', () => {
     await see(app, () => expect(frame(app)).toContain('workflow run: nightly-sync'));
   }
 
-  it('hands a failed trace to Operator, which reads it and names the failing span without asking', async () => {
-    const app = await openWithOperator();
-    // A draft already typed is set aside, not lost.
-    await press(app, 'half a thought', 'half a thought');
+  it('puts a diagnosis of the failed trace in Mastra Code’s prompt, for you to send', async () => {
+    const { app, sent } = await openWithMastraCode();
     await failedTraces(app);
     await see(app, () => expect(frame(app)).toContain('f diagnose · ↑↓ select'));
 
     await press(app, 'f', 'Diagnose trace trace-nightly: why did it fail?');
-    expect(frame(app)).toContain('Enter asks Operator to diagnose trace-nightly; its diagnosis tools only read.');
-    expect(frame(app)).toContain('Your draft comes back after it');
-    const before = server!.gatewayCalls.length;
+    expect(frame(app)).toContain('Enter asks Mastra Code to diagnose trace-nightly; its diagnosis tools only read.');
+    expect(frame(app)).toContain('Ctrl+\\ navigation');
+    // Pasted, not sent: nothing reaches Mastra Code until you press Enter.
+    expect(sent()).toEqual([]);
 
-    await press(app, '\r', /Diagnosis: /);
-    await see(app, () => expect(flat(app)).toContain('nightly-sync'));
-    expect(flat(app)).toContain('Databaseunavailable');
-    expect(frame(app)).toContain('inspect_failure');
-    // Reads only: no approval was asked for.
-    expect(frame(app)).not.toContain('Allow?');
-    // The draft is back in the field once the prompt is sent.
-    await see(app, () => expect(frame(app)).toContain('half a thought'));
-
-    const calls = server!.gatewayCalls.slice(before);
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      for (const secret of ['hunter2', 'abc123', 'sk-live-secret']) expect(call.wire).not.toContain(secret);
-    }
-    // The tool read the trace, its spans, logs and scores; the platform suite proves every diagnosis read is a GET.
-    const reads = requests().map(request => request.path);
-    expect(reads).toContain('/api/observability/traces/trace-nightly/light');
-    expect(reads).toContain('/api/observability/logs');
-    expect(reads).toContain('/api/observability/scores');
+    await press(app, '\r', 'sent "Diagnose trace trace-nightly: why did it fail?"');
+    expect(sent()).toEqual(['Diagnose trace trace-nightly: why did it fail?']);
   });
 
-  it('drafts from the trace id alone, keeping a telemetry name out of the prompt, and keeps a prompt you edited when asked again', async () => {
-    const app = await openWithOperator();
+  it('drafts from the trace id alone, keeping a telemetry name out of the prompt', async () => {
+    const { app, sent } = await openWithMastraCode();
     server!.indexFailure({ agentId: 'rogue', agentName: 'Rogue\x1b[31m\n\x07bot', traceId: 'trace-rogue' });
-    await press(app, 'half a thought', 'half a thought');
     await failedTraces(app);
     // The newest failure, Rogue's, is selected.
     await press(app, 'f', 'Diagnose trace trace-rogue: why did it fail?');
-    await press(app, ' Look at retries.', 'why did it fail? Look at retries.');
-
-    await press(app, keys.escape, '↑↓ move');
-    await press(app, '2', '│ Traces');
-    await press(app, '\r', 'f diagnose');
-    await press(app, 'f', 'Send or clear the prompt in the field first; a draft of yours is already set aside.');
-    expect(frame(app)).toContain('why did it fail? Look at retries.');
-
-    const before = server!.gatewayCalls.length;
-    await press(app, '\r', /Diagnosis: /);
-    // The first draft comes back after the edited prompt is sent.
-    await see(app, () => expect(frame(app)).toContain('half a thought'));
-    // The person's message carries the trace id, never the name the telemetry gave it.
-    const first = JSON.parse(server!.gatewayCalls[before]!.wire) as Array<{ role: string; content: unknown }>;
-    const asked = JSON.stringify(first.filter(message => message.role === 'user').at(-1));
-    expect(asked).toContain('Diagnose trace trace-rogue: why did it fail? Look at retries.');
-    expect(asked).not.toContain('Rogue');
+    await press(app, ' Look at retries.\r', 'sent "Diagnose trace trace-rogue: why did it fail? Look at retries."');
+    expect(sent().join('\n')).not.toContain('Rogue');
   });
 
   it('offers f only on a failed trace, and a click on it diagnoses', async () => {
-    const app = await openWithOperator();
-    await press(app, keys.escape, '↑↓ move');
+    const { app, sent } = await openWithMastraCode();
+    await press(app, '\x1c', '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     await press(app, '\r', '↑↓ select · Enter open');
@@ -401,6 +512,6 @@ describe('Diagnose from Traces', () => {
     const col = lines[row]!.indexOf('f diagnose') + 3;
     app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
     await see(app, () => expect(frame(app)).toContain('Diagnose trace trace-nightly: why did it fail?'));
-    expect(server!.gatewayCalls).toHaveLength(0);
+    expect(sent()).toEqual([]);
   });
 });
