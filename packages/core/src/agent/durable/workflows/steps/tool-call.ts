@@ -1037,7 +1037,30 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // replaced the output processors runs none here, so it needs none rebuilt and must not fail on them.
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
-      if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
+      // The snapshot is of an earlier model step when this process's transcript lacks the call: the step that
+      // made it ran in another process and may have offered tools this one has not seen. Tools built here for
+      // the live caller are never stale: a rebuild uses the starting caller's saved context, so it could give
+      // whoever approved the call a tool only the starting caller has.
+      const snapshotPredatesCall =
+        hasAuthoritativeToolSnapshot &&
+        !getLiveRunRequestContext(registryEntry, runId, requestContext) &&
+        !!registryEntry?.messageList &&
+        !registryEntry.messageList.get.all
+          .db()
+          .some(message =>
+            message.content?.parts?.some(
+              part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
+            ),
+          );
+      const canUseRebuiltTool = !hasAuthoritativeToolSnapshot || snapshotPredatesCall;
+      const getRunMessages = async () => {
+        const messageListState = await readMessageListState(params, (await readLLMOutput()) ?? {});
+        if (!messageListState) return undefined;
+        return createRunMessageList({ mastra, threadId: state?.threadId, resourceId: state?.resourceId })
+          .deserialize(messageListState)
+          .get.all.db();
+      };
+      if (((!tool && canUseRebuiltTool) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
         const stopSignal = await rebuildStopSignalForStep();
         if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
         let rebuilt: Awaited<ReturnType<typeof rebuildRunToolsFromMastra>>;
@@ -1054,12 +1077,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             requestContextEntries: initData.requestContextEntries,
             requestContext,
             rehydrateProcessors: !leavesOutputToCaller,
+            getRunMessages,
             logger,
             restoreTrace: {
               caller: 'tool-step',
               toolCallId,
               reason:
-                !tool && !hasAuthoritativeToolSnapshot
+                !tool && canUseRebuiltTool
                   ? 'tool-missing'
                   : needsSaveQueueForFlush
                     ? 'save-queue-missing'
@@ -1082,14 +1106,15 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // Keep an already-resolved tool: we may have rebuilt purely to obtain the
           // SaveQueueManager, and the registry's instance is the live per-request closure.
           // A hydrated registry's per-step snapshot is authoritative, so a tool omitted
-          // from it must not be restored from the agent's full toolset.
-          if (!tool && !hasAuthoritativeToolSnapshot) {
+          // from it must not be restored from the agent's full toolset, unless the snapshot
+          // predates the call.
+          if (!tool && canUseRebuiltTool) {
             tool = rebuiltTools[toolName] as typeof tool;
           }
-          if (!tool && !hasAuthoritativeToolSnapshot) {
+          if (!tool && canUseRebuiltTool) {
             tool = findProviderToolByName(rebuiltTools as any, toolName) as typeof tool;
           }
-          if (!tool && !hasAuthoritativeToolSnapshot) {
+          if (!tool && canUseRebuiltTool) {
             tool = Object.values(rebuiltTools).find(
               (t: any) => t && typeof t === 'object' && 'id' in t && t.id === toolName,
             ) as typeof tool;

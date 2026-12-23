@@ -684,6 +684,7 @@ function toolsBuildKey(options: RebuildRunToolsOptions): string {
     },
     options.requestContextEntries !== undefined,
     Boolean(options.rehydrateProcessors),
+    Boolean(options.getRunMessages),
   ]);
 }
 
@@ -1039,6 +1040,11 @@ export async function rebuildRunToolsFromMastra(options: {
   requestContext?: RequestContext;
   /** Restore processors for tool execution, not persistence-only rebuilds. */
   rehydrateProcessors?: boolean;
+  /**
+   * Reads the run's transcript, for a step about to run a tool call. Tools that input processors add per
+   * model step (tool search) are then rebuilt too: that model step may have run in another process.
+   */
+  getRunMessages?: () => Promise<ReturnType<MessageList['get']['all']['db']> | undefined>;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
   /** The step's own abort signal: the step stops waiting for a build another step started when it fires. */
@@ -1172,6 +1178,7 @@ async function buildRunTools(
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
+    const runMessages = await options.getRunMessages?.();
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1184,6 +1191,8 @@ async function buildRunTools(
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+        runMessages,
+        includeMetaTools: Boolean(options.getRunMessages),
         prepareSpanParent: restore.span,
       }),
     );

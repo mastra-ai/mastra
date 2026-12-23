@@ -17,7 +17,7 @@ function stepArgs(tools: Record<string, unknown>): ProcessInputStepArgs {
   const systemMessages: string[] = [];
   return {
     tools,
-    messageList: { addSystem: (m: string) => systemMessages.push(m) },
+    messageList: { addSystem: (m: string) => systemMessages.push(m), get: { response: { db: () => [] } } },
   } as unknown as ProcessInputStepArgs;
 }
 
