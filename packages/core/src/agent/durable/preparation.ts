@@ -85,7 +85,7 @@ import type {
   SerializableStructuredOutput,
 } from './types';
 import { readCarriedProcessorState } from './utils/carried-processor-state';
-import { runOptionSources } from './utils/run-defaults';
+import { defaultReportCallbacks, runOptionSources } from './utils/run-defaults';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -1175,6 +1175,8 @@ async function prepareInScope<OUTPUT>(
       !!memory &&
       !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
+    optionSources,
+    ...defaultReportCallbacks(execOptions, optionSources),
     // Signal messages already in the messageList at run start (from persisted
     // history). Echoed as data-signal parts on the first LLM step so the client
     // sees them without refetching. Spliced once, never re-emitted.
