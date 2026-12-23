@@ -428,7 +428,7 @@ export async function runStreamingDriver({
     const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
     const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
     // The card's audience, not the message's own visibility, keeps the fallback private.
-    const privateOnly = !privateTo && fallbackPrivately;
+    const privateOnly = fallbackPrivately;
     const target = privateEditTarget(messageId, privateTo, privateIds);
     return editOrPostMessage({
       adapter,
@@ -455,7 +455,7 @@ export async function runStreamingDriver({
     const landed = await editOrPost(messageId, content, privateTo, card);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
-    else if (!card || card.private === false || privateTo) await editOrPost(toolMessageId, content, privateTo);
+    else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
   };
 
   for await (const chunk of stream) {
@@ -661,7 +661,7 @@ export async function runStreamingDriver({
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') {
         const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
         continue;
       }
 
@@ -745,7 +745,7 @@ export async function runStreamingDriver({
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') {
         const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
         continue;
       }
 

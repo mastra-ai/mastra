@@ -12,7 +12,9 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
-import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../../../channels/output-processor';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY, setChannelRenderContext } from '../../../channels/output-processor';
+import { renderBuiltInToolEvent } from '../../../channels/stream-helpers';
+import type { ToolDisplayFn } from '../../../channels/types';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -128,11 +130,16 @@ async function runUntilParked({
   liveRender,
   streaming = false,
   toolFails = false,
+  toolDisplay,
+  requesterId,
 }: {
   handOff: boolean;
   liveRender: boolean;
   streaming?: boolean;
   toolFails?: boolean;
+  toolDisplay?: 'hidden' | ToolDisplayFn;
+  /** The user whose message started the run, as an inbound platform message sets it. */
+  requesterId?: string;
 }) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -183,7 +190,7 @@ async function runUntilParked({
           },
         }),
       },
-      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming } } },
+      channels: { adapters: { [PLATFORM]: { adapter: platform.adapterFor(host), streaming, toolDisplay } } },
       durable: { executionEngine: 'evented' },
     });
     const mastra = new Mastra({ agents: { 'approval-agent': agent }, storage, pubsub, cache, logger: false });
@@ -217,10 +224,9 @@ async function runUntilParked({
   const requestContext = new RequestContext();
   if (liveRender) {
     const channels = a.agent.getChannels() as any;
-    requestContext.set(
-      CHAT_CHANNEL_RENDER_CONTEXT_KEY,
-      channels._buildRenderContext(channels.chat.thread(EXTERNAL_THREAD_ID), PLATFORM),
-    );
+    const render = channels._buildRenderContext(channels.chat.thread(EXTERNAL_THREAD_ID), PLATFORM, { requesterId });
+    if (requesterId) setChannelRenderContext(requestContext, render);
+    else requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
   }
 
   const output = await a.mastra.getAgent('approval-agent').stream('Deploy it.', {
@@ -360,5 +366,50 @@ describe('the approval card someone answered ends on what the tool did', () => {
       expect(platform.posts.filter(post => JSON.stringify(post.content).includes('deployed'))).toEqual([]);
       expect(platform.deleted.has(running)).toBe(false);
     }, 30_000);
+
+    it(`keeps a hidden-mode card's settlement out of the channel when that card is gone, ${streaming ? 'streaming' : 'static'} display`, async () => {
+      const { platform, click } = await runUntilParked({
+        handOff: true,
+        liveRender: true,
+        streaming,
+        toolDisplay: 'hidden',
+      });
+      await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+      const card = platform.cards()[0]!.id;
+      // The click's own edit lands; the card is deleted before the tool's outcome settles it.
+      platform.refuseEdits(id => id === card && platform.posts.some(post => post.edits === card));
+      await click('tool_approve');
+      await untilReplied(platform);
+      expect(platform.posts.filter(post => !post.edits && JSON.stringify(post.content).includes('alice'))).toEqual([]);
+    }, 30_000);
+  }
+
+  /** Shows each outcome to the requester alone; renders everything else as built-in cards. */
+  const requesterOutcomes: ToolDisplayFn = event => {
+    if (event.kind === 'result' || event.kind === 'error') {
+      return { kind: 'post', message: `secret ${event.kind}`, visibility: 'requester' };
+    }
+    if (event.kind === 'approved' || event.kind === 'denied') return undefined;
+    return { kind: 'post', message: renderBuiltInToolEvent(event, 'cards') };
+  };
+
+  for (const streaming of [false, true]) {
+    for (const toolFails of [false, true]) {
+      it(`keeps a requester-only ${toolFails ? 'error' : 'result'} out of the channel without ephemeral messages, ${streaming ? 'streaming' : 'static'} display`, async () => {
+        // The fake platform has no ephemeral messages, and the reading process can't tell who saw the card.
+        const { platform, click } = await runUntilParked({
+          handOff: true,
+          liveRender: true,
+          streaming,
+          toolFails,
+          toolDisplay: requesterOutcomes,
+          requesterId: 'U1',
+        });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        await click('tool_approve');
+        await untilReplied(platform);
+        expect(platform.posts.filter(post => JSON.stringify(post.content).includes('secret'))).toEqual([]);
+      }, 30_000);
+    }
   }
 });
