@@ -135,7 +135,7 @@ async function start({
   if (scheduleTools) await controller.init();
   // Stops run in reverse: the store closes after the controller, so its file can be removed.
   stops.push(() => storage.close());
-  stops.push(() => code.controller.shutdown?.());
+  stops.push(() => code.shutdown());
   // The controller starts its notification dispatcher at boot; stop it first so no tick outlives the store.
   stops.push(() => code.stopNotificationDispatch());
   return { code, storage, ownerContext };
