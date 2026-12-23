@@ -141,3 +141,135 @@ describe('Agent signals: a signal sent to a thread whose turn is running', () =>
     });
   }
 });
+
+const memory = { resource: thread.resourceId, thread: thread.threadId };
+
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => (open = resolve));
+  return { open, opened };
+}
+
+/** A model that answers `reply 1`, `reply 2`, ... and records its prompts. `beforeReply` can hold a call. */
+function replyingModel(
+  beforeReply?: (call: number) => Promise<void> | undefined,
+  reply = (call: number) => `reply ${call}`,
+) {
+  const prompts: string[] = [];
+  const model = new MockLanguageModelV2({
+    doStream: async ({ prompt }) => {
+      const call = prompts.push(JSON.stringify(prompt));
+      await beforeReply?.(call);
+      return scriptedStream([
+        { type: 'text-start', id: `t${call}` },
+        { type: 'text-delta', id: `t${call}`, delta: reply(call) },
+        { type: 'text-end', id: `t${call}` },
+        { type: 'finish', finishReason: 'stop', usage },
+      ]);
+    },
+  });
+  return { model, prompts };
+}
+
+function supportAgent({
+  model,
+  engine = 'regular',
+}: {
+  model: MockLanguageModelV2;
+  engine?: 'regular' | 'default' | 'evented';
+}) {
+  const storage = new InMemoryStore();
+  const store = storage.stores.memory!;
+  const support = new Agent({
+    id: 'support',
+    name: 'support',
+    instructions: 'Help the customer.',
+    model,
+    memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+    ...(engine === 'regular' ? {} : { durable: { executionEngine: engine } }),
+  });
+  const mastra = new Mastra({ agents: { support }, storage, logger: false });
+  const savedMessages = async () => {
+    const { messages } = await store.listMessages({ threadId: thread.threadId, perPage: false });
+    return JSON.stringify(messages);
+  };
+  return { agent: mastra.getAgent('support') as Agent, savedMessages };
+}
+
+describe('a message that arrives while a read-only run works beside the reply', () => {
+  beforeEach(() => {
+    agentThreadStreamRuntime.resetForTests();
+  });
+
+  it.each(['regular', 'default', 'evented'] as const)(
+    'goes to the reply while its structured output is made (%s)',
+    async engine => {
+      const structuring = gate();
+      const main = replyingModel();
+      const structured = replyingModel(
+        () => structuring.opened,
+        () => '{"city":"Lisbon"}',
+      );
+      const { agent, savedMessages } = supportAgent({ model: main.model, engine });
+      // A client that follows the thread hears of both runs.
+      const client = await agent.subscribeToThread(thread);
+
+      const started: any = await agent.stream('first question', {
+        memory,
+        structuredOutput: { schema: z.object({ city: z.string() }), model: structured.model, useAgent: true },
+      });
+      const reply = started.output ?? started;
+      const done = reply.consumeStream();
+      await waitForCondition(() => structured.prompts.length === 1, 5000);
+
+      const accepted = await agent.sendMessage('second question', thread).accepted;
+      expect(accepted).toMatchObject({ action: 'deliver', runId: reply.runId });
+      structuring.open();
+      await done;
+
+      await waitForCondition(() => main.prompts.some(prompt => prompt.includes('second question')), 5000);
+      await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 5000);
+      const saved = await savedMessages();
+      expect(saved).toContain('second question');
+      expect(saved).toContain('reply 2');
+      client.unsubscribe();
+    },
+  );
+
+  it('starts its own turn once the reply has ended before the read-only run', async () => {
+    const held = { reply: gate(), readOnly: gate() };
+    const { model, prompts } = replyingModel(call => [held.reply, held.readOnly][call - 1]?.opened);
+    const { agent } = supportAgent({ model });
+    const reply = await agent.stream('first question', { memory });
+    await waitForCondition(() => prompts.length === 1, 2000);
+    const readOnly = await agent.stream('summarize', { memory: { ...memory, options: { readOnly: true } } });
+    await waitForCondition(() => prompts.length === 2, 2000);
+
+    held.reply.open();
+    await reply.consumeStream();
+    await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+    const accepted = await agent.sendMessage('second question', thread).accepted;
+
+    expect(accepted.action).toBe('wake');
+    await waitForCondition(() => prompts.length === 3, 2000);
+    expect(prompts[2]).toContain('second question');
+    held.readOnly.open();
+    await readOnly.consumeStream();
+  });
+
+  it('still goes to a read-only run that is alone on its thread', async () => {
+    const held = gate();
+    const { model, prompts } = replyingModel(call => (call === 1 ? held.opened : undefined));
+    const { agent } = supportAgent({ model });
+    const readOnly = await agent.stream('summarize', { memory: { ...memory, options: { readOnly: true } } });
+    await waitForCondition(() => prompts.length === 1, 2000);
+    expect(agent.getActiveThreadRunId(thread)).toBe(readOnly.runId);
+
+    const accepted = await agent.sendMessage('and in French', thread).accepted;
+    held.open();
+    await readOnly.consumeStream();
+
+    expect(accepted).toMatchObject({ action: 'deliver', runId: readOnly.runId });
+    expect(prompts.at(-1)).toContain('and in French');
+  });
+});

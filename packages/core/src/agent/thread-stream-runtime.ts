@@ -114,6 +114,10 @@ function toModelOutput<OUTPUT>(result: unknown): MastraModelOutput<OUTPUT> {
   return result as MastraModelOutput<OUTPUT>;
 }
 
+function isReadOnlyCall(memory: AgentExecutionOptions<any>['memory']): boolean {
+  return !!memory?.options?.readOnly;
+}
+
 function userMessageSignalId(part: unknown): string | undefined {
   if (!part || typeof part !== 'object' || !('type' in part) || part.type !== 'data-user-message') return;
   if (!('data' in part) || !part.data || typeof part.data !== 'object') return;
@@ -643,6 +647,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
   leaseNotAcquired?: boolean;
+  /** A read-only run started while another run was working. The thread and its queued messages stay with that run. */
+  leavesThread?: boolean;
   hold: ThreadHold;
   lifecycle: AgentThreadRunLifecycle;
   suspensions?: Map<string | undefined, AgentThreadRunSuspension>;
@@ -7683,8 +7689,15 @@ export class AgentThreadStreamRuntime {
     state.threadRunsByStreamId.set(streamId, record);
     state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(output.runId, key);
-    state.activeThreadRunIds.set(key, output.runId);
-    state.activeThreadStreamIds.set(key, streamId);
+
+    const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
+    const besideRunningRun = !!activeRecord && this.#isActivelyRunning(activeRecord);
+    record.leavesThread = besideRunningRun && isReadOnlyCall(streamOptions.memory);
+    if (!record.leavesThread) {
+      state.activeThreadRunIds.set(key, output.runId);
+      state.activeThreadStreamIds.set(key, streamId);
+    }
+
     state.lostRunsByThread.delete(key);
     this.#takeQueuedSignalsAtRegistration(state, pubsub, key, record);
     if (takesLeaseFrom) this.#stopReadingDisplacedRun(state, takesLeaseFrom);
@@ -9311,7 +9324,7 @@ export class AgentThreadStreamRuntime {
     }
     const record = state.threadRunsById.get(runId);
     const key = record ? this.#threadKey(record.resourceId, record.threadId) : state.threadKeysByRunId.get(runId);
-    if (!key) return [];
+    if (!key || record?.leavesThread) return [];
 
     const queue = state.signalQueues.take(scope, key);
     this.#recordStartedSignals(state, key, queue);
@@ -9346,8 +9359,7 @@ export class AgentThreadStreamRuntime {
     // message ordering and must not serialize (or reserve): structured-output's
     // `useAgent` path re-enters agent.stream() on the same thread mid-run and
     // would deadlock behind its own parent run.
-    const memory = options.memory;
-    if (memory && typeof memory === 'object' && 'options' in memory && memory.options?.readOnly) return;
+    if (isReadOnlyCall(options.memory)) return;
 
     const state = this.#getState(pubsub);
     const key = this.#threadKey(resourceId, threadId);
@@ -10340,7 +10352,7 @@ export class AgentThreadStreamRuntime {
         // but the run takes no sends.
         const endedHere = !localRecord && state.registeredStreamIds.get(data.streamId) === true;
         if (live) {
-          if (!endedHere) {
+          if (!endedHere && !localRecord?.leavesThread) {
             state.activeThreadRunIds.set(key, data.runId);
             state.activeThreadStreamIds.set(key, data.streamId);
           }
