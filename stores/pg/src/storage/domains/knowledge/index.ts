@@ -634,6 +634,12 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.retireScope(input);
   }
 
+  override restoreDeletedPage(
+    input: Parameters<NonNullable<KnowledgeStorage['restoreDeletedPage']>>[0],
+  ): Promise<KnowledgePage> {
+    return this.#pages.restoreDeletedPage(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
