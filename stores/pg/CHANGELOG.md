@@ -1,5 +1,16 @@
 # @mastra/pg
 
+## 1.42.0-alpha.8
+
+### Patch Changes
+
+- Fixed a race where a Knowledge note could be saved on a page or scope that was being deleted, leaving a saved note nobody could see. Adding, restamping, restoring and batch-adding notes now lock the page and stamp scopes they attach to, and check them again once the lock is held. When the delete wins, adding, restamping and batch-adding a note fail with `KnowledgeNotFoundError` instead of being saved, and restoring a note fails when its page or a stamp scope is a retired scope. A note that commits first is seen by the delete, so a scope that still has notes is never deleted from under them. Batch page deletes now lock the pages they delete. Concurrent notes on the same page still don't wait for each other. ([#34169](https://github.com/mastra-ai/mastra/pull/34169))
+
+  One exception is unchanged: a removed note on an ordinary page that has since been deleted can still be restored. It comes back hidden with that page, like the page's other notes, because deleting a page keeps its notes.
+
+- Updated dependencies [[`f55c398`](https://github.com/mastra-ai/mastra/commit/f55c3987a16b9d75bfa0937ed64620e90a05be14), [`cb4a429`](https://github.com/mastra-ai/mastra/commit/cb4a429b757b7349d036057c95bf3ff8cb8189a8), [`0b26a1e`](https://github.com/mastra-ai/mastra/commit/0b26a1e3ada112b0d392d5f1c58f1db6a30fd0ae), [`aacb80c`](https://github.com/mastra-ai/mastra/commit/aacb80ce0ceb96e62b42b3f423ca1b35be4b5dac), [`71fb150`](https://github.com/mastra-ai/mastra/commit/71fb150e360afa63e8741e573666dddffe82cea3), [`5301b2c`](https://github.com/mastra-ai/mastra/commit/5301b2cd5154c80e25ec961d7a5dacc240112609), [`f46b776`](https://github.com/mastra-ai/mastra/commit/f46b776087e68002bfcce5da3f443c58db0dc2b7), [`6fa174c`](https://github.com/mastra-ai/mastra/commit/6fa174c9e310aa9ec29c24717c75a994464b5a06), [`1d59fd5`](https://github.com/mastra-ai/mastra/commit/1d59fd5092900efc7f3211459f6581a9909c02b3), [`3ecac7a`](https://github.com/mastra-ai/mastra/commit/3ecac7a22287d88182c07d7cfdf99bca03d1e27a), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b), [`5ef67db`](https://github.com/mastra-ai/mastra/commit/5ef67db6aeb1c82daf2c6e1961a37ca674fccf0b)]:
+  - @mastra/core@1.92.0-alpha.11
+
 ## 1.42.0-alpha.7
 
 ### Patch Changes

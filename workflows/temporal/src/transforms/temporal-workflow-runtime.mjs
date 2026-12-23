@@ -262,6 +262,24 @@ export class TemporalExecutionEngine {
     return payload;
   }
 
+  // The run is suspended when a step waits for its resume and no parallel step next to it still
+  // runs or has failed. A client that waits for the run reads this status.
+  reportStatus(stepResults, group) {
+    const suspended = group?.running > 0 || group?.failed ? [] : [...this.suspendedSteps];
+    this.currentResult = {
+      status: suspended.length > 0 ? 'suspended' : 'running',
+      input: this.initData,
+      state: this.initialState,
+      steps: stepResults,
+      ...(suspended.length > 0 && {
+        suspended: suspended.map(id => [id]),
+        suspendPayload: Object.fromEntries(suspended.map(id => [id, stepResults[id].suspendPayload])),
+        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, { stepId }])),
+        ...this.trace,
+      }),
+    };
+  }
+
   // Record steps in the core StepResult shape ({ status, payload, output, startedAt, endedAt }).
   async recordStep(stepResults, id, payload, run, group) {
     const startedAt = Date.now();
@@ -276,6 +294,7 @@ export class TemporalExecutionEngine {
     let output = await attempt();
     let suspendPayload;
     let resumeData;
+    let tracingOptions;
 
     while (output?.__temporalSuspension === true) {
       suspendPayload = output.suspendPayload;
@@ -291,21 +310,11 @@ export class TemporalExecutionEngine {
           this.resumeLabels.set(label, id);
         }
       }
-      this.currentResult = {
-        status: 'suspended',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults,
-        suspended: [[id]],
-        suspendPayload: { [id]: suspendPayload },
-        resumeLabels: Object.fromEntries([...this.resumeLabels].map(([label, stepId]) => [label, { stepId }])),
-        ...this.trace,
-      };
-
       this.suspendedSteps.add(id);
       if (group) {
         group.running--;
       }
+      this.reportStatus(stepResults, group);
       try {
         // The run is suspended only when nothing in it still runs. A sibling branch that still runs
         // keeps the run span open, so its failure still fails the run span.
@@ -322,6 +331,7 @@ export class TemporalExecutionEngine {
           return output;
         }
         resumeData = this.resumePayloads.get(id)?.resumeData;
+        tracingOptions = this.resumePayloads.get(id)?.tracingOptions;
         this.resumePayloads.delete(id);
       } finally {
         this.suspendedSteps.delete(id);
@@ -334,16 +344,15 @@ export class TemporalExecutionEngine {
           }
         }
       }
-      this.currentResult = {
-        status: 'running',
-        input: this.initData,
-        state: this.initialState,
-        steps: stepResults,
-      };
+      this.reportStatus(stepResults, group);
       if (this.suspendedSpan) {
         const suspendedSpan = this.suspendedSpan;
         this.suspendedSpan = undefined;
-        this.runSpanStart = this.startRunSpan({ input: resumeData, resumeFrom: suspendedSpan.context }).then(() => {
+        this.runSpanStart = this.startRunSpan({
+          input: resumeData,
+          resumeFrom: suspendedSpan.context,
+          tracingOptions,
+        }).then(() => {
           // A resumed span that did not start leaves the next resume to try again.
           if (!this.runSpan) {
             this.suspendedSpan = suspendedSpan;
@@ -366,12 +375,7 @@ export class TemporalExecutionEngine {
       startedAt,
       endedAt: Date.now(),
     };
-    this.currentResult = {
-      status: 'running',
-      input: this.initData,
-      state: this.initialState,
-      steps: stepResults,
-    };
+    this.reportStatus(stepResults, group);
     return output;
   }
 
@@ -479,6 +483,7 @@ export class TemporalExecutionEngine {
             this.executeEntry(step, inputData, stepResults, group).then(
               output => {
                 group.running--;
+                this.reportStatus(stepResults, group);
                 // The last running branch ended while another waits for its resume.
                 if (this.runSpan?.snapshot && group.running === 0 && this.suspendedSteps.size > 0) {
                   return this.suspendRunSpan().then(() => output);

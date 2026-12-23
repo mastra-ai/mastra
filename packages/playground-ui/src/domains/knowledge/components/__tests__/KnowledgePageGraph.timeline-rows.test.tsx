@@ -318,7 +318,7 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     renderGraph();
     for (const drawn of itemLines()) {
       const main = found(drawn.querySelector<SVGPathElement>('path.react-flow__edge-path'), 'line');
-      expect(Number.parseFloat(main.style.strokeWidth)).toBe(2);
+      expect(Number.parseFloat(main.style.strokeWidth)).toBe(1.5);
       // Only the line itself is drawn: no second, wider path near either dot.
       expect(drawn.querySelectorAll('path:not(.react-flow__edge-interaction)').length).toBe(1);
     }
@@ -396,7 +396,12 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
       },
     });
     const tag = found(screen.getByTestId('knowledge-item-tag').closest<HTMLElement>('.react-flow__node'), 'tag node');
+    expect(tag.getAttribute('aria-label')).toBe('Enable for 10%');
     fireEvent.keyDown(tag, { key: 'Enter' });
     expect(opened).toEqual([['rollout', 'r1']]);
+    // The open card holds its own buttons, so it is a group, not a button.
+    expect(screen.getByTestId('knowledge-timeline-card').closest('.react-flow__node')?.getAttribute('role')).toBe(
+      'group',
+    );
   });
 });

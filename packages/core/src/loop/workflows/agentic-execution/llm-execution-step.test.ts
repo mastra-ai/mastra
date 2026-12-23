@@ -1770,7 +1770,8 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(logger.error).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: primary failed',
+        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503',
+        { reason: 'primary failed' },
       );
     });
 
@@ -1794,7 +1795,8 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(result.stepResult.reason).toBe('error');
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: primary failed',
+        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503',
+        { reason: 'primary failed' },
       );
     });
     it('logs compact diagnostics when an upstream API error escapes the last attempt', async () => {
@@ -1822,7 +1824,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(result).toBe(error);
       expect(doStream).not.toHaveBeenCalled();
       expect(logger.error.mock.calls).toEqual([
-        ['Error executing model mock-provider/last-model: HTTP 502: Bad Gateway (request id req_final)'],
+        ['Error executing model mock-provider/last-model: HTTP 502 (request id req_final)', { reason: 'Bad Gateway' }],
       ]);
       const errorOutput = JSON.stringify(logger.error.mock.calls);
       for (const raw of [
@@ -1854,7 +1856,8 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       );
 
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model override-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: override failed',
+        'Model override-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503',
+        { reason: 'override failed' },
       );
     });
   });

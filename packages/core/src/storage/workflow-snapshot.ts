@@ -4,6 +4,34 @@ import type { StepResult, WorkflowRunState } from '../workflows';
 // for the Convex server runtime. Keep both copies in sync.
 const PENDING_MARKER_KEY = '__mastra_pending__';
 
+// The evented foreach marks an iteration that finished with null/undefined output, since a plain
+// null slot means "still running". The marker is engine bookkeeping: it is unwrapped per output
+// slot once the foreach ends (success or failure) and on every read (cleanStepResult), so callers
+// never see it. Only the slots are decoded: values nested inside an iteration's output are user data.
+export const FOREACH_COMPLETED_NULL_KEY = '__mastra_foreach_completed_null__';
+
+export type ForeachCompletedNull = { [FOREACH_COMPLETED_NULL_KEY]: 'null' | 'undefined' };
+
+export function wrapForeachIterationOutput<T>(output: T): NonNullable<T> | ForeachCompletedNull {
+  return output == null ? { [FOREACH_COMPLETED_NULL_KEY]: output === null ? 'null' : 'undefined' } : output;
+}
+
+function isForeachCompletedNull(val: unknown): val is ForeachCompletedNull {
+  return (
+    val !== null &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    Object.keys(val).length === 1 &&
+    ((val as Record<string, unknown>)[FOREACH_COMPLETED_NULL_KEY] === 'null' ||
+      (val as Record<string, unknown>)[FOREACH_COMPLETED_NULL_KEY] === 'undefined')
+  );
+}
+
+export function unwrapForeachIterationOutput(val: unknown): unknown {
+  if (!isForeachCompletedNull(val)) return val;
+  return val[FOREACH_COMPLETED_NULL_KEY] === 'undefined' ? undefined : null;
+}
+
 function isPendingMarker(val: unknown): boolean {
   return (
     val !== null &&
@@ -115,6 +143,11 @@ export function mergeStepResult(
         endedAt: failedResult.endedAt,
         ...(failedIndex !== undefined ? { metadata: { ...merged.metadata, foreachFailedIndex: failedIndex } } : {}),
       } as StepResult<any, any, any, any>;
+    }
+    // Only a running or suspended foreach needs the completed-null markers (to tell finished slots
+    // from pending ones); a finished foreach stores the public output shape.
+    if ((merged.status === 'success' || merged.status === 'failed') && 'output' in merged) {
+      merged = { ...merged, output: mergedOutput.map(unwrapForeachIterationOutput) } as StepResult<any, any, any, any>;
     }
   }
 
