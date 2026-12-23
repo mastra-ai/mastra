@@ -2939,6 +2939,8 @@ export class AgentController<TState = {}> {
       ...identity
     } = controllerRunBindingSchema.parse(earlierRunContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
     const { agentId, modeId, threadId, resourceId } = identity;
+    // Another process may have saved a different model on the thread, as for a normal turn.
+    await session.model.syncFromPersisted();
     const binding: ControllerRunBinding = { ...identity, pins: {} };
     // As in `buildAgentMessageStreamOptions`: the turn may be queued, so building it fixes no model.
     let handedOut = false;
