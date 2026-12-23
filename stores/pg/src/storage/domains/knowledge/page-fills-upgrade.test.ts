@@ -212,7 +212,15 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
   const app = new Pool({ connectionString: url.toString() });
   try {
     await pool.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
-    await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${schemaName}" TO "${role}"`);
+    // The app owns everything older; only the new table belongs to someone else.
+    for (const name of tableNames(await layout())) {
+      await pool.query(`ALTER TABLE "${schemaName}"."${name}" OWNER TO "${role}"`);
+    }
+    const functions = await pool.query(
+      `SELECT oid::regprocedure::text AS name FROM pg_proc WHERE pronamespace = $1::regnamespace`,
+      [`"${schemaName}"`],
+    );
+    for (const { name } of functions.rows) await pool.query(`ALTER FUNCTION ${name} OWNER TO "${role}"`);
     const store = new PostgresStore({ id: 'app', pool: app, schemaName, disableInit: true });
     const knowledge = (await store.getStore('knowledge')) as KnowledgePG;
     await expect(KnowledgePG.migrateKnowledgePageFills({ pool: app, schemaName })).rejects.toThrow('permission denied');
@@ -223,23 +231,16 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
     await expect(knowledge.verifyPageFills()).rejects.toThrow('GRANT SELECT, INSERT, UPDATE, DELETE');
     await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO "${role}"`);
     await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
-  } finally {
-    await app.end();
-    await pool.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
-  }
-});
 
-it('says which access to grant when the app role cannot use the table', async () => {
-  await open();
-  const role = `${schemaName}_app`;
-  await pool.query(`CREATE ROLE "${role}"; GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
-  const app = new Pool({ connectionString, options: `-c role=${role}` });
-  try {
-    const knowledge = new KnowledgePG({ pool: app, schemaName });
-    const grant = `GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO`;
-    await expect(knowledge.verifyPageFills()).rejects.toThrow(grant);
-    await pool.query(`${grant} "${role}"`);
-    await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+    // A reset creates the page tables again, so it always needed this.
+    await pool.query(`GRANT CREATE ON SCHEMA "${schemaName}" TO "${role}"`);
+    for (const clear of [() => knowledge.importers!.dangerouslyClearAll(), () => knowledge.dangerouslyReset()]) {
+      await pool.query(
+        `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ('p', 'core', 'b', 's', 't', 'h', 'waiting')`,
+      );
+      await clear();
+      expect((await pool.query(`SELECT * FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([]);
+    }
   } finally {
     await app.end();
     await pool.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);

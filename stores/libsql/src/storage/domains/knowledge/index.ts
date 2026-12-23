@@ -75,6 +75,16 @@ function withoutCredentials(url: string): string {
   return url.startsWith('file:') || url === ':memory:' ? url : url.replace(/[?#].*$/, '').replace(/\/\/[^/]*@/, '//');
 }
 
+/** The LibSQL client repeats a URL it can't use in its errors, with any login in it. */
+function assertUrlWithoutLogin(url: string): void {
+  if (url.startsWith('file:') || url === ':memory:') return;
+  if (!URL.canParse(url)) throw new Error("The LibSQL database URL isn't valid.");
+  const { username, password } = new URL(url);
+  if (username || password) {
+    throw new Error("A LibSQL database URL can't contain a user or password. Pass the token as authToken.");
+  }
+}
+
 const unidentifiedClientIsolationKey = {};
 
 export function getLibSQLKnowledgeIsolationKey(
@@ -143,18 +153,22 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
    * embedded replica, pass the primary database's `url`.
    */
   static async migrateKnowledgePageFills(config: LibSQLDomainConfig): Promise<void> {
+    if ('url' in config) assertUrlWithoutLogin(config.url);
     const store = new KnowledgeLibSQL(config);
     try {
       await store.#transaction(async tx => {
-        const before = await inspectKnowledgePageFills(tx);
-        const missing = [...before.missingColumns, ...before.missingIndexes];
-        if (missing.length === 0) return;
-        if (before.exists && before.missingColumns.length > 0) {
+        const refuse = (missing: string[]) => {
           throw new Error(
             `"${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" exists with a different layout (missing ${missing.join(', ')}), so the upgrade changed nothing. Compare it with KnowledgeLibSQL.getPageFillsExportDDL().`,
           );
-        }
+        };
+        const before = await inspectKnowledgePageFills(tx);
+        const missing = [...before.missingColumns, ...before.missingIndexes];
+        if (missing.length === 0) return;
+        if (before.exists && before.missingColumns.length > 0) refuse(missing);
         for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+        const after = await inspectKnowledgePageFills(tx);
+        if (after.missingIndexes.length > 0) refuse(after.missingIndexes);
       });
     } finally {
       if (!('client' in config)) await store.#client.close();

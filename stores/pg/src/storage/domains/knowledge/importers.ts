@@ -242,19 +242,21 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     });
   }
 
-  /** Tables an older database can lack. */
-  async #optionalTables(db: Queryable): Promise<string[]> {
-    const tables = [this.#t.refusals, pgKnowledgePageFillsTable(this.#schemaName)];
-    const found = await db.any('SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [tables]);
-    return found.map(row => row.t);
+  /** Empties the page fills table, which an older database can lack. */
+  async #clearPageFills(db: Queryable): Promise<void> {
+    const table = pgKnowledgePageFillsTable(this.#schemaName);
+    const found = await db.one('SELECT to_regclass($1) AS t', [table]);
+    // DELETE, not TRUNCATE: another role can own this table, and the app is granted only row access.
+    if (found.t) await db.query(`DELETE FROM ${table}`);
   }
 
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      const optional = await this.#optionalTables(tx);
+      await this.#clearPageFills(tx);
+      const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
       await tx.query(
-        `TRUNCATE ${optional.map(table => `${table}, `).join('')}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -269,9 +271,10 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    const optional = await this.#optionalTables(this.#client);
+    await this.#clearPageFills(this.#client);
+    const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
     await this.#client.query(
-      `TRUNCATE ${optional.map(table => `${table}, `).join('')}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }

@@ -171,6 +171,31 @@ it('refuses a table with other columns, and changes nothing in it', async () => 
   expect(await layout()).toEqual(before);
 });
 
+it.each([
+  ['the primary key', 'primary key', (ddl: string) => ddl.replace('PRIMARY KEY', 'NOT NULL')],
+  ['the unique rule', INDEXES[0]!, (ddl: string) => ddl.replace('CREATE UNIQUE INDEX', 'CREATE INDEX')],
+])('refuses a table without %s, and changes nothing in it', async (_, missing, change) => {
+  await openExisting();
+  // Without the last index, so the upgrade still has something to add.
+  const changed = KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2).map(change);
+  expect(changed).not.toEqual(KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2));
+  await sql(url, ...changed);
+  const before = await layout();
+  await expect((await open()).verifyPageFills()).rejects.toThrow(missing);
+  await expect(KnowledgeLibSQL.migrateKnowledgePageFills({ url })).rejects.toThrow(missing);
+  expect(await layout()).toEqual(before);
+});
+
+it.each(['libsql://user:hunter2@db.example.com', 'libsql//db.example.com?authToken=hunter2'])(
+  'refuses a URL it cannot use without repeating its login: %s',
+  async badUrl => {
+    const error = await KnowledgeLibSQL.migrateKnowledgePageFills({ url: badUrl }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain('LibSQL database URL');
+    for (let e = error; e instanceof Error; e = e.cause) expect(`${e.message} ${e.stack}`).not.toContain('hunter2');
+  },
+);
+
 it('works from the exported SQL alone, for an app that cannot change tables', async () => {
   await openExisting();
   for (let i = 0; i < 2; i++) await sql(url, ...KnowledgeLibSQL.getPageFillsExportDDL());

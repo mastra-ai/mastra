@@ -13,7 +13,8 @@ export const LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE = 'mastra_knowledge_importer_page
 const TABLE = LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE;
 
 const COLUMNS = ['pageId', 'owner', 'bindingId', 'sourceId', 'token', 'bodyHash', 'state'];
-const INDEXES = ['idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
+/** Every index, and whether it is unique. */
+const INDEXES = { idx_kimp_page_fills_waiting: true, idx_kimp_page_fills_reported: false };
 
 export const KNOWLEDGE_PAGE_FILLS_DDL = [
   `CREATE TABLE IF NOT EXISTS "${TABLE}" (
@@ -37,13 +38,19 @@ export interface PageFillsLayout {
 }
 
 export async function inspectKnowledgePageFills(db: Executor): Promise<PageFillsLayout> {
-  const columns = await db.execute(`SELECT name FROM pragma_table_info('${TABLE}')`);
-  const indexes = await db.execute(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '${TABLE}'`);
-  const missing = (names: string[], found: ResultSet) =>
-    names.filter(name => !found.rows.some(row => String(row.name) === name));
+  const columns = await db.execute(`SELECT name, pk FROM pragma_table_info('${TABLE}')`);
+  const indexes = await db.execute(`SELECT name, "unique" AS isUnique FROM pragma_index_list('${TABLE}')`);
+  const primaryKey = columns.rows.some(row => row.name === 'pageId' && Number(row.pk) === 1);
   return {
     exists: columns.rows.length > 0,
-    missingColumns: missing(COLUMNS, columns),
-    missingIndexes: missing(INDEXES, indexes),
+    missingColumns: COLUMNS.filter(column => !columns.rows.some(row => row.name === column)),
+    missingIndexes: [
+      ...(primaryKey ? [] : ['primary key']),
+      ...Object.entries(INDEXES)
+        .filter(
+          ([name, unique]) => !indexes.rows.some(row => row.name === name && Boolean(Number(row.isUnique)) === unique),
+        )
+        .map(([name]) => name),
+    ],
   };
 }
