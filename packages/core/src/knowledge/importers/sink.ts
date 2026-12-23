@@ -17,6 +17,7 @@ import {
   knowledgeLimits,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
+  MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
@@ -236,7 +237,10 @@ class BatchFallback extends Error {
 
 /** A per-item refusal: its savepoint rolls back and the flush goes on. */
 export class KnowledgeImportRefusalError extends Error {
-  constructor(readonly reason: KnowledgeImportRefusalReason) {
+  constructor(
+    readonly reason: KnowledgeImportRefusalReason,
+    readonly field?: string,
+  ) {
     super(`Knowledge import op refused: ${reason}`);
     this.name = 'KnowledgeImportRefusalError';
   }
@@ -848,20 +852,48 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   /**
    * Saves the body a page has as it is taken over, in place of any earlier takeover's. An empty body
    * keeps no note, so a removal stubs the page rather than bringing back a body a person cleared.
+   * A body too long for a note can't be given back, so the item is refused and the page is left as it is.
    */
   const keepBody = async (pageId: string, body: string) => {
     for (const earlier of await keptBodyNotes(pageId)) {
       await storage.removeNote({ id: earlier.id, deletedBy: provenance.author, provenance });
     }
     if (!body) return;
-    await storage.addNote({
-      id: `${originalBodyNotePrefix(pageId)}:${randomUUID()}`,
-      pageId,
-      text: ORIGINAL_BODY_NOTE + body,
-      stampScopeIds: [scope.id],
-      mentions: [],
-      provenance,
-    });
+    try {
+      await storage.addNote({
+        id: `${originalBodyNotePrefix(pageId)}:${randomUUID()}`,
+        pageId,
+        text: ORIGINAL_BODY_NOTE + body,
+        stampScopeIds: [scope.id],
+        mentions: [],
+        provenance,
+      });
+    } catch (error) {
+      if ((error as Error).name !== 'KnowledgeTokenBoundError') throw error;
+      throw new KnowledgeImportRefusalError('occupied', 'body');
+    }
+  };
+  /**
+   * Whether this binding created the page and nobody else has edited it since: one of its own, left
+   * behind when its source was left out. The page's last writer doesn't tell: a rename by the
+   * importer can follow a person's edit. Call it with the page locked. Activity is read from the
+   * store itself, which a batched save's working copy doesn't hold; that copy only adds this binding's
+   * own writes.
+   */
+  const writtenOnlyHere = async (page: KnowledgePage) => {
+    if (page.createdBy.author !== provenance.author) return false;
+    let cursor: string | undefined;
+    do {
+      const out = await input.storage.listPageActivity({
+        pageId: page.id,
+        read: 'all',
+        limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (out.events.some(e => e.action === 'page-updated' && e.provenance.author !== provenance.author)) return false;
+      cursor = out.nextCursor;
+    } while (cursor);
+    return true;
   };
 
   const forget = async (node: KnowledgeImporterNodeRecord) => {
@@ -1295,7 +1327,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     // A page someone else wrote at the item's path is taken over: it keeps its id and children, and
     // the item's fields replace its own. The page's earlier body is kept in a note on the page, and comes
     // back when the source removes the item. A page another binding imported is taken too, and that
-    // binding stops tracking it; its next import writes the item again where it belongs. Only the
+    // binding stops tracking it; its next import writes the item again where it belongs. A page only
+    // this binding ever wrote is simply tracked again, with nothing to keep. Only the
     // page found at the path is locked; when the path is empty, the unique key on (parent, key)
     // refuses a page created there concurrently.
     const held = existing
@@ -1339,9 +1372,9 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         adopted = !!fresh.body;
       } else {
         await release(fresh.id);
+        adopted = !!holder || !(await writtenOnlyHere(fresh));
         // Saved whatever this op sends: a later upsert, not this one, may be what replaces the body.
-        if (!holder) await keepBody(fresh.id, fresh.body ?? '');
-        adopted = true;
+        if (!holder && adopted) await keepBody(fresh.id, fresh.body ?? '');
       }
       record = await validate(fresh, destination.page);
       page = await storage.updatePage({
@@ -1627,7 +1660,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       } catch (error) {
         const reason = refusalFor(error);
         if (!reason) throw error;
-        result.refused.push({ sourceId, reason });
+        const field = error instanceof KnowledgeImportRefusalError ? error.field : undefined;
+        result.refused.push({ sourceId, reason, ...(field && { field }) });
       }
     }
   };
