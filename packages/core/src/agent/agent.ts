@@ -13738,6 +13738,7 @@ export class Agent<
     // it as fully hydrated and never rebuilds tools — they must be restored here.
     let tools: Record<string, CoreTool> = {};
     let workspace;
+    let toolsFailure: { error: unknown } | undefined;
     try {
       tools = await wrapped.getToolsForExecution({
         runId,
@@ -13756,7 +13757,8 @@ export class Agent<
       });
       workspace = await wrapped.getWorkspace({ requestContext });
     } catch (error) {
-      this.#mastra?.getLogger?.()?.warn?.(`[DurableAgent] recover(${runId}) tool resolution failed: ${error}`);
+      this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] recover(${runId}) tool resolution failed: ${error}`);
+      toolsFailure = { error };
     }
     executionFence.throwIfLost();
 
@@ -13783,6 +13785,21 @@ export class Agent<
       // Running the recovered turn without its processors would silently skip guardrails.
       this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] recover(${runId}) processor resolution failed: ${error}`);
       throw new DurableProcessorRebuildError(this.id, error);
+    }
+    // Running the recovered turn without its tools would change what the run can do. Building tools
+    // also lists processors, so this comes after them to keep reporting their failures as their own.
+    if (toolsFailure) {
+      const { error } = toolsFailure;
+      throw new MastraError(
+        {
+          id: 'DURABLE_RECOVER_TOOLS_REBUILD_FAILED',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.SYSTEM,
+          text: `[DurableAgent:${this.id}] Failed to rebuild tools for recovered run ${runId}; the run stays recoverable: ${error instanceof Error ? error.message : String(error)}`,
+          details: { runId },
+        },
+        error,
+      );
     }
     executionFence.throwIfLost();
 

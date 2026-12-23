@@ -672,7 +672,7 @@ Model and tool calls after the checkpoint may run again. Make tool side effects 
 
 When a shared evented worker detects that another run has taken the thread lease, it signals cancellation to in-flight tools. A tool that ignores its abort signal can continue running while the new owner starts work. Cancellation doesn't undo side effects that have already happened.
 
-`recover()` throws for unavailable checkpoints and runs that aren't orphaned:
+`recover()` throws for unavailable checkpoints, runs that aren't orphaned, and tools that can't be rebuilt:
 
 | Error ID | Thrown when |
 | - | - |
@@ -683,6 +683,7 @@ When a shared evented worker detects that another run has taken the thread lease
 | `DURABLE_AGENT_RECOVER_RUN_SUSPENDED` | The run is suspended. Continue it with `resume()`. |
 | `DURABLE_AGENT_RECOVER_RUN_NOT_ACTIVE` | The snapshot isn't restartable and isn't suspended. |
 | `DURABLE_AGENT_EXECUTION_CONFLICT` | With `force`, another execution claimed the run during the takeover. |
+| `DURABLE_RECOVER_TOOLS_REBUILD_FAILED` | The run's tools or workspace can't be resolved. The model isn't called, and the run stays recoverable. |
 
 The server's `POST /agents/:agentId/recover` route returns ownership, already-in-progress, suspended-run, and inactive-run conflicts as `409 Conflict`. An unavailable checkpoint returns `500 Internal Server Error`.
 
