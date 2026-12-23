@@ -681,13 +681,15 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       }>();
 
       const { runId, options: agentOptions, state } = initData;
-      // A failure that ends the run takes the run's usage, this step's model call included, to `onError`.
+      // A failure that ends the run takes the run's usage, this step's model call included, to `onError`. No
+      // onStepFinish reported the call.
       const endingRun = (error: Error) =>
-        withRunUsage(
-          error,
-          initData.accumulatedUsage &&
+        withRunUsage(error, {
+          totalUsage:
+            initData.accumulatedUsage &&
             runHookUsage(calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage)),
-        );
+          usage: typedInput.stepUsage && runHookUsage(typedInput.stepUsage),
+        });
       const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
