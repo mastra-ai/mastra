@@ -73,7 +73,11 @@ export interface LocalKnowledgeImporterHostOptions {
    * same short name, so a rollback stops shadowing config.
    */
   propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
-  /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
+  /**
+   * Recorded as the writer of imported pages, and used to tell a page this binding wrote from anyone
+   * else's. Give each binding its own author, and write nothing else with it: a page at an item's path
+   * with this author is replaced without keeping its text. Default `importer:<bindingId>`.
+   */
   author?: (binding: KnowledgeImporterRunBinding) => string;
   /**
    * How long one flush may spend in its transaction, from the wait for a connection to the last

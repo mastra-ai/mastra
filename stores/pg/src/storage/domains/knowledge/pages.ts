@@ -2018,6 +2018,22 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#noteOutput(rows, limit);
   }
 
+  /** The pages only `author` wrote, from their history in the order it was saved. */
+  async getPagesWrittenOnlyBy(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]> {
+    if (!input.pageIds.length) return [];
+    // seq is taken while the writer holds the page's lock; xact and createdAt can come from before the wait.
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT a."pageId" FROM ${this.#activity} a WHERE a."pageId" = ANY($1::text[])
+       GROUP BY a."pageId"
+       HAVING MAX(a."seq") FILTER (WHERE (a."action" = 'page-created' AND a."provenance"->>'author' = $3)
+           OR (a."action" = 'note-added' AND a."noteId" = ANY($2::text[])))
+         > COALESCE(MAX(a."seq") FILTER (WHERE (a."action" = 'page-updated' OR (a."action" = 'note-removed' AND a."noteId" LIKE 'knowledge-import-original:%')) AND a."provenance"->>'author' IS DISTINCT FROM $3), 0)`,
+      [input.pageIds, input.noteIds, input.author],
+    );
+    return rows.map(row => String(row.pageId));
+  }
+
   /** Every live note {@link listNotes} returns for each page, all pages of them, in one query. */
   async listNotesByPages(input: {
     pageIds: string[];
