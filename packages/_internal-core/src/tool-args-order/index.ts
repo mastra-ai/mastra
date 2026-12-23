@@ -15,6 +15,20 @@ type KeyOrder = (string | [string, KeyOrder] | KeyOrder | null)[] | null;
 /** Where the order is saved. It sits next to the arguments, so SQL that edits other fields keeps it. */
 const ARGS_KEYS = '__argsKeys';
 
+/** What is saved there. `own` holds the value of a field of the same name that the saved data already had. */
+type SavedOrder = { keys: KeyOrder; own?: unknown };
+
+/** Data saved without an order can have a field of the same name. Only a value of this exact shape is ours. */
+function isSavedOrder(value: unknown): value is SavedOrder {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    'keys' in value &&
+    (value.keys === null || Array.isArray(value.keys)) &&
+    Object.keys(value).every(key => key === 'keys' || key === 'own')
+  );
+}
+
 function keyOrder(value: unknown): KeyOrder {
   if (!value || typeof value !== 'object') return null;
   if (Array.isArray(value)) {
@@ -53,21 +67,25 @@ function argsField(node: any): 'args' | 'value' | undefined {
 /** A `JSON.stringify` replacer that saves the key order of tool call arguments beside them. */
 export function saveToolArgsOrder(_key: string, node: any): unknown {
   const field = argsField(node);
-  const order = field && keyOrder(node[field]);
-  return order ? { ...node, [ARGS_KEYS]: order } : node;
+  if (!field) return node;
+  const keys = keyOrder(node[field]);
+  if (Object.hasOwn(node, ARGS_KEYS)) return { ...node, [ARGS_KEYS]: { keys, own: node[ARGS_KEYS] } };
+  return keys ? { ...node, [ARGS_KEYS]: { keys } } : node;
 }
 
 /**
  * Applies and removes, in place, the key order {@link saveToolArgsOrder} saved in a parsed value.
- * Values saved without an order stay as they are.
+ * Everything else stays as it is, including values saved without an order.
  */
 export function restoreToolArgsOrder<T>(value: T): T {
   if (!value || typeof value !== 'object') return value;
   const node = value as Record<string, unknown>;
-  if (Object.hasOwn(node, ARGS_KEYS)) {
-    const field = argsField(node);
-    if (field) node[field] = inKeyOrder(node[field], node[ARGS_KEYS]);
-    delete node[ARGS_KEYS];
+  const field = argsField(node);
+  const saved = field && Object.hasOwn(node, ARGS_KEYS) ? node[ARGS_KEYS] : undefined;
+  if (field && isSavedOrder(saved)) {
+    node[field] = inKeyOrder(node[field], saved.keys);
+    if (Object.hasOwn(saved, 'own')) node[ARGS_KEYS] = saved.own;
+    else delete node[ARGS_KEYS];
   }
   for (const child of Object.values(node)) restoreToolArgsOrder(child);
   return value;
