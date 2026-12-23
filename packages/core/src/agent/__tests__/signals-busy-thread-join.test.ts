@@ -2,14 +2,16 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import type { PubSub } from '../../events/pubsub';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import type { Processor } from '../../processors';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { waitForCondition } from './signals-test-utils';
+import { AsyncCallbackPubSub, waitForCondition, withTimeout } from './signals-test-utils';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const thread = { resourceId: 'busy-user', threadId: 'busy-thread' };
@@ -171,30 +173,175 @@ function replyingModel(
   return { model, prompts };
 }
 
+/** Saves of an assistant reply go through `saveReply` first. */
 function supportAgent({
   model,
   engine = 'regular',
+  outputProcessors,
+  saveReply,
+  pubsub,
 }: {
   model: MockLanguageModelV2;
   engine?: 'regular' | 'default' | 'evented';
+  outputProcessors?: Processor[];
+  saveReply?: () => Promise<void> | undefined;
+  pubsub?: PubSub;
 }) {
   const storage = new InMemoryStore();
   const store = storage.stores.memory!;
+  const saveMessages = store.saveMessages.bind(store);
+  store.saveMessages = async args => {
+    if (args.messages.some(message => message.role === 'assistant')) await saveReply?.();
+    return saveMessages(args);
+  };
   const support = new Agent({
     id: 'support',
     name: 'support',
     instructions: 'Help the customer.',
     model,
     memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+    outputProcessors: outputProcessors as any,
     ...(engine === 'regular' ? {} : { durable: { executionEngine: engine } }),
   });
-  const mastra = new Mastra({ agents: { support }, storage, logger: false });
+  const mastra = new Mastra({ agents: { support }, storage, logger: false, ...(pubsub ? { pubsub } : {}) });
   const savedMessages = async () => {
     const { messages } = await store.listMessages({ threadId: thread.threadId, perPage: false });
     return JSON.stringify(messages);
   };
   return { agent: mastra.getAgent('support') as Agent, savedMessages };
 }
+
+describe('a message that arrives while a reply is being saved', () => {
+  beforeEach(() => {
+    agentThreadStreamRuntime.resetForTests();
+  });
+
+  it.each(['stream', 'sendMessage'] as const)('%s() waits for the save, so its turn knows the reply', async method => {
+    const save = gate();
+    let saving = false;
+    const { model, prompts } = replyingModel();
+    const { agent } = supportAgent({
+      model,
+      saveReply: () => {
+        saving = true;
+        return save.opened;
+      },
+      // Has no thread leases, so nothing but the running reply holds the message back.
+      pubsub: new AsyncCallbackPubSub(),
+    });
+
+    // Nobody reads this reply.
+    const first = await agent.stream('first question', { memory });
+    await waitForCondition(() => saving, 2000);
+    expect(agent.getActiveThreadRunId(thread)).toBe(first.runId);
+
+    const second =
+      method === 'stream'
+        ? agent.stream('second question', { memory })
+        : agent.sendMessage('second question', thread).accepted;
+    // Time for a turn that doesn't wait to read the history.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    save.open();
+    await second;
+
+    await waitForCondition(() => prompts.length === 2, 2000);
+    expect(prompts[1]).toContain('reply 1');
+    expect(prompts[1]).toContain('second question');
+    await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+  });
+
+  it('a signal that must not wake the thread is saved and starts no turn', async () => {
+    const save = gate();
+    let saving = false;
+    const { model, prompts } = replyingModel();
+    const { agent, savedMessages } = supportAgent({
+      model,
+      saveReply: () => {
+        saving = true;
+        return save.opened;
+      },
+    });
+    const client = await agent.subscribeToThread(thread);
+    const first = await agent.stream('first question', { memory });
+    await waitForCondition(() => saving, 2000);
+
+    const sent = agent.sendSignal(
+      { type: 'user-message', contents: 'note for later' },
+      { ...thread, ifIdle: { behavior: 'persist' } },
+    );
+    expect(await sent.accepted).toEqual({ action: 'persist' });
+    await sent.persisted;
+    expect(agent.getActiveThreadRunId(thread)).toBe(first.runId);
+    save.open();
+    await first.consumeStream();
+
+    await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+    expect(await savedMessages()).toContain('note for later');
+    expect(prompts).toHaveLength(1);
+    client.unsubscribe();
+  });
+
+  it.each(['output processor', 'onFinish'] as const)(
+    'a turn that %s of the reply starts does not wait for it',
+    async caller => {
+      let followUp: string | undefined;
+      const startFollowUp = async () => {
+        // The follow-up has the same output processor.
+        if (followUp !== undefined) return;
+        followUp = '';
+        const output = await agent.stream('follow-up', { memory });
+        followUp = await output.text;
+      };
+      const processor: Processor = {
+        id: 'follow-up',
+        processOutputResult: async ({ messages }) => {
+          await startFollowUp();
+          return messages;
+        },
+      };
+      const { agent } = supportAgent({
+        model: replyingModel().model,
+        outputProcessors: caller === 'output processor' ? [processor] : [],
+      });
+
+      const first = await agent.stream('first question', {
+        memory,
+        ...(caller === 'onFinish' ? { onFinish: startFollowUp } : {}),
+      });
+      await withTimeout(first.consumeStream(), 'The reply waits for a turn that waits for the reply');
+
+      expect(followUp).toBe('reply 2');
+      await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+    },
+  );
+
+  it.each(['fails', 'hangs until the user stops the reply'] as const)('is answered when the save %s', async outcome => {
+    const save = gate();
+    let saves = 0;
+    const { model, prompts } = replyingModel();
+    const { agent } = supportAgent({
+      model,
+      saveReply: async () => {
+        if (++saves > 1) return;
+        await save.opened;
+        throw new Error('database is down');
+      },
+    });
+
+    await agent.stream('first question', { memory });
+    await waitForCondition(() => saves === 1, 2000);
+    const second = agent.stream('second question', { memory });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(prompts).toHaveLength(1);
+
+    if (outcome === 'fails') save.open();
+    else expect(agent.abortThreadStream(thread)).toBe(true);
+
+    const output = await withTimeout(second, 'The thread is still taken');
+    expect(await output.text).toBe('reply 2');
+    save.open();
+  });
+});
 
 describe('a message that arrives while a read-only run works beside the reply', () => {
   beforeEach(() => {

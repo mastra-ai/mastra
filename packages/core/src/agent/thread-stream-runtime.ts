@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { claimControllerRunContext } from '../agent-controller/worker-run-binding';
 import { getErrorFromUnknown } from '../error';
 import { withAck } from '../events/acking-callback';
@@ -647,7 +648,10 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
   leaseNotAcquired?: boolean;
-  /** A read-only run started while another run was working. The thread and its queued messages stay with that run. */
+  /**
+   * A read-only run, or a saved signal shown to followers, that started while another run had the thread. The thread
+   * and its queued messages stay with that run.
+   */
   leavesThread?: boolean;
   hold: ThreadHold;
   lifecycle: AgentThreadRunLifecycle;
@@ -705,7 +709,12 @@ type PreparedThreadRun = {
   cleanupAbortedRun?: () => Promise<boolean>;
   output?: WeakRef<{ status: string }>;
   finalizerToken?: object;
+  /** The model is done, but the output processors, which also save the reply, are not. */
+  isSavingReply?: boolean;
 };
+
+/** The runs whose output processors the current code was called by. */
+const savingRuns = new AsyncLocalStorage<PreparedThreadRun[]>();
 
 type PendingIdleSignal<OUTPUT = unknown> = {
   agent: Agent<any, any, any, any>;
@@ -3300,15 +3309,38 @@ export class AgentThreadStreamRuntime {
       record.lifecycle === 'suspending' ||
       record.lifecycle === 'suspended' ||
       !!record.suspensions?.size ||
-      this.#isSuspendedRun(state, record.runId)
+      this.#isSuspendedRun(state, record.runId) ||
+      this.#isSavingReply(state, record.runId)
     );
   }
 
-  #isActivelyRunning(record: AgentThreadRunRecord<any>) {
+  #isActivelyRunning(state: AgentThreadRuntimeState, record: AgentThreadRunRecord<any>) {
     // Activity is derived from the current execution segment and the record lifecycle only.
     // Pending sibling suspensions legitimately coexist with an actively running resumed
     // segment (partial resume), so suspension bookkeeping must not make the run look idle.
-    return (record.currentSegmentOutput ?? record.output).status === 'running' && record.lifecycle === 'running';
+    if (record.lifecycle !== 'running') return false;
+
+    const { status } = record.currentSegmentOutput ?? record.output;
+    return status === 'running' || this.#isSavingReply(state, record.runId);
+  }
+
+  /** The next turn has to wait for this save to see the reply. A stop frees the thread, in case the save hangs. */
+  #isSavingReply(state: AgentThreadRuntimeState, runId: string): boolean {
+    const run = state.preparedRunsById.get(runId);
+    return !!run?.isSavingReply && !run.abortController.signal.aborted;
+  }
+
+  /** @internal Runs the output processors of a plain run, which save its reply. `runSignal` is the run's own signal. */
+  async whileSavingReply<T>(runSignal: AbortSignal | undefined, save: () => Promise<T>): Promise<T> {
+    const run = runSignal && this.#preparedRunsByAbortSignal.get(runSignal);
+    if (!run) return save();
+
+    run.isSavingReply = true;
+    try {
+      return await savingRuns.run([...(savingRuns.getStore() ?? []), run], save);
+    } finally {
+      run.isSavingReply = false;
+    }
   }
 
   #serializeSignal(signal: CreatedAgentSignal): SerializableAgentSignal {
@@ -6837,6 +6869,7 @@ export class AgentThreadStreamRuntime {
       streamSeq,
       // It only shows the signal, so a shutdown has nothing to hand back for it.
       hold: this.#leaseHold(agent, key, pubsub),
+      leavesThread: state.activeThreadRunIds.has(key),
       lifecycle: 'running',
       threadId,
       resourceId,
@@ -6848,7 +6881,7 @@ export class AgentThreadStreamRuntime {
     state.threadRunsByStreamId.set(streamId, record);
     state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(runId, key);
-    state.activeThreadStreamIds.set(key, streamId);
+    if (!record.leavesThread) state.activeThreadStreamIds.set(key, streamId);
     const registered = this.#publishAndWait(pubsub, key, {
       type: 'run-registered',
       runId,
@@ -7691,7 +7724,7 @@ export class AgentThreadStreamRuntime {
     state.threadKeysByRunId.set(output.runId, key);
 
     const activeRecord = activeRunId === output.runId ? undefined : state.threadRunsById.get(activeRunId ?? '');
-    const besideRunningRun = !!activeRecord && this.#isActivelyRunning(activeRecord);
+    const besideRunningRun = !!activeRecord && this.#isActivelyRunning(state, activeRecord);
     record.leavesThread = besideRunningRun && isReadOnlyCall(streamOptions.memory);
     if (!record.leavesThread) {
       state.activeThreadRunIds.set(key, output.runId);
@@ -9406,6 +9439,11 @@ export class AgentThreadStreamRuntime {
           if (!this.#isThreadBlockingRun(state, activeRecord)) {
             return;
           }
+
+          // An output processor of the active run made this call. Waiting for that run could wait forever.
+          const activeRun = state.preparedRunsById.get(activeRunId);
+          if (activeRun && savingRuns.getStore()?.includes(activeRun)) return;
+
           // Without leases, a parked run of any agent gives up the thread.
           let canTakeOverParked = false;
           if (!activeRecord.hold.usesLease) {
@@ -9413,14 +9451,19 @@ export class AgentThreadStreamRuntime {
             canTakeOverParked = !hold.usesLease;
           }
           const endsAtPark = options.untilSuspended || activeRecord.agent.id === agent.id || canTakeOverParked;
-          if (endsAtPark && !this.#isActivelyRunning(activeRecord)) {
+          if (endsAtPark && !this.#isActivelyRunning(state, activeRecord)) {
             // A suspended/suspending record waits on human input (resume/approval), so waiting
             // could block indefinitely. Same-agent callers keep the historical exemption; with
             // `untilSuspended`, any agent's parked run ends the wait.
             return 'suspended';
           }
           const finished = activeRecord.output._waitUntilFinished().catch(() => {});
-          await (canTakeOverParked ? Promise.race([finished, this.#untilParked(activeRecord)]) : finished);
+          const doneWaiting = new AbortController();
+          const waits = [finished, this.#untilStoppedWhileSaving(activeRun, doneWaiting.signal)];
+          if (canTakeOverParked) waits.push(this.#untilParked(activeRecord));
+          await Promise.race(waits);
+          // This loop can come back every 10 ms, so each pass removes its own listener.
+          doneWaiting.abort();
           // Awaiting a record that is already settled but still blocking (a persisted-signal
           // broadcast, a suspended run) does not yield the macrotask queue, so re-checking here would
           // spin on microtasks and starve the timers that end the wait. Force a macrotask whenever the
@@ -9468,6 +9511,16 @@ export class AgentThreadStreamRuntime {
       const waiters = record.parkWaiters ?? [];
       waiters.push(resolve);
       record.parkWaiters = waiters;
+    });
+  }
+
+  /** Settles when a stop frees the thread before the save is done. Stops listening once `doneWaiting` aborts. */
+  #untilStoppedWhileSaving(run: PreparedThreadRun | undefined, doneWaiting: AbortSignal): Promise<void> {
+    return new Promise(resolve => {
+      const onStop = () => {
+        if (run?.isSavingReply) resolve();
+      };
+      run?.abortController.signal.addEventListener('abort', onStop, { once: true, signal: doneWaiting });
     });
   }
 
@@ -11771,7 +11824,13 @@ export class AgentThreadStreamRuntime {
     let remoteCrossAgent = false;
     if (target.resourceId && target.threadId) {
       key = this.#threadKey(target.resourceId, target.threadId);
-      const activeRunId = state.activeThreadRunIds.get(key);
+      let activeRunId = state.activeThreadRunIds.get(key);
+
+      // The model is done, so a signal the run takes now starts a new turn. One that must not do that finds an idle
+      // thread instead.
+      const mayWake = idleBehavior === 'wake';
+      if (activeRunId && !mayWake && this.#isSavingReply(state, activeRunId)) activeRunId = undefined;
+
       activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
       if (activeRecord && !this.#isThreadBlockingRun(state, activeRecord)) {
         // A storage-backed run of this agent that finished here before this runtime handled its end. Usually it
