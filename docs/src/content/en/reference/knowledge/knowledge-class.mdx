@@ -636,6 +636,16 @@ Embeds pages, notes and sequence items that already exist, without changing them
 - `paused`: `true` when the experimental `pauseOnError` predicate returns `true` for an embedding error. HTTP 429 bypasses the predicate and keeps the `rateLimited` behavior.
 - `nextCursor`: save it and pass it as `cursor` to the next call with the same scope and predicate. It's absent when the run finishes.
 
+Page chunks and notes share requests of up to 8,192 tokens. If your provider accepts more in one request, state its limit on the model. Long pages then need fewer requests, which makes a large first run faster:
+
+```typescript
+const embedder = Object.assign(openai.embedding('text-embedding-3-small'), {
+  [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]: 300_000,
+})
+```
+
+A request also never holds more than 100 inputs, or more than the model's `maxEmbeddingsPerCall`.
+
 `pauseOnError(error, batch?)` checks each embedding error before the SDK retries it. For page chunks and notes, `batch.inputCount` is the number of inputs in the request, not the number of pages. Dimension checks and sequence items omit `batch`. Returning `true` pauses the run before Knowledge splits a request or calls `onRejectedInput`. A paused run won't activate a replacement index.
 
 `onRejectedInput` accepts a rejected page or note as keyword-only. It receives `{ kind, id }` for a page and `{ kind, id, pageId }` for a note. Knowledge removes published chunks for the rejected revision before calling it. Without this callback, Knowledge lists the source in `failed` and blocks activation.
