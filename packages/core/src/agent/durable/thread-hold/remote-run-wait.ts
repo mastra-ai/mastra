@@ -11,6 +11,8 @@ interface RemoteRunWaitTarget {
   untilSuspended?: boolean;
   /** Set when storage just refused a run because `runId` holds the thread. */
   refused?: { holderIsLive: boolean };
+  /** Ends the wait when the caller gives up. */
+  abortSignal?: AbortSignal;
 }
 
 /**
@@ -33,17 +35,23 @@ export class RemoteRunWait {
 
   async finish(): Promise<'ended' | 'suspended'> {
     const { pubsub, key } = this.options.thread;
+    const { refused, abortSignal } = this.target;
     const topic = agentThreadStreamTopicForKey(key);
     const finished = new Promise<void>(resolve => (this.#settle = resolve));
+    const giveUp = () => this.#end('ended');
+
+    abortSignal?.addEventListener('abort', giveUp, { once: true });
+    if (abortSignal?.aborted) giveUp();
 
     // Not awaited: while a broker is down, subscribing and unsubscribing can stay pending instead of failing.
     this.#scheduleRecheck();
     // After a refusal the store knows more than old events, and an old end of this run would end the wait early.
-    const startFrom = this.target.refused && ({ startFrom: 'latest' } as const);
+    const startFrom = refused && ({ startFrom: 'latest' } as const);
     const subscribed = pubsub.subscribe(topic, this.#onEvent, startFrom).catch(() => {});
     void subscribed.then(() => this.#firstLook());
 
     await finished;
+    abortSignal?.removeEventListener('abort', giveUp);
     // Also closes a subscription that opens only now.
     void subscribed.then(() => pubsub.unsubscribe(topic, this.#onEvent)).catch(() => {});
 

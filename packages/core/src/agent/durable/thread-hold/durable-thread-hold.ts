@@ -147,7 +147,9 @@ export class DurableThreadHold implements ThreadHold {
       agentId: agent.id,
       recoversCrashedHolders,
       waitForHolder: (holderRunId, holderIsLive) => {
-        const wait = new RemoteRunWait(this.options, { runId: holderRunId, store, refused: { holderIsLive } });
+        const { abortSignal } = run;
+        const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
+        const wait = new RemoteRunWait(this.options, target);
         return runtime.whileAwaiting(thread, runId, holderRunId, wait.finish());
       },
     });
