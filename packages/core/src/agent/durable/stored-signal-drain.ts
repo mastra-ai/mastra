@@ -5,6 +5,7 @@ import { resolveRunFence } from '../../storage/run-fencing';
 import type { RunFence } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import type { MessageList } from '../message-list';
+import type { SerializedMessageListState } from '../message-list/state';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
@@ -30,12 +31,18 @@ export function readConsumedSignalIds(state: unknown): string[] {
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
 }
 
-/** Ids of the signals the run was started with. They reach the transcript as input, not through a drain. */
-export function inputSignalIds(messageList: MessageList): string[] {
-  return messageList.get.input
-    .db()
-    .filter(message => message.role === 'signal')
-    .map(message => message.id);
+/**
+ * Ids of the signals the run started with, including those an input processor removed. Without them the stored
+ * original would be added back to the prompt. An id that was no signal matches no stored row.
+ */
+export function inputSignalIds(messageList: MessageList, saved: SerializedMessageListState): string[] {
+  const signals = messageList.get.input.db().filter(message => message.role === 'signal');
+  const signalIds = signals.map(message => message.id);
+
+  const savedIds = new Set(saved.messages.map(message => message.id));
+  const removedIds = saved.newUserMessagesPersisted.filter(id => !savedIds.has(id));
+
+  return [...signalIds, ...removedIds];
 }
 
 type DurableRunInput = Partial<

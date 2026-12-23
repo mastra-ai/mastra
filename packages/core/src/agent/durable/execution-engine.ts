@@ -674,12 +674,32 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /**
    * Close the stored signals of a parked run that was aborted. Call it before
    * the snapshot is deleted and before the abort terminal is published.
-   * Returns nothing to wait for when this engine's runs never store signals.
    * Resolves `false` when the run was left open: its committed state could not
    * be determined yet, or the close did not commit.
    */
-  closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
-    return undefined;
+  async closeParkedRunSignals(runId: string): Promise<boolean> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    if (!workflowsStore) return false;
+
+    const snapshot = await loadLoopSnapshot(workflowsStore, runId).catch(() => null);
+    if (!snapshot) return false;
+
+    const input = savedRunInput(snapshot);
+    if (!input?.signalsStored) return true;
+
+    const parked = await loadParkedSnapshot(workflowsStore, snapshot);
+    // Closing it with guessed ids would lose a signal or deliver one twice. The thread's next run gets them instead.
+    if (!parked) return false;
+
+    const closed = await closeStoredSignalRun({
+      mastra: this.mastra,
+      runId,
+      input,
+      state: savedWorkflowState(parked),
+    });
+
+    // `undefined`: the run's deadline closes it later, or its store can't be named.
+    return closed ?? false;
   }
 
   /** For a recovery that only replays a saved end: no step runs that would give the thread back. */
@@ -1380,31 +1400,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // fell back to the default engine returns only after it is saved.
   override get suspendPersistedOnReturn(): boolean {
     return this.#resolvedWorkflowEngine === 'default';
-  }
-
-  override async closeParkedRunSignals(runId: string): Promise<boolean> {
-    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
-    if (!workflowsStore) return false;
-
-    const snapshot = await loadLoopSnapshot(workflowsStore, runId).catch(() => null);
-    if (!snapshot) return false;
-
-    const input = savedRunInput(snapshot);
-    if (!input?.signalsStored) return true;
-
-    const parked = await loadParkedSnapshot(workflowsStore, snapshot);
-    // Closing it with guessed ids would lose a signal or deliver one twice. The thread's next run gets them instead.
-    if (!parked) return false;
-
-    const closed = await closeStoredSignalRun({
-      mastra: this.mastra,
-      runId,
-      input,
-      state: savedWorkflowState(parked),
-    });
-
-    // `undefined`: the run's deadline closes it later, or its store can't be named.
-    return closed ?? false;
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).
