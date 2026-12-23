@@ -1899,6 +1899,132 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       return walk(root!.id);
     }
 
+    for (const mode of ['batched', 'op by op'] as const) {
+      describe(`an item left out and included again, saved ${mode}`, () => {
+        const LONG = 'A sentence of the source text. '.repeat(120).trim();
+        const start = async (ops: KnowledgeImporterPageOp[]) => {
+          const fixture = setup([
+            { id: 'b1', target: 'docs:acme#notion' },
+            { id: 'b2', target: 'docs:acme#notion' },
+          ]);
+          // The first flush makes the folder op by op; later ones can save batched.
+          await fixture.run([upsert({ sourceId: 'other' })]);
+          const run = (next: KnowledgeImporterPageOp[], id?: string) =>
+            mode === 'batched' ? fixture.run(next, id) : perOp(fixture.knowledge, () => fixture.run(next, id));
+          await run(ops);
+          const storage = await fixture.knowledge.getStorage();
+          /** Stops tracking the items without touching their pages, as an importer does for a source left out. */
+          const leaveOut = async (sourceIds: string[], id = 'b1') => {
+            for (const sourceId of sourceIds) await storage.importers!.deleteNode(id, sourceId);
+          };
+          const notes = async (path: string) => {
+            const page = await fixture.page(path);
+            return (await storage.listNotes({ pageId: page!.id, read: 'all' })).notes.map(note => note.text);
+          };
+          const edit = (body: string, author = 'user:ana') =>
+            fixture.knowledge.upsertPage({ scope: 'docs:acme', path: 'notion/p1', name: 'P1', body, author });
+          return { ...fixture, storage, run, leaveOut, notes, edit };
+        };
+
+        for (const [length, old] of [
+          ['short', 'old text'],
+          ['long', LONG],
+        ] as const) {
+          it(`takes back its own ${length} pages, so a later update and removal work on them`, async () => {
+            const { run, page, leaveOut, notes } = await start([
+              upsert({ sourceId: 'p1', body: old }),
+              upsert({ sourceId: 'c1', parent: 'p1', body: old }),
+            ]);
+            const before = await page('notion/p1');
+            await leaveOut(['p1', 'c1']);
+            const included = await run([
+              upsert({ sourceId: 'p1', body: 'new text' }),
+              upsert({ sourceId: 'c1', parent: 'p1', body: 'new text' }),
+              upsert({ sourceId: 'other', body: 'other changed' }),
+            ]);
+            expect(included).toMatchObject({ outcome: 'succeeded', counts: { created: 0, updated: 3, refused: 0 } });
+            expect(await page('notion/p1')).toMatchObject({ id: before!.id, body: 'new text' });
+            expect(await page('notion/p1/c1')).toMatchObject({ body: 'new text' });
+            expect([...(await notes('notion/p1')), ...(await notes('notion/p1/c1'))]).toEqual([]);
+
+            await run([upsert({ sourceId: 'c1', parent: 'p1', body: 'newer text' })]);
+            expect(await page('notion/p1/c1')).toMatchObject({ body: 'newer text' });
+            expect(
+              await run([
+                { op: 'remove', sourceId: 'p1' },
+                { op: 'remove', sourceId: 'c1' },
+              ]),
+            ).toMatchObject({ counts: { removed: 2, stubbed: 0 } });
+            expect(await page('notion/p1')).toBeNull();
+          });
+        }
+
+        for (const [who, author] of [
+          ['a person', 'user:ana'],
+          ['a curator', 'curator:tidy'],
+        ] as const) {
+          it(`keeps what ${who} wrote while it was left out, and gives it back on removal`, async () => {
+            const { run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+            await leaveOut(['p1']);
+            await edit('their text', author);
+            await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+            await run([{ op: 'remove', sourceId: 'p1' }]);
+            expect(await page('notion/p1')).toMatchObject({ body: 'their text' });
+          });
+
+          it(`refuses only the item when what ${who} wrote is too long to keep`, async () => {
+            const { storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+            await leaveOut(['p1']);
+            await edit(LONG, author);
+            const before = await page('notion/p1');
+            for (const body of ['other changed', 'other changed again']) {
+              expect(
+                await run([upsert({ sourceId: 'p1', body: 'new text' }), upsert({ sourceId: 'other', body })]),
+              ).toMatchObject({
+                outcome: 'succeeded',
+                refused: [{ sourceId: 'p1', reason: 'occupied' }],
+                counts: { updated: 1, refused: 1 },
+              });
+              expect(await page('notion/other')).toMatchObject({ body });
+            }
+            expect(await page('notion/p1')).toEqual(before);
+            expect(await notes('notion/p1')).toEqual([]);
+            // The saved record says which field to change.
+            expect((await storage.importers!.listRefusals!('b1', {})).items).toMatchObject([
+              { sourceId: 'p1', reason: 'occupied', field: 'body' },
+            ]);
+
+            await edit('short now', author);
+            expect(await run([upsert({ sourceId: 'p1', body: 'new text' })])).toMatchObject({
+              counts: { updated: 1, refused: 0 },
+            });
+          });
+        }
+
+        it('keeps what a person wrote before it was left out, though the importer renamed the page since', async () => {
+          const { run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+          await edit('their text');
+          await run([{ op: 'declare', item: { sourceId: 'p1', title: 'Renamed' } }]);
+          expect(await page('notion/p1')).toMatchObject({ name: 'Renamed', body: 'their text' });
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+        });
+
+        it("keeps another importer's text", async () => {
+          const { run, page, leaveOut, notes } = await start([upsert({ sourceId: 'p1' })]);
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', body: 'from b2' })], 'b2');
+          await leaveOut(['p1'], 'b2');
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('from b2')]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/p1')).toMatchObject({ body: 'from b2' });
+        });
+      });
+    }
+
     it('leaves the same pages, nodes and notes as saving op by op, in one batched page write per flush', async () => {
       const { knowledge, run } = setup([
         { id: 'b1', target: 'docs:acme#notion' },
