@@ -48,7 +48,7 @@ function liveSession({
 }
 
 /** A real controller session on an in-memory store, so a refused write goes through the controller's own write path. */
-async function controllerSession() {
+async function controllerSession(resourceId = 'resource') {
   const threadId = 'chat-thread';
   const storage = new InMemoryStore();
   const controller = new AgentController({
@@ -63,13 +63,13 @@ async function controllerSession() {
       },
     ],
   });
-  const session = await controller.createSession({ id: SESSION_ID, resourceId: 'resource', threadId });
+  const session = await controller.createSession({ id: SESSION_ID, resourceId, threadId });
   const memory = await storage.getStore('memory');
   if (!memory) throw new Error('The in-memory store has no memory domain');
   const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
     sessionId === SESSION_ID ? session : undefined;
   const metadata = async () => (await session.thread.getById({ threadId }))?.metadata ?? {};
-  return { session, memory, getSession, metadata };
+  return { controller, session, memory, getSession, metadata };
 }
 
 const reviewPack = {
@@ -219,6 +219,39 @@ describe('PUT /web/config/session-model', () => {
     expect(await response.json()).toMatchObject({ error: 'session_thread_mismatch', message: expect.any(String) });
     expect(live.switches).toEqual([]);
     expect(live.settings.size).toBe(0);
+  });
+
+  it('saves the pick on the stored thread when the session is not live on this server', async () => {
+    const { controller, session, metadata } = await controllerSession(SESSION_ID);
+    await session.thread.setSettingsOn({
+      threadId: 'chat-thread',
+      settings: { [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' } },
+    });
+    const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
+
+    const chosen = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(chosen.status).toBe(200);
+    const saved = await metadata();
+    expect(saved).toMatchObject({ factoryModelSelection: { kind: 'pack', packId: 'owner-pack' } });
+    expect(saved).not.toHaveProperty(MODEL_FALLBACK_STATE_KEY);
+    expect(await catalogSelection(app)).toEqual({ kind: 'pack', packId: 'owner-pack' });
+  });
+
+  it("refuses a stored thread that isn't the session's own", async () => {
+    const { controller, metadata } = await controllerSession('someone-else');
+    const before = await metadata();
+    const { app } = await setupSessionModelRoutes('user', 'org', undefined, true, undefined, controller);
+
+    const refused = await putSelection(
+      app,
+      { kind: 'pack', packId: 'owner-pack' },
+      { sessionId: SESSION_ID, resourceId: 'someone-else' },
+    );
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'session_not_running' });
+    expect(await metadata()).toEqual(before);
   });
 
   it('switches only the session named by the exact id the access guard checked', async () => {

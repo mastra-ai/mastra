@@ -76,6 +76,49 @@ describe('session.model.switch', () => {
     expect(await session.thread.getSetting({ key: 'currentModelId' })).toBe('openai/gpt-5.5');
   });
 
+  it('saves the thinking level and metadata on a stored thread', async () => {
+    const storage = new InMemoryStore();
+    const { session } = await createSession(undefined, storage);
+    const thread = await session.thread.create();
+    await session.thread.setSettingsOn({ threadId: thread.id, settings: { fallback: 'old' } });
+    const { controller: restarted } = await createSession(undefined, storage);
+    await restarted.deleteSession({ sessionId: 'test-session' });
+    const resourceId = (await restarted.queryThreadById({ threadId: thread.id }))!.resourceId;
+
+    await restarted.setThreadModel({
+      resourceId,
+      threadId: thread.id,
+      modelId: 'openai/gpt-5.5',
+      thinkingLevel: 'high',
+      metadata: { pick: 'pack-1', fallback: undefined },
+    });
+
+    const metadata = (await restarted.queryThreadById({ threadId: thread.id }))?.metadata;
+    expect(metadata).toMatchObject({ currentModelId: 'openai/gpt-5.5', thinkingLevel: 'high', pick: 'pack-1' });
+    expect(metadata).not.toHaveProperty('fallback');
+  });
+
+  it('restores the metadata when the live session rejects the switch', async () => {
+    const { controller, session } = await createSession();
+    const thread = await session.thread.create();
+    await session.thread.setSettingsOn({ threadId: thread.id, settings: { pick: 'before' } });
+    const resourceId = (await controller.queryThreadById({ threadId: thread.id }))!.resourceId;
+    vi.spyOn(session.model, 'switch').mockRejectedValueOnce(new Error('no credential'));
+
+    await expect(
+      controller.setThreadModel({
+        resourceId,
+        threadId: thread.id,
+        modelId: 'openai/gpt-5.5',
+        metadata: { pick: 'after', added: true },
+      }),
+    ).rejects.toThrow('no credential');
+
+    const metadata = (await controller.queryThreadById({ threadId: thread.id }))?.metadata;
+    expect(metadata).toMatchObject({ pick: 'before' });
+    expect(metadata).not.toHaveProperty('added');
+  });
+
   it('persists and restores the model and thinking level together', async () => {
     const storage = new InMemoryStore();
     const { session } = await createSession(undefined, storage);
