@@ -25,6 +25,46 @@ export function createKnowledgeTypedPageTests(
       expect(await read(ordinary.id)).toEqual(ordinary);
       return { store, ordinary, read, parentId: scope.id };
     }
+    it('filters readable pages and their notes by exact properties before ranking and pagination', async () => {
+      const { store, parentId } = await setup();
+      const properties = { status: 'open', threadId: 't1', 'a.b': false, due: null };
+      const read = { addresses: ['docs:books'], prefixes: [], children: [] };
+      const other = await store.materializeScope({
+        address: 'docs:hidden',
+        declaration: 'docs:$id',
+        name: 'Hidden',
+        provenance,
+      });
+      const create = (name: string, values: Record<string, unknown>, parent = parentId) =>
+        store.createPage({ parentId: parent, name, body: 'needle', provenance, record: { properties: values } });
+      await create('A', { ...properties, 'a.b': 0 });
+      await create('B', { status: 'open', threadId: 't1', 'a.b': false });
+      await create('C', { ...properties, threadId: 't2' });
+      await create('D', { ...properties, status: ['open'] });
+      await create('E', properties, other.scope.id);
+      const first = await create('F', properties);
+      const second = await create('G', { ...properties, extra: true });
+      const list = await store.listPages({ read, properties, limit: 1 });
+      expect(list.pages.map(p => p.id)).toEqual([first.id]);
+      expect(list.nextCursor).toBeTruthy();
+      expect((await store.listPages({ read, properties, cursor: list.nextCursor })).pages.map(p => p.id)).toEqual([
+        second.id,
+      ]);
+      const note = (pageId: string) =>
+        store.addNote({ pageId, text: 'annotation', mentions: [], stampScopeIds: [parentId], provenance });
+      await note(first.id);
+      await note((await create('H', { ...properties, status: 'closed' })).id);
+      const search = async (query: string) =>
+        (await store.searchPages({ query, read, properties })).map(hit => hit.page.id).sort();
+      expect(await search('needle')).toEqual([first.id, second.id].sort());
+      expect(await search('annotation')).toEqual([first.id]);
+      expect(await search('')).toEqual([first.id, second.id].sort());
+      expect(await store.searchPages({ query: 'needle', read, properties, scopeIds: [] })).toEqual([]);
+      await expect(store.listPages({ read, properties: { cost: NaN } })).rejects.toThrow(RangeError);
+      await expect(store.searchPages({ read, query: 'needle', properties: { cost: Infinity } })).rejects.toThrow(
+        RangeError,
+      );
+    });
     it('keeps ordinary and structured rows distinct and replaces facts at one version', async () => {
       const { store, ordinary, read, parentId } = await setup();
       const record = { type: 'book', properties: { tags: ['fiction'], price: 0 } };

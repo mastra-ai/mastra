@@ -22,4 +22,26 @@ describe('applyToolPayloadTransformToChunk', () => {
     const untouched = await applyToolPayloadTransformToChunk(untitled, { tools });
     expect(untouched).toBe(untitled);
   });
+
+  it('attaches the input-delta transform to tool-call-delta chunks (#33473)', async () => {
+    const chunk = {
+      type: 'tool-call-delta',
+      runId: 'run-1',
+      from: 'AGENT',
+      payload: { toolCallId: 'tc-1', toolName: 'lookup', argsTextDelta: 'hunter2' },
+    };
+    const phases: string[] = [];
+    const out: any = await applyToolPayloadTransformToChunk(chunk, {
+      policy: {
+        targets: ['display'],
+        transformToolPayload: ({ phase }: { phase: string }) => {
+          phases.push(phase);
+          return phase === 'input-delta' ? { redacted: true } : undefined;
+        },
+      } as any,
+    });
+    expect(phases).toEqual(['input-delta']);
+    expect(out).not.toBe(chunk);
+    expect(JSON.stringify(out.metadata)).toContain('redacted');
+  });
 });

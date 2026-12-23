@@ -84,6 +84,39 @@ describe('AISDKV5LanguageModel', () => {
   );
 
   it.each(['doGenerate', 'doStream'] as const)(
+    'does not let a provider-defined tool veto strict inference via %s',
+    async method => {
+      const model = createMockV2Model();
+      const wrapped = new AISDKV5LanguageModel(model);
+      const providerTool = {
+        type: 'provider-defined',
+        id: 'openai.web_search',
+        name: 'web_search',
+        args: {},
+      };
+
+      await wrapped[method]({
+        inputFormat: 'messages',
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+        tools: [
+          providerTool,
+          {
+            type: 'function',
+            name: 'strictTool',
+            description: 'A strict tool',
+            strict: true,
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          },
+        ],
+      } as any);
+
+      const call = (model[method] as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0]).toEqual(providerTool);
+      expect(call.providerOptions?.openai?.strictJsonSchema).toBe(true);
+    },
+  );
+
+  it.each(['doGenerate', 'doStream'] as const)(
     'does not inject strictJsonSchema when no tool has strict: true via %s',
     async method => {
       const model = createMockV2Model();
@@ -178,23 +211,26 @@ describe('AISDKV5LanguageModel', () => {
       additionalProperties: false,
     };
 
-    it('prepares a tool sent with strict: false when another tool makes the request strict', async () => {
-      const model = openaiModel();
-      await new AISDKV5LanguageModel(model).doGenerate({
-        prompt: [],
-        tools: [
-          { type: 'function', name: 'search', strict: false, inputSchema: optionalSchema },
-          { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
-        ],
-      } as any);
+    it.each(['doGenerate', 'doStream'] as const)(
+      'keeps optional fields on non-strict and unmarked siblings of a strict tool via %s',
+      async method => {
+        for (const sibling of [{ strict: false }, {}]) {
+          const model = openaiModel();
+          await new AISDKV5LanguageModel(model)[method]({
+            prompt: [],
+            tools: [
+              { type: 'function', name: 'search', ...sibling, inputSchema: optionalSchema },
+              { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+            ],
+          } as any);
 
-      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
-      expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
-      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
-      expect(call.tools[0].inputSchema.properties.limit).toEqual({ type: ['number', 'null'] });
-      expect(call.tools[0].inputSchema.additionalProperties).toBe(false);
-      expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
-    });
+          const call = (model[method] as ReturnType<typeof vi.fn>).mock.calls[0][0];
+          expect(call.tools[0].inputSchema).toEqual(optionalSchema);
+          expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
+          expect(call.providerOptions?.openai?.strictJsonSchema).toBeUndefined();
+        }
+      },
+    );
 
     it('prepares a tool sent with strict: false when strict structured output makes the request strict', async () => {
       const model = openaiModel();
@@ -221,7 +257,7 @@ describe('AISDKV5LanguageModel', () => {
 
     // A tool sent without strict keeps its open map, so a strict request must close it like the strict layer does.
     it.each(['openai.responses', 'azure.responses'])(
-      'sends a record field of a strict: false tool as key/value entries when another tool makes a %s request strict',
+      'sends a record field of a strict: false tool as key/value entries in an explicitly strict %s request',
       async provider => {
         const model = Object.assign(createMockV2Model(), { provider, modelId: 'gpt-5.4-mini' });
         const recordSchema = {
@@ -235,6 +271,7 @@ describe('AISDKV5LanguageModel', () => {
         };
         await new AISDKV5LanguageModel(model).doGenerate({
           prompt: [],
+          providerOptions: { openai: { strictJsonSchema: true } },
           tools: [
             { type: 'function', name: 'label', strict: false, inputSchema: recordSchema },
             { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
@@ -318,7 +355,11 @@ describe('AISDKV5LanguageModel', () => {
             const call = { ...calls[0]!, input: JSON.stringify(input) };
             const model = Object.assign(modelReturning([call]), { provider });
             const [part] = await readCalls(
-              await new AISDKV5LanguageModel(model)[method]({ prompt: [], tools: [tool, lookupTool] } as any),
+              await new AISDKV5LanguageModel(model)[method]({
+                prompt: [],
+                providerOptions: { openai: { strictJsonSchema: true } },
+                tools: [tool, lookupTool],
+              } as any),
             );
             if (input.tags[0] === entries)
               expect(JSON.parse(part.input)).toEqual({ tags: [{ color: 'red' }], label: null });
@@ -338,6 +379,7 @@ describe('AISDKV5LanguageModel', () => {
           const model = modelReturning();
           const result = await new AISDKV5LanguageModel(model)[method]({
             prompt: [],
+            providerOptions: { openai: { strictJsonSchema: true } },
             tools: [rootMapTool, lookupTool],
           } as any);
 
@@ -383,6 +425,7 @@ describe('AISDKV5LanguageModel', () => {
         });
         const result = await new AISDKV5LanguageModel(model).doGenerate({
           prompt: [],
+          providerOptions: { openai: { strictJsonSchema: true } },
           tools: [rootMapTool, lookupTool],
         } as any);
 

@@ -550,6 +550,69 @@ describe('resolveModel', () => {
       }
     });
 
+    it.each([
+      {
+        modelId: 'openai/gpt-4o',
+        message: /^No model is set for this chat, and its owner has no usable model provider/,
+      },
+      { modelId: 'openai/gpt-5', message: /^No usable openai credential is available for openai\/gpt-5/ },
+    ])('says no model is set only for the unchosen model: $modelId', ({ modelId, message }) => {
+      setCredentialStoreProvider(() => ({
+        allowEnvironmentFallback: false,
+        reload() {},
+        get: () => undefined,
+        getStoredApiKey: () => undefined,
+        getApiKey: async () => undefined,
+      }));
+      const requestContext = new RequestContext();
+      requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+      requestContext.set('controller', { state: { factoryUnchosenModelId: 'openai/gpt-4o' } });
+
+      expect(() => resolveModel(modelId, { requestContext })).toThrow(message);
+      expect(() => resolveModel(modelId, { requestContext })).toThrow(ProviderAuthRequiredError);
+    });
+
+    // An automatic run on Personal routing: nobody can sign in as the Factory, so "connect the provider" is a dead end.
+    it.each([
+      { chosen: true, missing: 'No usable openai credential is available for openai/gpt-4o.', next: 'try again' },
+      { chosen: false, missing: 'No model is set for this chat.', next: 'pick a model in this chat' },
+    ])(
+      'points a session the Factory runs itself at model routing (model chosen: $chosen)',
+      async ({ chosen, missing, next }) => {
+        setCredentialStoreProvider(
+          () => ({
+            allowEnvironmentFallback: false,
+            reload() {},
+            get: () => undefined,
+            getStoredApiKey: () => undefined,
+            getApiKey: async () => undefined,
+          }),
+          async () => ({ orgId: 'org-1', userId: 'the-factory', credentialScope: 'user', noPersonalCredentials: true }),
+        );
+        // Keep the router lazy so the test owns the request-scoped resolution promise.
+        vi.mocked(ModelRouterLanguageModel).mockImplementationOnce(function (
+          this: Record<string, unknown>,
+          _config: unknown,
+          customGateways?: unknown,
+        ) {
+          this.customGateways = customGateways;
+        } as never);
+        const requestContext = new RequestContext();
+        requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+        if (!chosen) requestContext.set('controller', { state: { factoryUnchosenModelId: 'openai/gpt-4o' } });
+
+        const model = resolveModel('openai/gpt-4o', { requestContext }) as unknown as {
+          customGateways: Array<{ resolveLanguageModel: () => Promise<unknown> }>;
+        };
+        const resolution = model.customGateways[0]!.resolveLanguageModel();
+
+        await expect(resolution).rejects.toThrow(ProviderAuthRequiredError);
+        await expect(resolution).rejects.toThrow(
+          `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Factory under Settings → Models, then ${next}.`,
+        );
+      },
+    );
+
     it('names organization scope when an organization-scoped Factory has no credential', async () => {
       setCredentialStoreProvider(
         () => ({

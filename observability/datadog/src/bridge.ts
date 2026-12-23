@@ -15,6 +15,7 @@
  * fall back to the nearest active span (typically the request handler).
  */
 
+import { createRequire } from 'node:module';
 import type {
   TracingEvent,
   AnyExportedSpan,
@@ -67,9 +68,35 @@ type LLMObsTagger = {
   ) => void;
 };
 
-type LLMObsInternalApi = {
-  _activate?: <T>(span: any, options: Record<string, never> | undefined, fn: () => T) => T;
+type LLMObsStorage = {
+  getStore: () => Record<string, unknown> | undefined;
+  run: <T>(store: Record<string, unknown>, fn: () => T) => T;
 };
+
+let llmObsStorage: LLMObsStorage | null | undefined;
+
+/**
+ * The store where dd-trace keeps the active LLM Observability span. dd-trace
+ * reads the parent of a new LLM Observability span from it, and has no public
+ * API to put an existing span there. Returns undefined when the store cannot
+ * be loaded: this dd-trace version does not have it at this path, or a bundler
+ * removed `import.meta.url`.
+ */
+function getLlmObsStorage(): LLMObsStorage | undefined {
+  if (llmObsStorage === undefined) {
+    try {
+      // `import.meta.url` is undefined when an app bundles this package to
+      // CommonJS. `__filename` exists there, and is undefined in an ES module.
+      // If neither is usable `createRequire` throws, so keep the call in this `try`.
+      const require = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
+      const storage = require('dd-trace/packages/datadog-core').storage?.('llmobs');
+      llmObsStorage = typeof storage?.run === 'function' && typeof storage?.getStore === 'function' ? storage : null;
+    } catch {
+      llmObsStorage = null;
+    }
+  }
+  return llmObsStorage ?? undefined;
+}
 
 interface TraceContext {
   userId?: string;
@@ -420,14 +447,12 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
 
     if (ddSpan) {
       return tracer.scope().activate(ddSpan, () => {
-        const llmobs = (tracer as any).llmobs as LLMObsInternalApi | undefined;
-        // `_activate` is an internal dd-trace hook. Keep this usage aligned
-        // with supported dd-trace versions when the dependency is upgraded.
-        if (typeof llmobs?._activate === 'function') {
-          return llmobs._activate(ddSpan, undefined, fn);
-        }
-
-        return fn();
+        // Make the span the active LLM Observability span too, so LLM spans that
+        // dd-trace creates inside `fn` (auto-instrumented model calls, or the
+        // app's own `llmobs.trace()`) become its children.
+        const storage = getLlmObsStorage();
+        if (!storage) return fn();
+        return storage.run({ ...storage.getStore(), span: ddSpan }, fn);
       });
     }
 

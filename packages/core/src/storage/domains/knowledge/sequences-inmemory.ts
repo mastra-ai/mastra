@@ -1,4 +1,4 @@
-import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { knowledgeSearchWords, matchesKnowledgeProperties } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
 import { knowledgeItemTypeHidden, knowledgePositionBetween } from './pages';
 import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
@@ -510,7 +510,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     checkKnowledgeSequenceReadLimit(input.limit);
     checkKnowledgeSearchProperties(input.properties);
-    const properties = Object.entries(input.properties ?? {});
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     // Dates order a timeline sequence only; on a position sequence they're shown, and position decides.
@@ -534,12 +533,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         if (!visible.has(item.sequenceId) || item.deletedAt) return false;
         if (!this.#stampVisible(item, input.read)) return false;
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
-        if (
-          !properties.every(
-            ([key, value]) => item.properties && Object.hasOwn(item.properties, key) && item.properties[key] === value,
-          )
-        )
-          return false;
+        if (!matchesKnowledgeProperties(item.properties, input.properties)) return false;
         const time = item.occurredAt?.getTime();
         if (time === undefined) return since === undefined && until === undefined;
         return (since === undefined || time >= since) && (until === undefined || time < until);

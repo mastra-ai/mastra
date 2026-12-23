@@ -23,6 +23,7 @@ import {
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgeNote, KnowledgePage, KnowledgePageWrite } from '../../storage/domains/knowledge/pages';
 import { canRepairKnowledgeLinksInBatch } from '../links';
+import { KnowledgeToolInputError } from '../tool-input-error';
 
 /**
  * The working copy a batched importer flush decides over (batched-flush plan v3.1 §1). The sink's
@@ -490,7 +491,8 @@ export class ImportOverlay {
         if (input.id !== undefined || input.position !== undefined) {
           throw new KnowledgeImportBatchUnsupportedError('createPage with id or position');
         }
-        if (!input.name.trim()) throw new Error('Knowledge page name must not be empty');
+        if (!input.name.trim())
+          throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const parent = this.#livePage(input.parentId);
         if (input.record || parent.requireStrictPages)
@@ -502,7 +504,7 @@ export class ImportOverlay {
         let path: string[] | null = null;
         if (input.key !== undefined) {
           const problem = knowledgePageKeyProblem(input.key);
-          if (problem) throw new Error(problem);
+          if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
           const parentKeys = parent.isScope ? { scopeId: parent.id, path: [] } : this.#keys(parent);
           if (!parentKeys) throw new KnowledgeImportBatchUnsupportedError('createPage under a broken chain');
           path = [...parentKeys.path, input.key];
@@ -561,7 +563,8 @@ export class ImportOverlay {
         if (input.record || page.schema || page.type || page.properties)
           throw new KnowledgeImportBatchUnsupportedError('structured update');
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
-        if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
+        if (input.name !== undefined && !input.name.trim())
+          throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const next: KnowledgePage = {
           ...page,
@@ -627,7 +630,11 @@ export class ImportOverlay {
         if (rows().readOnce) throw new KnowledgeImportRereadRequiredError('movePage');
         if (input.position !== undefined) throw new KnowledgeImportBatchUnsupportedError('movePage with a position');
         const page = this.#livePage(input.id);
-        if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
+        if (page.isScope)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SCOPE_PAGE_FIXED',
+            `Knowledge scope page ${page.id} can't be moved`,
+          );
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         const parent = this.#livePage(input.parentId);
         if (input.record || parent.requireStrictPages || page.schema || page.type || page.properties)
@@ -640,7 +647,10 @@ export class ImportOverlay {
         };
         visit(page, 0);
         if (subtree.some(entry => entry.page.id === parent.id)) {
-          throw new Error(`Knowledge page ${page.id} can't move under itself or its own subtree`);
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_PAGE_MOVE_CYCLE',
+            `Knowledge page ${page.id} can't move under itself or its own subtree`,
+          );
         }
         if (subtree.length > MAX_KNOWLEDGE_MOVE_PAGES) throw new KnowledgeMoveTooLargeError(page.id, subtree.length);
         const parentDepth = parent.isScope ? 0 : this.#depth(parent);
@@ -657,7 +667,7 @@ export class ImportOverlay {
           const problem = knowledgePageKeyProblem(input.key);
           // Not a batch fallback on purpose: path keys arrive escaped and P1's host validation refuses a
           // bad one before the save, so a bad key here is a bug, and the store would throw the same.
-          if (problem) throw new Error(problem);
+          if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
         }
         if (key !== undefined) {
           const parentKeys = parent.isScope ? { scopeId: parent.id, path: [] } : this.#keys(parent);
@@ -705,10 +715,21 @@ export class ImportOverlay {
       deletePage: async input => {
         if (rows().readOnce) throw new KnowledgeImportRereadRequiredError('deletePage');
         const page = this.#livePage(input.id);
-        if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
+        if (page.isScope)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SCOPE_PAGE_FIXED',
+            `Knowledge scope page ${page.id} can't be deleted`,
+          );
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
         const at = now();
+        // Moving a target can rewrite links on a page removed later in this flush.
+        if (
+          this.#state.writes.some(
+            write => (write.op === 'update' || write.op === 'move' || write.op === 'create') && write.id === page.id,
+          )
+        )
+          throw new KnowledgeImportBatchUnsupportedError(DELETE_AFTER_WRITE);
         const deleted: KnowledgePage = {
           ...page,
           deletedAt: at,
@@ -887,7 +908,7 @@ export class ImportOverlay {
       listLinkingNodes: async (bindingId, targetSourceIds, options = {}) => {
         const keys = [...new Set(targetSourceIds)].map(sourceId => nodeKey(bindingId, sourceId));
         if (keys.some(key => rows().tooManyLinkers.has(key))) {
-          throw new KnowledgeImportBatchUnsupportedError('listLinkingNodes past the gathered linking nodes');
+          throw new KnowledgeImportBatchUnsupportedError(LINKING_NODES_OVERFLOW);
         }
         const unread = keys.filter(key => !rows().linkTargets.has(key));
         if (unread.length) {
@@ -1156,6 +1177,8 @@ const GATHER_PLAN_STAGES = 4;
 
 /** Most linking nodes one gather reads; past it, a flush that lists them is saved op by op. */
 const LINKING_NODES_READ = 500;
+export const DELETE_AFTER_WRITE = 'delete of a page already written in this batch';
+export const LINKING_NODES_OVERFLOW = 'listLinkingNodes past the gathered linking nodes';
 
 /** Live, non-scope pages among the rows: the ones a decide pass may lock. */
 const lockable = (rows: ImportOverlayRows) =>

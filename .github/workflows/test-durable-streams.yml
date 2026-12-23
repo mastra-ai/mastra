@@ -140,3 +140,91 @@ jobs:
         env:
           FACTORY_TEST_POSTGRES_URL: ${{ env.POSTGRES_CONNECTION_STRING }}
           FACTORY_TEST_REDIS_URL: ${{ env.REDIS_URL }}
+
+  # Threads shared by servers (COR-1713), beside Worker takeover so their servers take no CPU from its
+  # timed waits. The fixtures are typechecked there.
+  threads-across-servers:
+    name: Threads across servers (Redis + Postgres)
+    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Mounts the StarSling Disks pnpm store (setup-pnpm-node).
+      id-token: write
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:8
+        ports:
+          - 6381:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      TURBO_CACHE: remote:r
+      REDIS_URL: redis://localhost:6381
+      POSTGRES_CONNECTION_STRING: postgres://postgres:postgres@localhost:5436/postgres
+      # These suites test the built packages (see Build dependencies), so Vitest and the
+      # fixture processes load dist instead of resolving workspace packages from source.
+      MASTRA_TEST_DIST: '1'
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Cache turbo build setup
+        if: ${{ env.TURBO_TOKEN == '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
+      # Fixture child processes import the built packages, so `dist` must exist.
+      - name: Build dependencies
+        run: pnpm turbo build --filter @mastra/core --filter @mastra/pg --filter @mastra/redis-streams
+        env:
+          NODE_OPTIONS: '--max_old_space_size=8192'
+
+      # Each case spawns its own server processes and mostly waits for held calls and lapsing claims,
+      # each on its own thread, schema and prefix, so a file runs 3 cases at once (describe.concurrent
+      # with --maxConcurrency).
+      - name: Run thread tests
+        run: pnpm vitest run --file-parallelism --max-workers=4 --maxConcurrency=3 src/thread-waiting.test.ts src/thread-crash-recovery.test.ts src/thread-approvals.test.ts src/thread-messages.test.ts src/thread-follow-ups.test.ts src/thread-following-and-stopping.test.ts src/shutdown-handoff-agent.test.ts
+        working-directory: pubsub/redis-streams
+        env:
+          NODE_OPTIONS: '--max_old_space_size=8192'
+          MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'

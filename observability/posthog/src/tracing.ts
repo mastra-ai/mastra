@@ -229,6 +229,14 @@ export class PosthogExporter extends TrackingExporter<
     return span;
   }
 
+  /** Cached like a started span, so children started here see whether their parent is the root. */
+  protected override _buildRemoteSpan(args: {
+    span: AnyExportedSpan;
+    traceData: PosthogTraceData;
+  }): Promise<PosthogSpan | undefined> {
+    return this._buildSpan(args);
+  }
+
   protected override skipSpanUpdateEvents = true;
   protected override _updateSpan(_args: { span: AnyExportedSpan; traceData: PosthogTraceData }): Promise<void> {
     throw new Error('Method not implemented.');

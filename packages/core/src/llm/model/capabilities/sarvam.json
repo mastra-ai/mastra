@@ -57,10 +57,9 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseekv4.1-flash-1017": [
+    "qwen38-27b": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "glm5.3": [
@@ -75,9 +74,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen38-27b": [
+    "deepseekv4.1-flash-1017": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

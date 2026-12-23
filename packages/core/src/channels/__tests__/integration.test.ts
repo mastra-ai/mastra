@@ -16,6 +16,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger } from '../../logger';
 import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
 import { Mastra } from '../../mastra';
+import { MCPServerBase } from '../../mcp';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
@@ -47,6 +48,40 @@ function createMockAdapter(name: string) {
     parseMessage: (raw: unknown) => raw,
     userName: 'Bot',
   } as any;
+}
+
+class TestMCPServer extends MCPServerBase {
+  convertTools() {
+    return {};
+  }
+  async startStdio() {}
+  async startSSE() {}
+  async startHonoSSE() {
+    return undefined;
+  }
+  async startHTTP() {}
+  async close() {}
+  getServerInfo(): any {
+    return {};
+  }
+  getServerDetail(): any {
+    return {};
+  }
+  getToolListInfo() {
+    return { tools: [] };
+  }
+  getToolInfo() {
+    return undefined;
+  }
+  async executeTool() {
+    return {};
+  }
+  async readResource() {
+    return { contents: [] };
+  }
+  async listResources() {
+    return { resources: [] };
+  }
 }
 
 function createTestAgent(id: string, options?: { channels?: ChannelConfig }) {
@@ -201,6 +236,36 @@ describe('Mastra Channel Integration', () => {
       expect(paths).toContain('/api/custom');
       expect(paths).toContain('/api/agents/bot-1/channels/discord/webhook');
       expect(paths.length).toBe(2);
+    });
+
+    it.each([
+      ['only through an MCP server', false],
+      ['through an MCP server and in agents', true],
+    ])('keeps channel routes of an agent registered %s', (_label, alsoInAgents) => {
+      const agent = createTestAgent('bot-1', {
+        channels: { adapters: { discord: createMockAdapter('discord') } },
+      });
+
+      const mastra = new Mastra({
+        logger: false,
+        ...(alsoInAgents ? { agents: { 'bot-1': agent } } : {}),
+        mcpServers: {
+          mcp: new TestMCPServer({ name: 'mcp', version: '1.0.0', tools: {}, agents: { 'bot-1': agent } }),
+        },
+        storage: new InMemoryStore(),
+        server: {
+          apiRoutes: [
+            {
+              path: '/api/custom',
+              method: 'GET',
+              createHandler: async () => async () => new Response('ok'),
+            },
+          ],
+        },
+      });
+
+      const paths = (mastra.getServer()?.apiRoutes ?? []).map(r => r.path);
+      expect(paths).toEqual(['/api/custom', '/api/agents/bot-1/channels/discord/webhook']);
     });
   });
 

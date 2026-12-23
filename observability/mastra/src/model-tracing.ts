@@ -427,6 +427,11 @@ export class ModelSpanTracker {
   #currentStepSpan?: Span<SpanType.MODEL_STEP>;
   #currentInferenceSpan?: Span<SpanType.MODEL_INFERENCE>;
   #stepHasInference = false;
+  /**
+   * Set when a resumed run replays a step whose model call was traced as it
+   * suspended. The next step opened then gets no inference of its own.
+   */
+  #replaysTracedStep = false;
   #tracksProviderStream = false;
   /**
    * Provider completion of the open MODEL_INFERENCE, held until the processed
@@ -714,7 +719,8 @@ export class ModelSpanTracker {
       return;
     }
 
-    this.#stepHasInference = false;
+    this.#stepHasInference = this.#replaysTracedStep;
+    this.#replaysTracedStep = false;
     const input = extractStepInput(payload);
     this.#currentStepSpan = this.#modelSpan?.createChildSpan({
       name: `step: ${this.#stepIndex}`,
@@ -1472,6 +1478,12 @@ export class ModelSpanTracker {
         case 'object':
         case 'object-result':
           this.#handleObjectChunk(chunk);
+          break;
+
+        case 'tool-call-resumed':
+          if (tracesSuspendedCallBeforeResume() && !this.#currentStepSpan) {
+            this.#replaysTracedStep = true;
+          }
           break;
 
         case 'step-start':

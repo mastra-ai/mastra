@@ -1,3 +1,10 @@
+import type {
+  ResumeTracingContext,
+  SpanSnapshot,
+  SpanType,
+  TracingOptions,
+  TracingPolicy,
+} from '@mastra/core/observability';
 import type { ActivityOptions } from '@temporalio/workflow';
 
 export type WorkflowRuntimeOptions = {
@@ -22,6 +29,19 @@ export type StepWaitingResult = {
   startedAt: number;
 };
 
+/** What a run, a child run or a step needs to put its span in the run's trace. */
+export interface TracingParams {
+  /** The span to go under. A run the client starts has none. */
+  parent?: ResumeTracingContext;
+  /** That span without its input, output and attributes, so the Worker can rebuild it as the parent. */
+  parentSnapshot?: Omit<SpanSnapshot<SpanType>, 'input' | 'output' | 'attributes'>;
+  tracingPolicy?: TracingPolicy;
+  /** The span to start when it is not a step span: a parallel, a branch, a loop, a sleep or a condition. */
+  span?: { type: SpanType; name: string; attributes?: Record<string, unknown> };
+  /** The policy of each workflow in the run that has one, by workflow id. A nested workflow uses its own. */
+  tracingPolicies?: Record<string, TracingPolicy>;
+}
+
 export interface WorkflowExecutionResult {
   status: 'success' | 'running' | 'suspended';
   input: unknown;
@@ -30,6 +50,8 @@ export interface WorkflowExecutionResult {
   steps: Record<string, StepExecutionResult | StepWaitingResult | unknown>;
   suspended?: string[][];
   suspendPayload?: Record<string, unknown>;
+  traceId?: string;
+  spanId?: string;
 }
 
 /** The first detail of a failed step's ApplicationFailure, set by MastraPlugin's Activities. */
@@ -50,6 +72,8 @@ export type StepFailureResult = StepFailureDetails & {
 export interface WorkflowFailureDetails extends StepFailureDetails {
   /** Records of the steps that ran, the failed ones included. */
   steps: Record<string, StepExecutionResult | StepFailureResult | unknown>;
+  traceId?: string;
+  spanId?: string;
 }
 
 /** Options of `.sleep()` / `.sleepUntil()`; a nonempty `id` replaces the generated step id. */
@@ -72,6 +96,8 @@ export type WorkflowRuntime = ((startArgs?: {
   resourceId?: string;
   requestContext?: unknown;
   validateInputs?: boolean;
+  tracing?: TracingParams;
+  tracingOptions?: TracingOptions;
   inputData?: unknown;
   initialState?: unknown;
 }) => Promise<WorkflowExecutionResult>) & {
@@ -99,6 +125,8 @@ export class TemporalExecutionEngine {
     resourceId?: string;
     requestContext?: unknown;
     validateInputs?: boolean;
+    tracing?: TracingParams;
+    tracingOptions?: TracingOptions;
     graph: { id: string; steps: unknown[] };
     input?: unknown;
     initialState?: unknown;

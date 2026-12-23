@@ -2,12 +2,13 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
 import {
   CONTINUATION_STOP_CAUSE_KEY,
   DELEGATION_FAILURE_KEY,
+  FAILED_STEP_USAGE_KEY,
   UPSTREAM_ERROR_MODEL_KEY,
 } from '../../../loop/run-scope-keys';
 import { agentLoopTermination, executionFailureTermination } from '../../../loop/shared/execution-outcome';
@@ -23,6 +24,17 @@ import type { StepTripwireData, MastraOnFinishCallbackContext } from '../../../s
 import type { Step } from '../../../workflows/step';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import type { MastraDBMessage, MessageList } from '../../message-list';
+import {
+  addRunHookUsage,
+  fireRunHooks,
+  runHookError,
+  runHookEventId,
+  runHookLevels,
+  runHookToolCalls,
+  runHookToolResults,
+  runHookUsage,
+} from '../../run-hooks';
+import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
 import { getModelOutputForTripwire } from '../../trip-wire';
@@ -56,6 +68,8 @@ interface MapResultsStepOptions<OUTPUT = undefined> {
   saveQueueManager?: SaveQueueManager;
   authorizeMemory: (permission: MastraFGAPermissionInput, threadId: string) => Promise<void>;
   runScope: PrepareStreamRunScope<OUTPUT>;
+  /** The usage a resumed run had counted before it suspended, from its saved stream state. */
+  resumedUsage?: RunHookUsage;
 }
 
 export function createMapResultsStep<OUTPUT = undefined>({
@@ -75,6 +89,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
   saveQueueManager,
   authorizeMemory,
   runScope,
+  resumedUsage,
 }: MapResultsStepOptions<OUTPUT>): Step<
   string,
   unknown,
@@ -97,6 +112,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // Output only ever merges into the latest message, so that is the only earlier-turn message
     // snapshotted for undoSavedResponseMessages, after client tool output mapping has enriched it.
     let earlierTurnSnapshot: MastraDBMessage | undefined;
+    let onErrorReported = false;
 
     const ensureThreadExists = async () => {
       if (!memoryData.threadExists && !threadCreatedByStep && memory && memoryData.thread) {
@@ -110,6 +126,52 @@ export function createMapResultsStep<OUTPUT = undefined>({
 
         threadCreatedByStep = true;
       }
+    };
+
+    // Run hooks fire where the per-call callbacks do; this engine runs every step in this process.
+    const runHooks = runHookLevels(capabilities.mastra, capabilities.agent, requestContext);
+    const runHookEvent = (kind: string): RunHookEvent => ({
+      eventId: runHookEventId(runId, kind, globalThis.crypto.randomUUID()),
+      mastra: capabilities.mastra,
+      agentId,
+      runId,
+      threadId: memoryData.thread?.id ?? threadIdFromArgs,
+      resourceId,
+      requestContext,
+    });
+    // Undefined until a step is counted.
+    let runUsage: RunHookUsage | undefined = resumedUsage;
+    let errorReported = false;
+    let abortReported = false;
+    let abortReport: Promise<void> | undefined;
+    const reportAbort = async () => {
+      // A run that failed at its deadline ended there; a caller abort after that doesn't end it again.
+      if (abortReported || errorReported) return;
+      abortReported = true;
+      const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
+      await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
+    };
+    const reportError = async (error: unknown) => {
+      // A run the caller aborted ended there; a deadline its own onAbort outlasted doesn't fail it again.
+      if (errorReported || abortReported) return;
+      errorReported = true;
+      // The failed step's usage is added to runUsage only after onError returns. A step that
+      // reported no usage adds nothing; it must not leave earlier totals unknown.
+      const failedStepUsage = runHookUsage(runScope.get(FAILED_STEP_USAGE_KEY));
+      const totalUsage = Object.keys(failedStepUsage).length
+        ? addRunHookUsage(runUsage, failedStepUsage)
+        : (runUsage ?? {});
+      await fireRunHooks(
+        runHooks,
+        'onError',
+        {
+          ...runHookEvent('error'),
+          error: runHookError(error),
+          ...(Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
+          totalUsage,
+        },
+        capabilities.logger,
+      );
     };
 
     const result = {
@@ -146,6 +208,27 @@ export function createMapResultsStep<OUTPUT = undefined>({
           if (saveQueueManager && memoryData.thread?.id) {
             await saveQueueManager.flushMessages(messageList, memoryData.thread.id, memoryConfig);
           }
+        }
+
+        const usage = runHookUsage(props.usage);
+        runUsage = addRunHookUsage(runUsage, usage);
+        // A failed step is reported by onError, which has already fired.
+        if (props.finishReason !== 'error') {
+          await fireRunHooks(
+            runHooks,
+            'onStepFinish',
+            {
+              ...runHookEvent('step-finish'),
+              finishReason: props.finishReason ?? 'unknown',
+              text: props.text ?? '',
+              toolCalls: runHookToolCalls(props.toolCalls),
+              toolResults: runHookToolResults(props.toolResults),
+              usage,
+              totalUsage: { ...runUsage },
+              ...(props.model && { model: { provider: props.model.provider, modelId: props.model.modelId } }),
+            },
+            capabilities.logger,
+          );
         }
 
         return options.onStepFinish?.({ ...props, runId });
@@ -420,7 +503,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
               const requestedModelId = providerModelId(error) ?? failedModel?.modelId;
               const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
               capabilities.logger.error(
-                providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+                ...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
               );
               capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {
@@ -436,6 +519,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
             // root would orphan still-open descendants, and exporters that wait
             // for every span to finish (e.g. Datadog) retain the trace forever.
             agentSpan?.error({ error, ...executionFailureTermination(error), endTree: true });
+            await reportError(error);
+            // Failures after the model finished, like a memory save in an output processor, only arrive
+            // here. Report them to the caller unless onError already saw this run fail.
+            if (!onErrorReported) {
+              onErrorReported = true;
+              // A throwing caller callback must not replace the run's own failure.
+              try {
+                await options.onError?.({ error });
+              } catch (callbackError) {
+                capabilities.logger.error('onError callback threw', { error: callbackError });
+              }
+            }
             return;
           }
 
@@ -460,6 +555,17 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 toolCallId: payload.toolCallId,
               },
             });
+            await fireRunHooks(
+              runHooks,
+              'onSuspend',
+              {
+                ...runHookEvent('suspend'),
+                toolCallId: payload.toolCallId,
+                toolName: payload.toolName,
+                kind: payload.suspendReason === 'tool-call-approval' ? 'approval' : 'suspend',
+              },
+              capabilities.logger,
+            );
             return;
           }
 
@@ -474,10 +580,14 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 output: { status: 'aborted', reason: 'abort' },
               });
               // The aborted finish payload is synthetic; the caller already received onAbort.
+              // The run's stream ends here, past its deadline's reach, so it waits for the abort report.
+              await abortReport;
               return;
             }
 
             agentSpan?.end({ outcome: 'abort', stopReason: 'caller_cancelled', endTree: true });
+            // Aborted after its last step: no loop iteration is left to report it.
+            await reportAbort();
           } else {
             if (context?.outputResultTripwire) {
               await undoSavedResponseMessages({
@@ -526,7 +636,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
                 // Only streaming runs can deliver a `data-thread-title` chunk; `generate()` returns JSON.
                 writer: modelMethodType === 'stream' ? context?.writer : undefined,
                 abortSignal: options.abortSignal,
-                onTitleGenerated: options.memory?.onTitleGenerated,
+                onTitleGenerated: async (title: string) => {
+                  const threadId = result.threadId;
+                  if (threadId) {
+                    await fireRunHooks(
+                      runHooks,
+                      'onTitleGenerated',
+                      { ...runHookEvent('title'), threadId, title },
+                      capabilities.logger,
+                    );
+                  }
+                  await options.memory?.onTitleGenerated?.(title);
+                },
                 waitUntil: options.serverless?.waitUntil,
               });
             } catch (e) {
@@ -550,6 +671,18 @@ export function createMapResultsStep<OUTPUT = undefined>({
 
               agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
             }
+
+            await fireRunHooks(
+              runHooks,
+              'onFinish',
+              {
+                ...runHookEvent('finish'),
+                finishReason: payload.finishReason ?? 'unknown',
+                text: payload.text ?? '',
+                totalUsage: payload.totalUsage ? runHookUsage(payload.totalUsage) : (runUsage ?? {}),
+              },
+              capabilities.logger,
+            );
           }
 
           await options?.onFinish?.({
@@ -563,6 +696,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
         onStepFinish: result.onStepFinish,
         onChunk: options.onChunk,
         onError: async ({ error }: { error: Error | string }) => {
+          onErrorReported = true;
           const spanError = error instanceof Error ? error : new Error(String(error));
           // Record the failure without preempting model usage/output finalization.
           // The stream owner notifies tracing separately if no finish will follow.
@@ -571,9 +705,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
             ...executionFailureTermination(error),
             endSpan: false,
           });
+          await reportError(error);
           await options.onError?.({ error });
         },
-        onAbort: options.onAbort,
+        onAbort: async (event: { steps: any[]; text?: string }) => {
+          // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
+          // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
+          if (options.abortSignal?.aborted) abortReport = reportAbort();
+          await options.onAbort?.(event);
+        },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
       },

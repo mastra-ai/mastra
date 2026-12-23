@@ -98,9 +98,6 @@ function Conversation({ scenario, onReset }: { scenario: Scenario; onReset: () =
                 <div className="flex flex-col gap-2">
                   {activeTurn?.review && (
                     <TaskList
-                      defaultOpen={false}
-                      hideWhenComplete={false}
-                      scrollActiveIntoView={false}
                       tasks={[
                         {
                           id: 'inspect',

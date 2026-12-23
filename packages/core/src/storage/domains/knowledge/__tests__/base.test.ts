@@ -47,6 +47,7 @@ describe('Knowledge storage base', () => {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      pageRecordsV1: true,
       supportsPageRekey: true,
       supportsExpectedParent: true,
       serializedWriteTransactions: true,

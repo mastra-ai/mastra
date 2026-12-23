@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Event } from '@mastra/core/events';
 import { afterEach, describe, expect, it } from 'vitest';
-import { makeOutageProxy, makeXaddDropProxy, REDIS_URL, waitFor } from '../test-fixtures/harness';
+import { makeLoadingProxy, makeOutageProxy, makeXaddDropProxy, REDIS_URL, waitFor } from '../test-fixtures/harness';
 import { PublishRetryBudgetExhaustedError, RedisStreamsPubSub } from './index';
 
 // A dropped connection fails the XADD in flight on it. node-redis reconnects
@@ -213,4 +213,54 @@ describe('publish gives up when Redis stays down after the drop', () => {
     expect(proxy.dropped).toBe(true);
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   }, 15_000);
+});
+
+// During a cluster or proxy failover the server answers writes with an error
+// reply instead of dropping the connection. Publish must retry those too, or a
+// terminal event published in that window is lost (#32977).
+describe('publish retries failover error replies', () => {
+  const cleanups: Array<() => Promise<unknown>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!().catch(() => {});
+  });
+
+  it.each([
+    'READONLY You cannot write against a read only replica.',
+    'MOVED 3999 127.0.0.1:6381',
+    'TRYAGAIN Multiple keys request during rehashing of slot',
+    'CLUSTERDOWN The cluster is down',
+    'MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to no',
+    'ERR server closed connection',
+  ])(
+    'delivers an event published while the server replies %s',
+    async reply => {
+      const realUrl = new URL(REDIS_URL);
+      const proxy = makeLoadingProxy({ host: realUrl.hostname, port: Number(realUrl.port || 6379) }, reply);
+      cleanups.push(() => proxy.close());
+      const keyPrefix = `publish-failover-${randomUUID()}`;
+      const publisher = new RedisStreamsPubSub({ url: `redis://127.0.0.1:${await proxy.listening}`, keyPrefix });
+      cleanups.push(() => publisher.close());
+      const subscriber = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50 });
+      cleanups.push(() => subscriber.close());
+
+      const received: Event[] = [];
+      await subscriber.subscribe('topic', async (event, ack) => {
+        received.push(event);
+        await ack?.();
+      });
+      // Connect the publisher before the failover starts.
+      await publisher.publish('topic', { type: 'warmup', runId: 'run-1', data: {} });
+      await waitFor(async () => received.length === 1, 10_000);
+
+      const failover = proxy.restart(1_500);
+      await publisher.publish('topic', { type: 'finish', runId: 'run-1', data: { n: 1 } });
+      await failover;
+
+      expect(proxy.loadingReplies).toBeGreaterThan(0);
+      await waitFor(async () => received.length === 2, 10_000);
+      expect(received[1]!.type).toBe('finish');
+    },
+    30_000,
+  );
 });

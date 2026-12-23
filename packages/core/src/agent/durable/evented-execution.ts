@@ -8,6 +8,7 @@ import { matchesRunFence } from '../../storage/run-fencing';
 import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
 import type { Agent } from '../agent';
 import { AgentStreamEventTypes } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import {
@@ -33,6 +34,8 @@ import {
 import { closeStoredSignalRun } from './stored-signal-drain';
 import { emitErrorEvent } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
+import type { DurableAgenticWorkflowInput } from './types';
+import { fireDurableErrorHooks } from './utils/fire-run-hooks';
 
 type Participant = { fence: Promise<ExecutionFence | undefined>; stop: (interrupt?: boolean) => Promise<void> };
 const PARTICIPANTS = createRunScopeKey<Map<string, Participant>>('durable-evented-execution-participants');
@@ -392,11 +395,35 @@ function failurePartOf(runId: string, failure: unknown, generation: number | und
     type: AgentStreamEventTypes.ERROR,
     runId,
     data: {
-      error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+      error: errorEventFieldsOf(error),
       ...(reject ? { delivery: 'reject' as const } : {}),
     },
     ...(generation === undefined ? {} : { generation }),
   };
+}
+
+/** `AgentThreadStreamRuntime.announceThreadAvailable`, from the worker that saved the suspension. */
+async function announceThreadAvailableFromWorker(
+  mastra: Mastra,
+  event: Event,
+  claim: DurableExecutionClaim,
+): Promise<void> {
+  const input = event.data?.stepResults?.input;
+  if (!input?.holdsThreadInStorage) return;
+
+  const { agentId } = claim;
+  const streamId = claim.threadStream?.streamId;
+  const { threadId, resourceId } = input.state ?? {};
+  if (!agentId || !streamId || !threadId) return;
+
+  const { runId } = event;
+  const announce = async () => {
+    const pubsub = mastra.getAgentById(agentId).getPubSub() ?? mastra.pubsub;
+    await agentThreadStreamRuntime.publishProducedRunSuspended(pubsub, { threadId, resourceId }, { runId, streamId });
+  };
+  await boundedThreadWrite(announce, error => {
+    mastra.getLogger()?.warn('Failed to announce that a parked durable run gave up its claim', { runId, error });
+  });
 }
 
 /** Called only after the root terminal handler has persisted and published its outcome. */
@@ -429,15 +456,16 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     // order the failure handler resolves it: a failure published for a delivery that ran out carries it only in
     // `stepResults.__state`. On storage v2 such a failure carries neither the run's input nor its state, so the
     // processor passes the event as its dispatch filled it in from the stored run, before the handler deleted it.
-    // The close takes no run fence: one that races a takeover of this run id comes from a run that lost its thread,
-    // which the thread lease and the step guards stop, and storage leaves a second live run on a thread unguarded.
     const data = event.data ?? {};
+    // The fence stops a late close from freeing a thread that a newer run holds.
+    const closeFence = claim.memoryFenced ? fence : undefined;
     const closing = closeStoredSignalRun({
       mastra,
       runId: event.runId,
       input: data.stepResults?.input,
       requestContext: context,
       state: data.stepResults?.__state ?? data.state,
+      fence: closeFence,
     });
     if (closing) await closing;
   }
@@ -447,6 +475,24 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
       failure?.code === DURABLE_STOP_WHEN_ERROR_ID || failure?.id === DURABLE_STOP_WHEN_ERROR_ID ? 'reject' : undefined;
     // Published outside any producer queue, so its thread part is written here, first, as the queue would.
     await writeSettleFailurePart(mastra, event, claim, failure);
+    // Before the ERROR event reports the failure to the caller, as on the regular loop.
+    const input = event.data?.stepResults?.input as Partial<DurableAgenticWorkflowInput> | undefined;
+    const agentId = claim.agentId ?? input?.agentId;
+    if (agentId) {
+      await fireDurableErrorHooks(
+        {
+          mastra,
+          agentId,
+          runId: event.runId,
+          threadId: claim.threadId ?? input?.state?.threadId,
+          resourceId: claim.resourceId ?? input?.state?.resourceId,
+          requestContext: context,
+        },
+        { agentVersionId: input?.agentVersionId, logger: mastra.getLogger?.() },
+        error,
+        getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage,
+      );
+    }
     await emitErrorEvent(mastra.pubsub, event.runId, error, claim.generation, delivery);
   }
   // Storage-backed deletes are fenced; lease-only stores retain their existing best-effort write guarantees.
@@ -462,6 +508,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   // After the run's last run-stream event (finalize's FINISH went out inside its step, a failure's ERROR above) and
   // before the lease release, so a follower never sees the thread free while the run still looks live.
   await publishProducedRunEnd(mastra, event);
+  if (event.type === 'workflow.suspend') await announceThreadAvailableFromWorker(mastra, event, claim);
   if (claim.threadId && event.type !== 'workflow.suspend') {
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,

@@ -1,3 +1,4 @@
+import { MastraError } from '@internal/core/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardSchemaToJSONSchema } from '../../schema';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
@@ -104,6 +105,56 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     );
   });
 
+  const page = 'policy:acme#refund-policy';
+  it.each([
+    ['knowledge_read', { page: 'missing' }, 'PAGE_NOT_FOUND'],
+    ['knowledge_note', { op: 'remove', note: 'missing' }, 'NOTE_NOT_FOUND'],
+    ['knowledge_page', { op: 'write', scope: 'missing:acme', name: 'New' }, 'UNDECLARED_SCOPE'],
+    ['knowledge_read', { page, section: 'Missing' }, 'SECTION_NOT_FOUND'],
+    ['knowledge_read', { page, section: 'One', from: { line: 4 } }, 'SECTION_START_OUT_OF_RANGE'],
+    ['knowledge_search', { query: 'test', in: page }, 'SEARCH_NOT_SEQUENCE'],
+    ['knowledge_read', { page, sequence: { limit: 1 } }, 'READ_NOT_SEQUENCE'],
+    ['knowledge_read', { page, section: 'One', outline: true }, 'INCOMPATIBLE_READ_OPTIONS'],
+    ['knowledge_activity', {}, 'ACTIVITY_BOUND_REQUIRED'],
+    ['knowledge_activity', { since: '2026-02-02', until: '2026-02-01' }, 'ACTIVITY_RANGE_INVALID'],
+    ['knowledge_list', { cursor: 'bad' }, 'CURSOR_INVALID'],
+    ['knowledge_list', { cursor: 'p' }, 'CURSOR_INVALID'],
+    ['knowledge_sequence', { op: 'append', in: page, body: 'Item' }, 'WRITE_NOT_SEQUENCE'],
+    ['knowledge_pin', { op: 'pin', page, audience: ['missing:acme'] }, 'UNDECLARED_SCOPE'],
+    ['knowledge_activity', { since: 'nope' }, 'ACTIVITY_BOUND_INVALID'],
+    [
+      'knowledge_read',
+      { page: 'policy:acme#ordered', sequence: { since: '2026-02-01T00:00:00Z' } },
+      'INCOMPATIBLE_READ_OPTIONS',
+    ],
+    ['knowledge_activity', { since: '2026-02-02', cursor: 'bad' }, 'CURSOR_INVALID'],
+    ['knowledge_read', { page, linksCursor: 'bad' }, 'CURSOR_INVALID'],
+  ] as const)('identifies %s failures by stable code (%s, %s)', async (tool, input, code) => {
+    await admin().page({ op: 'write', page, body: '# One\ntest\n# Two\nend' });
+    if ('page' in input && input.page === 'policy:acme#ordered') {
+      await admin().page({
+        op: 'write',
+        scope: 'policy:acme',
+        key: 'ordered',
+        name: 'Ordered',
+        sequence: { orderBy: 'position' },
+      });
+    }
+    const error = await admin()
+      .call(tool, input)
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(MastraError);
+    if (!(error instanceof MastraError)) throw error;
+    if (code === 'PAGE_NOT_FOUND') expect(error.message).toContain('missing');
+    const serialized = JSON.stringify([error, error.toJSONDetails(), String(error)]);
+    expect(serialized).not.toMatch(/missing|policy:acme|refund-policy/i);
+    Object.defineProperty(error, 'message', { value: 'Different wording' });
+    expect(JSON.stringify([error, error.toJSONDetails(), String(error)])).toBe(serialized);
+    expect(error.id).toBe(`KNOWLEDGE_${code}`);
+    expect(error.toJSON().code).toBe(error.id);
+  });
+
   it('1: support reads the org policy but cannot edit it by key, id or exact name; the policy admin can', async () => {
     await admin().page({ op: 'write', page: 'policy:acme#refund-policy', body: 'Refunds over $500 need approval.' });
     const read = await support().read('policy:acme#refund-policy');
@@ -136,16 +187,39 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       ).rejects.toThrow('lives in scope "policy:acme"; editing it takes that scope or none. Use op "move"');
     }
     expect(await store.getScopesByAddress(['team-public:acme:made-up'])).toEqual([]);
-    for (const extra of [{ parent: 'policy:acme' }, { key: 'other' }]) {
+    for (const extra of [{ parent: 'kb-internal:acme' }, { parent: 'nonsense' }, { key: 'other' }]) {
       await expect(
         admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', ...extra, body: 'x' }),
-      ).rejects.toThrow('Editing a page takes no parent or key; use op "move" to relocate it.');
+      ).rejects.toThrow('Editing a page takes only its current parent and key, or neither');
     }
     // Naming its own scope grants nothing: a viewer is still refused.
     await expect(
       support().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'x' }),
     ).rejects.toThrow(/needs editor on "policy:acme"; this run has viewer/);
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('v2');
+  });
+
+  it('an edit may repeat the parent and key the page already has (#33688)', async () => {
+    await admin().page({ op: 'write', page: 'policy:acme#refund-policy', body: 'v0' });
+    const home = (await admin().read('policy:acme')).page;
+    const place = [
+      { parent: 'policy:acme' },
+      { parent: home.id },
+      { key: 'refund-policy' },
+      { scope: 'policy:acme', parent: 'policy:acme', key: 'refund-policy' },
+    ];
+    for (const [i, same] of place.entries()) {
+      await admin().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, body: `v${i + 1}` });
+      expect((await admin().read('policy:acme#refund-policy')).page.body).toBe(`v${i + 1}`);
+    }
+    // A page that doesn't exist is reported as missing, not as a move.
+    await expect(
+      admin().page({ op: 'write', page: 'policy:acme#no-such-page', key: 'no-such-page', body: 'x' }),
+    ).rejects.toThrow(/not found/i);
+    // Naming its own place grants nothing: a viewer is still refused.
+    await expect(
+      support().page({ op: 'write', page: 'policy:acme#refund-policy', key: 'refund-policy', body: 'x' }),
+    ).rejects.toThrow(/needs editor on "policy:acme"; this run has viewer/);
   });
 
   it('a first edit of a declared page naming its uncreated scope creates it, as without scope; another scope creates nothing', async () => {
@@ -161,6 +235,24 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     await admin().page({ op: 'write', page: 'policy:acme#refund-policy', scope: 'policy:acme', body: 'First.' });
     expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
   });
+
+  it.each([{ key: 'refund-policy' }, { parent: 'policy:acme' }, { parent: 'policy:acme', key: 'refund-policy' }])(
+    'a first edit of a declared page in an uncreated scope may repeat its place: %o (#33688)',
+    async same => {
+      for (const other of [{ key: 'other' }, { parent: 'kb-internal:acme' }]) {
+        await expect(
+          admin().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, ...other, body: 'x' }),
+        ).rejects.toThrow(/not found/);
+      }
+      await expect(
+        support().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, body: 'x' }),
+      ).rejects.toThrow(/not found|needs editor/);
+      expect(await store.getScopesByAddress(['policy:acme'])).toEqual([]);
+
+      await admin().page({ op: 'write', page: 'policy:acme#refund-policy', ...same, body: 'First.' });
+      expect((await admin().read('policy:acme#refund-policy')).page.body).toBe('First.');
+    },
+  );
 
   it('reading a scope that was never created is not found and creates nothing', async () => {
     const eng = as('eng', ['org:acme', 'team:acme:eng']);

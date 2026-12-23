@@ -194,7 +194,7 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
       name: 'publishRetryBudgetMs',
       type: 'number',
       description:
-        'How long, in milliseconds, `publish` keeps retrying a write that failed with a transient connection error, such as a closed socket, `ECONNRESET`, or Redis answering `LOADING` after a restart. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` instead of hanging. `PublishRetryBudgetExhaustedError` is exported from `@mastra/redis-streams`. `0` makes one attempt and never retries. The largest value is `2147483647`.',
+        'How long, in milliseconds, `publish` keeps retrying a write that failed with a transient connection error, such as a closed socket, `ECONNRESET`, or Redis answering `LOADING` after a restart. It also retries the failover replies `MOVED`, `ASK`, `READONLY`, `TRYAGAIN`, `CLUSTERDOWN`, `MASTERDOWN`, and `ERR server closed connection` from a proxy. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` instead of hanging. `PublishRetryBudgetExhaustedError` is exported from `@mastra/redis-streams`. `0` makes one attempt and never retries. The largest value is `2147483647`.',
       isOptional: true,
       defaultValue: '120000',
     },

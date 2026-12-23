@@ -62,6 +62,7 @@ export type ScenarioName =
   | 'connect-command'
   | 'commit-attribution-prompt'
   | 'codex-fast-model-picker'
+  | 'model-picker-order'
   | 'custom-config-dir'
   | 'custom-pack-import-overwrite'
   | 'custom-pack-import-rename'

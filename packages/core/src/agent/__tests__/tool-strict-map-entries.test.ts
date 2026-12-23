@@ -5,7 +5,7 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 
 /**
- * Story: OpenAI strict mode cannot express a map, so it is sent as `{ key, value }` entries. When another tool makes
+ * Story: OpenAI strict mode cannot express a map, so it is sent as `{ key, value }` entries. When the caller makes
  * an AI SDK v5 request strict, a tool built without strict gets that rewrite too, and must still receive its map.
  */
 function openAIModelCalling(toolName: string, input: unknown) {
@@ -54,6 +54,7 @@ async function run(strict: boolean | undefined, inputSchema: z.ZodTypeAny, input
     name: 'flags',
     instructions: 'Set flags.',
     model: openAIModelCalling('set_flags', input),
+    defaultOptions: { providerOptions: { openai: { strictJsonSchema: true } } },
     tools: { set_flags: setFlags, lookup },
   });
   const result = await agent.generate('Set color=red.', { maxSteps: 2 });

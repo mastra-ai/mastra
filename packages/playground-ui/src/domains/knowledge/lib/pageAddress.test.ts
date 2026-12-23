@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { KnowledgePagePayload } from '../pageTypes';
-import { scopeSource, scopeTitle } from './pageAddress';
+import { pagePath, scopeSource, scopeTitle } from './pageAddress';
 import { ConfluenceIcon, LinearIcon, NotionIcon, ZendeskIcon } from '@/ds/icons';
 
 function scope(address: string, name = address): KnowledgePagePayload {
@@ -106,5 +106,52 @@ describe('scopeSource', () => {
 
   it('does not treat inherited object keys as sources', () => {
     expect(scopeSource(scope('constructor:a:b'))).toBeUndefined();
+  });
+});
+
+describe('pagePath with an importer root', () => {
+  it('names a scope and the root page that shares its name once', () => {
+    const linear: KnowledgePagePayload = { ...scope('linear:lin_1'), id: 's', displayLabel: 'Linear' };
+    const child = (id: string, parentId: string, name: string): KnowledgePagePayload => ({
+      ...linear,
+      id,
+      scopeId: linear.id,
+      parentId,
+      isScope: false,
+      address: undefined,
+      name,
+      key: name.toLowerCase(),
+    });
+    const root = child('r', 's', 'Linear');
+    const leaf = child('l', 'r', 'Plan');
+    const byId = new Map([linear, root, leaf].map(page => [page.id, page]));
+    expect(pagePath(leaf, byId)).toBe('Linear');
+  });
+
+  it('keeps two ordinary ancestors that share a name', () => {
+    const acme: KnowledgePagePayload = { ...scope('org:acme', 'Acme'), id: 'acme' };
+    const page = (id: string, parentId: string, name: string): KnowledgePagePayload => ({
+      ...acme,
+      id,
+      scopeId: acme.id,
+      parentId,
+      isScope: false,
+      address: undefined,
+      name,
+      key: id,
+    });
+    const outer = page('outer', 'acme', 'Support');
+    const inner = page('inner', 'outer', 'Support');
+    const faq = page('faq', 'inner', 'FAQ');
+    const byId = new Map([acme, outer, inner, faq].map(each => [each.id, each]));
+    expect(pagePath(faq, byId)).toBe('Acme › Support › Support');
+  });
+
+  it('keeps an ordinary page named like the scope it sits in', () => {
+    const acme: KnowledgePagePayload = { ...scope('org:acme', 'Acme'), id: 'acme', scopeId: 'acme' };
+    const about = { ...acme, id: 'about', parentId: 'acme', isScope: false, address: undefined, key: 'acme' };
+    const faq = { ...about, id: 'faq', parentId: 'about', name: 'FAQ', key: 'faq' };
+    const byId = new Map([acme, about, faq].map(each => [each.id, each]));
+    expect(pagePath(faq, byId)).toBe('Acme › Acme');
   });
 });

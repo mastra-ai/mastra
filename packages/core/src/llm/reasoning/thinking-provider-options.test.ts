@@ -27,4 +27,14 @@ describe('thinkingProviderOptions', () => {
       openrouter: { reasoning: { effort: 'medium' } },
     });
   });
+
+  it.each(['xhigh', 'max'] as const)('lowers %s to the highest effort the provider accepts', level => {
+    expect(thinkingProviderOptions('snowflake-cortex/openai-gpt-5', level)).toEqual({
+      snowflakeCortex: { reasoningEffort: 'high' },
+    });
+    expect(thinkingProviderOptions('snowflake-cortex/claude-sonnet-4-5', level)).toEqual({
+      snowflakeCortex: { reasoning: { effort: 'high' } },
+    });
+    expect(thinkingProviderOptions('groq/openai/gpt-oss-120b', level)).toEqual({ groq: { reasoningEffort: 'high' } });
+  });
 });

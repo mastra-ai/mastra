@@ -42,6 +42,13 @@ const FAILURE_METADATA = {
     autoRetry: false,
     label: 'Add an organization model key to run this automatically',
   },
+  // Nobody chose a model and no provider is connected in the run's credential scope. Trying again
+  // cannot add either, so the dispatcher stops at once; a person retries after changing the settings.
+  run_model_missing: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'No model is set for this run',
+  },
   // The provider account is out of allowance, so replaying the whole run only burns attempts: the
   // request reaches the provider the same way every time. Stop after one attempt and let a person
   // retry once the limit resets or after they shrink the request.

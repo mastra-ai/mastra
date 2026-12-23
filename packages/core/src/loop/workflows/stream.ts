@@ -61,7 +61,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
     start: async (streamController: ReadableStreamDefaultController<ChunkType<OUTPUT>>) => {
       let totalTimeoutSignal: AbortSignal | undefined;
       const resolveStepTool = (toolName: string) => {
-        const tools = rest.mastra?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
+        const tools = (rest.mastra ?? rest.snapshotMastra)?.__getRunScope(runId)?.get(STEP_TOOLS_KEY) ?? rest.tools;
         return tools?.[toolName] ?? findProviderToolByName(tools, toolName);
       };
       // Stamp and trace chunks when the loop produces them; consumers may read them much later.
@@ -370,25 +370,27 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
         ...restWithTimeoutSignal,
       });
 
-      if (rest.mastra) {
+      // An agent not registered on a Mastra still keeps its snapshots (for approval/resume) in an in-memory one.
+      const snapshotHost = rest.mastra ?? rest.snapshotMastra;
+      if (snapshotHost) {
         // Register as internal so the evented engine's event processor can
         // resolve `agentic-loop` by id via __hasInternalWorkflow/getWorkflowById.
         // Scope by runId so concurrent/nested agent invocations (parent + sub-agent
         // each owning their own agentic-loop instance with distinct controller and
         // agentId closures) don't clobber each other in the global id-keyed registry.
         // __registerInternalWorkflow also calls __registerMastra under the hood.
-        rest.mastra.__registerInternalWorkflow(agenticLoopWorkflow, runId);
+        snapshotHost.__registerInternalWorkflow(agenticLoopWorkflow, runId);
         // Hydrate the RunScope from the bootstrap `_internal` bag. Done right
         // after registration so the scope is the single source of truth for
         // non-serializable state by the time any step runs. The scope's
         // refcount is owned by the internal-workflow registration above —
         // no separate release needed here.
-        hydrateRunScopeFromInternal(rest.mastra, runId, _internal);
+        hydrateRunScopeFromInternal(snapshotHost, runId, _internal);
         // A scope kept alive across suspension still holds the previous request's step tools,
         // which close over that request's requestContext. Rebuild them for this call, so the
         // suspended call never runs with the previous caller's context. The processors do not run
         // again before the call resumes, so the tools they added are rebuilt, not dropped (#27544).
-        const runScope = rest.mastra.__getRunScope(runId);
+        const runScope = snapshotHost.__getRunScope(runId);
         const previousStepTools = resumeContext ? runScope?.get(STEP_TOOLS_KEY) : undefined;
         if (previousStepTools) {
           runScope!.set(STEP_TOOLS_KEY, refreshStepToolsForCaller(previousStepTools, rest.tools ?? {}, requestContext));
@@ -405,7 +407,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
       const deleteRunSnapshots = async () => {
         try {
           await agenticLoopWorkflow.deleteWorkflowRunById(runId);
-          const workflowsStore = await rest.mastra?.getStorage()?.getStore('workflows');
+          const workflowsStore = await snapshotHost?.getStorage()?.getStore('workflows');
           await workflowsStore?.deleteWorkflowRunById({ runId, workflowName: AGENTIC_EXECUTION_WORKFLOW_ID });
         } catch (error) {
           rest.logger?.warn('Failed to delete agentic-loop snapshot rows after terminal state', { runId, error });
@@ -614,7 +616,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
         await stopGoalActivity({ agentId, runId, now: _internal?.now });
         await resumeContext?.claim?.release();
         if (!keepRegisteredForResume) {
-          rest.mastra?.__unregisterInternalWorkflow(agenticLoopWorkflow.id, runId);
+          snapshotHost?.__unregisterInternalWorkflow(agenticLoopWorkflow.id, runId);
         }
       }
     },

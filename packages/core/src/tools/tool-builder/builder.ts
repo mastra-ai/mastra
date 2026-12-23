@@ -282,15 +282,18 @@ function buildJsonOverrideSchema(
  * A remote MCP tool's error text is written by the server and can echo the submitted arguments
  * (Issue #29318). The model still receives it; the tracked exception records only its id.
  * Covers every MCPClient tool failure (execution, task failure, cancellation, polling).
+ * A refused Knowledge call is recorded the same way, as its text can quote page names.
  */
 function trackableToolError(mastraError: MastraError, err: unknown, model: string): MastraError {
   const id = (err as { id?: unknown } | null)?.id;
-  if (typeof id !== 'string' || !id.startsWith('MCP_CLIENT_TOOL_')) return mastraError;
+  if (typeof id !== 'string') return mastraError;
+  const knowledge = id.startsWith('KNOWLEDGE_');
+  if (!knowledge && !id.startsWith('MCP_CLIENT_TOOL_')) return mastraError;
   return new MastraError({
     id: mastraError.id,
     domain: mastraError.domain as ErrorDomain,
     category: mastraError.category as ErrorCategory,
-    text: `Remote tool failed (${id})`,
+    text: `${knowledge ? 'Knowledge' : 'Remote'} tool failed (${id})`,
     details: { errorMessage: id, model },
   });
 }
@@ -824,6 +827,9 @@ export class CoreToolBuilder extends MastraBase {
                   (resumeSchema
                     ? JSON.stringify(standardSchemaToJSONSchema(toStandardSchema(resumeSchema), { io: 'input' }))
                     : undefined),
+                // The tool's own schema stays validated by the tool (refinements, rebuilt tools); only a
+                // schema the caller chose is persisted for resume validation. (#33166)
+                ...(suspendOptions?.resumeSchema === undefined && resumeSchema ? { __toolResumeSchema: true } : {}),
               };
               return execOptions.suspend?.(args, newSuspendOptions);
             },
@@ -1228,17 +1234,17 @@ export class CoreToolBuilder extends MastraBase {
         modelId: model.modelId,
         supportsStructuredOutputs,
         provider: model.provider,
+        specificationVersion: model.specificationVersion,
       };
 
-      // OpenAI only needs every field listed as required (nullable) in strict mode. Without strict, that rewrite
+      // OpenAI and Groq only need every field listed as required (nullable) in strict mode. Without strict, that rewrite
       // makes the model invent values for fields it should leave out, so a tool that doesn't ask for strict keeps
-      // its optional fields and is sent with `strict: false`. Groq validates tool calls strictly, so it keeps the rewrite.
+      // its optional fields and is sent with `strict: false`.
       // AI SDK v4 (spec v1) OpenAI models with structured outputs send every tool strict and ignore the tool's own flag.
       const v1SendsEveryToolStrict = model.specificationVersion === 'v1' && supportsStructuredOutputs;
       sendsNonStrictToOpenAI =
         toolStrict !== true &&
         !v1SendsEveryToolStrict &&
-        !model.provider.includes('groq') &&
         (new OpenAISchemaCompatLayer(modelInfo).shouldApply() ||
           new OpenAIReasoningSchemaCompatLayer(modelInfo).shouldApply());
       const openAIOptions = { strict: !sendsNonStrictToOpenAI };
@@ -1260,7 +1266,7 @@ export class CoreToolBuilder extends MastraBase {
       parameters && !isZodType(parameters) && !isStandardSchemaWithJSON(parameters)
         ? toStandardSchema(parameters)
         : parameters;
-    // A `strict: false` tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool sends it
+    // A `strict: false` tool is sent as written, but an explicitly strict AI SDK v5 OpenAI request sends it
     // with the strict rewrite anyway (maps as key/value entries, null for left-out fields). Its schema may not be the
     // user's to change, so its arguments are read the way OpenAI sends them; the schema sent is unchanged.
     const validationLayers =

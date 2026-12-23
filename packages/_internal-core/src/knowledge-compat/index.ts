@@ -1,3 +1,4 @@
+import type { MastraError } from '../error';
 import { INDEX_MANIFEST } from './manifest';
 export * from './manifest';
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
@@ -502,6 +503,30 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The error class for refused Knowledge input: `id` is stable, `message` is for the calling tool.
+ * The serialized forms carry the id in place of the message, which can quote references and submitted
+ * text. Takes the caller's `MastraError`, so an adapter that bundles this module still throws errors
+ * that are `instanceof` the one from `@mastra/core/error`.
+ */
+export function createKnowledgeInputErrorClass(
+  Base: typeof MastraError,
+): new (id: `KNOWLEDGE_${Uppercase<string>}`, text: string) => MastraError {
+  return class extends Base {
+    constructor(id: `KNOWLEDGE_${Uppercase<string>}`, text: string) {
+      super({ id, domain: 'TOOL', category: 'USER', text });
+    }
+
+    override toJSON() {
+      return { ...super.toJSON(), message: this.id };
+    }
+
+    override toJSONDetails() {
+      return { ...super.toJSONDetails(), message: this.id };
+    }
+  };
+}
+
 /** The fields of a batch page write (core's `KnowledgePageWrite`) the helpers below read. */
 type KnowledgeBatchWrite = {
   op: 'create' | 'update' | 'move' | 'delete' | 'add-note' | 'remove-note' | 'replace-links';
@@ -773,4 +798,17 @@ export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
     )
   )
     throw new Error('Cannot merge structured pages or strict collections.');
+}
+
+/** Match literal keys, without treating absent properties as JSON null. */
+export function matchesKnowledgeProperties(
+  properties: Record<string, unknown> | null | undefined,
+  filter: Record<string, string | number | boolean | null> | undefined,
+) {
+  return (
+    !filter ||
+    Object.keys(filter).every(
+      key => properties != null && Object.hasOwn(properties, key) && properties[key] === filter[key],
+    )
+  );
 }

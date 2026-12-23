@@ -6,6 +6,7 @@ import { z } from 'zod/v4';
 import { Agent } from '../../agent';
 import { createDurableAgent, DurableAgent } from '../../agent/durable';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { createSignal } from '../../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -115,6 +116,29 @@ function user(id: string, n: number, userId: string): MastraDBMessage {
     },
   };
 }
+
+// The same message as a live agent-controller session stores it.
+function userSignal(id: string, n: number, userId: string, attributes?: Record<string, string>): MastraDBMessage {
+  return createSignal({
+    id,
+    type: 'user',
+    tagName: 'user',
+    contents: id,
+    createdAt: when(n),
+    attributes,
+    providerOptions: { mastra: { channels: { mock: { author: { userId } } } } },
+  }).toDBMessage({ threadId: THREAD_ID, resourceId: RESOURCE_ID });
+}
+
+// A message that was in the platform thread before the agent was first mentioned there.
+function threadHistory(id: string, n: number, userId: string): MastraDBMessage {
+  return userSignal(id, n, userId, { source: 'thread-history' });
+}
+
+const storedAsks = [
+  ['a user row', user],
+  ['a user signal', userSignal],
+] as const;
 
 function pending(toolCallId: string, runId: string) {
   return { pendingToolApprovals: { [toolCallId]: { toolCallId, runId, toolName: 'refund', args: { amount: 10 } } } };
@@ -419,6 +443,28 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
 
     expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'clear-pending', runId: 'clear-run' }]);
   });
+
+  it.each(storedAsks)(
+    'lets only the requester in a shared channel answer after thread history, asking with %s',
+    async (_label, ask) => {
+      const { replacement, click } = await setup(
+        [
+          threadHistory('older-1', 0, 'bob'),
+          threadHistory('older-2', 1, 'carol'),
+          ask('ask', 2, 'alice'),
+          pendingToolCall('approval-metadata', 3, 'call-1', 'run-1'),
+        ],
+        'requester',
+        { isDM: false },
+      );
+
+      await click('tool_approve:call-1', 'bob');
+      expect(replacement.decisions).toEqual([]);
+
+      await click('tool_approve:call-1', 'alice');
+      expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'call-1', runId: 'run-1' }]);
+    },
+  );
 
   it('lets the person in a direct message answer when part of their request names no author', async () => {
     const { replacement, click } = await setup(partlyUnattributed(), 'requester');
@@ -1293,5 +1339,200 @@ describe('approval clicks that resume a real agent run', () => {
     await click(`tool_approve:${TOOL_CALL_ID}`, 'alice');
     await vi.waitFor(async () => expect(await runStatus()).toBeUndefined());
     expect(refunds).toEqual([10]);
+  });
+});
+
+describe('approvalHold: a message while a run waits on an approval', () => {
+  let cleanup: (() => Promise<void>) | undefined;
+
+  afterEach(async () => {
+    await cleanup?.();
+    cleanup = undefined;
+  });
+
+  const HOLD_MS = 120_000;
+
+  async function waiting(messages: MastraDBMessage[]) {
+    const store = new InMemoryStore({ id: 'approval-hold' });
+    const mastra = new Mastra({ storage: store, workers: false, scheduler: { enabled: false }, logger: false });
+    const memory = (await store.getStore('memory')) as MemoryStorage;
+    await memory.saveThread({
+      thread: { id: THREAD_ID, resourceId: RESOURCE_ID, createdAt: when(0), updatedAt: when(0), metadata: {} },
+    });
+    await memory.saveMessages({ messages });
+    const channels = new RecordingChannels({ adapters: { mock: { adapter: createAdapter(false), gateway: false } } });
+    cleanup = () => mastra.shutdown();
+    const notices: Array<{ user: string; text: string }> = [];
+    const chatThread = {
+      id: EXTERNAL_THREAD_ID,
+      isDM: false,
+      mentionUser: (id: string) => `<@${id}>`,
+      postEphemeral: async (user: string, message: { markdown: string }) => {
+        notices.push({ user, text: message.markdown });
+        return { id: 'notice', threadId: EXTERNAL_THREAD_ID, usedFallback: false, raw: {} };
+      },
+    };
+    const write = (sender: string, at: number, { hold = true }: { hold?: boolean } = {}) => {
+      vi.setSystemTime(at);
+      return (channels as any).answerHeldApproval({
+        mastra,
+        chatThread,
+        platform: 'mock',
+        sender,
+        holdMs: hold ? HOLD_MS : undefined,
+        requestContext: new Map(),
+        memory: { thread: THREAD_ID, resource: RESOURCE_ID },
+      });
+    };
+    return { channels, notices, write };
+  }
+
+  const asked = when(1).getTime();
+
+  afterEach(() => vi.useRealTimers());
+
+  it('declines the approval when the person who asked writes again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('alice', asked + 1_000);
+
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toEqual([]);
+  });
+
+  it('tells anyone else, privately, who the run waits on, and leaves the approval waiting', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('bob', asked + 1_000);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+  });
+
+  it('knows who asked when their message is stored as a user signal', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('older', 0, 'bob'),
+      assistant('answer', 1),
+      userSignal('ask', 2, 'alice'),
+      pendingToolCall('approval', 3, 'call-1', 'run-1'),
+    ]);
+    const waitingSince = when(3).getTime();
+
+    await write('bob', waitingSince + 1_000);
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+
+    await write('alice', waitingSince + 2_000);
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toHaveLength(1);
+  });
+
+  it.each(storedAsks)('leaves thread history out of who asked when they are stored as %s', async (_label, ask) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      threadHistory('older-1', 0, 'bob'),
+      threadHistory('older-2', 1, 'carol'),
+      ask('ask', 2, 'alice'),
+      pendingToolCall('approval', 3, 'call-1', 'run-1'),
+    ]);
+    const waitingSince = when(3).getTime();
+
+    await write('bob', waitingSince + 1_000);
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+
+    await write('alice', waitingSince + 2_000);
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+  });
+
+  it('declines the approval for anyone once the hold has run out', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+
+    await write('bob', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
+    expect(notices).toEqual([]);
+  });
+
+  it('times the hold from when this instance posted the card, not when the message was saved', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+    // A long generation: the card went out a minute after its message was saved.
+    (channels as any).pendingApprovalCards.set('call-1', { startedAt: asked + 60_000 });
+
+    await write('bob', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices.map(n => n.user)).toEqual(['bob']);
+  });
+
+  it.each([
+    ['the person who asked, on a private card', 'alice', true, true, false],
+    ['the person who asked, on a requester-only card everyone sees', 'alice', false, false, false],
+    ['anyone else, on a private card', 'bob', true, false, true],
+    ['anyone else, on a requester-only card everyone sees', 'bob', false, false, true],
+  ])(
+    'without approvalHold, a message from %s declines it only when the requester may have lost it, and tells anyone else who it waits on',
+    async (_label, sender, isPrivate, declines, told) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const { channels, notices, write } = await waiting([
+        user('ask', 0, 'alice'),
+        pendingToolCall('approval', 1, 'call-1', 'run-1'),
+      ]);
+      (channels as any).pendingApprovalCards.set('call-1', {
+        private: isPrivate,
+        requesterOnly: true,
+        startedAt: asked,
+      });
+
+      await write(sender, asked + 1_000, { hold: false });
+
+      expect(channels.decisions).toEqual(declines ? [{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }] : []);
+      expect(notices).toEqual(told ? [{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }] : []);
+    },
+  );
+
+  it('without approvalHold, says nothing to anyone about a card everyone may answer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      pendingToolCall('approval', 1, 'call-1', 'run-1'),
+    ]);
+    (channels as any).pendingApprovalCards.set('call-1', { private: false, requesterOnly: false, startedAt: asked });
+
+    await write('bob', asked + 1_000, { hold: false });
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it('does nothing once the approval has been answered', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      user('ask', 0, 'alice'),
+      answeredToolCall('approval', 1, 'call-1'),
+      assistant('reply', 2),
+    ]);
+
+    await write('alice', asked + HOLD_MS);
+
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([]);
   });
 });

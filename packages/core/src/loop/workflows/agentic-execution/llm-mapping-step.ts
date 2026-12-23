@@ -35,12 +35,13 @@ import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-tran
 import type { OuterLLMRun } from '../../types';
 import { deserializeToolError, getSubAgentErrorResult } from '../errors';
 import { llmIterationOutputSchema, toolCallOutputSchema } from '../schema';
+import { unpackStepResponseMessages } from '../step-response-messages';
 
 export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = undefined>(
   { models, _internal, ...rest }: OuterLLMRun<Tools, OUTPUT>,
   llmExecutionStep: any,
 ) {
-  const scopeCtx: RunScopeContext = { mastra: rest.mastra, runId: rest.runId, _internal };
+  const scopeCtx: RunScopeContext = { mastra: rest.mastra ?? rest.snapshotMastra, runId: rest.runId, _internal };
   /**
    * Output processor handling for tool-result and tool-error chunks.
    *
@@ -64,6 +65,7 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
           logger: rest.logger,
           agentName: 'LLMMappingStep',
           processorStates: rest.processorStates,
+          readOnlyDurableState: true,
           agent: rest.agent,
         })
       : undefined;
@@ -171,7 +173,14 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
     inputSchema: z.array(toolCallOutputSchema),
     outputSchema: llmIterationOutputSchema,
     execute: async ({ inputData, getStepResultAsync, bail }) => {
-      const initialResult = await getStepResultAsync(llmExecutionStep);
+      let initialResult = await getStepResultAsync(llmExecutionStep);
+      if (initialResult?.output?.steps) {
+        // A resumed run reads this result from its snapshot, which stores the steps packed.
+        const steps = unpackStepResponseMessages(initialResult.output.steps);
+        if (steps !== initialResult.output.steps) {
+          initialResult = { ...initialResult, output: { ...initialResult.output, steps } };
+        }
+      }
       // A tool finished the run's work (a channel reply marked final). Taken on every path
       // out of this step, so a request context reused by a later run carries no stale mark.
       const toolEndedRun = takeEndRunAfterStep(rest.requestContext);

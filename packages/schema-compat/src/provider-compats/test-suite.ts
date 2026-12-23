@@ -6,6 +6,19 @@ import type { SchemaCompatLayer } from '../schema-compatibility';
 
 type SuccessResult<T = unknown> = StandardSchemaV1.SuccessResult<T>;
 
+export function testArrayWithoutItems(layer: SchemaCompatLayer) {
+  it('validates array arguments without an items schema', async () => {
+    const compat = layer.processToCompatSchema({
+      type: 'object',
+      properties: { values: { type: 'array' } },
+      required: ['values'],
+    });
+    const value = { values: ['x', null, { nested: 1 }] };
+    expect(await compat['~standard'].validate(value)).toEqual({ value });
+    expect((await compat['~standard'].validate({ values: 'x' })).issues).toBeDefined();
+  });
+}
+
 /**
  * Universal test suite — works for ALL providers.
  * Tests JSON schema generation, shouldApply, passthrough/additionalProperties,

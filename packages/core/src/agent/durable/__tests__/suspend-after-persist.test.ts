@@ -11,6 +11,7 @@ import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
+import { consumeText, createGate, createRestartScenario } from './restart-harness';
 
 function toolCallModel() {
   return new MockLanguageModelV2({
@@ -292,3 +293,107 @@ describe.each([
     }
   });
 });
+
+describe.each(['durable', 'evented-fallback', 'evented'] as const)(
+  'suspension of a recovered run (#30633): %s',
+  kind => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('shows the suspension only once it is saved', async () => {
+      const runId = `recover-suspend-${kind}`;
+      const gate = createGate();
+      let writes: { saved: boolean } | undefined;
+      const savedWhenSeen: (boolean | undefined)[] = [];
+      const scenario = createRestartScenario({
+        kind,
+        runId,
+        onRecoveredChunk: (chunk, { agent }) => {
+          if (chunk.type !== 'tool-call-suspended') return;
+          savedWhenSeen.push(writes?.saved);
+          // Answer once the suspension is saved, so the recovered stream can finish.
+          void vi
+            .waitFor(() => expect(writes?.saved).toBe(true))
+            .then(() => agent.resume(runId, { answer: 'the blue one' }));
+        },
+        build: ({ core, generation, storage }) => {
+          if (generation === 2) writes = interceptSuspendedWrites(storage.stores.workflows, 'delay');
+          return new core.Agent({
+            id: 'support',
+            name: 'support',
+            instructions: 'help',
+            model: new MockLanguageModelV2({
+              doStream: async ({ prompt }) => {
+                const done = prompt.flatMap(message =>
+                  Array.isArray(message.content)
+                    ? message.content.flatMap(part => (part.type === 'tool-result' ? [part.toolName] : []))
+                    : [],
+                );
+                const next = !done.includes('lookup')
+                  ? { toolCallId: 'call-1', toolName: 'lookup', input: '{}' }
+                  : !done.includes('askUser')
+                    ? { toolCallId: 'call-2', toolName: 'askUser', input: '{"question":"which order?"}' }
+                    : undefined;
+                return {
+                  stream: convertArrayToReadableStream<any>([
+                    { type: 'stream-start', warnings: [] },
+                    ...(next
+                      ? [{ type: 'tool-call', ...next }]
+                      : [
+                          { type: 'text-start', id: 't' },
+                          { type: 'text-delta', id: 't', delta: 'done' },
+                          { type: 'text-end', id: 't' },
+                        ]),
+                    {
+                      type: 'finish',
+                      finishReason: next ? 'tool-calls' : 'stop',
+                      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    },
+                  ]),
+                };
+              },
+            }) as LanguageModelV2,
+            tools: {
+              lookup: core.createTool({
+                id: 'lookup',
+                description: 'Look up orders',
+                inputSchema: z.object({}),
+                execute: async () => {
+                  if (generation === 1) await gate.wait();
+                  return { orders: 2 };
+                },
+              }),
+              askUser: core.createTool({
+                id: 'askUser',
+                description: 'Ask the user',
+                inputSchema: z.object({ question: z.string() }),
+                suspendSchema: z.object({ question: z.string() }),
+                resumeSchema: z.object({ answer: z.string() }),
+                execute: async (input: { question: string }, context: any) =>
+                  context.agent.resumeData ?? context.agent.suspend({ question: input.question }),
+              }),
+            },
+          });
+        },
+      });
+      let originalText: Promise<string> | undefined;
+      try {
+        const original = await scenario.start(async ({ agent }) => {
+          originalText = consumeText(await agent.stream('where is my order', { runId, maxSteps: 5 }));
+          // Graph 1 is abandoned at the checkpoint; only the recovered run is asserted on.
+          originalText.catch(() => {});
+          return originalText;
+        });
+        await gate.reached;
+        const recovered = await scenario.restart(await original.checkpoint());
+
+        expect(recovered.streamErrors).toEqual([]);
+        expect(savedWhenSeen).toEqual([true]);
+        expect(recovered.text).toBe('done');
+      } finally {
+        await scenario.stop();
+      }
+    });
+  },
+);

@@ -467,6 +467,27 @@ describe('Knowledge semantic search', () => {
     });
   });
 
+  it('filters keyword and semantic page hits without changing item filters', async () => {
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    const properties = { status: 'open' };
+    const read = 'all' as const;
+    expect(await knowledge.searchPages({ read, query: 'reimbursement', properties })).toEqual([]);
+    const [page] = (await store.listPages({ read })).pages;
+    await store.updatePage({
+      id: page!.id,
+      expectedVersion: page!.version,
+      record: { properties },
+      provenance: { author: 'host' },
+    });
+    expect((await store.listPages({ read, properties })).pages).toHaveLength(1);
+    expect(titles(await acme()('knowledge_search', { query: '', pageProperties: properties }))).toEqual(['Policy']);
+    expect(titles(await acme()('knowledge_search', { query: 'refund', pageProperties: { status: 'closed' } }))).toEqual(
+      [],
+    );
+    expect(
+      titles(await acme()('knowledge_search', { query: 'reimbursement', pageProperties: { status: 'closed' } })),
+    ).toEqual([]);
+  });
   it('keeps a moved page searchable only in its new scope', async () => {
     await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
     await knowledge.movePage({ scope: 'org:acme', path: 'policy', toScope: 'org:globex' });

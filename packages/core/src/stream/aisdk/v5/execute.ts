@@ -63,7 +63,7 @@ const normalizedNonErrorThrows = new WeakSet<object>();
  * Whether a failed model call will be retried. Used by both `onFailedAttempt` and
  * `shouldRetry` so a terminal error never waits out a provider delay it will not use.
  */
-function isRetryableModelError(error: unknown): boolean {
+export function isRetryableModelError(error: unknown): boolean {
   // Non-Error throws are normalized only to keep their fields; p-retry never retried them.
   if (normalizedNonErrorThrows.has(error as object)) {
     return false;

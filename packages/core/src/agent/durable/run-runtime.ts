@@ -10,6 +10,7 @@ import {
   settledOrElapsed,
 } from '../../loop/timeout';
 import type { Mastra } from '../../mastra';
+import type { MastraMemory } from '../../memory/memory';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
 import { runOutsideRunFenceScope } from '../../storage/run-fencing';
@@ -20,6 +21,8 @@ import type { Agent } from '../agent';
 import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { errorEventFieldsOf } from '../streams/events';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
@@ -37,7 +40,7 @@ import { getExecutionStreamOwner } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
-import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
+import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, savedWorkflowState } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
 import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
@@ -71,7 +74,13 @@ export interface DurableRunRuntimeOptions {
 export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown; ran?: boolean };
 
 export interface DurableRunHooks {
-  emitError(runId: string, error: Error, generation?: number, thread?: 'end' | 'none'): Promise<void>;
+  emitError(
+    runId: string,
+    error: Error,
+    generation?: number,
+    thread?: 'end' | 'none',
+    runHooks?: 'fire' | 'skip',
+  ): Promise<void>;
   settleExecution(runId: string, fence: ExecutionFence | undefined, outcome: DurableRunOutcome): Promise<void>;
   deleteRunSnapshots(runId: string): Promise<void>;
 }
@@ -112,6 +121,11 @@ export class DurableRunRuntime {
 
   hasRecoveryAttempt(runId: string): boolean {
     return this.#recoveryAttempts.has(runId);
+  }
+
+  /** The recovery attempt of `runId` in progress here, if any. */
+  recoveryAttempt(runId: string): Promise<unknown> | undefined {
+    return this.#recoveryAttempts.get(runId);
   }
 
   startRecoveryAttempt<T>(runId: string, recover: () => Promise<T>): Promise<T> {
@@ -300,7 +314,7 @@ export class DurableRunRuntime {
     }
     if (!snapshot) return;
     await loadMessageListStateForResume({
-      state: (snapshot.context as Record<string, unknown> | undefined)?.__state ?? snapshot.value,
+      state: savedWorkflowState(snapshot),
       getInitData: () => snapshot.context?.input,
       mastra: this.#mastra,
       requestContext,
@@ -313,12 +327,18 @@ export class DurableRunRuntime {
    * memory. Memory that cannot be resolved stays unfenced: the run's own
    * memory writes fail the same way. Warns about a memory store that can't
    * fence when the run is being recovered, or when recovery is automatic.
+   * @returns The resolved memory, so the caller doesn't resolve it again
    */
-  async coverMemory(fence: ExecutionFence, requestContext: RequestContext, recovering = false): Promise<void> {
-    if (fence.generation === undefined) return;
+  async coverMemory(
+    fence: ExecutionFence,
+    requestContext: RequestContext,
+    recovering = false,
+  ): Promise<MastraMemory | undefined> {
+    if (fence.generation === undefined) return undefined;
+    let memory: MastraMemory | undefined;
     let store: MemoryStorage | undefined;
     try {
-      const memory = await this.#agent.getMemory({ requestContext });
+      memory = await this.#agent.getMemory({ requestContext });
       store = memory ? await memory.storage.getStore('memory') : undefined;
     } catch (error) {
       this.#logger.warn(`[DurableAgent] run ${fence.runId}: memory is not fenced, failed to resolve its store`, {
@@ -335,6 +355,7 @@ export class DurableRunRuntime {
       await fence.settle(async () => {});
       throw error;
     }
+    return memory;
   }
 
   /**
@@ -672,7 +693,7 @@ export class DurableRunRuntime {
       type: AgentStreamEventTypes.ERROR,
       runId,
       data: {
-        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        error: errorEventFieldsOf(error),
         ...(delivery ? { delivery } : {}),
       },
     };
@@ -783,6 +804,7 @@ export class DurableRunRuntime {
           runId,
           input: endedInput,
           state: outcome.state,
+          fence: fence?.runFence,
         });
         if (closing) await closing;
       }
@@ -808,13 +830,18 @@ export class DurableRunRuntime {
     if (!wrote && error && (settlement === 'orphaned' || (!totalTimeout && settlement === 'owned'))) {
       await reportError(error);
     }
+    // The claim is free now, so a turn waiting for the thread can take it.
+    if (status === 'suspended' && settlement === 'owned') {
+      agentThreadStreamRuntime.announceThreadAvailable(runId, this.#agent.getPubSub());
+    }
   }
 
   async redeliverDeadlineError(entry: RunRegistryEntry, fence: ExecutionFence): Promise<boolean> {
     if (!fence.deadlineError) return false;
     if (!entry.deadlineErrorRedelivered) {
       entry.deadlineErrorRedelivered = true;
-      await this.#hooks.emitError(fence.runId, fence.deadlineError, fence.generation);
+      // Settlement already reported the deadline; this only delivers it to a subscriber that wasn't ready then.
+      await this.#hooks.emitError(fence.runId, fence.deadlineError, fence.generation, undefined, 'skip');
     }
     return true;
   }

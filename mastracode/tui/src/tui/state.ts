@@ -209,7 +209,7 @@ export interface MastraTUIBaseOptions {
   /** Why `knowledgeInspector` is absent, as reported by startup. */
   knowledgeInspectorUnavailableReason?: string;
 
-  /** Process-local scheduler behind /schedules. */
+  /** Scheduler behind /schedules; schedules persist across restarts. */
   threadScheduler?: ThreadScheduler;
 
   /** Optional terminal injection for in-process tests. Defaults to ProcessTerminal. */
@@ -474,6 +474,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     dialogMouseEnabled: mouseDialogs,
     inputMouseModeEnabled: mouseInput,
   });
+  let pendingNewThread = false;
   result = {
     // Core dependencies
     controller: options.controller,
@@ -524,7 +525,14 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     previewLines: 2,
 
     // Thread / conversation
-    pendingNewThread: false,
+    get pendingNewThread() {
+      return pendingNewThread;
+    },
+    set pendingNewThread(value: boolean) {
+      pendingNewThread = value;
+      const scheduler = options.threadScheduler;
+      if (scheduler && 'setPending' in scheduler) scheduler.setPending(value);
+    },
     currentThreadTitle: undefined,
     activeGithubPrSubscriptions: [],
     threadPreviewCache: new Map(),

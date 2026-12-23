@@ -505,7 +505,10 @@ export async function prepareFactoryRuleBinding(
     const ownerUserId =
       existingSession?.userId ??
       (await phaseSessionOwner({ sourceControl, workItems: owner?.workItems, project, approver }));
-    if (isFactoryPrincipalId(ownerUserId)) await requireOrganizationModelKey(owner, project);
+    // A session the Factory owns outlives a switch to personal credentials, where organization keys don't apply.
+    if (isFactoryPrincipalId(ownerUserId) && effectiveModelScope(project.modelScope, 'run') === 'factory') {
+      await requireOrganizationModelKey(owner, project);
+    }
     const preparedSession =
       existingSession ??
       (await ensureFactorySourceSession({

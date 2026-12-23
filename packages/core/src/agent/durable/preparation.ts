@@ -43,6 +43,7 @@ import {
   resolveVersionContext,
 } from '../helpers';
 import { getMcpServerGuidance } from '../mcp-guidance';
+import { withMemoryReadOnlyDefault } from '../memory-read-only';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
@@ -57,6 +58,7 @@ import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
+import type { ThreadEntry } from '../thread-hold/thread-hold';
 import { TripWire } from '../trip-wire';
 import type {
   AgentInstructions,
@@ -82,6 +84,7 @@ import type {
   RunRegistryEntry,
   SerializableStructuredOutput,
 } from './types';
+import { readCarriedProcessorState } from './utils/carried-processor-state';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -268,6 +271,11 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * @internal
    */
   resumedSignalsStored?: boolean;
+  /** @internal See `ThreadHold.entryFor`. */
+  findThreadEntry?: (
+    thread: { threadId: string; resourceId: string },
+    memory: MastraMemory,
+  ) => Promise<ThreadEntry | undefined>;
 }
 
 /**
@@ -325,6 +333,7 @@ async function prepareInScope<OUTPUT>(
     durableAgentName,
     signalsStored: signalsStoredOption = false,
     resumedSignalsStored,
+    findThreadEntry,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -421,7 +430,7 @@ async function prepareInScope<OUTPUT>(
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
-  const memoryConfig = execOptions?.memory?.options;
+  const callMemoryConfig = execOptions?.memory?.options;
   const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
   const authorizeMemory = (permission: MastraFGAPermissionInput) =>
     authorizeDurableMemory(memoryAuthorizationChecks, {
@@ -479,8 +488,12 @@ async function prepareInScope<OUTPUT>(
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
   addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
-  // Add user messages
-  messageList.add(messages, 'input');
+  // Add user messages. A turn that may wait for the thread adds them after the wait (below), so that they are dated
+  // after the turn before it.
+  const { memory } = resolvedMemory;
+  const threadEntry =
+    memory && threadId && resourceId ? await findThreadEntry?.({ threadId, resourceId }, memory) : undefined;
+  if (!threadEntry) messageList.add(messages, 'input');
 
   // 6. Establish the memory/thread context BEFORE resolving input processors.
   //
@@ -493,9 +506,10 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const { memory } = resolvedMemory;
+  const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
+  let holdsThreadInStorage = false;
   if (memory && threadId && resourceId) {
     if (!existingThread) {
       // The thread may have been created while the rest of the group resolved, so read it again
@@ -518,15 +532,27 @@ async function prepareInScope<OUTPUT>(
         saveThread: true,
       }));
     threadExists = true;
+
+    const isResume = resumedSignalsStored !== undefined;
+    const isNewWriter = !isResume && !memoryConfig?.readOnly;
+
+    // Before input processors read the history. A read-only run never takes the thread.
+    if (threadEntry && isNewWriter) {
+      await threadEntry.enter();
+      holdsThreadInStorage = true;
+    }
+
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
     // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
-    if (resumedSignalsStored ?? (signalsStoredOption && !memoryConfig?.readOnly)) {
+    const newRunStoresSignals = isNewWriter && (signalsStoredOption || holdsThreadInStorage);
+    if (resumedSignalsStored ?? newRunStoresSignals) {
       const store = await pendingSignalsStoreOf(memory);
       if (store) {
         signalsStore = { store, threadId, resourceId };
         // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
         // as it is: another run may have used the thread since.
-        if (resumedSignalsStored === undefined) await store.setSignalRun({ threadId, runId });
+        const isAlreadyNamed = isResume || holdsThreadInStorage;
+        if (!isAlreadyNamed) await store.setSignalRun({ threadId, runId });
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
@@ -559,6 +585,7 @@ async function prepareInScope<OUTPUT>(
   if (resumedSignalsStored && !signalsStore) {
     logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
   }
+  if (threadEntry) messageList.add(messages, 'input');
 
   // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
@@ -745,7 +772,7 @@ async function prepareInScope<OUTPUT>(
       resourceId,
       runId,
       requestContext,
-      memoryConfig: execOptions?.memory?.options,
+      memoryConfig,
       autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
       hooks: execOptions?.hooks,
       delegation: execOptions?.delegation,
@@ -766,6 +793,19 @@ async function prepareInScope<OUTPUT>(
       'mcp-guidance',
     );
   } catch (error) {
+    // A resume rebuilt from storage must not continue a parked run with no tools.
+    if (resumedSpanData) {
+      throw new MastraError(
+        {
+          id: 'DURABLE_RESUME_TOOLS_REBUILD_FAILED',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.SYSTEM,
+          text: `[DurableAgent:${publicAgentName}] Failed to rebuild tools for resumed run ${runId}; the run stays parked: ${error instanceof Error ? error.message : String(error)}`,
+          details: { runId },
+        },
+        error,
+      );
+    }
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
   }
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
@@ -852,6 +892,7 @@ async function prepareInScope<OUTPUT>(
   if (execOptions?.structuredOutput) {
     const so = execOptions.structuredOutput as any;
     if (structuredOutputSchema) {
+      const jsonSchema = asJsonSchema(structuredOutputSchema);
       serializedStructuredOutput = {
         jsonPromptInjection: so.jsonPromptInjection,
         // With `model` set these are structuring-agent instructions for the finish-time
@@ -874,7 +915,8 @@ async function prepareInScope<OUTPUT>(
         fallbackValue: isJsonSafe(so.fallbackValue) ? so.fallbackValue : undefined,
         // Always convert to plain JSON Schema: this crosses step boundaries as JSON, and a
         // live Zod/standard-schema instance does not survive that round trip.
-        schema: asJsonSchema(structuredOutputSchema),
+        schema: jsonSchema,
+        schemaText: JSON.stringify(jsonSchema),
       };
     }
   }
@@ -949,6 +991,7 @@ async function prepareInScope<OUTPUT>(
     agentId: publicAgentId,
     agentName: publicAgentName,
     signalsStored,
+    holdsThreadInStorage,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,
@@ -1100,6 +1143,7 @@ async function prepareInScope<OUTPUT>(
             typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
         }),
     ...(signalsStore ? { pendingSignalsStore: signalsStore } : {}),
+    ...(threadEntry ? { threadHold: threadEntry.hold } : {}),
     // The in-process interrupt for a run executing where its signals are sent.
     subscribePendingSignals: listener => typedAgent.__getSubscribePendingSignals()(runId, listener),
     // Thread title generation — mirrors the non-durable `#executeOnFinish` branch,
@@ -1155,6 +1199,9 @@ async function prepareInScope<OUTPUT>(
     holdsCallOutputProcessors: execOptions?.outputProcessors ? true : undefined,
     cleanup: () => {},
   };
+  // The first model step may run in another process, so it starts from what the input processors put in durableState.
+  const processorState = readCarriedProcessorState(registryEntry);
+  if (processorState) workflowInput.state.processorState = processorState;
 
   return {
     runId,

@@ -83,7 +83,7 @@ it('never downgrades an explicit missing app token to an owner credential', () =
 
 it('snapshots concrete run scopes and requires a narrowing-aware endpoint on every operation', async () => {
   const scopes = ['client:acme:matter-1'];
-  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: [] })));
+  const send = vi.fn(async () => new Response(encodeKnowledgeTransport({ result: { id: 'a', version: 1 } })));
   vi.stubGlobal('fetch', send);
   const client = new PlatformKnowledge({ ...options, scopes });
   scopes.push('client:acmecorp:matter-1');

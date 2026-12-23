@@ -45,6 +45,8 @@ pnpm --filter @mastra/connect add-provider gitlab --as gitlab-self-managed
 
 `--as` changes the local integration ID, generated directory name, tool prefix, registry ID, and connection environment variable. It must not collide with another installed provider — collisions are a hard error.
 
+Twitter is generated from `twitter-v2`, but its public provider key is `x` to match the Platform catalogue. Configure it with `providers: ['x']` and `MASTRA_X_CONNECTION_ID` when pinning a connection through the environment. Its existing `twitter_v2_*` tool names stay unchanged. Only connections keyed `x` resolve this toolset.
+
 Re-running the command for an installed provider shows a confirmation prompt before replacing it. If generated files have been hand-edited since the previous run (detected via manifest checksums), the prompt lists the changed paths so edits aren't silently lost. Use `--yes` only in a non-interactive environment where replacement is intentional.
 
 The command writes:

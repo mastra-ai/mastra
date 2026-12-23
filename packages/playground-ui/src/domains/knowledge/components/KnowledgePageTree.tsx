@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { defaultRangeExtractor, observeElementRect, useVirtualizer } from '@tanstack/react-virtual';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 import { scopeSource, scopeTitle } from '../lib/pageAddress';
@@ -180,6 +181,53 @@ export function KnowledgePageTree({
       ? focusedId
       : (rows.find(row => row.page.id === selectedPageId)?.page.id ?? rows[0]?.page.id);
 
+  // Compute the ends of subtrees before windowing: their ancestors can be offscreen.
+  const endings = useMemo(() => {
+    const ancestorAt: string[] = [];
+    return entries.map((entry, index) => {
+      const depthHere = entryDepth(entry);
+      if (entry.kind === 'page') ancestorAt[depthHere] = entry.row.page.id;
+      // Levels whose last loaded child is this row's subtree end here: offer their next children.
+      const nextEntry = entries[index + 1];
+      const nextDepth = nextEntry ? entryDepth(nextEntry) : -1;
+      const closing: Array<{ parentId: string; depth: number }> = [];
+      for (let depth = depthHere - 1; depth >= nextDepth; depth--) {
+        const parentId = depth < 0 ? KNOWLEDGE_TREE_ROOT : ancestorAt[depth];
+        if (parentId !== undefined) closing.push({ parentId, depth: depth + 1 });
+      }
+      if (entry.kind === 'page' && entry.row.expanded && nextDepth !== depthHere + 1)
+        closing.unshift({ parentId: entry.row.page.id, depth: depthHere + 1 });
+      return closing.filter(({ parentId }) => loadMore?.has(parentId));
+    });
+  }, [entries, loadMore]);
+  const windowed = entries.length > 100;
+  const pendingFocus = useRef<string | null>(null);
+  const virtualizer = useVirtualizer({
+    enabled: windowed,
+    count: entries.length,
+    getScrollElement: () => scroller.current,
+    getItemKey: index => (entries[index] ? entryKey(entries[index]) : index),
+    // Page and load-more rows use h-8; sequence previews use h-7.
+    estimateSize: index => (entries[index]?.kind === 'page' ? 32 : 28) + 32 * (endings[index]?.length ?? 0),
+    overscan: 8,
+    initialRect: { width: 288, height: 800 },
+    observeElementRect: (instance, onRect) =>
+      observeElementRect(instance, rect => onRect(rect.height ? rect : { width: 288, height: 800 })),
+    rangeExtractor: range => {
+      // Keep the tab stop, selection and load-more buttons reachable outside the viewport.
+      const indexes = new Set(defaultRangeExtractor(range));
+      entries.forEach((entry, i) => {
+        if (entryKey(entry) === activeId || entryKey(entry) === selectedPageId || endings[i]?.length) indexes.add(i);
+      });
+      return [...indexes].sort((a, b) => a - b);
+    },
+  });
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    itemRefs.current.get(pendingFocus.current)?.focus();
+    pendingFocus.current = null;
+  }, [focusedId]);
+
   const toggle = (id: string, open: boolean) =>
     setExpanded(current => {
       if (current.has(id) === open) return current;
@@ -192,7 +240,9 @@ export function KnowledgePageTree({
   const focus = (id: string | undefined) => {
     if (!id) return;
     setFocusedId(id);
-    itemRefs.current.get(id)?.focus();
+    const element = itemRefs.current.get(id);
+    if (element) element.focus();
+    else pendingFocus.current = id;
   };
 
   const keyAt = (index: number) => {
@@ -240,32 +290,26 @@ export function KnowledgePageTree({
     return <p className="px-3 py-2 text-body text-muted-foreground">No pages yet.</p>;
   }
 
-  const ancestorAt: string[] = [];
+  const mounted = windowed ? virtualizer.getVirtualItems() : entries.map((_, index) => ({ index, start: 0, end: 0 }));
   return (
     <div
       ref={scroller}
       role="tree"
       aria-label={ariaLabel}
-      className="min-h-0 overflow-y-auto py-1"
+      className="max-h-full min-h-0 overflow-y-auto py-1"
       onWheel={() => (userScrolled.current = true)}
       onTouchMove={() => (userScrolled.current = true)}
       onPointerDown={() => (userScrolled.current = true)}
       onKeyDown={() => (userScrolled.current = true)}
     >
-      {entries.map((entry, index) => {
+      {mounted.map(({ index, start }, slot) => {
+        const entry = entries[index];
+        if (!entry) return null;
+        const gap = start - (mounted[slot - 1]?.end ?? 0);
+        const spacer = gap > 0 ? <div aria-hidden style={{ height: gap }} /> : null;
         const key = entryKey(entry);
         const depthHere = entryDepth(entry);
-        if (entry.kind === 'page') ancestorAt[depthHere] = entry.row.page.id;
-        // Levels whose last loaded child is this row's subtree end here: offer their next children.
-        const nextEntry = entries[index + 1];
-        const nextDepth = nextEntry ? entryDepth(nextEntry) : -1;
-        const closing: Array<{ parentId: string; depth: number }> = [];
-        for (let depth = depthHere - 1; depth >= nextDepth; depth--) {
-          const parentId = depth < 0 ? KNOWLEDGE_TREE_ROOT : ancestorAt[depth];
-          if (parentId !== undefined) closing.push({ parentId, depth: depth + 1 });
-        }
-        if (entry.kind === 'page' && entry.row.expanded && nextDepth !== depthHere + 1)
-          closing.unshift({ parentId: entry.row.page.id, depth: depthHere + 1 });
+        const closing = endings[index] ?? [];
         const loadMoreRows = closing.map(({ parentId, depth }) => {
           const more = loadMore?.get(parentId);
           return more ? (
@@ -291,6 +335,7 @@ export function KnowledgePageTree({
               : onOpenSequenceList?.(entry.sequence);
           return (
             <Fragment key={key}>
+              {spacer}
               <div
                 ref={setRef}
                 role="treeitem"
@@ -321,6 +366,7 @@ export function KnowledgePageTree({
         const selected = row.page.id === selectedPageId;
         return (
           <Fragment key={key}>
+            {spacer}
             <div
               ref={setRef}
               role="treeitem"
@@ -417,6 +463,7 @@ export function KnowledgePageTree({
           </Fragment>
         );
       })}
+      {windowed && <div aria-hidden style={{ height: virtualizer.getTotalSize() - (mounted.at(-1)?.end ?? 0) }} />}
     </div>
   );
 }

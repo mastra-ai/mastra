@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { KnowledgeTransactionDeadlineError } from '../../storage/domains/knowledge/base';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 import { knowledgeImporterFlushDigest } from './host';
+import * as overlay from './overlay';
 import { applyKnowledgeImportFlush } from './sink';
 import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
 
@@ -21,7 +22,10 @@ const upsert = (item: Partial<KnowledgeImportItem> & { sourceId: string }): Know
 
 function setup(store = new InMemoryStore(), revision = 'v1') {
   let passes: KnowledgeImporterOp[][] = [];
-  const knowledge = new Knowledge({
+  class TestKnowledge extends Knowledge {
+    readonly warn = vi.spyOn(this.logger, 'warn');
+  }
+  const knowledge = new TestKnowledge({
     storage: store,
     propertySchemas: {
       records: { revision, types: { note: { propertiesSchema: { type: 'object', properties: {} } } } },
@@ -132,6 +136,54 @@ describe('importer settle', () => {
     expect(await page('notion/waiting')).toEqual(waiting);
     expect(await page('notion/later')).toBeTruthy();
   });
+  it('counts both folder absorption moves in timeout counters before the final move', async () => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child', path: ['folder', 'child'] }),
+      upsert({ sourceId: 'item', path: ['folder', 'old'] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const stop = vi.spyOn(storage, 'deletePage').mockRejectedValueOnce(new KnowledgeTransactionDeadlineError());
+    try {
+      await expect(flush([upsert({ sourceId: 'item', path: ['folder'], properties: {} })])).rejects.toThrow();
+      expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('moves=2 linkingVisits=0'));
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it.each(['regather', 'persist'])('keeps timeout counters only for a completed plan: %s', async phase => {
+    const { knowledge, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child' }),
+      upsert({ sourceId: 'parent' }),
+      upsert({ sourceId: 'ref', links: [{ sourceId: 'child' }] }),
+    ]);
+    const storage = await knowledge.getStorage();
+    const timeout = new KnowledgeTransactionDeadlineError();
+    const save = vi.spyOn(storage, 'applyPageWrites').mockRejectedValueOnce(timeout);
+    const gather = vi.spyOn(overlay, 'gatherImportRows');
+    const defer = vi.spyOn(overlay.ImportOverlay.prototype, 'deferLinks');
+    if (phase === 'regather')
+      defer.mockImplementationOnce(() => {
+        gather.mockRejectedValueOnce(timeout);
+        throw new overlay.KnowledgeImportNotGatheredError('late link');
+      });
+    try {
+      await expect(flush([upsert({ sourceId: 'child', parent: 'parent' })])).rejects.toThrow();
+      expect(save).toHaveBeenCalledTimes(phase === 'persist' ? 1 : 0);
+      expect(knowledge.warn).toHaveBeenCalledWith(
+        expect.stringContaining(phase === 'persist' ? 'moves=1 linkingVisits=1' : 'moves=0 linkingVisits=0'),
+      );
+    } finally {
+      save.mockRestore();
+      gather.mockRestore();
+      defer.mockRestore();
+    }
+  });
+
   it('refuses to absorb a folder with structured facts when moving an item', async () => {
     const { knowledge, page, start } = setup();
     const { flush } = await start();
@@ -342,6 +394,7 @@ describe('importer settle', () => {
       await expect(resend()).rejects.toMatchObject({ status: 503 });
       timeouts.push((await storage.importers!.getState('b1'))['mastra:settle:timeouts']!);
     }
+    expect(knowledge.warn).toHaveBeenCalledWith(expect.stringContaining('stage=receipt'));
     expect(timeouts).toEqual([1, 2, 3].map(n => `${started.runId}:${n}`));
     expect(await page('notion/c119')).not.toBeNull();
 
@@ -377,6 +430,9 @@ describe('importer settle', () => {
       knowledge.importers!.host.flush({ runId: started.runId, generation: started.generation, seq: 2, digest, ops });
     for (let i = 0; i < 3; i++) await expect(send()).rejects.toMatchObject({ status: 503 });
     expect((await storage.importers!.getState('b1'))['mastra:settle:timeouts']).toBeUndefined();
+    expect(knowledge.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/seq=2 stage=begin beginMs=\d+ locksMs=0 checksMs=0 pagesMs=0 itemsMs=0 receiptMs=0$/),
+    );
     failing = false;
     expect(await send()).toMatchObject({ created: 1, moved: 50, pending: true });
   });

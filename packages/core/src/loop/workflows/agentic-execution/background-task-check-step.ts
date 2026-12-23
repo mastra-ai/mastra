@@ -29,8 +29,9 @@ export function createBackgroundTaskCheckStep<Tools extends ToolSet = ToolSet, O
   runId,
   agentId,
   mastra,
+  snapshotMastra,
 }: OuterLLMRun<Tools, OUTPUT>) {
-  const scopeCtx = { mastra, runId, _internal };
+  const scopeCtx = { mastra: mastra ?? snapshotMastra, runId, _internal };
   return createStep({
     id: 'backgroundTaskCheckStep',
     inputSchema: llmIterationOutputSchema,

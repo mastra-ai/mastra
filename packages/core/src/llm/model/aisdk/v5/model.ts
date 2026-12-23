@@ -63,10 +63,9 @@ function prepareStrictToolSchemas(
 }
 
 /**
- * Strips per-tool `strict` from function tools (V2 providers don't support it)
- * and, when any tool had `strict: true`, injects `strictJsonSchema: true` into
- * the OpenAI provider options so the V2 OpenAI provider enables strict mode
- * globally for all tools.
+ * V2 OpenAI providers use one strict setting for all function tools and structured output.
+ * Mixed requests keep each prepared schema and local validation, but cannot enforce strict
+ * generation per tool. An explicit request-level setting still applies to every tool.
  */
 function applyStrictForV2(
   options: LanguageModelV2CallOptions,
@@ -79,16 +78,19 @@ function applyStrictForV2(
   }
 
   let hasStrictTool = false;
+  let hasNonStrictTool = false;
   const nonStrictTools = new Set<string>();
   const sanitizedTools = options.tools.map((tool: Record<string, unknown>) => {
-    if (tool.type !== 'function' || !('strict' in tool)) {
+    if (tool.type !== 'function') {
       return tool;
     }
 
     if (tool.strict === true) {
       hasStrictTool = true;
-    } else if (tool.strict === false && typeof tool.name === 'string') {
-      nonStrictTools.add(tool.name);
+    } else {
+      hasNonStrictTool = true;
+      if (tool.strict === false && typeof tool.name === 'string') nonStrictTools.add(tool.name);
+      if (!('strict' in tool)) return tool;
     }
 
     const { strict: _strict, ...rest } = tool;
@@ -100,10 +102,7 @@ function applyStrictForV2(
     tools: sanitizedTools as typeof options.tools,
   };
 
-  // V2 OpenAI providers use a global `strictJsonSchema` option instead of per-tool strict.
-  // When any tool requested strict mode, propagate it to the provider option so the
-  // V2 OpenAI provider applies strict JSON schema validation to all tool parameters.
-  if (hasStrictTool) {
+  if (hasStrictTool && !hasNonStrictTool) {
     const existingOpenai = (options.providerOptions?.openai ?? {}) as Record<string, unknown>;
     // Only inject if the user hasn't already set strictJsonSchema explicitly
     if (existingOpenai.strictJsonSchema == null) {
@@ -155,8 +154,8 @@ function applyStrictForV2(
     );
   }
   // Native OpenAI models also copy `strictJsonSchema` into every tool. A tool sent with `strict: false` keeps its
-  // optional fields, so when the request is strict anyway (strict structured output, or another tool that asked for
-  // strict) it gets the OpenAI strict rewrite here: optional fields become required and nullable. Tools the schema
+  // optional fields, so when the caller explicitly requests strict structured output,
+  // it gets the OpenAI strict rewrite here: optional fields become required and nullable. Tools the schema
   // compat layer already made strict are left alone.
   if (!isNativeOpenAIModel(provider) || nonStrictTools.size === 0) {
     return result;

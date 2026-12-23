@@ -7,7 +7,7 @@ description: "Browse Inference Cooperative model IDs, capabilities, context wind
 
 # <img src="https://models.dev/logos/inference-coop.svg" alt="Inference Cooperative logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Inference Cooperative
 
-Access 10 Inference Cooperative models through Mastra's model router. Authentication is handled automatically using the `INFERENCE_COOP_API_KEY` environment variable.
+Access 12 Inference Cooperative models through Mastra's model router. Authentication is handled automatically using the `INFERENCE_COOP_API_KEY` environment variable.
 
 Learn more in the [Inference Cooperative documentation](https://inference.coop).
 
@@ -104,6 +104,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 1.16,
     "outputCost": 3.94
+  },
+  {
+    "model": "inference-coop/regolo/gemma4-31b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 100000,
+    "inputCost": 0.428,
+    "outputCost": 0.642
+  },
+  {
+    "model": "inference-coop/regolo/mistral-small-4-119b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 16384,
+    "inputCost": 0.214,
+    "outputCost": 0.749
   },
   {
     "model": "inference-coop/regolo/qwen3.5-122b",
