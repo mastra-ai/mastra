@@ -70,6 +70,34 @@ describe('MastraGateway model list cache', () => {
     expect(requests).toEqual(['agent-key']);
   });
 
+  // The Gateway's list carries neither. Without them pickers can't tell a family's newest model from a retired one.
+  it('dates the models the key can call and marks the deprecated ones, and only those', async () => {
+    respond = async () => ({
+      status: 200,
+      models: ['anthropic/claude-opus-4.1', 'anthropic/claude-opus-5.5', 'acme/not-in-the-registry'],
+    });
+
+    const { mastra } = await new MastraGateway({ apiKey: 'agent-key', baseUrl }).fetchProviders();
+
+    expect(mastra?.modelReleaseDates).toEqual({
+      'anthropic/claude-opus-4.1': '2025-08-05',
+      'anthropic/claude-opus-5.5': '2026-09-22',
+    });
+    expect(mastra?.deprecatedModels).toEqual(['anthropic/claude-opus-4.1']);
+  });
+
+  it("dates a model it serves under its maker's own id, which OpenRouter doesn't list", async () => {
+    respond = async () => ({ status: 200, models: ['alibaba/qwen4-max', 'google/gemini-2.5-flash'] });
+
+    const { mastra } = await new MastraGateway({ apiKey: 'agent-key', baseUrl }).fetchProviders();
+
+    expect(mastra?.modelReleaseDates).toEqual({
+      'alibaba/qwen4-max': '2026-11-16',
+      'google/gemini-2.5-flash': '2025-06-17',
+    });
+    expect(mastra?.deprecatedModels).toEqual(['google/gemini-2.5-flash']);
+  });
+
   it('pickers that open together share one download', async () => {
     const lists = await Promise.all([listModels('agent-key'), listModels('agent-key'), listModels('agent-key')]);
 

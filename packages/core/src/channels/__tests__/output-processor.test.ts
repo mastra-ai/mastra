@@ -2974,6 +2974,52 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
     expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
   });
 
+  it('warns once when a tool approval cannot be rendered because the run has no thread', async () => {
+    const { channels, calls } = await makeFallbackChannels();
+    const warn = vi.fn();
+    channels.__setLogger({ warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() } as any);
+    const approval = (toolCallId: string) => ({
+      type: 'tool-call-approval',
+      runId: 'run-1',
+      payload: { toolCallId, toolName: 'deploy', args: {} },
+    });
+    await driveFallback(channels, [approval('call-1'), approval('call-2')], {});
+
+    expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('Tool approval not rendered: the run has no memory thread', {
+      runId: 'run-1',
+      toolCallId: 'call-1',
+    });
+  });
+
+  it('does not warn about threadless text', async () => {
+    const { channels } = await makeFallbackChannels();
+    const warn = vi.fn();
+    channels.__setLogger({ warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() } as any);
+    await driveFallback(channels, [{ type: 'text-delta', payload: { text: 'threadless' } }], {});
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns when a channel thread names a platform not configured on this instance', async () => {
+    const { channels, calls } = await makeFallbackChannels({
+      channel_platform: 'slack',
+      channel_externalThreadId: FALLBACK_EXTERNAL_ID,
+    });
+    const warn = vi.fn();
+    channels.__setLogger({ warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() } as any);
+    await driveFallback(channels, [{ type: 'text-delta', payload: { text: 'elsewhere' } }], {
+      threadId: FALLBACK_THREAD_ID,
+    });
+
+    expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(
+      '[slack] Cannot render to channel thread: platform adapter is not configured here',
+      { platform: 'slack', threadId: FALLBACK_THREAD_ID },
+    );
+  });
+
   it('prefers the inbound requestContext render context over the fallback', async () => {
     const { channels, calls, chatThread } = await makeFallbackChannels();
 

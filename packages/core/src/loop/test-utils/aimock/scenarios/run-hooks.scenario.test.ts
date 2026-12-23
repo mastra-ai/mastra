@@ -359,6 +359,9 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     await new Promise(resolve => setTimeout(resolve, 1_000));
     expect(sequence(log)).toEqual(['agent:onError']);
     expect(log[0]!.event.error.message).toContain('result check broke');
+    // The step's model call finished, but no onStepFinish reported it.
+    expect(log[0]!.event.usage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
+    expect(log[0]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
   });
 
   // The regular loop doesn't call onError when stopWhen throws, as on main; durable engines report it
@@ -386,12 +389,12 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
       expect(sequence(log).filter(entry => entry !== 'agent:onStepFinish')).toEqual(['agent:onError']);
       expect(log.find(entry => entry.hook === 'onError')!.event.error.message).toContain('stop condition broke');
-      // The step stopWhen was asked about completed.
-      expect(log.find(entry => entry.hook === 'onError')!.event.totalUsage).toEqual({
-        inputTokens: 3,
-        outputTokens: 5,
-        totalTokens: 8,
-      });
+      // The step stopWhen was asked about completed. Its tokens count once, whichever hook reports them.
+      const failure = log.find(entry => entry.hook === 'onError')!.event;
+      expect(log.flatMap(entry => (entry.event.usage ? [entry.event.usage] : []))).toEqual([
+        { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+      ]);
+      expect(failure.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
       expect(onError).toHaveBeenCalledTimes(1);
       expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
     },

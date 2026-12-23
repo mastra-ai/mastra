@@ -24600,6 +24600,7 @@ export type GetAgentControllerControllerIdModels_Response = {
     provider: string;
     modelName: string;
     releaseDate?: string | undefined;
+    deprecated?: true | undefined;
     hasApiKey: boolean;
     useCount: number;
   }[];

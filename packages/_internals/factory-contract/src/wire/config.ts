@@ -196,6 +196,8 @@ export interface ModelCatalogEntry {
   provider: string;
   modelName: string;
   releaseDate?: string;
+  /** Still served, but due to be retired: pickers list it only while it's the picked one. */
+  deprecated?: true;
   hasApiKey: true;
   reasoningOptions?: ModelReasoningOption[];
   credentialLabel?: string;
