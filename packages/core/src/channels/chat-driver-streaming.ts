@@ -68,6 +68,8 @@ export interface StreamingDriverArgs {
    * (`tool-result`, `tool-error`) so the stash doesn't leak across runs.
    */
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   /**
    * Shared mutable flag the typing-status wrapper reads. The driver flips
    * `active = true` while a `StreamingPlan` post is in flight so the wrapper
@@ -114,6 +116,7 @@ export async function runStreamingDriver({
   onApprovalPosted,
   getPendingApproval,
   takePendingApproval,
+  beforeCardOutcome,
   typingGate,
   formatError,
   textFormat,
@@ -445,6 +448,18 @@ export async function runStreamingDriver({
   // A tool's outcome goes to its answered card. This driver's own running card is retired only once
   // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
   // takes the outcome instead, unless the answered card may be private: then everyone could see it.
+  // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  const settleAnsweredCard = async (
+    card: PendingApprovalRecord | undefined,
+    tool: { displayName: string; argsSummary: string },
+    completed: boolean,
+  ) => {
+    const settled = settledApprovalCard(card, { ...tool, completed });
+    if (!settled) return;
+    await beforeCardOutcome?.(settled.messageId);
+    await editOrPost(settled.messageId, settled.message, undefined, card);
+  };
+
   const settleOutcome = async (
     toolMessageId: string | undefined,
     messageId: string | undefined,
@@ -452,6 +467,7 @@ export async function runStreamingDriver({
     privateTo?: string,
     card?: PendingApprovalRecord,
   ) => {
+    if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
     const landed = await editOrPost(messageId, content, privateTo, card);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
@@ -660,8 +676,7 @@ export async function runStreamingDriver({
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
-        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
+        await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
         continue;
       }
 
@@ -720,6 +735,7 @@ export async function runStreamingDriver({
       }
 
       // 'timeline' | 'grouped' — push task_update into Plan widget.
+      await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
       const fallbackTitle = formatTaskTitle(enr.displayName, enr.argsSummary, enr.args);
       const taskTitle = lookupTaskTitle(enr.toolCallId, fallbackTitle);
       await pushToolTask({
@@ -744,8 +760,7 @@ export async function runStreamingDriver({
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
-        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
+        await settleAnsweredCard(approvalStash, enr, false);
         continue;
       }
 
@@ -802,6 +817,7 @@ export async function runStreamingDriver({
       }
 
       // 'timeline' | 'grouped' — push task_update into Plan widget.
+      await settleAnsweredCard(approvalStash, enr, false);
       const fallbackTitle = formatTaskTitle(enr.displayName, enr.argsSummary, enr.args);
       const taskTitle = lookupTaskTitle(enr.toolCallId, fallbackTitle);
       // Mark as `complete` rather than `error` so a single failing tool

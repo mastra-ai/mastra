@@ -41,6 +41,8 @@ function chatPlatform() {
   const deleted = new Set<string>();
   /** Edits these reject, as Slack does once someone deletes the message. */
   let refuseEdit: (id: string, content: unknown) => boolean = () => false;
+  /** Milliseconds an edit takes to land, as a slow platform call does. */
+  let editDelay: (id: string, content: unknown) => number = () => 0;
   const adapterFor = (host: string) =>
     ({
       name: PLATFORM,
@@ -51,6 +53,8 @@ function chatPlatform() {
       }),
       editMessage: async (_threadId: string, id: string, content: unknown) => {
         if (refuseEdit(id, content)) throw new Error('message_not_found');
+        const delay = editDelay(id, content);
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         posts.push({ host, content, id, edits: id });
         return { id, threadId: EXTERNAL_THREAD_ID, raw: {} };
       },
@@ -85,6 +89,9 @@ function chatPlatform() {
     deleted,
     refuseEdits: (fn: typeof refuseEdit) => {
       refuseEdit = fn;
+    },
+    delayEdits: (fn: typeof editDelay) => {
+      editDelay = fn;
     },
   };
 }
@@ -137,7 +144,7 @@ async function runUntilParked({
   liveRender: boolean;
   streaming?: boolean;
   toolFails?: boolean;
-  toolDisplay?: 'hidden' | ToolDisplayFn;
+  toolDisplay?: 'hidden' | 'timeline' | 'grouped' | ToolDisplayFn;
   /** The user whose message started the run, as an inbound platform message sets it. */
   requesterId?: string;
 }) {
@@ -328,6 +335,19 @@ describe('the approval card someone answered ends on what the tool did', () => {
         expect(lastEditOf(platform, card)).not.toContain('Approved by');
       }, 30_000);
 
+      it(`approved and completed before the click's own edit landed, when ${where}`, async () => {
+        const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming });
+        await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+        const card = platform.cards()[0]!.id;
+        // The tool finishes while the platform is still applying "Approved by alice".
+        platform.delayEdits((id, content) => (id === card && JSON.stringify(content).includes('Approved by') ? 50 : 0));
+        await click('tool_approve');
+        await untilReplied(platform);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(lastEditOf(platform, card)).toContain('deployed');
+        expect(platform.shown().filter(message => message.includes('⋯'))).toEqual([]);
+      }, 30_000);
+
       it(`approved and failed, when ${where}`, async () => {
         const { platform, click } = await runUntilParked({ handOff, liveRender: true, streaming, toolFails: true });
         await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
@@ -350,6 +370,30 @@ describe('the approval card someone answered ends on what the tool did', () => {
         expect(platform.deleted.has(card)).toBe(false);
         expect(lastEditOf(platform, card)).not.toContain('tool_approve:');
       }, 30_000);
+    }
+  }
+
+  for (const toolDisplay of ['timeline', 'grouped'] as const) {
+    for (const handOff of [false, true]) {
+      for (const toolFails of [false, true]) {
+        const where = `${handOff ? 'another process posted' : 'the reading process posted'}, ${toolDisplay} display`;
+        it(`settles the card of an approved call that ${toolFails ? 'failed' : 'completed'}, when ${where}`, async () => {
+          const { platform, click } = await runUntilParked({
+            handOff,
+            liveRender: true,
+            streaming: true,
+            toolDisplay,
+            toolFails,
+          });
+          await vi.waitFor(() => expect(platform.cards()).toHaveLength(1));
+          const card = platform.cards()[0]!.id;
+          await click('tool_approve');
+          await untilReplied(platform);
+          const settled = toolFails ? "It didn't complete" : '*deploy* ✓';
+          await vi.waitFor(() => expect(lastEditOf(platform, card)).toContain(settled));
+          expect(lastEditOf(platform, card)).toContain('Approved by alice');
+        }, 30_000);
+      }
     }
   }
 

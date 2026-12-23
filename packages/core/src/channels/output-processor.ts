@@ -40,6 +40,8 @@ export interface ChatChannelRenderContext {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   wrapStream: (stream: AsyncIterable<AgentChunkType<any>>) => AsyncIterable<AgentChunkType<any>>;
   typingGate: { active: boolean };
   formatError?: ChannelAdapterBaseConfig['formatError'];
@@ -352,6 +354,7 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
@@ -368,6 +371,7 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,

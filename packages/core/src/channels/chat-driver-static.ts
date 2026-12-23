@@ -37,6 +37,8 @@ export interface StaticDriverArgs {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   /** Optional adapter-supplied formatter for `error` chunks; defaults to a plain prefix. */
   formatError?: (error: Error) => unknown;
   /**
@@ -75,6 +77,7 @@ export async function runStaticDriver({
   onApprovalPosted,
   getPendingApproval,
   takePendingApproval,
+  beforeCardOutcome,
   formatError,
   textFormat,
   onAbort,
@@ -191,6 +194,18 @@ export async function runStaticDriver({
   // A tool's outcome goes to its answered card. This driver's own running card is retired only once
   // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
   // takes the outcome instead, unless the answered card may be private: then everyone could see it.
+  // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  const settleAnsweredCard = async (
+    card: PendingApprovalRecord | undefined,
+    tool: { displayName: string; argsSummary: string },
+    completed: boolean,
+  ) => {
+    const settled = settledApprovalCard(card, { ...tool, completed });
+    if (!settled) return;
+    await beforeCardOutcome?.(settled.messageId);
+    await editOrPost(settled.messageId, settled.message, undefined, card);
+  };
+
   const settleOutcome = async (
     toolMessageId: string | undefined,
     messageId: string | undefined,
@@ -198,6 +213,7 @@ export async function runStaticDriver({
     privateTo?: string,
     card?: PendingApprovalRecord,
   ) => {
+    if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
     const landed = await editOrPost(messageId, content, privateTo, card);
     if (!toolMessageId || toolMessageId === messageId) return;
     if (landed) await retireCard(toolMessageId);
@@ -322,8 +338,7 @@ export async function runStaticDriver({
       // Pop any approval-card stash so it doesn't leak across runs.
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
-        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
+        await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
         continue;
       }
 
@@ -362,8 +377,7 @@ export async function runStaticDriver({
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
-        if (settled) await editOrPost(settled.messageId, settled.message, undefined, approvalStash);
+        await settleAnsweredCard(approvalStash, enr, false);
         continue;
       }
 
