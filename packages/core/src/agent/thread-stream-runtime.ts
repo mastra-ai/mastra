@@ -795,6 +795,8 @@ type AcceptedIdleMessage = {
   admission?: Promise<AcceptedIdleMessage>;
 };
 
+type RunPreparation = { action: 'deliver' | 'blocked'; runId: string };
+
 type RunInput = {
   runId: string;
   /** From {@link signalContentKey}: a state signal is sent again under its id with new content, which is new input. */
@@ -927,6 +929,8 @@ type AgentThreadRuntimeState = {
    * holds the thread, so a message sent again after its run ended is a new turn.
    */
   runInputs: ReturnType<typeof createRecentRequests<RunInput>>;
+  /** The result a signal waits for while its run is prepared, by run ID. Rejects when the run cannot be started. */
+  runPreparations: Map<string, Promise<RunPreparation>>;
   /**
    * Claimed-owner messages queued for a run in flight, keyed by {@link claimedQueuedMessageKey}: the thread and the
    * signal id, since callers may choose signal ids and two threads can queue the same one.
@@ -1349,6 +1353,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     handledIdleSignals: createRecentRequests<HandledIdleSignal>(),
     acceptedIdleMessagesByIdentity: createRecentRequests<AcceptedIdleMessage>(),
     runInputs: createRecentRequests<RunInput>(),
+    runPreparations: new Map(),
     claimedQueuedMessages: createRecentRequests<ClaimedQueuedMessage>(),
     registeredStreamIds: createRecentRequests<true>(),
     claimedThreadOwners: new Map(),
@@ -3089,20 +3094,30 @@ export class AgentThreadStreamRuntime {
   /**
    * Answers a signal its run already has, with the outcome of the first delivery. A sender that gave up waiting
    * for the first answer sends the signal again, and queuing it a second time would answer it twice.
+   * Waits for a run still being prepared: if that fails, this sender may be the only one left to send it again.
    */
   #repeatedRunInput(
     state: AgentThreadRuntimeState,
     key: string,
     signal: CreatedAgentSignal,
-  ): Promise<{ action: 'deliver'; runId: string } | { action: 'blocked'; runId: string }> | undefined {
+  ): Promise<RunPreparation> | undefined {
     const runId = this.#runWithInput(state, key, signal);
     if (!runId) return undefined;
     const pending = state.pendingThreadAdmissions.get(key);
-    if (pending?.runId !== runId) return Promise.resolve({ action: 'deliver', runId });
-    return pending.outcome.then(outcome => ({
-      action: outcome.action === 'blocked' ? 'blocked' : 'deliver',
-      runId: outcome.runId,
-    }));
+    const admitted = pending?.runId === runId ? pending.outcome : Promise.resolve({ action: 'local', runId });
+    return admitted.then(async (outcome): Promise<RunPreparation> => {
+      if (outcome.action === 'blocked') return { action: 'blocked', runId: outcome.runId };
+      return (await state.runPreparations.get(outcome.runId)) ?? { action: 'deliver', runId: outcome.runId };
+    });
+  }
+
+  /** Lets a repeat of a run's input wait until the run started, or get the reason it did not. */
+  #trackRunPreparation(state: AgentThreadRuntimeState, runId: string, preparation: Promise<RunPreparation>): void {
+    state.runPreparations.set(runId, preparation);
+    const clear = () => {
+      if (state.runPreparations.get(runId) === preparation) state.runPreparations.delete(runId);
+    };
+    void preparation.then(clear, clear);
   }
 
   /** {@link #repeatedRunInput}, or the outcome of a cross-agent message this owner accepted, even if its run ended. */
@@ -4179,24 +4194,26 @@ export class AgentThreadStreamRuntime {
       }
 
       settleThreadAdmission({ action: 'local', runId });
-      // This run is the message's outcome from here on. A retry is told so now: preparing the run can take longer
-      // than its sender waits.
-      settleMessageIdentity?.({ runId });
       try {
-        const output = toModelOutput<OUTPUT>(
-          await owner.agent.stream(signal, {
-            ...(streamOptions as any),
-            runId,
-            memory: withThreadMemory(streamOptions?.memory, owner.resourceId, owner.threadId),
-          }),
+        const started = owner.agent.stream(signal, {
+          ...(streamOptions as any),
+          runId,
+          memory: withThreadMemory(streamOptions?.memory, owner.resourceId, owner.threadId),
+        });
+        this.#trackRunPreparation(
+          state,
+          runId,
+          started.then(() => ({ action: 'deliver', runId })),
         );
+        const output = toModelOutput<OUTPUT>(await started);
+        settleMessageIdentity?.({ runId });
         if (messageIdentity) this.#releaseIdentityIfRunFailsBeforeModelStep(state, messageIdentity, runId, output);
         return { runId, output };
       } catch (error) {
         const message = getErrorFromUnknown(error).message;
         // The run failed while it was prepared, so the model never read the message
-        // and no tool ran: a retry starts a new run.
-        if (messageIdentity) this.#releaseUnreadMessage(state, messageIdentity, runId);
+        // and no tool ran: a waiting retry gets this failure, and a later one starts a new run.
+        releaseMessageIdentity(message);
         state.threadKeysByRunId.delete(runId);
         this.#cleanupPreparedRun(state, runId);
         if (state.activeThreadRunIds.get(key) === runId) {
@@ -5793,6 +5810,7 @@ export class AgentThreadStreamRuntime {
     state.handledIdleSignals.clear();
     state.acceptedIdleMessagesByIdentity.clear();
     state.runInputs.clear();
+    state.runPreparations.clear();
     state.claimedQueuedMessages.clear();
     state.registeredStreamIds.clear();
     for (const claim of [...state.claimedThreadOwners.values()]) {
@@ -5936,13 +5954,11 @@ export class AgentThreadStreamRuntime {
     store: SignalsStoreRef,
   ): Promise<void> {
     this.#recordLocallyQueuedSignal(state, key, signal.id);
-    this.#recordRunInput(state, key, record.runId, signal);
     let written: 'accepted' | 'run-closed';
     try {
       written = await this.#enqueueStoredSignal(state, key, store, signal, record, false, true);
     } catch (error) {
       this.#forgetLocallyQueuedSignal(state, key, signal.id);
-      state.runInputs.delete(claimedQueuedMessageKey(key, signal.id));
       throw error;
     }
     if (written === 'run-closed') {
@@ -5984,7 +6000,6 @@ export class AgentThreadStreamRuntime {
     const { runId } = run;
     subscription.admittedSignalIds.add(data.signal.id);
     const signal = createSignal(data.signal);
-    this.#recordRunInput(state, key, runId, signal);
     if (!data.stored) {
       try {
         if ((await this.#enqueueStoredSignal(state, key, store, signal, run, false, true)) === 'run-closed') {
@@ -5999,7 +6014,6 @@ export class AgentThreadStreamRuntime {
       } catch (error) {
         // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
         if (!subscription.cancelledSignalIds.has(data.signal.id)) subscription.admittedSignalIds.delete(data.signal.id);
-        state.runInputs.delete(claimedQueuedMessageKey(key, signal.id));
         run.agent
           .__getLogger?.()
           ?.warn?.('Could not store a signal forwarded to a running run', { runId, signalId: signal.id, error });
@@ -8842,11 +8856,17 @@ export class AgentThreadStreamRuntime {
       state.drainingIdleSignalsByThread.delete(key);
       this.#notifyThreadEvents(state);
       state.startingQueuedRunIds.add(pendingIdle.runId);
-      const output = await pendingIdle.agent.stream(pendingIdle.signal, {
+      const started = pendingIdle.agent.stream(pendingIdle.signal, {
         ...(pendingIdle.streamOptions as any),
         runId: pendingIdle.runId,
         memory: withThreadMemory(pendingIdle.streamOptions?.memory, pendingIdle.resourceId, pendingIdle.threadId),
       });
+      this.#trackRunPreparation(
+        state,
+        pendingIdle.runId,
+        started.then(() => ({ action: 'deliver', runId: pendingIdle.runId })),
+      );
+      const output = await started;
 
       if ((idleQueue?.length ?? 0) > 0) {
         const nextRecord = state.threadRunsById.get(output.runId);
@@ -11011,6 +11031,11 @@ export class AgentThreadStreamRuntime {
       : baseQueuedStreamOptions;
 
     if (activeRecord || state.activeThreadRunIds.has(key)) {
+      const repeated = this.#repeatedSignal(state, key, agent.id, signal);
+      if (repeated) {
+        void repeated.catch(() => {});
+        return { signal, accepted: repeated };
+      }
       // The queued run starts once the thread is idle, so idle delivery attributes apply.
       const queuedSignal = resolveDeliveryAttributes(signal, target.ifIdle?.attributes);
       const queued = this.#idleStartRunId(state, target.ifIdle?.streamOptions?.runId);
@@ -11782,6 +11807,15 @@ export class AgentThreadStreamRuntime {
         throw error;
       }
     })();
+    this.#trackRunPreparation(
+      state,
+      reservedRunId,
+      accepted.then(first =>
+        first.action === 'wake' || first.action === 'deliver'
+          ? { action: 'deliver', runId: first.runId }
+          : { action: 'blocked', runId: 'runId' in first && first.runId ? first.runId : reservedRunId },
+      ),
+    );
     if (sharePendingAdmission) {
       this.#trackPendingThreadAdmission(
         state,
