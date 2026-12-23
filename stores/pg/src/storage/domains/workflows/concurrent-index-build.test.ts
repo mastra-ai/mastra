@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PostgresStore } from '../../index';
 import { workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './index';
@@ -119,4 +119,47 @@ describe('workflow snapshot expression index build on an existing table', () => 
     );
     expect(rows).toEqual([{ indisvalid: true }]);
   }, 60000);
+
+  it('finishes init while an old snapshot blocks the builds, and the next init builds the indexes', async () => {
+    const validIndexes = async () => {
+      const { rows } = await admin.query<{ relname: string }>(
+        `SELECT c.relname FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relname = ANY($2) AND i.indisvalid
+          ORDER BY c.relname`,
+        [schemaName, indexNames],
+      );
+      return rows.map(row => row.relname);
+    };
+    for (const name of indexNames) {
+      await admin.query(`DROP INDEX IF EXISTS "${schemaName}"."${name}"`);
+    }
+
+    const reader = await connect();
+    // One connection, so the check below sees the session that init used.
+    const pool = new Pool({ connectionString, max: 1, options: '-c lock_timeout=45s' });
+    let init: Promise<void> | undefined;
+    try {
+      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await reader.query(`SELECT count(*) FROM ${table}`);
+
+      init = new PostgresStore({ id: 'wf-old-snapshot-store', pool, schemaName }).init();
+      const outcome = await Promise.race([
+        init.then(() => 'finished'),
+        new Promise(resolve => setTimeout(resolve, 30000, 'still blocked')),
+      ]);
+      expect(outcome).toBe('finished');
+      expect(await validIndexes()).toEqual([]);
+      expect((await pool.query('SHOW lock_timeout')).rows).toEqual([{ lock_timeout: '45s' }]);
+
+      await reader.query('ROLLBACK');
+      await new PostgresStore({ id: 'wf-old-snapshot-retry', pool, schemaName }).init();
+      expect(await validIndexes()).toEqual([...indexNames].sort());
+    } finally {
+      await reader.end();
+      await init?.catch(() => {});
+      await pool.end();
+    }
+  }, 90000);
 });

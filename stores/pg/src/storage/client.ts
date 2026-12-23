@@ -73,6 +73,13 @@ export interface DbClient {
    * Automatically handles BEGIN, COMMIT, and ROLLBACK.
    */
   tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T>;
+
+  /**
+   * Run a statement that can't be in a transaction (`CREATE INDEX CONCURRENTLY`),
+   * giving up with SQLSTATE 55P03 when it waits on one lock longer than `lockTimeoutMs`.
+   * Behind a transaction pooler the statement runs without the limit.
+   */
+  noneWithLockTimeout?(query: string, lockTimeoutMs: number): Promise<null>;
 }
 
 /** @experimental */
@@ -380,6 +387,37 @@ function truncateQuery(query: string, maxLength = 100): string {
 /**
  * Adapter that wraps a pg.Pool to implement DbClient.
  */
+/**
+ * Runs `query` with a session `lock_timeout`, then restores the previous value.
+ * `SET LOCAL` needs a transaction, which `CREATE INDEX CONCURRENTLY` rejects.
+ * A transaction pooler may run each statement on a different backend, so a session
+ * setting would leak to other clients; poolers report a made-up backend pid, and
+ * then the query runs without the limit.
+ */
+async function queryWithLockTimeout(
+  client: PoolClient,
+  query: string,
+  lockTimeoutMs: number,
+  onRestoreError: (error: unknown) => void,
+): Promise<void> {
+  const { rows } = await client.query<{ pid: number; lock_timeout: number }>(
+    `SELECT pg_backend_pid() AS pid, setting::int AS lock_timeout FROM pg_settings WHERE name = 'lock_timeout'`,
+  );
+  const session = rows[0];
+  const isDirect = session !== undefined && (client as PoolClient & { processID?: number }).processID === session.pid;
+  // A stricter limit set by the caller stays in force.
+  if (!isDirect || (session.lock_timeout > 0 && session.lock_timeout <= lockTimeoutMs)) {
+    await client.query(query);
+    return;
+  }
+  await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
+  try {
+    await client.query(query);
+  } finally {
+    await client.query(`SET lock_timeout = ${session.lock_timeout}`).catch(onRestoreError);
+  }
+}
+
 export class PoolAdapter implements DbClient {
   constructor(
     public readonly $pool: Pool,
@@ -492,6 +530,19 @@ export class PoolAdapter implements DbClient {
         }
         throw error;
       }
+    } finally {
+      client.release(destroyClient || undefined);
+    }
+  }
+
+  async noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    const client = await this.$pool.connect();
+    let destroyClient = false;
+    try {
+      await queryWithLockTimeout(client, query, lockTimeoutMs, () => {
+        destroyClient = true;
+      });
+      return null;
     } finally {
       client.release(destroyClient || undefined);
     }
@@ -1232,6 +1283,16 @@ export class PinnedClientAdapter implements DbClient {
       }
     });
   }
+
+  noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    // One queue entry, so no other domain's statement runs under the limit.
+    return this.#enqueue(async () => {
+      await queryWithLockTimeout(this.pinnedClient, query, lockTimeoutMs, error => {
+        this.#rollbackError = error;
+      });
+      return null;
+    });
+  }
 }
 
 /**
@@ -1325,5 +1386,10 @@ export class RoutingDbClient implements DbClient, SchemaSnapshotHost {
 
   tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T> {
     return this.active.tx<T>(callback, options);
+  }
+
+  noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    const { active } = this;
+    return active.noneWithLockTimeout?.(query, lockTimeoutMs) ?? active.none(query);
   }
 }
