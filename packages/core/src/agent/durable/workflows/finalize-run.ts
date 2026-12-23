@@ -43,6 +43,7 @@ import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntr
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import { foldStoredBackgroundResults } from './shared/background-result-applier';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -274,6 +275,20 @@ export async function runDurableFinishSideEffects({
   }
   // A background result that landed after the last background check is still a placeholder here.
   await foldBackgroundResults(registryEntry, messageList);
+  // So is one whose task ran in another process: its onResult could only write to the stored thread,
+  // which this run's final save would overwrite with the placeholder.
+  const foldStored = () =>
+    registryEntry?.backgroundTaskManager
+      ? foldStoredBackgroundResults({
+          list: messageList,
+          runId,
+          agentId: initData.agentId,
+          registryEntry,
+          bgManager: registryEntry.backgroundTaskManager,
+          mastra: mastra as Mastra | undefined,
+        })
+      : Promise.resolve(false);
+  await foldStored();
 
   // The caller-side MastraModelOutput only sees the finish event after this step has
   // persisted messages, and remote/recovered runs have no caller at all. Attach the
@@ -549,6 +564,14 @@ export async function runDurableFinishSideEffects({
         beforePersist: assertOwned,
         throwOnError: true,
       });
+      // A task that finished while that save ran found no stored call to update, so it left the
+      // result to this run.
+      if (await foldStored()) {
+        await saveQueueManager.flushMessages(messageList, durableState.threadId, durableState.memoryConfig, {
+          beforePersist: assertOwned,
+          throwOnError: true,
+        });
+      }
     } catch (error) {
       if (isExecutionFenceError(error)) throw error;
       effectiveLogger.error('[DurableAgent] Error persisting messages', {

@@ -12,12 +12,11 @@ import { emitChunkEvent } from '../../stream-adapter';
 import type { RunRegistryEntry, SerializableDurableOptions } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { createRunMessageList } from '../../utils/run-message-list';
-import { createBackgroundResultApplier } from '../shared/background-result-applier';
+import { foldStoredBackgroundResults } from '../shared/background-result-applier';
 import {
   awaitCompletionPublishes,
   foldBackgroundResults,
   hasAppliedBackgroundResults,
-  appliesBackgroundResultLocally,
   settleFinishedBackgroundResults,
 } from '../shared/background-results';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
@@ -155,76 +154,4 @@ export function createDurableBackgroundTaskCheckStep() {
       }
     },
   });
-}
-
-const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'timed_out']);
-
-/**
- * Writes the stored result of each finished background task over its placeholder in `list`, for the
- * tasks whose tool-call step ran in another process (or an earlier run, when the task finished before
- * that run's check saw it). Returns whether anything changed.
- */
-async function foldStoredBackgroundResults({
-  list,
-  runId,
-  agentId,
-  registryEntry,
-  bgManager,
-  mastra,
-}: {
-  list: MessageList;
-  runId: string;
-  agentId: string;
-  registryEntry: RunRegistryEntry | undefined;
-  bgManager: Pick<BackgroundTaskManager, 'getTask'>;
-  mastra: Mastra | undefined;
-}): Promise<boolean> {
-  let changed = false;
-  for (const message of list.get.all.db()) {
-    if (message.role !== 'assistant') continue;
-    for (const part of message.content?.parts ?? []) {
-      if (part.type !== 'tool-invocation') continue;
-      const backgroundTask = (part.providerMetadata as any)?.mastra?.backgroundTask;
-      if (backgroundTask?.status !== 'running' || !backgroundTask.taskId) continue;
-      if (appliesBackgroundResultLocally(registryEntry, backgroundTask.taskId)) continue;
-      const task = await bgManager.getTask(backgroundTask.taskId).catch(() => null);
-      if (!task || !FINISHED_TASK_STATUSES.has(task.status)) continue;
-
-      const { toolCallId, toolName, args, approval } = part.toolInvocation as typeof part.toolInvocation & {
-        approval?: unknown;
-      };
-      const failed = task.status !== 'completed';
-      const apply = createBackgroundResultApplier({
-        params: {
-          status: failed ? 'failed' : 'completed',
-          result: task.result,
-          error: failed ? (task.error ?? { message: `Background task ${task.status}` }) : undefined,
-          toolCallId,
-          toolName,
-          runId: task.runId,
-          taskId: task.id,
-          startedAt: task.startedAt,
-          completedAt: task.completedAt,
-        },
-        currentRunId: runId,
-        hasResumeData: false,
-        args,
-        providerMetadata: part.providerMetadata,
-        approvalGrant: approval ? { approval } : undefined,
-        tool: registryEntry?.tools?.[toolName],
-        toolPayloadTransform:
-          registryEntry?.toolPayloadTransform ??
-          Object.values(mastra?.listAgents?.() ?? {})
-            .find(agent => agent.id === agentId)
-            ?.getToolPayloadTransform?.() ??
-          mastra?.getToolPayloadTransform?.(),
-        tools: registryEntry?.tools,
-        mastra,
-        logger: mastra?.getLogger?.(),
-      });
-      await apply(list, async () => {});
-      changed = true;
-    }
-  }
-  return changed;
 }

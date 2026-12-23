@@ -29,6 +29,8 @@ import { RedisStreamsPubSub } from '../src/index';
 const { ROLE, NODE_ID = ROLE ?? 'node', REDIS_URL, KEY_PREFIX, STORAGE_URL } = process.env;
 const RUNS = Number(process.env.RUNS ?? 1);
 const TOOL_MS = Number(process.env.TOOL_MS ?? 3000);
+// Delay before each model response, standing in for a real provider's latency.
+const MODEL_MS = Number(process.env.MODEL_MS ?? 0);
 const MARKER = '[bg-two-workers]';
 const COMPLETED = 'for tool call call_research (research) has completed';
 
@@ -83,6 +85,7 @@ const model = {
     throw new Error('stream only');
   },
   async doStream({ prompt }: { prompt: PromptMessage[] }) {
+    if (MODEL_MS) await new Promise(r => setTimeout(r, MODEL_MS));
     const lastUserIndex = prompt.findLastIndex(m => m.role === 'user');
     const lastUser = lastUserIndex >= 0 ? textOf(prompt[lastUserIndex]!) : '';
     const turnHasToolResult = prompt.slice(lastUserIndex + 1).some(m => m.role === 'tool');
