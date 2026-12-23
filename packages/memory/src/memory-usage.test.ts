@@ -3,33 +3,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi } from 'vitest';
 import { Memory } from './index';
 
-// Mock embedMany for all AI SDK versions
-// v3 spec uses @internal/ai-v6
-vi.mock('@internal/ai-v6', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 42 },
-  }),
-}));
-
-// v2 spec uses @internal/ai-sdk-v5
-vi.mock('@internal/ai-sdk-v5', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 55 },
-  }),
-}));
-
-// v1 spec uses @internal/ai-sdk-v4
-vi.mock('@internal/ai-sdk-v4', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 33 },
-  }),
-}));
-
-// Token counts must match the vi.mock return values above so tests pass
-// even when vi.mock doesn't intercept (e.g. CI sharded runs with isolate: false)
+// The fake embedder reports a different count for each spec version.
 const TOKEN_COUNTS: Record<string, number> = { v1: 33, v2: 55, v3: 42 };
 
 // Helper to create a Memory instance with specific embedder version
