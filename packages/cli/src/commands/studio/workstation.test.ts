@@ -17,6 +17,12 @@ const launched = vi.hoisted(() => ({
             load(projectId: string): Promise<string | undefined>;
             save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void>;
           };
+          coding?: {
+            sandboxStore?: {
+              load(projectId: string): Promise<string | undefined>;
+              save(projectId: string, sandboxId: string): Promise<void>;
+            };
+          };
         };
         onOrganizationChange?: (organizationId: string) => void | Promise<void>;
       },
@@ -116,6 +122,21 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     // The file holds keys, so only the user can read it.
     const file = await stat(join(home, '.mastra', 'workstation-gateway-keys.json'));
     expect(file.mode & 0o777).toBe(0o600);
+  });
+
+  it('keeps each project’s coding sandbox beside the saved login, so a later launch reconnects to it', async () => {
+    await launch();
+    const store = launched.options!.assistant!.coding!.sandboxStore!;
+    expect(await store.load('proj-a')).toBeUndefined();
+    await store.save('proj-a', 'sbx-a');
+    await store.save('proj-b', 'sbx-b');
+    await store.save('proj-a', 'sbx-a2');
+    expect(await store.load('proj-a')).toBe('sbx-a2');
+    expect(await store.load('proj-b')).toBe('sbx-b');
+    expect(JSON.parse(await readFile(join(home, '.mastra', 'workstation-coding-sandboxes.json'), 'utf-8'))).toEqual({
+      'proj-a': 'sbx-a2',
+      'proj-b': 'sbx-b',
+    });
   });
 
   it('persists an in-app organization switch to the saved login', async () => {

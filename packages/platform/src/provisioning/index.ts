@@ -579,6 +579,33 @@ export interface PlatformSandboxExecResult {
   truncated: boolean;
 }
 
+export interface PlatformSandboxSshLeaseOptions {
+  /** One OpenSSH public key line (`<type> <base64> [comment]`), authorized for the sandbox's SSH user. */
+  publicKey: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * SSH access to a sandbox, carried over a WebSocket tunnel. Open a WebSocket to `url` with
+ * `headers` on the handshake and run SSH over it as `user`, authenticating with the private half
+ * of the posted key — e.g. `ssh -o ProxyCommand='websocat --binary -H … <url>' user@sandbox`.
+ * The headers are a credential for the sandbox's ports: don't log or persist them. Mint a new
+ * lease after `expiresAt`, or when the connection is refused.
+ */
+export interface PlatformSandboxSshLease {
+  provider: string;
+  sandboxId: string;
+  providerResourceId: string;
+  /** The WebSocket URL the SSH stream runs over. */
+  url: string;
+  /** Handshake headers for the WebSocket. A credential — never log or persist. */
+  headers: Record<string, string>;
+  /** The SSH user to connect as. */
+  user: string;
+  /** ISO time to re-lease by; `null` when the lease doesn't expire. */
+  expiresAt: string | null;
+}
+
 /** One page of an environment's sandboxes, newest first. */
 export interface PlatformSandboxPage {
   sandboxes: PlatformSandboxRecord[];
@@ -624,6 +651,34 @@ export class PlatformSandboxes {
     });
     const { exitCode, stdout, stderr, timedOut, truncated } = (await response.json()) as PlatformSandboxExecResult;
     return { exitCode, stdout, stderr, timedOut, truncated };
+  }
+
+  /**
+   * Authorizes `publicKey` for the sandbox's SSH user and resolves with the lease to connect
+   * through: a WebSocket tunnel plus the user to SSH as. Fails with a `PlatformApiError` whose
+   * `code` is `ssh_unsupported` (501) when the sandbox's provider has no SSH, or
+   * `ssh_unavailable` (409) when the sandbox was created from an image without it.
+   */
+  async createSshLease(
+    sandboxId: string,
+    { publicKey, signal }: PlatformSandboxSshLeaseOptions,
+  ): Promise<PlatformSandboxSshLease> {
+    const response = await this.proxy.request(`/sandbox/${id(sandboxId)}/ssh-lease`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ publicKey }),
+      ...(signal ? { signal } : {}),
+    });
+    const {
+      provider,
+      sandboxId: leasedId,
+      providerResourceId,
+      url,
+      headers,
+      user,
+      expiresAt,
+    } = (await response.json()) as PlatformSandboxSshLease;
+    return { provider, sandboxId: leasedId, providerResourceId, url, headers, user, expiresAt };
   }
 
   /** Sandboxes in an environment, newest first. */

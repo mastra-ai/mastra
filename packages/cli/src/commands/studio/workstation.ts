@@ -5,13 +5,21 @@ import { getCurrentOrgId, getToken, loadCredentials, setCurrentOrgId } from '../
 
 const KEYS_DIR = join(homedir(), '.mastra');
 const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
+const SANDBOXES_FILE = join(KEYS_DIR, 'workstation-coding-sandboxes.json');
 
-async function readKeys(): Promise<Record<string, { keyId: string; apiKey: string }>> {
+async function readEntries<T>(file: string): Promise<Record<string, T>> {
   try {
-    return JSON.parse(await readFile(KEYS_FILE, 'utf-8')) as Record<string, { keyId: string; apiKey: string }>;
+    return JSON.parse(await readFile(file, 'utf-8')) as Record<string, T>;
   } catch {
     return {};
   }
+}
+
+async function writeEntry<T>(file: string, projectId: string, value: T): Promise<void> {
+  const entries = await readEntries<T>(file);
+  entries[projectId] = value;
+  await mkdir(KEYS_DIR, { recursive: true, mode: 0o700 });
+  await writeFile(file, JSON.stringify(entries, null, 2), { mode: 0o600 });
 }
 
 /**
@@ -20,14 +28,20 @@ async function readKeys(): Promise<Record<string, { keyId: string; apiKey: strin
  */
 export const workstationGatewayKeyStore = {
   async load(projectId: string): Promise<string | undefined> {
-    return (await readKeys())[projectId]?.apiKey;
+    return (await readEntries<{ keyId: string; apiKey: string }>(KEYS_FILE))[projectId]?.apiKey;
   },
-  async save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void> {
-    const keys = await readKeys();
-    keys[projectId] = key;
-    await mkdir(KEYS_DIR, { recursive: true, mode: 0o700 });
-    await writeFile(KEYS_FILE, JSON.stringify(keys, null, 2), { mode: 0o600 });
+  save: (projectId: string, key: { keyId: string; apiKey: string }) => writeEntry(KEYS_FILE, projectId, key),
+};
+
+/**
+ * Each project's coding sandbox, by id, so a later session reconnects to it (Mastra Code and the
+ * clones are already there) instead of creating another.
+ */
+export const workstationCodingSandboxStore = {
+  async load(projectId: string): Promise<string | undefined> {
+    return (await readEntries<string>(SANDBOXES_FILE))[projectId];
   },
+  save: (projectId: string, sandboxId: string) => writeEntry(SANDBOXES_FILE, projectId, sandboxId),
 };
 
 export async function workstationAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
@@ -54,7 +68,7 @@ export async function workstationAction(options: { project?: string; resourceId?
     }),
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
-    assistant: { keyStore: workstationGatewayKeyStore },
+    assistant: { keyStore: workstationGatewayKeyStore, coding: { sandboxStore: workstationCodingSandboxStore } },
     // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
     // in-app switch is kept for the session only in that case.
     onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),
