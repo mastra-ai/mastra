@@ -617,10 +617,10 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   /**
    * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
    * without that importer still resolves them. A new name or a safe change (new types, labels,
-   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
-   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
-   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
-   * without sequences. Returns the names written.
+   * descriptions, new optional properties) is saved without reading saved records; any other change
+   * refuses the whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved
+   * schemas, types and optional properties the importer no longer declares stay. Refuses with
+   * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
    *
    * @experimental
    */

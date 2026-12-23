@@ -504,12 +504,32 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * The properties schema to store when an importer declares `next` over `before`, or null when stored
+ * records may no longer meet it. Only optional properties can be added. Ones `next` leaves out are
+ * kept, so an older version of the importer can run after a newer one.
+ */
+function addOptionalProperties(
+  before: KnowledgeSequencePropertiesSchema | null | undefined,
+  next: KnowledgeSequencePropertiesSchema | null | undefined,
+): KnowledgeSequencePropertiesSchema | undefined | null {
+  if (!before) return next?.required?.length ? null : (next ?? undefined);
+  if (!next) return before.required?.length ? null : before;
+  const required = [...new Set(before.required)].sort();
+  if (!sameJson(required, [...new Set(next.required)].sort())) return null;
+  for (const [key, property] of Object.entries(next.properties)) {
+    if (Object.hasOwn(before.properties, key) && !sameJson(before.properties[key], property)) return null;
+  }
+  return { ...before, properties: { ...before.properties, ...next.properties } };
+}
+
+/**
  * Plans an importer's schema save over the schemas it saved before (by local name): the ones to
- * write, new or changed. A change items stored under the old schema may no longer meet (a changed
- * `propertiesSchema`, or a declared type given other properties) refuses the whole save with
- * {@link KnowledgeSequenceSchemaInvalidError}; new names, new types, labels and descriptions are safe.
- * Stored schemas and types the importer no longer declares stay; a merged schema that breaks the
- * schema limits (such as the type count) refuses the save too. @internal
+ * write, new or changed. New names, new types, labels, descriptions and new optional properties are
+ * saved without reading stored records: each is checked when it is next written. Any other change to
+ * the properties, or a changed `strict` or `revision`, refuses the whole save with
+ * {@link KnowledgeSequenceSchemaInvalidError}. Stored schemas, types and optional properties the
+ * importer no longer declares stay; a merged schema that breaks the schema limits (such as the type
+ * count) refuses the save too. @internal
  */
 export function planKnowledgeImporterSchemas(input: {
   importer: string;
@@ -517,55 +537,62 @@ export function planKnowledgeImporterSchemas(input: {
   declared: Record<string, KnowledgePropertySchema>;
 }): Record<string, KnowledgePropertySchema> {
   const write: Record<string, KnowledgePropertySchema> = {};
+  /** What the store keeps: a schema with a revision also carries its format version and fingerprint. */
+  const registration = (schema: KnowledgePropertySchema) =>
+    schema.revision ? { ...schema, version: 1, fingerprint: knowledgeSchemaFingerprint(schema) } : schema;
   for (const [name, next] of Object.entries(input.declared)) {
     const path = `propertySchemas.${input.importer}/${name}`;
     const stored = Object.hasOwn(input.stored, name) ? input.stored[name] : undefined;
     if (next.revision && !Object.hasOwn(input.stored, name)) {
-      const registration = { ...next, version: 1, fingerprint: knowledgeSchemaFingerprint(next) };
-      write[name] = registration;
+      write[name] = registration(next);
       continue;
     }
+    let before: KnowledgePropertySchema;
     if (
       next.revision ||
       (isPlainDataObject(stored) && ['revision', 'version', 'fingerprint'].some(key => Object.hasOwn(stored, key)))
     ) {
-      const previous = readKnowledgeRegistration(stored, path);
-      if (knowledgeSchemaFingerprint(previous) !== knowledgeSchemaFingerprint(next)) {
-        schemaInvalid(path, 'cannot replace a pinned definition; migrate explicitly or choose another name.');
+      before = readKnowledgeRegistration(stored, path);
+      if (before.revision !== next.revision) {
+        schemaInvalid(path, 'cannot change the revision of a pinned definition; choose another name.');
       }
-      continue;
-    }
-    if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
+    } else if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
       write[name] = next;
       continue;
-    }
-    const before = stored as KnowledgePropertySchema;
+    } else before = stored as KnowledgePropertySchema;
     if (sameJson(before, next)) continue;
     if (Boolean(before.strict) !== Boolean(next.strict)) schemaInvalid(path, 'cannot change strictness in place.');
-    if (!sameJson(before.propertiesSchema, next.propertiesSchema)) {
+    const propertiesSchema = addOptionalProperties(before.propertiesSchema, next.propertiesSchema);
+    if (propertiesSchema === null) {
       schemaInvalid(
         `${path}.propertiesSchema`,
-        'changes the properties stored items must have; declare it under a new name instead.',
+        'can only gain optional properties; declare other changes under a new name instead.',
       );
     }
-    const storedTypes = Object.fromEntries(
-      Object.entries(before.types ?? {}).filter(
-        ([, declared]) => declared !== null && typeof declared === 'object' && !Array.isArray(declared),
-      ),
-    );
-    for (const [type, declared] of Object.entries(storedTypes)) {
+    const types: NonNullable<KnowledgePropertySchema['types']> = {};
+    for (const [type, declared] of Object.entries(before.types ?? {})) {
+      if (declared === null || typeof declared !== 'object' || Array.isArray(declared)) continue;
       const nextType = next.types && Object.hasOwn(next.types, type) ? next.types[type] : undefined;
-      if (!nextType) continue;
-      if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
+      if (!nextType) {
+        types[type] = declared;
+        continue;
+      }
+      const typeSchema = addOptionalProperties(declared.propertiesSchema, nextType.propertiesSchema);
+      if (typeSchema === null) {
         schemaInvalid(
           `${path}.types.${type}.propertiesSchema`,
-          'changes the properties stored items of the type must have; declare a new type instead.',
+          'can only gain optional properties; declare a new type for other changes instead.',
         );
       }
+      types[type] = { ...nextType, ...(typeSchema && { propertiesSchema: typeSchema }) };
     }
-    const retained = before.types ? { ...next, types: { ...storedTypes, ...next.types } } : next;
+    const retained = {
+      ...next,
+      ...(propertiesSchema && { propertiesSchema }),
+      ...((before.types || next.types) && { types: { ...next.types, ...types } }),
+    };
     if (sameJson(before, retained)) continue;
-    write[name] = checkKnowledgeSchema(retained, path);
+    write[name] = registration(checkKnowledgeSchema(retained, path));
   }
   return write;
 }
