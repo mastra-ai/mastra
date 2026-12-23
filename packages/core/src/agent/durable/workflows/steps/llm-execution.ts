@@ -2532,7 +2532,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const validateAnswer = async (
               accumulator: StructuredOutputAccumulator<unknown>,
               reason: MastraFinishReason,
-            ) => (answerValidation ??= await accumulator.finalize(reason));
+            ) => {
+              const lastPartial = await accumulator.flushPartial();
+              if (pubsub && lastPartial) {
+                await emitChunkEvent(pubsub, runId, { ...lastPartial, runId } as ChunkType, true);
+              }
+              return (answerValidation ??= await accumulator.finalize(reason));
+            };
 
             /**
              * The model stream, except that tool calls it built from tool input the model never finished
