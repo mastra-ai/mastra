@@ -333,6 +333,8 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 `upsertPage()`, `removePage()`, `deleteScope()`, `movePage()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
 
+Refused writes throw errors with a stable ID. See [Error IDs](#error-ids) for the ones each method can throw.
+
 #### `upsertPage()`
 
 ```typescript oxfmt:false
@@ -373,6 +375,26 @@ removePage(input: {
 Removes the page at `path` and resolves to it, or to `null` when no page is there. Throws `"<scope>#<path>" has child pages; remove them first.` for a page with children, and `"<scope>#<path>" is declared in config; change the scope's pages to remove it.` for a template page. Throws without retrying when another write changed the page first.
 
 Pass `expected`, the page's `id` and `version` as you read it, to remove only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and removes nothing. The same applies when another write changes or removes the page during the call.
+
+#### `restoreDeletedPage()`
+
+```typescript oxfmt:false
+restoreDeletedPage(input: {
+  id: string
+  expectedVersion: number
+  author: string
+  check(locked: { page: KnowledgePage; parent: KnowledgePage; storage: KnowledgeStorage }):
+    Promise<'allow' | 'access_denied' | 'replaced' | 'parent_changed'>
+}): Promise<KnowledgePage>
+```
+
+This experimental host method restores one deleted page in PostgreSQL. Pass the version **after** deletion. Restore parents before children. The page keeps its ID, properties and attached notes. Its version increases by one. Restore doesn't recreate pins.
+
+Restore refreshes at most 100 pages and timeline items that link to the page, and checks at most 99 pages that share its name. Past either limit the page is still restored, the remaining links stay as they were, and Knowledge logs a warning. Run `reindexLinks()` to repair them.
+
+`check` runs inside the write transaction. Use its `storage` for reads. Verify current write access, the original location and any external ownership, including importer mappings. Return `'allow'` only when you can confirm all three. Don't expose this method as an agent tool.
+
+A refusal throws `KnowledgePageRestoreError`. Its `reason` is `changed`, `merged`, `parent_missing`, `parent_changed`, `key_reused`, `replaced`, `schema_invalid` or `access_denied`. Stores without this operation throw `KnowledgeUnsupportedCapabilityError`.
 
 #### `deleteScope()`
 
@@ -426,7 +448,7 @@ movePage(input: {
 
 Moves the page at `path` in `scope`, with its child pages, under the page at `parent` and resolves to the moved page. `parent` is a key path in the destination scope. Leave it out to move the page to the top of the scope. `toScope` moves the page to another scope, creating that scope on first write like `upsertPage()`. The page keeps its ID, notes, pins and embeddings, so use it instead of removing and re-creating a page when its source moves. Paths below the page change, and links by path are re-resolved.
 
-Throws `KnowledgeNotFoundError` when the page or the parent doesn't exist, `"<scope>#<path>" is declared in config; change the scope's pages to move it.` for a template page, `"<scope>#<path>" can't move under itself or its own subtree.`, and `"<parent>" already has a page with key "<key>"; move or rename that one first.` It also throws when the move would exceed the store's [nesting limit](./limits), and without retrying when another write changed the page first or when `expectedVersion` is stale.
+Throws `KnowledgeNotFoundError` when the page or the parent doesn't exist, `"<scope>#<path>" is declared in config; change the scope's pages to move it.` for a template page, `"<scope>#<path>" can't move under itself or its own subtree.`, and `"<parent>" already has a page with key "<key>"; move or rename that one first.` It also throws when the move would exceed the store's [nesting limit](./limits), and without retrying when another write changed the page first or when `expectedVersion` is stale. To tell these refusals apart, match on the [error ID](#error-ids).
 
 Pass `expected`, the page's `id` and `version` as you read it, to move only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and moves nothing. The same applies when another write changes or removes the page during the call, or moves one of its parents, though a `toScope` the call created stays. Edits to a parent's content don't cause a conflict. A `parent` removed during the call still throws `KnowledgeNotFoundError`. On any store with transactions, the final check and the move run in one transaction, but only PostgreSQL and libSQL transactions keep outside writes out. There, a parent moved in the short gap between the check and the move is caught. On other stores it isn't. A move or edit of the page itself in that gap conflicts on every store, because it changes the page's version. That includes the in-memory store, whose transaction lets outside writes in, and where a refused move can also roll back another write made during the call. `expected` takes the place of `expectedVersion`.
 
@@ -479,6 +501,103 @@ removeNote(input: { id: string; author?: string }): Promise<KnowledgeNote | null
 
 Removes a note and resolves to it, or to `null` when it's already gone.
 
+### Error IDs
+
+Refused host writes and Knowledge tool calls throw a `MastraError` with a stable `KNOWLEDGE_*` `id`. Match on `id`, because the message can change. An agent reads the message as the tool result.
+
+```typescript
+import { MastraError } from '@mastra/core/error'
+
+try {
+  await knowledge.removePage({ scope: 'org:acme', path: 'policies' })
+} catch (error) {
+  if (error instanceof MastraError && error.id === 'KNOWLEDGE_PAGE_HAS_CHILDREN') {
+    // Remove the child pages first.
+  } else {
+    throw error
+  }
+}
+```
+
+`error.message` holds the full text, which can quote page names, paths and references. `String(error)` and `JSON.stringify(error)` show the ID in place of the message, so logs of either form leave that text out. The JSON form has the ID in both `code` and `message`.
+
+| ID | Thrown by | Cause |
+| - | - | - |
+| `KNOWLEDGE_PAGE_PATH_INVALID` | `upsertPage()`, `removePage()`, `movePage()`, `addNote()`, `knowledge_page` | The path has no keys, is too deep or has a part that can't be a key. |
+| `KNOWLEDGE_PAGE_KEY_INVALID` | `upsertPage()`, `knowledge_page` | The key is empty or contains `/`, `#`, `%` or `\|`. |
+| `KNOWLEDGE_PAGE_NAME_REQUIRED` | In-memory store page writes, importer writes | The page name is blank. |
+| `KNOWLEDGE_PAGE_STRICT_NOT_ALLOWED` | `upsertPage()` | The input has `strict`, which belongs to the property schema. |
+| `KNOWLEDGE_DECLARED_PAGE_FIXED` | `removePage()`, `movePage()`, `knowledge_page` | The page is a template page declared in config. |
+| `KNOWLEDGE_PAGE_HAS_CHILDREN` | `removePage()`, `knowledge_page` | The page has child pages. |
+| `KNOWLEDGE_PAGE_MOVE_CYCLE` | `movePage()`, `knowledge_page` | The page would move under itself or its own subtree. |
+| `KNOWLEDGE_PAGE_KEY_TAKEN` | `movePage()` | The destination already has a page with that key. |
+| `KNOWLEDGE_PAGE_POSITION_EXPECTED_REQUIRED` | `movePage()` | `position` came without `expected`. |
+| `KNOWLEDGE_PAGE_POSITION_INVALID` | `movePage()` | `position` isn't a string. |
+| `KNOWLEDGE_PAGE_POSITION_NOT_SEQUENCE` | `movePage()` | `position` was passed for a parent that isn't a sequence ordered by position. |
+| `KNOWLEDGE_BULK_DELETE_COUNT_REQUIRED` | `removePage()`, `knowledge_page` | `withChildren` came without `expectedPages`. |
+| `KNOWLEDGE_BULK_DELETE_COUNT_MISMATCH` | `removePage()`, `knowledge_page` | The subtree doesn't have `expectedPages` pages. Nothing was deleted. |
+| `KNOWLEDGE_BULK_DELETE_TOO_LARGE` | `removePage()`, `knowledge_page` | The page has over 10,000 pages with it, more than one delete takes. |
+| `KNOWLEDGE_BULK_DELETE_INCOMPLETE` | `removePage()`, `knowledge_page` | The delete stopped after removing some pages. |
+| `KNOWLEDGE_SCOPE_PAGE_FIXED` | `removePage()`, `knowledge_page`, store page writes, importer writes | A delete with `withChildren` has a scope under the page, a merge targets a scope page, or a store or importer write moves, merges or deletes one. |
+| `KNOWLEDGE_UNDECLARED_SCOPE` | `upsertPage()`, `movePage()`, `addNote()`, `updateNote()`, `explainAccess()`, `knowledge_page`, `knowledge_note`, `knowledge_pin` | The scope address matches no declared scope type. |
+| `KNOWLEDGE_INVALID_DECLARATION` | The constructor, `renameScopeDeclaration()`, and any method or tool that reads the declared scopes | The `scopes` option is invalid or doesn't match the stored scopes, or a run holds an undeclared scope. |
+| `KNOWLEDGE_PAGE_NOT_FOUND` | Any tool | The page or scope is missing, or the run can't read it. |
+| `KNOWLEDGE_EXPECTED_VERSION_REQUIRED` | `knowledge_page` | The host requires `expectedVersion` for changes to existing pages, and the call left it out. |
+| `KNOWLEDGE_PAGE_REQUIRED` | `knowledge_page` | A move, merge or delete came without `page`. |
+| `KNOWLEDGE_PAGE_CREATE_FIELDS_REQUIRED` | `knowledge_page` | A create came without `scope` or `name`. |
+| `KNOWLEDGE_PAGE_EDIT_EMPTY` | `knowledge_page` | An edit changes nothing. |
+| `KNOWLEDGE_PAGE_EDIT_PLACEMENT` | `knowledge_page` | An edit passed `parent`, `key` or another scope. Use a move. |
+| `KNOWLEDGE_PAGE_FACTS_NOT_WRITE` | `knowledge_page` | Page properties, schema or type came with an operation other than `write`. |
+| `KNOWLEDGE_PAGE_PATH_TAKEN` | `knowledge_page` | A page already exists at the path. |
+| `KNOWLEDGE_PAGE_PATH_CHANGED` | `knowledge_page` | Another write changed the path during the create. Try again. |
+| `KNOWLEDGE_PAGE_MOVE_SCOPE_REQUIRED` | `knowledge_page` | A move came without the destination `scope`. |
+| `KNOWLEDGE_PAGE_MERGE_TARGET_REQUIRED` | `knowledge_page` | A merge came without `into`. |
+| `KNOWLEDGE_PAGE_MERGE_CYCLE` | `knowledge_page` | The page would merge into itself or its own subtree. |
+| `KNOWLEDGE_PARENT_SCOPE_MISMATCH` | `knowledge_page` | `parent` isn't in `scope`. |
+| `KNOWLEDGE_SCOPE_PAGE_BODY_ONLY` | `knowledge_page` | An edit of a scope page changes something other than its body. |
+| `KNOWLEDGE_PROPERTY_SCHEMA_UNKNOWN` | `knowledge_page` | The new sequence's `itemSchema` names no property schema. |
+| `KNOWLEDGE_SEQUENCE_NOT_CREATE` | `knowledge_page` | `sequence` came with something other than a create. |
+| `KNOWLEDGE_OCCURRED_AT_NOT_WRITE` | `knowledge_page` | `occurredAt` came with an operation other than `write`. |
+| `KNOWLEDGE_OCCURRED_AT_CLEAR_ON_CREATE` | `knowledge_page` | A create passed `occurredAt: null`. |
+| `KNOWLEDGE_BODY_LINE_NUMBERS` | `knowledge_page` | The body still has the line numbers of a read. |
+| `KNOWLEDGE_BODY_REPLACE_TOO_LARGE` | `knowledge_page` | The write replaces a stored body longer than one read returns. Write it in parts with `range`. |
+| `KNOWLEDGE_RANGE_BODY_REQUIRED` | `knowledge_page` | `range` came without `body`. |
+| `KNOWLEDGE_RANGE_VERSION_REQUIRED` | `knowledge_page` | `range` came without `expectedVersion`. |
+| `KNOWLEDGE_RANGE_INVALID` | `knowledge_page`, `knowledge_read` | The range or line is outside the body, or isn't one a read returned. |
+| `KNOWLEDGE_BULK_DELETE_DISABLED` | `knowledge_page` | `withChildren` or `expectedPages` came without `tools.write.allowBulkEdits`. |
+| `KNOWLEDGE_BULK_DELETE_NOT_DELETE` | `knowledge_page` | `withChildren` came with an operation other than `delete`. |
+| `KNOWLEDGE_NOTE_FIELDS_REQUIRED` | `knowledge_note` | An add came without `page` or `text`. |
+| `KNOWLEDGE_NOTE_REQUIRED` | `knowledge_note` | A restamp or remove came without `note`. |
+| `KNOWLEDGE_NOTE_NOT_FOUND` | `knowledge_note` | The note is missing, or the run can't read it. |
+| `KNOWLEDGE_NOTE_STAMP_REQUIRED` | `knowledge_note`, store note writes | The note has no stamp scope. |
+| `KNOWLEDGE_NOTE_STAMP_INVALID` | Store note writes | A stamp isn't a scope page. |
+| `KNOWLEDGE_SEQUENCE_AGENT_REQUIRED` | `knowledge_sequence` | The run has no agent ID. |
+| `KNOWLEDGE_SEQUENCE_TARGET_REQUIRED` | `knowledge_sequence` | An append came without `in`. |
+| `KNOWLEDGE_SEQUENCE_ITEM_VERSION_REQUIRED` | `knowledge_sequence` | An edit or remove came without `item` or `version`. |
+| `KNOWLEDGE_SEQUENCE_POSITION_CONFLICT` | `knowledge_sequence` | More than one of `position`, `after` and `before` was passed. |
+| `KNOWLEDGE_SEQUENCE_ITEM_REF_INVALID` | `knowledge_sequence` | The value isn't an item reference. |
+| `KNOWLEDGE_SEQUENCE_ITEM_ELSEWHERE` | `knowledge_sequence` | The item is on another sequence. |
+| `KNOWLEDGE_SEQUENCE_SCHEMA_MISSING` | `knowledge_sequence` | The sequence's item schema is no longer in config. |
+| `KNOWLEDGE_WRITE_NOT_SEQUENCE` | `knowledge_sequence` | The page isn't a sequence. |
+| `KNOWLEDGE_READ_NOT_SEQUENCE` | `knowledge_read` | `sequence` was passed for a page that isn't a sequence. |
+| `KNOWLEDGE_SEARCH_NOT_SEQUENCE` | `knowledge_search` | `in` names a page that isn't a sequence. |
+| `KNOWLEDGE_INCOMPATIBLE_READ_OPTIONS` | `knowledge_read` | The options can't be used together. |
+| `KNOWLEDGE_SECTION_NOT_FOUND` | `knowledge_read` | No heading matches `section`. |
+| `KNOWLEDGE_SECTION_START_OUT_OF_RANGE` | `knowledge_read` | `from` is past the end of the section. |
+| `KNOWLEDGE_CURSOR_INVALID` | `knowledge_read`, `knowledge_list`, `knowledge_activity` | The cursor is malformed or came from a different call. |
+| `KNOWLEDGE_DATE_INVALID` | `knowledge_search`, `knowledge_read`, `knowledge_page`, `knowledge_note`, `knowledge_sequence` | A date or time is invalid. |
+| `KNOWLEDGE_ACTIVITY_BOUND_REQUIRED` | `knowledge_activity` | The call has neither `since` nor `until`. |
+| `KNOWLEDGE_ACTIVITY_BOUND_INVALID` | `knowledge_activity` | `since` or `until` isn't a valid date. |
+| `KNOWLEDGE_ACTIVITY_RANGE_INVALID` | `knowledge_activity` | `since` isn't earlier than `until`. |
+
+Some refusals have no `KNOWLEDGE_*` ID:
+
+- **Role refusals**: A tool call that needs a higher role, such as `Editing a page needs editor on "team:acme:support"; this run has viewer there.`, throws a plain `Error`. So does pinning for an audience the run neither holds nor can edit.
+- **Some argument checks**: `knowledge_search` and `knowledge_pin` throw a plain `Error` for some arguments that can't be combined. `deleteScope()` does the same for an invalid `expectedPages`. It throws `KnowledgeScopeDeleteTooLargeError` past 10,000 pages, and returns its other refusals.
+- **Errors with their own class**: Check `error.name` for these. Examples are `KnowledgeConflictError`, `KnowledgePageKeyConflictError`, `KnowledgePageDepthError`, `KnowledgeTokenBoundError`, `KnowledgeUnsupportedCapabilityError`, `PageRecordInvalidError` and the `KnowledgeSequence*` errors. A `knowledge_page` move, merge or delete of a scope page throws `KnowledgeScopePageRefusedError`.
+
+`KnowledgeNotFoundError` differs by caller. From a tool it's a `MastraError` with the ID `KNOWLEDGE_PAGE_NOT_FOUND`. From a host write it's a plain `Error` whose `id` is the ID or reference that wasn't found.
+
 ### Storage and maintenance
 
 #### `getStorage()`
@@ -499,7 +618,13 @@ const page = await store.getPageByPath({ scopeId: scope.id, path: ['handbook', '
 #### `reembed()`
 
 ```typescript oxfmt:false
-reembed(options?: { scope?: string; limit?: number; cursor?: string; pauseOnError?: (error: unknown) => boolean }): Promise<KnowledgeReembedResult>
+reembed(options?: {
+  scope?: string
+  limit?: number
+  cursor?: string
+  pauseOnError?: (error: unknown, batch?: { inputCount: number }) => boolean
+  onRejectedInput?: (source: { kind: 'page' | 'note'; id: string; pageId?: string }) => void
+}): Promise<KnowledgeReembedResult>
 ```
 
 Embeds pages, notes and sequence items that already exist, without changing them. Use it for content written before you added `vector` and `embedder`, or after you switch embedders. Each call handles up to `limit` pages (default 50, at most 500) with their notes, and a sequence page with its items, and resolves to:
@@ -511,7 +636,13 @@ Embeds pages, notes and sequence items that already exist, without changing them
 - `paused`: `true` when the experimental `pauseOnError` predicate returns `true` for an embedding error. HTTP 429 bypasses the predicate and keeps the `rateLimited` behavior.
 - `nextCursor`: save it and pass it as `cursor` to the next call with the same scope and predicate. It's absent when the run finishes.
 
-`pauseOnError` runs embedding batches one at a time within this call. It checks each embedding error before the SDK retries it. Without this option, the default retry and error handling stay the same. A paused run won't activate a replacement index. A crash before you save `nextCursor` can cause the next run to repeat completed work.
+`pauseOnError(error, batch?)` checks each embedding error before the SDK retries it. For page chunks and notes, `batch.inputCount` is the number of inputs in the request, not the number of pages. Dimension checks and sequence items omit `batch`. Returning `true` pauses the run before Knowledge splits a request or calls `onRejectedInput`. A paused run won't activate a replacement index.
+
+`onRejectedInput` accepts a rejected page or note as keyword-only. It receives `{ kind, id }` for a page and `{ kind, id, pageId }` for a note. Knowledge removes published chunks for the rejected revision before calling it. Without this callback, Knowledge lists the source in `failed` and blocks activation.
+
+Knowledge isolates inputs after a non-retryable HTTP 400 or 422. Only `invalid_input` and `context_length_exceeded` qualify for `onRejectedInput` when the provider rejects an individual input. A single input that exceeds a local model limit also qualifies. If an input still fails alone with a missing or unknown code, it stays in `failed` even with the callback.
+
+A full scan restarted without its cursor can reuse saved page chunks and notes in an unfinished index when the content and embedding dimension match. A crash before Knowledge saves the vectors can still cause repeated work.
 
 `scope` limits the run to one scope's pages and the notes on them, such as `org:acme`. Without it, the run covers every page, then the notes on scope pages, where each scope counts toward `limit` like a page. Embedding a page again overwrites its vectors, so you can stop a run and resume it from the last cursor, or rerun it. The cursor isn't a snapshot. Pages added or removed during a run can be missed or handled twice, and a page read before a concurrent edit can overwrite the vectors that edit wrote. Run `reembed()` again after concurrent writes finish. Throws without `vector` and `embedder`.
 
@@ -602,7 +733,7 @@ Events carry IDs, not content or access, so anything that relays them to people 
 | `kind` | `op` | Fields |
 | - | - | - |
 | `scope` | `create` | `pageId`, `scopeId` (the new scope page's ID) |
-| `page` | `create`, `update`, `move`, `merge`, `delete` | `pageId`, `scopeId`; `fromScopeId` for `move` and `merge`; `sourceId` (the page merged away) for `merge` |
+| `page` | `create`, `update`, `move`, `merge`, `delete`, `restore` | `pageId`, `scopeId`; `fromScopeId` for `move` and `merge`; `sourceId` (the page merged away) for `merge` |
 | `note` | `add`, `restamp`, `remove`, `restore` | `pageId`, `noteId` |
 | `pin` | `add`, `remove` | `pageId` |
 

@@ -388,6 +388,10 @@ export class KnowledgePG extends KnowledgeStorage {
     await this.#checkLimits(this.#autoMigrate !== false);
   }
 
+  getTransactionStatementCount(): number | undefined {
+    return transactionClients.get(this)?.statementCount;
+  }
+
   override async transaction<T>(
     operation: (tx: KnowledgeStorage) => Promise<T>,
     options?: KnowledgeTransactionOptions,
@@ -628,6 +632,12 @@ export class KnowledgePG extends KnowledgeStorage {
 
   override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     return this.#pages.retireScope(input);
+  }
+
+  override restoreDeletedPage(
+    input: Parameters<NonNullable<KnowledgeStorage['restoreDeletedPage']>>[0],
+  ): Promise<KnowledgePage> {
+    return this.#pages.restoreDeletedPage(input);
   }
 
   override deletePage(

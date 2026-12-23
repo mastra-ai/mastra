@@ -103,7 +103,7 @@ export class MastraLLMV1 extends MastraBase {
       schemaCompatLayers.push(
         new OpenAIReasoningSchemaCompatLayer(modelInfo),
         new OpenAISchemaCompatLayer(modelInfo),
-        new GoogleSchemaCompatLayer(modelInfo),
+        new GoogleSchemaCompatLayer({ ...modelInfo, specificationVersion: model.specificationVersion }),
         new AnthropicSchemaCompatLayer(modelInfo),
         new DeepSeekSchemaCompatLayer(modelInfo),
         new MetaSchemaCompatLayer(modelInfo),

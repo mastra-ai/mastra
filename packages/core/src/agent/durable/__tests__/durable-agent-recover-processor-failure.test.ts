@@ -1,10 +1,10 @@
 /**
- * recover() when processors or memory cannot be resolved (#29137).
+ * recover() when processors, memory or tools cannot be resolved (#29137, #33469).
  *
- * Right after a restart a processor or memory resolver can throw (storage or
+ * Right after a restart a processor, memory or tools resolver can throw (storage or
  * embedder not ready yet). recover() must reject before calling the model, as
  * step-level rehydration does, instead of running the recovered turn without
- * its processors or memory. Once the resolver works, a retry recovers the run.
+ * its processors, memory or tools. Once the resolver works, a retry recovers the run.
  */
 
 import { createOpenAI } from '@ai-sdk/openai-v5';
@@ -16,7 +16,7 @@ import { DurableStepIds } from '../constants';
 
 type SnapshotRow = { workflowName: string; runId: string; resourceId?: string; snapshot: WorkflowRunState };
 type Checkpoint = { rows: SnapshotRow[]; requestsSoFar: number };
-type Broken = 'processors' | 'memory';
+type Broken = 'processors' | 'memory' | 'tools';
 
 let llm: LLMock;
 
@@ -70,14 +70,17 @@ async function startProcess(broken: Broken) {
     name: 'recover-processors-agent',
     instructions: 'Use your tools.',
     model: openai.chat('gpt-4o-mini'),
-    tools: {
-      lookup: {
-        id: 'lookup',
-        description: 'Looks something up',
-        inputSchema: z.object({}),
-        execute: async () => ({ ok: true }),
-      },
-    },
+    tools: () =>
+      state.down && broken === 'tools'
+        ? resolverDown()
+        : {
+            lookup: {
+              id: 'lookup',
+              description: 'Looks something up',
+              inputSchema: z.object({}),
+              execute: async () => ({ ok: true }),
+            },
+          },
     inputProcessors: () => (state.down && broken === 'processors' ? resolverDown() : []),
     outputProcessors: () =>
       state.down && broken === 'processors'
@@ -145,7 +148,7 @@ async function crashBetweenModelCalls(broken: Broken) {
 }
 
 describe('DurableAgent.recover() with failing resolvers', () => {
-  it.each<Broken>(['processors', 'memory'])(
+  it.each<Broken>(['processors', 'memory', 'tools'])(
     'rejects before calling the model when %s cannot be resolved, then recovers on retry',
     async broken => {
       const { runId, checkpoint } = await crashBetweenModelCalls(broken);
@@ -158,7 +161,11 @@ describe('DurableAgent.recover() with failing resolvers', () => {
         () => undefined,
         error => error,
       );
-      expect(failure).toBeInstanceOf(restarted.DurableProcessorRebuildError);
+      if (broken === 'tools') {
+        expect(failure).toMatchObject({ id: 'DURABLE_RECOVER_TOOLS_REBUILD_FAILED' });
+      } else {
+        expect(failure).toBeInstanceOf(restarted.DurableProcessorRebuildError);
+      }
       expect(String(failure?.message)).toContain('RESOLVER_DOWN');
       expect(llm.getRequests()).toHaveLength(0);
       expect(restarted.state.outputProcessorRuns).toBe(0);

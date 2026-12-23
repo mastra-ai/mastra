@@ -92,16 +92,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
         .find({ _id: { $in: input.changes.map(c => prefix + c.key) } }, { session })
         .toArray();
       if (!matchesIndexVersions(input, rows)) return false;
-      for (const { key, value } of input.changes) {
-        const _id = prefix + key;
-        if (value === null) await collection.deleteOne({ _id }, { session });
-        else
-          await collection.updateOne(
-            { _id },
-            { $set: { key, value, version: crypto.randomUUID() } },
-            { upsert: true, session },
-          );
-      }
+      if (!input.changes.length) return true;
+      await collection.bulkWrite(
+        input.changes.map(({ key, value }) => {
+          const filter = { _id: prefix + key };
+          return value === null
+            ? { deleteOne: { filter } }
+            : {
+                updateOne: { filter, update: { $set: { key, value, version: crypto.randomUUID() } }, upsert: true },
+              };
+        }),
+        { session },
+      );
       return true;
     });
   }

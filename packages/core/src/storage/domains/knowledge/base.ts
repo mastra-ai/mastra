@@ -263,6 +263,24 @@ export class KnowledgeSchemaResetRequiredError extends Error {
   }
 }
 
+/** @experimental Why the deleted page cannot safely return to its original location. */
+export class KnowledgePageRestoreError extends Error {
+  constructor(
+    readonly reason:
+      | 'changed'
+      | 'merged'
+      | 'parent_missing'
+      | 'parent_changed'
+      | 'key_reused'
+      | 'replaced'
+      | 'schema_invalid'
+      | 'access_denied',
+  ) {
+    super(`Cannot restore Knowledge page: ${reason}.`);
+    this.name = 'KnowledgePageRestoreError';
+  }
+}
+
 export class KnowledgeUnsupportedCapabilityError extends Error {
   constructor(capability: string, message?: string) {
     super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
@@ -385,6 +403,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       supportsExplicitReset: false,
     };
   }
+
+  /** @internal Local counter only. No query, even after this transaction rolled back. */
+  getTransactionStatementCount?(): number | undefined;
 
   /**
    * Runs `operation` against a view of this store whose reads and writes all belong to one
@@ -563,6 +584,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   async dangerouslyReset(): Promise<void> {
     throw new Error('This Knowledge storage adapter does not support an explicit Knowledge-only reset.');
   }
+
+  /** Cached token budget from the last scope read, if the store supplies one. @internal */
+  declare readonly pinnedMaxTokens?: number;
 
   /**
    * Scope declarations the store supplies itself, such as the scopes a hosted store's importers write
@@ -932,6 +956,14 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       return { deleted: chunk.map(page => page.id), kept: [...kept], found, notes, itemRefs };
     });
   }
+
+  /** @internal Restore a tombstone only after the host validates the locked rows. */
+  restoreDeletedPage?(input: {
+    id: string;
+    expectedVersion: number;
+    provenance: KnowledgeProvenance;
+    validate(page: KnowledgePage, parent: KnowledgePage): Promise<void>;
+  }): Promise<KnowledgePage>;
 
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));

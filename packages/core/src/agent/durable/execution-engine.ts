@@ -12,7 +12,6 @@ import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } fro
 import { AgentExecutionEngine } from '../execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from '../execution-engine';
 import type { DurableRunScopeGrant } from '../scopes';
-import { intersectDurableRunScopeGrants } from '../scopes';
 import type { AgentRunRecord } from '../streams/run-records';
 import { durableReplayOwnerKey, readAgentRunRecord, readDurableReplayOwner } from '../streams/run-records';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
@@ -56,6 +55,8 @@ import type {
   DurableAgenticWorkflowInput,
   DurableToolCallInput,
 } from './types';
+import { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
+import { runUsageOf, withRunUsage } from './utils/fire-run-hooks';
 import { readRunThread } from './utils/run-thread';
 import {
   createDurableAgenticWorkflow,
@@ -351,49 +352,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     workflowsStore: WorkflowsStorage | undefined,
     parent: WorkflowRunState | undefined,
   ): Promise<DurableRunScopeGrant> {
-    if (!parent) return intersectDurableRunScopeGrants(undefined);
-    const ceiling = parent.context?.input?.state?.scopeGrant;
-    const iteration = parent.context?.[DurableStepIds.AGENTIC_EXECUTION];
-    if (!iteration) {
-      // Before the first iteration, only the committed initializer can seed scopes.
-      const initialized = parent.context?.['init-iteration-state'];
-      return intersectDurableRunScopeGrants(
-        ceiling,
-        initialized?.status === 'success' ? initialized.output?.state?.scopeGrant : undefined,
-      );
-    }
-    try {
-      const run = await workflowsStore?.getWorkflowRunById({
-        runId: iteration.metadata?.nestedRunId ?? parent.runId,
-        workflowName: DurableStepIds.AGENTIC_EXECUTION,
-      });
-      const snapshot: WorkflowRunState | undefined =
-        typeof run?.snapshot === 'string' ? JSON.parse(run.snapshot) : run?.snapshot;
-      const checkpoints = [snapshot?.context?.input?.state?.scopeGrant];
-      const llm = snapshot?.context?.[DurableStepIds.LLM_EXECUTION];
-      if (llm?.status === 'success') checkpoints.push(llm.output?.state?.scopeGrant);
-      const tool = snapshot?.context?.[DurableStepIds.TOOL_CALL];
-      if (tool?.status === 'suspended') {
-        const perCall =
-          tool.suspendPayload?.__workflow_meta?.foreachOutput ?? ('output' in tool ? tool.output : undefined);
-        if (Array.isArray(perCall)) {
-          if (!perCall.some(call => call?.status === 'suspended')) checkpoints.push(undefined);
-          for (const call of perCall) {
-            if (call?.status === 'suspended') checkpoints.push(call.suspendPayload?.scopeGrant);
-            if (call?.status === 'success') checkpoints.push(call.output?.scopeGrant);
-          }
-        } else {
-          checkpoints.push(tool.suspendPayload?.scopeGrant);
-        }
-      } else if (tool?.status === 'success') {
-        const results = tool.output;
-        if (Array.isArray(results)) checkpoints.push(...results.map(result => result?.scopeGrant));
-        else checkpoints.push(undefined);
-      }
-      return intersectDurableRunScopeGrants(ceiling, ...checkpoints);
-    } catch {
-      return intersectDurableRunScopeGrants(undefined);
-    }
+    return loadCheckpointScopeGrant(workflowsStore, parent);
   }
 
   async loadLatestMessageListState(
@@ -909,21 +868,22 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
             : fallbackMessage,
       );
       error.name = typeof serialized.details?.name === 'string' ? serialized.details.name : 'Error';
-      return markErrorForStreamRejection(error);
+      return withRunUsage(markErrorForStreamRejection(error), runUsageOf(workflowError), false);
     }
     const error = new Error(typeof serialized.message === 'string' ? serialized.message : fallbackMessage);
     const { status, code, expose } = serialized as { status?: unknown; code?: unknown; expose?: unknown };
     if (typeof status === 'number') Object.assign(error, { status });
     if (typeof code === 'string' || typeof code === 'number') Object.assign(error, { code });
     if (typeof expose === 'boolean') Object.assign(error, { expose });
-    return error;
+    // Kept for onError, but hidden from callers that serialize the error.
+    return withRunUsage(error, runUsageOf(workflowError), false);
   }
   workflowExecutionError(workflowError: unknown, fallbackMessage: string): Error {
     const serialized = (workflowError ?? {}) as { code?: unknown; id?: unknown };
     if (serialized.code === DURABLE_STOP_WHEN_ERROR_ID || serialized.id === DURABLE_STOP_WHEN_ERROR_ID) {
       return this.workflowFailureError(workflowError, fallbackMessage);
     }
-    return getErrorFromUnknown(workflowError, { fallbackMessage });
+    return withRunUsage(getErrorFromUnknown(workflowError, { fallbackMessage }), runUsageOf(workflowError), false);
   }
 
   /**

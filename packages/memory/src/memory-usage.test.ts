@@ -3,34 +3,19 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi } from 'vitest';
 import { Memory } from './index';
 
-// Mock embedMany for all AI SDK versions
-// v3 spec uses @internal/ai-v6
-vi.mock('@internal/ai-v6', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 42 },
-  }),
-}));
-
-// v2 spec uses @internal/ai-sdk-v5
-vi.mock('@internal/ai-sdk-v5', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 55 },
-  }),
-}));
-
-// v1 spec uses @internal/ai-sdk-v4
-vi.mock('@internal/ai-sdk-v4', () => ({
-  embedMany: vi.fn().mockResolvedValue({
-    embeddings: [[0.1, 0.2]],
-    usage: { tokens: 33 },
-  }),
-}));
-
-// Token counts must match the vi.mock return values above so tests pass
-// even when vi.mock doesn't intercept (e.g. CI sharded runs with isolate: false)
+// The fake embedder reports a different count for each spec version.
 const TOKEN_COUNTS: Record<string, number> = { v1: 33, v2: 55, v3: 42 };
+
+// The AI SDK names itself in the headers it sends to the embedder, except v4.
+const SDK_USER_AGENT: Record<string, unknown> = {
+  v1: undefined,
+  v2: expect.stringMatching(/^ai\/5\./),
+  v3: expect.stringMatching(/^ai\/6\./),
+};
+
+function sdkUserAgent(memory: Memory) {
+  return vi.mocked((memory as any).embedder.doEmbed).mock.calls[0]![0].headers?.['user-agent'];
+}
 
 // Helper to create a Memory instance with specific embedder version
 function createMemoryWithEmbedder(specVersion: 'v1' | 'v2' | 'v3') {
@@ -80,6 +65,7 @@ describe('Memory Token Usage', () => {
 
       expect(result.usage).toBeDefined();
       expect(result.usage?.tokens).toBe(expected);
+      expect(sdkUserAgent(memory)).toEqual(SDK_USER_AGENT[input]);
     });
   });
 
@@ -104,6 +90,7 @@ describe('Memory Token Usage', () => {
 
       expect(result.usage).toBeDefined();
       expect(result.usage?.tokens).toBe(expected);
+      expect(sdkUserAgent(memory)).toEqual(SDK_USER_AGENT[input]);
     });
   });
 
