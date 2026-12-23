@@ -1,4 +1,8 @@
-import { CONTROLLER_RUN_BINDING_KEY, controllerRunBindingSchema } from '../../agent-controller/worker-run-binding';
+import {
+  CONTROLLER_RUN_BINDING_KEY,
+  controllerRunBindingSchema,
+  isControllerRunOption,
+} from '../../agent-controller/worker-run-binding';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { IMastraLogger } from '../../logger';
 import type { RequestContext } from '../../request-context';
@@ -212,10 +216,12 @@ export function checkDurableCallOptions({
   if (!options) return;
   // A worker rebuilds an AgentController run's approval policy from the controller's saved session.
   // The controller counts a run's usage with run hooks; its own onStepFinish only adds the step's raw usage.
+  // A function the caller passes on such a run still gets checked.
   const carried = new Set<string>();
   if (controllerRunBindingSchema.safeParse(requestContext?.getRaw?.(CONTROLLER_RUN_BINDING_KEY)).success) {
-    carried.add('requireToolApproval');
-    carried.add('onStepFinish');
+    for (const key of ['requireToolApproval', 'onStepFinish'] as const) {
+      if (isControllerRunOption((options as Record<string, unknown>)[key])) carried.add(key);
+    }
   }
   const { rejected, reported } = uncarriedOptions(
     options as Record<string, unknown>,
