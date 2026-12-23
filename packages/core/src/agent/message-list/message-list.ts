@@ -2192,6 +2192,26 @@ export class MessageList {
           }
         }
       }
+      // Without its own placeholder, a task result may only settle a call that has not settled yet
+      // (it can finish before its placeholder is recorded). A settled call with the same id belongs
+      // to another call, and provider-executed calls are never background tasks.
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+        for (let i = 0; i < msg.content.parts.length; i++) {
+          const part = msg.content.parts[i];
+          if (
+            part?.type === 'tool-invocation' &&
+            part.toolInvocation?.toolCallId === toolCallId &&
+            !backgroundTaskIdOf(part) &&
+            (part.toolInvocation.state === 'call' || part.toolInvocation.state === 'partial-call')
+          ) {
+            this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     // Pass 1: exact toolCallId match. Covers client tools and well-behaved
@@ -2202,11 +2222,7 @@ export class MessageList {
 
       for (let i = 0; i < msg.content.parts.length; i++) {
         const part = msg.content.parts[i];
-        if (
-          part?.type === 'tool-invocation' &&
-          part.toolInvocation?.toolCallId === toolCallId &&
-          !(taskId && backgroundTaskIdOf(part))
-        ) {
+        if (part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId === toolCallId) {
           this.mergeToolResultIntoPart(msg, i, inputPart, metadata);
           return true;
         }

@@ -196,4 +196,24 @@ describe('foldStoredBackgroundResults', () => {
     expect(invocation(list).toolInvocation.result).toBe('Background task started');
     expect(await modelPrompt(list)).not.toContain('top-secret-token');
   });
+
+  // A task can finish after its run released this process's registry entry; the caller then passes
+  // the tools it rebuilt, so the stored result is still written (and still mapped).
+  it('uses the fallback tools when the run has no registry entry', async () => {
+    const list = listWithRunningCall();
+
+    expect(
+      await foldStoredBackgroundResults({
+        list,
+        runId,
+        agentId: 'agent-1',
+        registryEntry: undefined,
+        bgManager: managerWith({ status: 'completed', result: secretResult }),
+        mastra: undefined,
+        fallbackTools: { research: redactingTool },
+      }),
+    ).toBe(true);
+
+    expect(await modelPrompt(list)).not.toContain('top-secret-token');
+  });
 });

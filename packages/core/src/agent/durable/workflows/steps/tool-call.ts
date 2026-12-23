@@ -2877,12 +2877,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 // Until the call is saved, the run that made it is still live and folds the result in
                 // itself; applying it here would save a second message for the same call.
                 // Providers reuse tool-call ids, so look for this task's placeholder, not just the id.
+                // An untagged call only counts while it is unsettled (same rule as updateToolInvocation).
                 const hasCall = messages.some((m: any) =>
-                  m.content?.parts?.some(
-                    (p: any) =>
-                      p.toolInvocation?.toolCallId === toolCallId &&
-                      (p.providerMetadata?.mastra?.backgroundTask?.taskId ?? params.taskId) === params.taskId,
-                  ),
+                  m.content?.parts?.some((p: any) => {
+                    if (p.toolInvocation?.toolCallId !== toolCallId) return false;
+                    const partTaskId = p.providerMetadata?.mastra?.backgroundTask?.taskId;
+                    if (partTaskId) return partTaskId === params.taskId;
+                    return p.toolInvocation.state === 'call' || p.toolInvocation.state === 'partial-call';
+                  }),
                 );
                 if (hasCall) {
                   list = createRunMessageList({
@@ -2938,6 +2940,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       registryEntry: liveEntry,
                       bgManager: manager,
                       mastra: mastra as Mastra | undefined,
+                      fallbackTools: toolsForTransform,
                     });
                   }
                   if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {

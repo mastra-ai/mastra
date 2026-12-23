@@ -1342,5 +1342,27 @@ describe('MessageList.updateToolInvocation', () => {
       expect(list.updateToolInvocation(resultFor('task-1', { turn: 1 }))).toBe(false);
       expect(resultOf(list, 0)).toBe('Background task started');
     });
+
+    it('does not write a task result onto a settled call with the same id that has no task', () => {
+      const list = new MessageList().add(
+        makeAssistantMessage([
+          { type: 'tool-invocation', toolInvocation: { ...tool, state: 'result', result: 'inline' } },
+        ]),
+        'memory',
+      );
+
+      expect(list.updateToolInvocation(resultFor('task-1', { turn: 1 }))).toBe(false);
+      expect(resultOf(list, 0)).toBe('inline');
+    });
+
+    it('settles its own call that has not recorded a placeholder yet', () => {
+      const list = new MessageList().add(
+        makeAssistantMessage([{ type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } }]),
+        'memory',
+      );
+
+      expect(list.updateToolInvocation(resultFor('task-1', { turn: 1 }))).toBe(true);
+      expect(resultOf(list, 0)).toEqual({ turn: 1 });
+    });
   });
 });

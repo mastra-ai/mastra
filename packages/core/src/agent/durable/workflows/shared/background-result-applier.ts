@@ -129,6 +129,7 @@ export async function foldStoredBackgroundResults({
   registryEntry,
   bgManager,
   mastra,
+  fallbackTools,
 }: {
   list: MessageList;
   runId: string;
@@ -136,6 +137,8 @@ export async function foldStoredBackgroundResults({
   registryEntry: RunRegistryEntry | undefined;
   bgManager: Pick<BackgroundTaskManager, 'getTask'>;
   mastra: Mastra | undefined;
+  /** Tools to use when the run's registry entry is gone (e.g. rebuilt for a late completion). */
+  fallbackTools?: Record<string, any>;
 }): Promise<boolean> {
   let changed = false;
   for (const message of list.get.all.db()) {
@@ -153,8 +156,11 @@ export async function foldStoredBackgroundResults({
       };
       // Without the tool its toModelOutput and transforms are unknown, so the raw result could reach
       // the model. Leave the placeholder for a run that has the tool.
-      const tools = registryEntry?.tools ?? registryEntry?.baseTools;
-      const tool = findRunTool(registryEntry?.tools, toolName) ?? findRunTool(registryEntry?.baseTools, toolName);
+      const tools = registryEntry?.tools ?? registryEntry?.baseTools ?? fallbackTools;
+      const tool =
+        findRunTool(registryEntry?.tools, toolName) ??
+        findRunTool(registryEntry?.baseTools, toolName) ??
+        (registryEntry ? undefined : findRunTool(fallbackTools, toolName));
       if (!tool) continue;
       const failed = task.status !== 'completed';
       const apply = createBackgroundResultApplier({
