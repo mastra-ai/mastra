@@ -96,9 +96,18 @@ describe('tool call arguments in saved workflow runs', () => {
     const now = { options: 'none', extra: { y: 1 }, zip: ['75001'] };
     await edit(`JSON_SET(snapshot, '$.context.llm.output[0].args', CAST(? AS JSON))`, [JSON.stringify(now), edited]);
     expect(await load(edited)).toStrictEqual([call('a', now)]);
-    for (const broken of ['5', '"zip"', '[1, null, [["zip"]], {"a": 1}]', '{"a": 1}']) {
+    for (const broken of ['{"keys": []}', '{"keys": null}', '{"keys": [1, null, [["zip"]], {"a": 1}]}']) {
       await edit(`JSON_SET(snapshot, '$.context.llm.output[0].__argsKeys', CAST(? AS JSON))`, [broken, edited]);
       expect(await load(edited)).toStrictEqual([call('a', now)]);
+    }
+
+    // An earlier version saved a run whose own data has a field of that name.
+    for (const own of [5, 'zip', ['x'], { a: 1 }]) {
+      await edit(`JSON_SET(snapshot, '$.context.llm.output[0].__argsKeys', CAST(? AS JSON))`, [
+        JSON.stringify(own),
+        edited,
+      ]);
+      expect(await load(edited)).toStrictEqual([{ ...call('a', now), __argsKeys: own }]);
     }
   });
 });

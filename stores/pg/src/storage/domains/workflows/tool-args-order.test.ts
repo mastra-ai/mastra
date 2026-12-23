@@ -147,6 +147,88 @@ describe('tool call arguments in saved workflow runs', () => {
     expect(text(run.value.calls[0].args)).toBe(text(args()));
   });
 
+  it('keeps their key order in state drafts, and in the state of a child run whose parent is deleted', async () => {
+    const parent = { workflowName, runId: randomUUID() };
+    const [full, patched, plain] = [randomUUID(), randomUUID(), randomUUID()];
+    const { lastSeq } = (await workflows.writeWorkflowRunCheckpoint({
+      ...parent,
+      header: header(parent.runId),
+      steps: {},
+      state: { calls: [call('a')] },
+    }))!;
+    const fullDraft = await workflows.appendWorkflowRunStateDraft({ ...parent, state: { calls: [call('d')] } });
+    const patchDraft = await workflows.appendWorkflowRunStateDraft({
+      ...parent,
+      on: { seq: lastSeq },
+      ops: [
+        { op: 'set', path: ['calls', 0, 'args'], value: args('Rome') },
+        { op: 'set', path: ['calls', 1], value: call('p') },
+      ],
+    });
+    const expected = {
+      [plain]: [call('a')],
+      [full]: [call('d')],
+      [patched]: [call('a', args('Rome')), call('p')],
+    };
+    const bases = {
+      [plain]: { seq: lastSeq },
+      [full]: { seq: fullDraft.seq, draft: true },
+      [patched]: { seq: patchDraft.seq, draft: true },
+    };
+    for (const [runId, base] of Object.entries(bases)) {
+      await workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId,
+        header: header(runId),
+        steps: {},
+        stateBase: { ...parent, ...base },
+      } as any);
+    }
+    const check = async () => {
+      for (const [runId, calls] of Object.entries(expected)) {
+        const { calls: loaded } = (await workflows.loadWorkflowRunState({ workflowName, runId })) as any;
+        expect(loaded).toStrictEqual(calls);
+        expect(text(loaded.map((c: any) => c.args))).toBe(text(calls.map(c => c.args)));
+      }
+    };
+    await check();
+
+    // Copies the parent's state into each run built on it.
+    await workflows.deleteWorkflowRunById({ ...parent, storageVersion: 2 } as any);
+    await check();
+    const { kinds } = await store.db.one(
+      `SELECT array_agg(DISTINCT kind) AS kinds FROM "${schemaName}".mastra_workflow_run_entries WHERE run_id = ANY($1)`,
+      [[plain, full, patched]],
+    );
+    expect(kinds).toEqual(['state']);
+  });
+
+  it("keeps a run's own data that uses the name of the saved key order", async () => {
+    const output = [
+      { id: 1, __argsKeys: ['x'] },
+      call('a', { zip: 1, __argsKeys: 'user', city: 2 }),
+      { ...call('b'), __argsKeys: ['x'] },
+    ];
+    const runId = randomUUID();
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: snapshot(runId, { llm: step(output) }) });
+    // Rewrites the whole snapshot from what it loaded.
+    await workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'suspended' } });
+    const v1 = (await workflows.loadWorkflowSnapshot({ workflowName, runId }))! as any;
+    expect(v1.context.llm.output).toStrictEqual(output);
+
+    const entries = randomUUID();
+    await workflows.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId: entries,
+      header: header(entries),
+      steps: { llm: step(output) },
+      state: { output },
+    });
+    const v2 = (await workflows.loadWorkflowSnapshot({ workflowName, runId: entries, storageVersion: 2 }))! as any;
+    expect(v2.context.llm.output).toStrictEqual(output);
+    expect(v2.value.output).toStrictEqual(output);
+  });
+
   it('loads rows saved without the key order, and rows another version edited since', async () => {
     const table = `"${schemaName}".mastra_workflow_snapshot`;
     const save = async (calls: unknown[]) => {
@@ -172,12 +254,21 @@ describe('tool call arguments in saved workflow runs', () => {
       [edited, JSON.stringify(now)],
     );
     expect(await load(edited)).toStrictEqual([call('a', now)]);
-    for (const broken of ['5', '"zip"', '[1, null, [["zip"]], {"a": 1}]', '{"a": 1}']) {
+    for (const broken of ['{"keys": []}', '{"keys": null}', '{"keys": [1, null, [["zip"]], {"a": 1}]}']) {
       await store.db.none(
         `UPDATE ${table} SET snapshot = jsonb_set(snapshot, '{context,llm,output,0,__argsKeys}', $2::jsonb) WHERE run_id = $1`,
         [edited, broken],
       );
       expect(await load(edited)).toStrictEqual([call('a', now)]);
+    }
+
+    // An earlier version saved a run whose own data has a field of that name.
+    for (const own of [5, 'zip', ['x'], { a: 1 }]) {
+      await store.db.none(
+        `UPDATE ${table} SET snapshot = jsonb_set(snapshot, '{context,llm,output,0,__argsKeys}', $2::jsonb) WHERE run_id = $1`,
+        [edited, JSON.stringify(own)],
+      );
+      expect(await load(edited)).toStrictEqual([{ ...call('a', now), __argsKeys: own }]);
     }
   });
 });
