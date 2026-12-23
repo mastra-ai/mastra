@@ -928,21 +928,39 @@ export async function repairKnowledgeLinks(
   }
   const namesakes = new Set<string>();
   if (names.size) {
-    const byName = await storage.findPagesByNames!({
-      names: [...names],
-      read: 'all',
-      limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
-    });
     // Past the limit the newest namesakes are checked, and links to the rest keep their targets, as
-    // in a refresh. Only a batch whose own pages fill the lookup is refused: the one other page a
-    // link by that name could reach would be hidden behind them.
+    // in a refresh. A batch whose own pages fill a lookup is refused: the one other page a link by
+    // that name could reach would be hidden behind them.
     const own = new Set(affected.map(page => page.id));
-    for (const found of Object.values(byName)) {
-      if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES && found.every(page => own.has(page.id))) {
-        throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+    const lookup = async (names: string[], scopeId?: string) => {
+      const crowded: string[] = [];
+      const byName = await storage.findPagesByNames!({
+        names,
+        read: 'all',
+        ...(scopeId !== undefined && { scopeId }),
+        limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
+      });
+      for (const [name, found] of Object.entries(byName)) {
+        if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
+          if (found.every(page => own.has(page.id))) {
+            throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
+          }
+          crowded.push(name);
+        }
+        for (const namesake of found) namesakes.add(namesake.id);
       }
-      for (const namesake of found) namesakes.add(namesake.id);
+      return crowded;
+    };
+    // A name resolves in the linking page's scope first, so a page there can hold a link while newer
+    // pages elsewhere fill the lookup: names it couldn't return whole are looked up per scope too.
+    const crowded = new Set(await lookup([...names]));
+    const crowdedByScope = new Map<string, Set<string>>();
+    for (const page of affected) {
+      if (page.deletedAt || !crowded.has(page.name)) continue;
+      if (!crowdedByScope.has(page.scopeId)) crowdedByScope.set(page.scopeId, new Set());
+      crowdedByScope.get(page.scopeId)!.add(page.name);
     }
+    for (const [scopeId, inScope] of crowdedByScope) await lookup([...inScope], scopeId);
   }
   const limit = options.limit ?? MAX_KNOWLEDGE_LINK_REPAIR_SOURCES;
   const found = affected.length
