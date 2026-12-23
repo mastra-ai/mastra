@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
 import { Workspace } from '@mastra/core/workspace';
 import { DuckDBStore } from '@mastra/duckdb';
 import { GithubSignals } from '@mastra/github-signals';
@@ -106,7 +107,7 @@ describe('shutdown() on an embedded controller', () => {
     expect(existsSync(threadLock)).toBe(false);
 
     expect(dispatchers[0]!.running).toBe(false);
-    expect(schedulerStop).toHaveBeenCalledOnce();
+    expect(schedulerStop).toHaveBeenCalled();
     expect(stopPolling).toHaveBeenCalled();
     expect(await code.controller.getSession(code.session.identity.getId())).toBeUndefined();
     expect(storeClose).toHaveBeenCalledOnce();
@@ -118,7 +119,7 @@ describe('shutdown() on an embedded controller', () => {
     const { directory, settingsPath } = scratch();
     const code = await boot(directory, settingsPath);
     const thread = await code.session.thread.create();
-    const schedule = await code.threadScheduler.create(
+    const schedule = await code.threadScheduler!.create(
       { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 3_600_000, label: '1h' } } },
       { threadId: thread.id, resourceId: code.session.identity.getResourceId() },
     );
@@ -131,11 +132,67 @@ describe('shutdown() on an embedded controller', () => {
 
     const next = await boot(directory, settingsPath);
     await next.session.thread.switch({ threadId: thread.id });
-    expect(await next.threadScheduler.list()).toMatchObject([{ id: schedule.id, prompt: 'check the build' }]);
+    expect(await next.threadScheduler!.list()).toMatchObject([{ id: schedule.id, prompt: 'check the build' }]);
     await next.session.thread.delete({ threadId: thread.id });
     await vi.waitFor(async () => expect(await stored()).toEqual([]));
     await next.shutdown();
     await store.close();
+  });
+
+  it('keeps and runs the schedules of every open session of a server across restarts', async () => {
+    const { directory, settingsPath } = scratch();
+    const serve = () => mountAgentControllerOnMastra({ ...bootConfig(directory, settingsPath), scheduleTools: true });
+    const call = async (server: Awaited<ReturnType<typeof serve>>, name: string, input: object, agent: object) => {
+      const tools = await server.codeAgent.listTools({ requestContext: new RequestContext() });
+      const tool = (tools as Record<string, { execute: (...args: unknown[]) => Promise<{ content: string }> }>)[name]!;
+      return (await tool.execute(input, { agent })).content;
+    };
+    const server = await serve();
+    const threads: Record<string, { threadId: string; resourceId: string }> = {};
+    for (const id of ['a', 'b']) {
+      const session = await server.controller.createSession({ id, resourceId: id });
+      threads[id] = { threadId: session.thread.getId()!, resourceId: id };
+      const trigger = { kind: 'every', interval: '5m' };
+      const created = await call(server, 'schedule_create', { trigger, prompt: `check ${id}` }, threads[id]);
+      expect(created).toMatch(/^Created schedule /);
+    }
+    const listed = await call(server, 'schedule_list', {}, threads.a!);
+    expect(listed).toContain('check a');
+    expect(listed).not.toContain('check b');
+    await server.shutdown();
+
+    const next = await serve();
+    const sent: unknown[] = [];
+    vi.spyOn(next.codeAgent, 'sendSignal').mockImplementation(((signal: { contents: unknown }) => {
+      sent.push(signal.contents);
+      return { accepted: Promise.resolve({ action: 'wake' }) };
+    }) as never);
+    // Leave I/O callbacks real so the database can finish its work.
+    // The real timer, for waiting on database work while the clock is faked.
+    const wait = setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      /** Move the clock to the next fire and collect what the open sessions deliver. */
+      const fires = async (count: number) => {
+        sent.length = 0;
+        await vi.advanceTimersByTimeAsync(300_000 - (Date.now() % 300_000));
+        const deadline = performance.now() + 15_000;
+        while (sent.length < count && performance.now() < deadline) await new Promise(resolve => wait(resolve, 20));
+        // Leave time for a delivery that shouldn't happen to show up.
+        await new Promise(resolve => wait(resolve, 200));
+        return [...sent].sort();
+      };
+      await next.controller.createSession({ id: 'a', ...threads.a! });
+      expect(await call(next, 'schedule_list', {}, threads.a!)).toContain('check a');
+      expect(await fires(1)).toEqual(['check a']);
+      await next.controller.createSession({ id: 'b', ...threads.b! });
+      expect(await fires(2)).toEqual(['check a', 'check b']);
+      await next.controller.deleteSession({ sessionId: 'a' });
+      expect(await fires(1)).toEqual(['check b']);
+    } finally {
+      vi.useRealTimers();
+      await next.shutdown();
+    }
   });
 
   it('is idempotent and safe to call concurrently', async () => {
