@@ -65,7 +65,7 @@ export class KnowledgeSchemaRuntime {
   async record(
     name: string,
     type: string | null,
-    options: { protected?: boolean; binding?: KnowledgeRecordBinding } = {},
+    options: { protected?: boolean; binding?: KnowledgeRecordBinding & { strict?: boolean } } = {},
   ) {
     checkKnowledgeSchemaRef(name, 'schema');
     if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
@@ -96,11 +96,12 @@ export class KnowledgeSchemaRuntime {
         previous.name !== name ||
         previous.typeId !== binding.typeId ||
         previous.revision !== binding.revision ||
-        previous.fingerprint !== binding.fingerprint)
+        (previous.strict !== undefined && previous.strict !== (resolved.strict === true)))
     ) {
       throw new KnowledgeSequenceSchemaInvalidError(path, 'does not match the pinned definition.');
     }
-    return { resolved, binding };
+    // A definition edited under the same revision still applies: the caller checks the values against it.
+    return { resolved, binding: previous ?? binding };
   }
 
   /** Every schema name config and the store declare, config first. */

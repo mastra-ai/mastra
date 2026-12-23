@@ -1,5 +1,10 @@
-import type { KnowledgeStorage } from '@mastra/core/storage';
-import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
+import {
+  KnowledgeConflictError,
+  KnowledgeUnsupportedCapabilityError,
+  MastraCompositeStore,
+} from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
 export function createKnowledgeTypedPageTests(
@@ -90,6 +95,40 @@ export function createKnowledgeTypedPageTests(
         properties: { title: 'New' },
       });
       expect(await read(ordinary.id)).not.toHaveProperty('properties');
+    });
+    it('edits and moves a page saved before an optional property was added, without rebinding it', async () => {
+      const { store } = await setup();
+      const define = (properties: Record<string, { type: 'number' | 'string' }>): KnowledgePropertySchema => ({
+        strict: true,
+        revision: 'v1',
+        types: { book: { propertiesSchema: { type: 'object', properties, required: ['price'] } } },
+      });
+      const facts = { schema: 'books', type: 'book', properties: { price: 1 } };
+      const before = define({ price: { type: 'number' } });
+      const after = define({ price: { type: 'number' }, note: { type: 'string' } });
+      const storage = new MastraCompositeStore({ id: 'typed-pages', domains: { knowledge: store } });
+      const at = (path: string) => ({ scope: 'org:acme', path, name: path });
+      const open = (books: KnowledgePropertySchema) =>
+        new Knowledge({
+          storage,
+          scopes: { ...knowledgeMemoryScopes(), 'docs:$id': {} },
+          propertySchemas: { books },
+        });
+      const { page } = await open(before).upsertPage({ ...at('story'), ...facts });
+      const knowledge = open(after);
+      const { page: edited } = await knowledge.upsertPage({
+        ...at('story'),
+        properties: { price: 2, note: 'signed' },
+        expected: { id: page.id, version: page.version },
+      });
+      await knowledge.upsertPage({ ...at('reviewed'), requireStrictPages: true });
+      const moved = await knowledge.movePage({ scope: 'org:acme', path: 'story', parent: 'reviewed' });
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+        parentId: moved.parentId,
+        version: edited.version + 1,
+        properties: { price: 2, note: 'signed' },
+        schemaBinding: page.schemaBinding,
+      });
     });
     it('accepts only one competing replacement at a shared version', async () => {
       const { store, parentId, read } = await setup();

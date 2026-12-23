@@ -357,7 +357,11 @@ Creates or updates the page at `path` (keys joined by `/`, such as `guides/insta
 
 Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
 
-On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared.
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and values that don't fit the current schema definition.
+
+You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. To stop writes to existing pages when a property's meaning changes but its shape doesn't, change the schema's `revision`. Knowledge also refuses to change existing pages when the schema's `strict` setting changes or its definition is removed.
+
+This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: without a `revision` you can add types to it, but changing an existing type's properties makes the next run fail, so declare a new type. With a `revision`, any change makes the next run fail, so declare it under a new name.
 
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
