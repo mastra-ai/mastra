@@ -224,9 +224,10 @@ function scanSimpleWord(src: string, from: number): number | undefined {
  * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
  * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
  * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
- * guard. Unknown launchers use an inline in-shell dispatch only when both branches fit.
- * Launchers known to lack pipefail need only one copy. If the generated script exceeds the
- * byte budget, leave the command unchanged after the native guard. Windows cmd.exe is unaffected.
+ * guard. Unknown launchers use an inline in-shell dispatch that holds both branches, or shares
+ * the stages between them through functions when both do not fit. Launchers known to lack pipefail
+ * need only the emulation. If the generated script still exceeds the byte budget, leave the command
+ * unchanged after the native guard. Windows cmd.exe is unaffected.
  */
 function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbox): string {
   if (sandbox.provider === 'local' && process.platform === 'win32') return command;
@@ -239,23 +240,44 @@ function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbo
 
   const before = trimmed.slice(0, stages[0]!.start);
   const after = command.slice(trimmed.length);
-  const emulated = emulatePipefail(stages.map(({ start, end }) => trimmed.slice(start, end)));
+  const stageSources = stages.map(({ start, end }) => trimmed.slice(start, end));
+  const emulated = emulatePipefail(stageSources);
   const separator = /^$|\s$/.test(before) ? '' : ' ';
+  const fits = (script: string) => Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES;
   // Share the prefix so list operators, the previous status and source lines stay intact.
-  const script =
-    sandbox.nativePipefail === false
-      ? guard + before + separator + emulated + after
-      : 'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
-        'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
-        before +
-        separator +
-        'case "$__mastra_pf_probe" in 0) ' +
-        trimmed.slice(before.length) +
-        ' ;; *) ' +
-        emulated +
-        ' ;; esac' +
-        after;
-  return Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES ? script : guard + command;
+  const emulatedOnly = guard + before + separator + emulated + after;
+  if (sandbox.nativePipefail === false) return fits(emulatedOnly) ? emulatedOnly : guard + command;
+
+  const probe =
+    'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
+    'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
+    before +
+    separator;
+  const inline =
+    probe +
+    'case "$__mastra_pf_probe" in 0) ' +
+    trimmed.slice(before.length) +
+    ' ;; *) ' +
+    emulated +
+    ' ;; esac' +
+    after;
+  if (fits(inline)) return inline;
+
+  // Too long to repeat: define each stage once as a function that both branches call. Functions change
+  // what these Bash variables report, so leave commands that read them alone.
+  if (/BASH_SUBSHELL|FUNCNAME/.test(command)) return guard + command;
+  const calls = stageSources.map((_, index) => `__mastra_pf_stage${index} "$@"`);
+  const shared =
+    probe +
+    '{ __mastra_pf_previous=$?; ' +
+    stageSources.map((stage, index) => `__mastra_pf_stage${index}() { ${stage}; }; `).join('') +
+    '(exit "$__mastra_pf_previous") && :; case "$__mastra_pf_probe" in 0) ' +
+    calls.join(' | ') +
+    ' ;; *) ' +
+    emulatePipefail(calls) +
+    ' ;; esac; }' +
+    after;
+  return fits(shared) ? shared : guard + command;
 }
 
 function emulatePipefail(stages: string[]): string {
