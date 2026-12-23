@@ -51,6 +51,7 @@ async function service(handle: (operation: string, input: any) => Reply | Promis
 const scopes = {
   'docs:$orgId': { access: [{ principal: 'self', role: 'editor' as const }] },
 };
+const codeScopes = { app: 'support-app', declarations: scopes };
 const served = { configVersion: 3, scopes };
 const page = { id: 'p1' };
 
@@ -66,14 +67,14 @@ const operations = (calls: Array<{ operation: string }>) => calls.map(call => ca
 describe('scopes declared in code through PlatformKnowledge', () => {
   it('declares the scopes once, before the first call that depends on them', async () => {
     const { calls, connect } = await service(answer);
-    const storage = await connect({ scopes });
+    const storage = await connect({ codeScopes });
 
     await Promise.all([storage.getPage({ id: 'p1', read: 'all' }), storage.getScopeDeclarations()]);
     await storage.getPage({ id: 'p1', read: 'all' });
 
     expect(operations(calls)[0]).toBe('declareScopes');
     expect(operations(calls).filter(operation => operation === 'declareScopes')).toHaveLength(1);
-    expect(calls[0]!.input).toEqual({ scopes });
+    expect(calls[0]!.input).toEqual({ source: 'support-app', scopes });
   });
 
   it('sends nothing extra when the app declares no scopes', async () => {
@@ -88,19 +89,22 @@ describe('scopes declared in code through PlatformKnowledge', () => {
   it('declares again from a new client, as after a restart or reload', async () => {
     const { calls, connect } = await service(answer);
 
-    await (await connect({ scopes })).getPage({ id: 'p1', read: 'all' });
-    await (await connect({ scopes })).getPage({ id: 'p1', read: 'all' });
+    await (await connect({ codeScopes })).getPage({ id: 'p1', read: 'all' });
+    await (await connect({ codeScopes })).getPage({ id: 'p1', read: 'all' });
 
     expect(operations(calls)).toEqual(['declareScopes', 'getPage', 'declareScopes', 'getPage']);
   });
 
   it('sends the version an explicit update was written against', async () => {
     const { calls, connect } = await service(answer);
-    const storage = await connect({ scopes, updateScopes: { expectedVersion: 3 } });
+    const storage = await connect({ codeScopes: { ...codeScopes, expectedVersion: 3 } });
 
     await storage.getPage({ id: 'p1', read: 'all' });
 
-    expect(calls[0]).toEqual({ operation: 'declareScopes', input: { scopes, expectedVersion: 3 } });
+    expect(calls[0]).toEqual({
+      operation: 'declareScopes',
+      input: { source: 'support-app', scopes, expectedVersion: 3 },
+    });
   });
 
   it('refuses every dependent call with a typed conflict, without sending them', async () => {
@@ -119,7 +123,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
     const { calls, connect } = await service(operation =>
       operation === 'declareScopes' ? { status: 409, body: conflict } : answer(operation),
     );
-    const storage = await connect({ scopes });
+    const storage = await connect({ codeScopes });
 
     const first = await storage.getPage({ id: 'p1', read: 'all' }).catch((error: unknown) => error);
     const second = await storage.getScopeDeclarations().catch((error: unknown) => error);
@@ -130,7 +134,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
       configVersion: 7,
       conflicts: conflict.conflicts,
     });
-    expect((first as Error).message).toContain('updateScopes: { expectedVersion: 7 }');
+    expect((first as Error).message).toContain('codeScopes.expectedVersion` to 7');
     expect((first as Error).message).toContain('team:$orgId');
     expect(second).toBe(first);
     expect(operations(calls)).toEqual(['declareScopes']);
@@ -150,7 +154,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
           }
         : answer(operation),
     );
-    const storage = await connect({ scopes });
+    const storage = await connect({ codeScopes });
 
     const error = await storage.getPage({ id: 'p1', read: 'all' }).catch((e: unknown) => e);
 
@@ -165,7 +169,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
         ? { status: 404, body: { title: 'Not Found', detail: 'Knowledge operation not found' } }
         : answer(operation),
     );
-    const storage = await connect({ scopes });
+    const storage = await connect({ codeScopes });
 
     await expect(storage.getPage({ id: 'p1', read: 'all' })).rejects.toBeInstanceOf(
       KnowledgeScopeDeclarationUnsupportedError,
@@ -182,7 +186,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
       if (operation === 'declareScopes' && failures-- > 0) return { status: 503, body: { detail: 'Unavailable' } };
       return answer(operation);
     });
-    const storage = await connect({ scopes });
+    const storage = await connect({ codeScopes });
 
     await expect(storage.getPage({ id: 'p1', read: 'all' })).rejects.toThrow('Unavailable');
     await expect(storage.getPage({ id: 'p1', read: 'all' })).resolves.toEqual(page);
@@ -190,15 +194,104 @@ describe('scopes declared in code through PlatformKnowledge', () => {
     expect(operations(calls)).toEqual(['declareScopes', 'declareScopes', 'getPage']);
   });
 
-  it('takes an explicit update only with scopes to update', () => {
+  it('sends every declared scope, not only the ones that changed', async () => {
+    const { calls, connect } = await service(answer);
+    const declarations = { ...scopes, 'team:$teamId': { exclusive: true, access: [] }, 'notes:$noteId': {} };
+    const storage = await connect({ codeScopes: { app: 'support-app', declarations, expectedVersion: 3 } });
+
+    await storage.getPage({ id: 'p1', read: 'all' });
+
+    expect(calls[0]!.input).toEqual({ source: 'support-app', scopes: declarations, expectedVersion: 3 });
+  });
+
+  it('says how to retry an explicit update that was written against an old version', async () => {
+    const { connect } = await service(operation =>
+      operation === 'declareScopes'
+        ? {
+            status: 409,
+            body: {
+              name: 'KnowledgeScopeDeclarationConflictError',
+              detail: 'Scope declarations conflict',
+              configVersion: 9,
+              conflicts: [{ key: 'docs:$orgId', reason: 'stale-version' }],
+            },
+          }
+        : answer(operation),
+    );
+    const storage = await connect({ codeScopes: { ...codeScopes, expectedVersion: 3 } });
+
+    const error = await storage.getPage({ id: 'p1', read: 'all' }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(KnowledgeScopeDeclarationConflictError);
+    expect(error).toMatchObject({ configVersion: 9, conflicts: [{ key: 'docs:$orgId', reason: 'stale-version' }] });
+    expect((error as Error).message).toContain('codeScopes.expectedVersion` to 9');
+  });
+
+  describe('refuses before any call', () => {
+    const create = (value: unknown, options: Partial<PlatformKnowledgeOptions> = { accessToken: 'token' }) =>
+      new PlatformKnowledge({
+        apiUrl: 'http://127.0.0.1:1',
+        instanceId: 'instance',
+        ...options,
+        codeScopes: value as PlatformKnowledgeOptions['codeScopes'],
+      });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['blank', '  '],
+      ['not a string', 7],
+      ['with a space', 'support app'],
+      ['starting with a dash', '-support'],
+      ['over 64 characters', 'a'.repeat(65)],
+    ])('an app name that is %s', (_name, app) => {
+      expect(() => create({ app, declarations: scopes })).toThrow(/`codeScopes\.app`/);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['a list', ['docs:$orgId']],
+      ['empty', {}],
+    ])('declarations that are %s', (_name, declarations) => {
+      expect(() => create({ app: 'support-app', declarations })).toThrow(/`codeScopes\.declarations`/);
+    });
+
+    it.each([
+      ['negative', -1],
+      ['fractional', 1.5],
+      ['null', null],
+    ])('an expected version that is %s', (_name, expectedVersion) => {
+      expect(() => create({ ...codeScopes, expectedVersion })).toThrow(/`codeScopes\.expectedVersion`/);
+    });
+
+    it('declarations with an app token', () => {
+      expect(() => create(codeScopes, { appToken: 'mkt_token' })).toThrow('codeScopes');
+    });
+
+    it('takes app names up to 64 characters', () => {
+      expect(() => create({ app: 'a'.repeat(64), declarations: scopes })).not.toThrow();
+      expect(() => create({ app: 'Support_app.v2-eu', declarations: scopes })).not.toThrow();
+    });
+  });
+
+  it('requires the app name and declarations in the type', () => {
+    // @ts-expect-error the service needs to know which app declares the scopes
+    const unnamed: PlatformKnowledgeOptions = { codeScopes: { declarations: scopes } };
+    // @ts-expect-error an app name alone declares nothing
+    const empty: PlatformKnowledgeOptions = { codeScopes: { app: 'support-app' } };
+    expect([unnamed, empty]).toHaveLength(2);
+  });
+
+  it('keeps `scopes` for narrowing an app token', () => {
     expect(
       () =>
         new PlatformKnowledge({
           apiUrl: 'http://127.0.0.1:1',
           instanceId: 'instance',
           accessToken: 'token',
-          updateScopes: { expectedVersion: 3 },
+          // @ts-expect-error declarations go in codeScopes
+          scopes,
         }),
-    ).toThrow(TypeError);
+    ).toThrow('Pass scopes as an array with appToken');
   });
 });
