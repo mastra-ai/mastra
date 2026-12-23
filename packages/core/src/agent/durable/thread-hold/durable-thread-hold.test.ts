@@ -9,12 +9,14 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
+import { AGENT_LEASE_TTL_MS } from '../../run-ownership';
 import { createSignal } from '../../signals';
 import { CallMemory } from '../../thread-hold/call-memory';
 import { LeaseThreadHold } from '../../thread-hold/lease-thread-hold';
 import type { AnnouncedRun, HeldThread, ThreadHold, ThreadHoldOptions } from '../../thread-hold/thread-hold';
 import { AgentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { agentThreadStreamKey } from '../../thread-stream-topic';
+import { DurableStepIds } from '../constants';
 import { DefaultAgentExecutionEngine } from '../execution-engine';
 import { ExecutionFence } from '../execution-fence';
 import { DurableThreadHold } from './durable-thread-hold';
@@ -73,7 +75,7 @@ async function setup() {
     return run;
   };
 
-  return { pick, hold, store, pubsub, claimRun, thread: threadOf('customer') };
+  return { pick, hold, storage, store, pubsub, claimRun, thread: threadOf('customer') };
 }
 
 /** Puts `run` on the thread as a start does. Resolves how it leaves again. */
@@ -177,6 +179,123 @@ describe('a start on a thread that another server holds', () => {
     await entering;
     expect(await store.getSignalRun({ threadId })).toBe(run.runId);
     expect(lease).not.toHaveBeenCalled();
+  });
+});
+
+// A broker can lose events, or leave a subscribe pending until it is back. The database still knows who has the thread.
+describe('a wait for a run on another server, when the broker or the database does not answer', () => {
+  const never = () => new Promise<never>(() => {});
+
+  /** A run on the thread, and what waits for it on another server. */
+  async function heldThread() {
+    vi.useFakeTimers();
+    const context = await setup();
+    const { hold, store, claimRun, storage } = context;
+    const [here, elsewhere] = [await hold(() => store), await hold(() => store)];
+    const [holder, run] = [await claimRun(), await claimRun()];
+    const leave = await enterStoredThread(elsewhere, holder);
+
+    const { runId, runFence } = holder;
+    const workflows = (await storage.getStore('workflows'))!;
+    const releaseClaim = () => {
+      holder.stopHeartbeat();
+      return workflows.releaseRunOwnership(runFence!);
+    };
+    /** The thread still names a parked run, but its claim is free. */
+    const park = async () => {
+      const snapshot = { runId, status: 'suspended', value: {}, context: {}, timestamp: Date.now() } as never;
+      await workflows.persistWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId, snapshot });
+      await releaseClaim();
+    };
+
+    let ended = false;
+    const track = (wait: Promise<unknown>) => void wait.then(() => (ended = true));
+    return {
+      ...context,
+      run,
+      leave,
+      park,
+      releaseClaim,
+      hasEnded: () => ended,
+      waits: {
+        'a turn': () => track(enterStoredThread(here, run)),
+        'a session': () => track(here.waitForRun(runId)),
+      },
+    };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(['a turn', 'a session'] as const)(
+    'ends for %s while subscribing hangs, and closes the subscription once it opens',
+    async waiting => {
+      const held = await heldThread();
+      let open!: () => void;
+      const opening = new Promise<void>(resolve => (open = resolve));
+      vi.spyOn(held.pubsub, 'subscribe').mockReturnValue(opening);
+      const unsubscribe = vi.spyOn(held.pubsub, 'unsubscribe');
+      held.waits[waiting]();
+      await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS * 3);
+      expect(held.hasEnded()).toBe(false);
+
+      await held.leave();
+      await held.releaseClaim();
+      await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS);
+      expect(held.hasEnded()).toBe(true);
+      expect(unsubscribe).not.toHaveBeenCalled();
+
+      open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ends although unsubscribing hangs', async () => {
+    const held = await heldThread();
+    vi.spyOn(held.pubsub, 'unsubscribe').mockImplementation(never);
+    held.waits['a turn']();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await held.leave();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held.hasEnded()).toBe(true);
+  });
+
+  it('looks again after a read of the thread that never answers', async () => {
+    const held = await heldThread();
+    vi.spyOn(held.pubsub, 'subscribe').mockResolvedValue();
+    const read = vi.spyOn(held.store, 'getSignalRun').mockImplementationOnce(never);
+    held.waits['a turn']();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await held.leave();
+    await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS);
+    expect(held.hasEnded()).toBe(true);
+  });
+
+  it.each(['end', 'park'] as const)('notices a missed %s of the run within one lease TTL', async how => {
+    const held = await heldThread();
+    vi.spyOn(held.pubsub, 'subscribe').mockResolvedValue();
+    held.waits['a turn']();
+    await vi.advanceTimersByTimeAsync(0);
+
+    if (how === 'end') await held.leave();
+    else await held.park();
+    await vi.advanceTimersByTimeAsync(AGENT_LEASE_TTL_MS);
+    expect(held.hasEnded()).toBe(true);
+    expect(await held.store.getSignalRun({ threadId })).toBe(held.run.runId);
+  });
+
+  it('sees at once that the run ended before the subscription was open', async () => {
+    const held = await heldThread();
+    vi.spyOn(held.pubsub, 'subscribe').mockImplementation(async () => void (await held.leave()));
+
+    held.waits['a turn']();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held.hasEnded()).toBe(true);
   });
 });
 

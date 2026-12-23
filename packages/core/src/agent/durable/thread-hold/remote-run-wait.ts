@@ -1,5 +1,5 @@
 import type { EventCallback } from '../../../events/types';
-import { AGENT_LEASE_TTL_MS } from '../../run-ownership';
+import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../../run-ownership';
 import type { ThreadHoldOptions } from '../../thread-hold/thread-hold';
 import { agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import type { SignalRunAdmissionStore } from './thread-store-lookup';
@@ -15,7 +15,10 @@ interface RemoteRunWaitTarget {
   abortSignal?: AbortSignal;
 }
 
-/** One wait for a run that holds its thread through storage. The run can end, park, or lose the thread to another. */
+/**
+ * One wait for a run that holds its thread through storage. The run can end, park, or lose the thread to another.
+ * Events only make it faster: without them, it still looks at the thread at least every `AGENT_LEASE_TTL_MS`.
+ */
 export class RemoteRunWait {
   #outcome: 'ended' | 'suspended' = 'ended';
   #settled = false;
@@ -31,36 +34,39 @@ export class RemoteRunWait {
   ) {}
 
   async finish(): Promise<'ended' | 'suspended'> {
-    const { runtime, thread } = this.options;
-    const { runId, untilSuspended, refused, abortSignal } = this.target;
-    const topic = agentThreadStreamTopicForKey(thread.key);
+    const { pubsub, key } = this.options.thread;
+    const { refused, abortSignal } = this.target;
+    const topic = agentThreadStreamTopicForKey(key);
     const finished = new Promise<void>(resolve => (this.#settle = resolve));
     const giveUp = () => this.#end('ended');
 
     abortSignal?.addEventListener('abort', giveUp, { once: true });
     if (abortSignal?.aborted) giveUp();
 
-    try {
-      // After a refusal the store knows more than old events, and an old end of this run would end the wait early.
-      // Without events, the recheck still ends the wait.
-      await thread.pubsub
-        .subscribe(topic, this.#onEvent, refused ? { startFrom: 'latest' } : undefined)
-        .catch(() => {});
+    // Not awaited: while a broker is down, subscribing and unsubscribing can stay pending instead of failing.
+    this.#scheduleRecheck();
+    // After a refusal the store knows more than old events, and an old end of this run would end the wait early.
+    const startFrom = refused && ({ startFrom: 'latest' } as const);
+    const subscribed = pubsub.subscribe(topic, this.#onEvent, startFrom).catch(() => {});
+    void subscribed.then(() => this.#firstLook());
 
-      // The run may have left or parked before the subscription was open.
-      const hasLeft = refused !== undefined && (await this.#hasLeft(refused.holderIsLive));
-      if (hasLeft) this.#end('ended');
-      if (untilSuspended && runtime.isRunSuspended(thread, runId)) this.#end('suspended');
-
-      this.#scheduleRecheck();
-      await finished;
-    } finally {
-      clearTimeout(this.#timer);
-      abortSignal?.removeEventListener('abort', giveUp);
-      await thread.pubsub.unsubscribe(topic, this.#onEvent).catch(() => {});
-    }
+    await finished;
+    abortSignal?.removeEventListener('abort', giveUp);
+    // Also closes a subscription that opens only now.
+    void subscribed.then(() => pubsub.unsubscribe(topic, this.#onEvent)).catch(() => {});
 
     return this.#outcome;
+  }
+
+  /** The run may have left or parked before the subscription was open. */
+  async #firstLook(): Promise<void> {
+    const { runtime, thread } = this.options;
+    const { runId, untilSuspended, refused } = this.target;
+    if (this.#settled) return;
+
+    const hasLeft = refused !== undefined && (await this.#hasLeft(refused.holderIsLive));
+    if (hasLeft) this.#end('ended');
+    if (untilSuspended && runtime.isRunSuspended(thread, runId)) this.#end('suspended');
   }
 
   readonly #onEvent: EventCallback = async (event, ack) => {
@@ -115,12 +121,10 @@ export class RemoteRunWait {
   }
 
   async #recheck(): Promise<void> {
-    // The claim goes first and alone: its read has a deadline, the store's has none.
-    const claimIsGone = await this.#claimIsGone();
-    const hasLeft = claimIsGone || (await this.#threadMovedOn());
-
-    if (hasLeft) this.#leave();
+    // Before the reads, so that slow ones don't delay it.
     this.#scheduleRecheck();
+    const hasLeft = await this.#hasLeft(true);
+    if (hasLeft) this.#leave();
   }
 
   async #hasLeft(readsClaim: boolean): Promise<boolean> {
@@ -129,10 +133,13 @@ export class RemoteRunWait {
   }
 
   async #threadMovedOn(): Promise<boolean> {
+    const { runtime, thread } = this.options;
     const { store, runId, refused } = this.target;
     if (!store) return false;
 
-    const holder = await store.getSignalRun({ threadId: this.options.thread.threadId }).catch(() => runId);
+    // No answer in time counts as no change, like a failed read.
+    const read = store.getSignalRun({ threadId: thread.threadId }).catch(() => runId);
+    const holder = await runtime.withinGrace(read, AGENT_LEASE_RENEW_INTERVAL_MS, runId);
     if (holder === runId) return false;
 
     // A free thread proves nothing about a run the store never named.
