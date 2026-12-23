@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Agent } from '@mastra/core/agent';
 import {
   AGENT_STREAM_TOPIC,
@@ -614,7 +615,7 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
         for (let cut = 0; cut <= frames.length; cut++) {
           const resumed = await collectPublicFrames(await post('observe', { runId, offset: resumeAt(cut) }));
           const combined = [...frames.slice(0, cut), ...resumed];
-          if (JSON.stringify(combined) !== JSON.stringify(frames)) {
+          if (!isDeepStrictEqual(combined, frames)) {
             mismatches.push(`cut ${cut}/${frames.length}: ${combined.length - frames.length} extra`);
           }
         }
@@ -748,7 +749,7 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
             ...frames.slice(0, cut),
             ...(await collectPublicFrames(await post('observe', { runId, offset }))),
           ];
-          if (JSON.stringify(combined) !== JSON.stringify(frames)) {
+          if (!isDeepStrictEqual(combined, frames)) {
             mismatches.push(`cut ${cut}/${frames.length}: ${combined.length - frames.length} extra`);
           }
         }
@@ -824,7 +825,7 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
         const mismatches: string[] = [];
         for (let cut = 0; cut <= frames.length; cut++) {
           const resumed = await collectPublicFrames(await post('observe', { runId, offset: resumeAt(cut) }));
-          if (JSON.stringify([...frames.slice(0, cut), ...resumed]) !== JSON.stringify(frames)) {
+          if (!isDeepStrictEqual([...frames.slice(0, cut), ...resumed], frames)) {
             mismatches.push(`cut ${cut}/${frames.length}`);
           }
         }

@@ -50,7 +50,7 @@
     "@ai-sdk/openai-v5": "npm:@ai-sdk/openai@2.0.146",
     "@ai-sdk/openai-v6": "npm:@ai-sdk/openai@3.0.149",
     "@ai-sdk/openai-v7": "npm:@ai-sdk/openai@4.0.134",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/ai-sdk-v4": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",

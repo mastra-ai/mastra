@@ -96,7 +96,7 @@
   },
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.40",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/workspace-test-utils": "workspace:*",

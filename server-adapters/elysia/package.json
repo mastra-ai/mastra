@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@ai-sdk/openai": "^2.0.146",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@elysiajs/cors": "^1.4.2",
     "@elysiajs/node": "^1.4.5",
     "@elysiajs/openapi": "^1.4.16",

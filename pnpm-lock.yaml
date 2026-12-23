@@ -1654,8 +1654,8 @@ importers:
         specifier: ^8.1.6
         version: 8.1.8
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-v6':
         specifier: workspace:*
         version: link:../../packages/_vendored/ai_v6
@@ -2549,8 +2549,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/factory-contract':
         specifier: workspace:*
         version: link:../../packages/_internals/factory-contract
@@ -2852,8 +2852,8 @@ importers:
         specifier: ^4.0.40
         version: 4.0.41
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -2994,8 +2994,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -4971,8 +4971,8 @@ importers:
         specifier: ^8.1.7
         version: 8.1.8
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -5300,8 +5300,8 @@ importers:
         version: link:../schema-compat
     devDependencies:
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@4.13.27)
@@ -5370,8 +5370,8 @@ importers:
         specifier: npm:@ai-sdk/openai@3.0.149
         version: '@ai-sdk/openai@3.0.149(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
@@ -5541,8 +5541,8 @@ importers:
         specifier: npm:@ai-sdk/openai@2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
@@ -5754,8 +5754,8 @@ importers:
         specifier: npm:@ai-sdk/openai@2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -6466,8 +6466,8 @@ importers:
         specifier: npm:@ai-sdk/openai@4.0.134
         version: '@ai-sdk/openai@4.0.134(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -6715,8 +6715,8 @@ importers:
         specifier: npm:@ai-sdk/openai@2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../packages/_vendored/ai_v5
@@ -6767,8 +6767,8 @@ importers:
         specifier: npm:@ai-sdk/openai@2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../packages/_vendored/ai_v5
@@ -6831,8 +6831,8 @@ importers:
         specifier: npm:@ai-sdk/openai@2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../packages/_vendored/ai_v5
@@ -6889,8 +6889,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@elysiajs/cors':
         specifier: ^1.4.2
         version: 1.4.2(elysia@1.4.30(@sinclair/typebox@0.34.52)(exact-mirror@0.2.7(@sinclair/typebox@0.34.52))(file-type@22.2.0(supports-color@10.2.2))(openapi-types@12.1.3)(typescript@7.0.2))
@@ -6965,8 +6965,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -7053,8 +7053,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@fastify/cors':
         specifier: ^11.4.3
         version: 11.4.3
@@ -7129,8 +7129,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@4.13.27)
@@ -7211,8 +7211,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -7290,8 +7290,8 @@ importers:
         specifier: ^2.0.146
         version: 2.0.146(zod@4.6.7)
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -8158,8 +8158,8 @@ importers:
         version: 0.18.0(bufferutil@4.1.0)
     devDependencies:
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@internal/core':
         specifier: workspace:*
         version: link:../../packages/_internal-core
@@ -9742,8 +9742,8 @@ importers:
         specifier: npm:@ai-sdk/openai@^2.0.146
         version: '@ai-sdk/openai@2.0.146(zod@4.6.7)'
       '@copilotkit/aimock':
-        specifier: ^1.46.0
-        version: 1.47.0(vitest@5.1.2)
+        specifier: ^1.61.0
+        version: 1.61.0(vitest@5.1.2)
       '@hono/node-server':
         specifier: 2.1.13
         version: 2.1.13(hono@4.13.27)
@@ -13289,8 +13289,8 @@ packages:
     peerDependencies:
       '@bufbuild/protobuf': ^2.7.0
 
-  '@copilotkit/aimock@1.47.0':
-    resolution: {integrity: sha512-wFPQ8olsToCnsEfJricsCizm9YFrrv/GJ77avB0YRsGP1r5hxvQ4SOl0ATUBa6aowSXkr3ENJaxWsndVXSZfkw==}
+  '@copilotkit/aimock@1.61.0':
+    resolution: {integrity: sha512-LyiTWqQJZLr+klpw8U93ss4oIhT+wkmUukPUQ8i6Nvf3XtL93eO8YK+a/TQppTD0fa8wRGFtWiiJ1VTuDePKaA==}
     engines: {node: '>=20.15.0'}
     hasBin: true
     peerDependencies:
@@ -36417,7 +36417,7 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@copilotkit/aimock@1.47.0(vitest@5.1.2)':
+  '@copilotkit/aimock@1.61.0(vitest@5.1.2)':
     optionalDependencies:
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
