@@ -294,6 +294,26 @@ When someone merges an imported page into another page, the importer leaves it a
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 
+## Upgrade an existing database
+
+Saving pages before their text needs one more table, `mastra_knowledge_importer_page_fills`. PostgreSQL and LibSQL databases created with the current adapter version already have it. Opening a store never adds it to an existing database. Without it, your current importers and everything else in Knowledge keep working.
+
+Run the upgrade once for each existing database, or once for each PostgreSQL schema:
+
+```ts
+import { KnowledgePG } from '@mastra/pg'
+import { KnowledgeLibSQL } from '@mastra/libsql'
+
+await KnowledgePG.migrateKnowledgePageFills({ connectionString, schemaName })
+await KnowledgeLibSQL.migrateKnowledgePageFills({ url, authToken })
+```
+
+The upgrade adds one empty table with its indexes and doesn't change your pages. You can run it more than once, from several processes, and while your app is running. For a LibSQL embedded replica, pass the URL of the primary database.
+
+If your app can't change tables, run the SQL from `KnowledgePG.getPageFillsExportDDL(schemaName)` or `KnowledgeLibSQL.getPageFillsExportDDL()` with a role that can. On PostgreSQL, then grant your app's role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table. `getImportersExportDDL()` doesn't include this table.
+
+To check a database, call `verifyPageFills()` on its Knowledge store. It throws an error that names the store and the upgrade to run when the table is missing or incomplete.
+
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).

@@ -99,6 +99,16 @@ it('names the store and the exact upgrade call when the table is missing', async
   expect(message).toContain('KnowledgeLibSQL.getPageFillsExportDDL()');
 });
 
+it('names a remote database without its credentials', async () => {
+  await openExisting();
+  const client = createClient({ url });
+  const remote = new KnowledgeLibSQL({ client, databaseUrl: 'libsql://user:hunter2@db.example.com?authToken=hunter2' });
+  const { message } = (await remote.verifyPageFills().catch((e: Error) => e)) as Error;
+  client.close();
+  expect(message).toContain('migrateKnowledgePageFills({ url: "libsql://db.example.com", authToken })');
+  expect(message).not.toContain('hunter2');
+});
+
 it('upgrades an existing database to the layout of a new one, and keeps its rows when run again', async () => {
   const fresh = newUrl();
   await open(fresh);

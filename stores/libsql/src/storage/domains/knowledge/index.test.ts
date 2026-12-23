@@ -334,7 +334,7 @@ createKnowledgeImportersStorageTests(async () => {
               "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name LIKE 'mastra\\_knowledge\\_importer\\_%' ESCAPE '\\'",
             )
           ).rows[0]!.n,
-        ) === 9,
+        ) === 10,
     },
     // One client's write transactions are serialized, which is what the lock tests observe.
     concurrentTransactions: true,

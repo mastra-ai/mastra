@@ -13,6 +13,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { pgKnowledgePageFillsDDL, pgKnowledgePageFillsTable } from './page-fills';
 import { runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -234,16 +235,26 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
+      const existing = await tx.one('SELECT to_regclass($1) AS t', [this.#t.bindings]);
       for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await ddl(statement);
+      // An existing database gets this table only from an explicit upgrade.
+      if (!existing.t) for (const statement of pgKnowledgePageFillsDDL(this.#schemaName)) await ddl(statement);
     });
+  }
+
+  /** Tables an older database can lack. */
+  async #optionalTables(db: Queryable): Promise<string[]> {
+    const tables = [this.#t.refusals, pgKnowledgePageFillsTable(this.#schemaName)];
+    const found = await db.any('SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [tables]);
+    return found.map(row => row.t);
   }
 
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
+      const optional = await this.#optionalTables(tx);
       await tx.query(
-        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${optional.map(table => `${table}, `).join('')}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -258,9 +269,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
+    const optional = await this.#optionalTables(this.#client);
     await this.#client.query(
-      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${optional.map(table => `${table}, `).join('')}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }

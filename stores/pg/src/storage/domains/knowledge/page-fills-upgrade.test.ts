@@ -116,11 +116,16 @@ it('upgrades an existing database to the layout of a new one, and keeps its rows
   const fresh = await createSchema();
   await open(fresh);
   await openExisting();
+  const before = await layout();
 
   await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
   const upgraded = await layout();
-  const strip = (value: unknown, name: string) => JSON.stringify(value).replaceAll(name, 'schema');
-  expect(strip(upgraded, schemaName)).toBe(strip(await layout(fresh), fresh));
+  const rows = (of: Awaited<ReturnType<typeof layout>>) => Object.values(of).flat();
+  const isTable = (row: unknown) => JSON.stringify(row).includes(TABLE);
+  const table = (of: Awaited<ReturnType<typeof layout>>, name: string) =>
+    JSON.stringify(rows(of).filter(isTable)).replaceAll(name, 'schema');
+  expect(table(upgraded, schemaName)).toBe(table(await layout(fresh), fresh));
+  expect(rows(upgraded).filter(row => !isTable(row))).toEqual(rows(before));
 
   await pool.query(
     `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ('p', 'core', 'b', 's', 't', 'h', 'waiting')`,
@@ -204,6 +209,23 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
     }
     await expect(knowledge.verifyPageFills()).rejects.toThrow('GRANT SELECT, INSERT, UPDATE, DELETE');
     await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO "${role}"`);
+    await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  } finally {
+    await app.end();
+    await pool.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
+  }
+});
+
+it('says which access to grant when the app role cannot use the table', async () => {
+  await open();
+  const role = `${schemaName}_app`;
+  await pool.query(`CREATE ROLE "${role}"; GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
+  const app = new Pool({ connectionString, options: `-c role=${role}` });
+  try {
+    const knowledge = new KnowledgePG({ pool: app, schemaName });
+    const grant = `GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO`;
+    await expect(knowledge.verifyPageFills()).rejects.toThrow(grant);
+    await pool.query(`${grant} "${role}"`);
     await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
   } finally {
     await app.end();

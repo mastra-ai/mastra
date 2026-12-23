@@ -308,6 +308,7 @@ export class LibSQLStore extends MastraCompositeStore {
     const knowledge = new KnowledgeLibSQL({
       ...domainConfig,
       storageIsolationKey: config.storageIsolationKey ?? getLibSQLKnowledgeIsolationKey(config, this.client),
+      databaseUrl: 'url' in config ? (config.syncUrl ?? config.url) : undefined,
     });
     const observability = new ObservabilityLibSQL(domainConfig);
     const agents = new AgentsLibSQL(domainConfig);

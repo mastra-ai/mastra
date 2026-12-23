@@ -22,6 +22,7 @@ import type {
 } from '../../db/client';
 import { withClientWriteLock } from '../../db/write-lock';
 import { KNOWLEDGE_IMPORTER_DDL, LibSQLKnowledgeImporters } from './importers';
+import { inspectKnowledgePageFills, KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
 import {
   KNOWLEDGE_PAGE_DDL,
   KNOWLEDGE_PAGE_TABLES,
@@ -69,6 +70,11 @@ function canonicalizeLibSQLUrl(url: string): string | undefined {
   }
 }
 
+/** A remote URL can carry a token or password; errors must not. */
+function withoutCredentials(url: string): string {
+  return url.startsWith('file:') || url === ':memory:' ? url : url.replace(/[?#].*$/, '').replace(/\/\/[^/]*@/, '//');
+}
+
 const unidentifiedClientIsolationKey = {};
 
 export function getLibSQLKnowledgeIsolationKey(
@@ -113,6 +119,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
   readonly #inTransaction?: Transaction;
+  readonly #databaseUrl?: string;
   readonly #importers?: LibSQLKnowledgeImporters;
   readonly #sequences?: LibSQLKnowledgeSequences;
   #savepoints = 0;
@@ -122,12 +129,67 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
   }
 
-  constructor(config: LibSQLDomainConfig & { [IN_TRANSACTION]?: Transaction }) {
+  /**
+   * The SQL that `migrateKnowledgePageFills()` runs, for upgrading a database whose app can't change
+   * tables. Safe to run more than once.
+   */
+  static getPageFillsExportDDL(): string[] {
+    return KNOWLEDGE_PAGE_FILLS_DDL.map(statement => `${statement};`);
+  }
+
+  /**
+   * Adds the table that lets importers save pages before their text to an existing database. New
+   * databases already have it, and opening a store never adds it. Safe to run more than once. For an
+   * embedded replica, pass the primary database's `url`.
+   */
+  static async migrateKnowledgePageFills(config: LibSQLDomainConfig): Promise<void> {
+    const store = new KnowledgeLibSQL(config);
+    try {
+      await store.#transaction(async tx => {
+        const before = await inspectKnowledgePageFills(tx);
+        const missing = [...before.missingColumns, ...before.missingIndexes];
+        if (missing.length === 0) return;
+        if (before.exists && before.missingColumns.length > 0) {
+          throw new Error(
+            `"${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" exists with a different layout (missing ${missing.join(', ')}), so the upgrade changed nothing. Compare it with KnowledgeLibSQL.getPageFillsExportDDL().`,
+          );
+        }
+        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+      });
+    } finally {
+      if (!('client' in config)) await store.#client.close();
+    }
+  }
+
+  /** Throws, naming the upgrade to run, unless importers can save pages before their text here. */
+  async verifyPageFills(): Promise<void> {
+    const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(this.#inTransaction ?? this.#client);
+    const missing = [...missingColumns, ...missingIndexes];
+    if (missing.length === 0) return;
+    const url = this.#databaseUrl && withoutCredentials(this.#databaseUrl);
+    const target = url
+      ? `{ url: ${JSON.stringify(url)}${url.startsWith('file:') || url === ':memory:' ? '' : ', authToken'} }`
+      : '{ client }';
+    throw new Error(
+      `KnowledgeLibSQL${url ? ` (${url})` : ''} can't save imported pages before their text: "${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" is missing or incomplete (${missing.join(', ')}). ` +
+        `Run this once: await KnowledgeLibSQL.migrateKnowledgePageFills(${target}). ` +
+        `If your app can't change tables, run the SQL from KnowledgeLibSQL.getPageFillsExportDDL() instead.`,
+    );
+  }
+
+  constructor(
+    config: LibSQLDomainConfig & {
+      /** @internal The database behind `client`, for errors. For an embedded replica, its primary. */
+      databaseUrl?: string;
+      [IN_TRANSACTION]?: Transaction;
+    },
+  ) {
     const client = resolveClient(config);
     const storageIsolationKey = config.storageIsolationKey ?? getLibSQLKnowledgeIsolationKey(config, client);
     super({ storageIsolationKey });
     this.#client = client;
     this.#inTransaction = config[IN_TRANSACTION];
+    this.#databaseUrl = config.databaseUrl ?? ('url' in config ? config.url : undefined);
     this.#db = new LibSQLDB({
       client: this.#client,
       maxRetries: config.maxRetries,
@@ -600,6 +662,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       const view = new KnowledgeLibSQL({
         client: this.#client,
         storageIsolationKey: this.getStorageIsolationKey(),
+        databaseUrl: this.#databaseUrl,
         [IN_TRANSACTION]: tx,
       });
       transactions.set(view, tx);

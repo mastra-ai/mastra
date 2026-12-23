@@ -1,0 +1,50 @@
+import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+
+interface Executor {
+  execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
+}
+
+/**
+ * Pages an importer saved before their text: one row per page, from the save until its text arrives.
+ * Separate from the other importer tables because an existing database gets it only through
+ * `KnowledgeLibSQL.migrateKnowledgePageFills()`, never because a store opened.
+ */
+export const LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE = 'mastra_knowledge_importer_page_fills';
+const TABLE = LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE;
+
+const COLUMNS = ['pageId', 'owner', 'bindingId', 'sourceId', 'token', 'bodyHash', 'state'];
+const INDEXES = ['idx_kimp_page_fills_source', 'idx_kimp_page_fills_waiting', 'idx_kimp_page_fills_reported'];
+
+export const KNOWLEDGE_PAGE_FILLS_DDL = [
+  `CREATE TABLE IF NOT EXISTS "${TABLE}" (
+    pageId TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    bindingId TEXT NOT NULL,
+    sourceId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    bodyHash TEXT NOT NULL,
+    state TEXT NOT NULL
+  )`,
+  // A page whose text will never arrive keeps its row, and must not stop its source being saved again.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_source ON "${TABLE}" (owner, bindingId, sourceId) WHERE state <> 'unavailable'`,
+  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${TABLE}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
+  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${TABLE}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
+];
+
+export interface PageFillsLayout {
+  exists: boolean;
+  missingColumns: string[];
+  missingIndexes: string[];
+}
+
+export async function inspectKnowledgePageFills(db: Executor): Promise<PageFillsLayout> {
+  const columns = await db.execute(`SELECT name FROM pragma_table_info('${TABLE}')`);
+  const indexes = await db.execute(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '${TABLE}'`);
+  const missing = (names: string[], found: ResultSet) =>
+    names.filter(name => !found.rows.some(row => String(row.name) === name));
+  return {
+    exists: columns.rows.length > 0,
+    missingColumns: missing(COLUMNS, columns),
+    missingIndexes: missing(INDEXES, indexes),
+  };
+}

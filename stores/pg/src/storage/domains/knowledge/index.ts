@@ -18,6 +18,12 @@ import {
   verifiedLinkIndexes,
   upgradeInBackground,
 } from './link-indexes';
+import {
+  canUsePgKnowledgePageFills,
+  inspectPgKnowledgePageFills,
+  pgKnowledgePageFillsDDL,
+  pgKnowledgePageFillsTable,
+} from './page-fills';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -212,6 +218,14 @@ export class KnowledgePG extends KnowledgeStorage {
 
   readonly #autoMigrate?: boolean;
   readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
+  /**
+   * The SQL that `migrateKnowledgePageFills()` runs, for upgrading a database whose app can't change
+   * tables. Safe to run more than once. Grant the app's role access to the table afterwards.
+   */
+  static getPageFillsExportDDL(schemaName?: string): string[] {
+    return pgKnowledgePageFillsDDL(schemaName).map(statement => `${statement};`);
+  }
+
   constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
     const { client: raw, schemaName } = resolvePgConfig(config);
@@ -324,6 +338,63 @@ export class KnowledgePG extends KnowledgeStorage {
       config.knowledgeLinkIndexBuild,
     );
   }
+  /**
+   * Adds the table that lets importers save pages before their text to an existing database. New
+   * databases already have it, and opening a store never adds it. Safe to run more than once.
+   */
+  static async migrateKnowledgePageFills(
+    config: PgDomainConfig,
+    options: {
+      /** Maximum wait per PostgreSQL lock, in milliseconds. Defaults to 5000. */ lockTimeoutMs?: number;
+    } = {},
+  ): Promise<void> {
+    const { client, schemaName } = resolvePgConfig(config);
+    try {
+      await runKnowledgeSetup(client, options.lockTimeoutMs ?? 5000, async (tx, ddl) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `mastra-knowledge-importers-schema:${schemaName ?? ''}`,
+        ]);
+        const before = await inspectPgKnowledgePageFills(tx, schemaName);
+        const missing = [...before.missingColumns, ...before.missingIndexes];
+        if (missing.length === 0) return;
+        if (!before.exists || before.missingColumns.length === 0) {
+          for (const statement of pgKnowledgePageFillsDDL(schemaName)) await ddl(statement);
+          const after = await inspectPgKnowledgePageFills(tx, schemaName);
+          missing.splice(0, missing.length, ...after.missingColumns, ...after.missingIndexes);
+        }
+        if (missing.length > 0) {
+          throw new Error(
+            `${pgKnowledgePageFillsTable(schemaName)} exists with a different layout (missing ${missing.join(', ')}), so the upgrade changed nothing. Compare it with KnowledgePG.getPageFillsExportDDL().`,
+          );
+        }
+      });
+    } finally {
+      if (!('client' in config) && !('pool' in config)) await client.$pool.end();
+    }
+  }
+
+  /** Throws, naming the upgrade to run, unless importers can save pages before their text here. */
+  async verifyPageFills(): Promise<void> {
+    const { missingColumns, missingIndexes } = await inspectPgKnowledgePageFills(this.#client, this.#schemaName);
+    const missing = [...missingColumns, ...missingIndexes];
+    const table = pgKnowledgePageFillsTable(this.#schemaName);
+    const schema = this.#schemaName === undefined ? '' : JSON.stringify(this.#schemaName);
+    const store = `KnowledgePG${schema && ` (schema ${schema})`}`;
+    if (missing.length > 0) {
+      throw new Error(
+        `${store} can't save imported pages before their text: ${table} is missing or incomplete (${missing.join(', ')}). ` +
+          `Run this once: await KnowledgePG.migrateKnowledgePageFills({ connectionString${schema && `, schemaName: ${schema}`} }). ` +
+          `If your app can't change tables, run the SQL from KnowledgePG.getPageFillsExportDDL(${schema}) instead.`,
+      );
+    }
+    if (!(await canUsePgKnowledgePageFills(this.#client, this.#schemaName))) {
+      throw new Error(
+        `${store} can't save imported pages before their text: the connected role can't use ${table}. ` +
+          `As the table's owner, run: GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO <your app's role>;`,
+      );
+    }
+  }
+
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
     return this.#checkLimits(this.#autoMigrate === true);

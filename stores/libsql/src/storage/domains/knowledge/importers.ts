@@ -13,6 +13,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+import { KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -239,7 +240,10 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
 
   async init(): Promise<void> {
     await this.#transaction(async tx => {
+      const existing = await tx.execute(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${T.bindings}'`);
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
+      // An existing database gets this table only from an explicit upgrade.
+      if (existing.rows.length === 0) for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
       for (const column of OPTIONAL_NODE_COLUMNS) {
@@ -252,18 +256,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     this.#provisioned.importerNodeColumns = true;
   }
 
-  static async #refusalTables(read: Executor): Promise<string[]> {
+  /** Tables an older database can lack. */
+  static async #optionalTables(read: Executor): Promise<string[]> {
     const found = await read.execute({
-      sql: `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
-      args: [T.refusals],
+      sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`,
+      args: [T.refusals, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE],
     });
-    return found.rows.length ? [T.refusals] : [];
+    return found.rows.map(row => String(row.name));
   }
 
   async dangerouslyClearAll(): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
-        ...(await LibSQLKnowledgeImporters.#refusalTables(tx)),
+        ...(await LibSQLKnowledgeImporters.#optionalTables(tx)),
         T.changes,
         T.flushes,
         T.runs,
@@ -290,7 +295,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     if (provisioned.rows.length === 0) return [];
     return [
       ...[
-        ...(await LibSQLKnowledgeImporters.#refusalTables(read)),
+        ...(await LibSQLKnowledgeImporters.#optionalTables(read)),
         T.changes,
         T.flushes,
         T.runs,
