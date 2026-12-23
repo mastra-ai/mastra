@@ -1503,8 +1503,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // A background result that finishes from here on goes out unprocessed: no reader takes it.
             markRunEnded(state.runId, mastra as Mastra | undefined);
 
-            // A failed run is reported by onError, where it failed. The run hooks' agent and context are
-            // read before FINISH, after which the process that started the run can drop its registry entry.
+            // A failed run is reported by onError, where it failed; an aborted one by onAbort. The run hooks'
+            // agent and context are read before FINISH, after which the process that started the run can drop
+            // its registry entry.
             const finishEntry = getRunRegistryEntry(state.runId, mastra as Mastra | undefined);
             const finishHookEvent = {
               mastra: mastra as Mastra | undefined,

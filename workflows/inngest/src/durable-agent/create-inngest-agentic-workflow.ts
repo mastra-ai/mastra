@@ -13,6 +13,7 @@ import {
   emitChunkEvent,
   emitErrorEvent,
   emitFinishEvent,
+  fireDurableAbortHooks,
   fireDurableErrorHooks,
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,
@@ -28,6 +29,7 @@ import {
   executeDurableAgentScorers,
   getLiveRunRequestContext,
   getRunRegistryEntry,
+  loadCheckpointScopeGrant,
   loadRunStoredMessages,
   takeRunScorerInstances,
   pruneAgentLoopSnapshot,
@@ -44,7 +46,7 @@ import type {
   ResponseMessagesCursor,
 } from '@mastra/core/agent/durable';
 import { MessageList } from '@mastra/core/agent/message-list';
-import type { RequestContext } from '@mastra/core/di';
+import { RequestContext } from '@mastra/core/di';
 import { ErrorCategory, ErrorDomain, getErrorFromUnknown, MastraError } from '@mastra/core/error';
 import type { PubSub } from '@mastra/core/events';
 import { isMastraTimeoutError, MastraTimeoutError } from '@mastra/core/loop';
@@ -245,18 +247,57 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
       if (!held.renewed) return;
       const cancelled = event.name === 'inngest/function.cancelled';
       await setLoopStatus(store, original.runId, cancelled ? 'canceled' : 'failed', 'running');
+      const message = (event.data as { error?: { message?: string } }).error?.message;
+      const failure = new Error(message ?? 'The resumed agent run failed.');
+      // The resume event carries no agent, so the hooks read the run from its snapshot. A failed read throws before
+      // the end is published and the claim released, so Inngest runs this again instead of dropping the report.
+      const snapshot = await store.loadWorkflowSnapshot({
+        runId: original.runId,
+        workflowName: InngestDurableStepIds.AGENTIC_LOOP,
+      });
+      const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
+      let report: (() => Promise<void>) | undefined;
+      if (input?.agentId) {
+        // The resumed segment holds the scopes the run's checkpoints narrowed it to, not the ones it started with.
+        const scopeGrant = await loadCheckpointScopeGrant(store, snapshot ?? undefined, {
+          iterationWorkflowName: InngestDurableStepIds.AGENTIC_EXECUTION,
+          nestedRunId:
+            snapshot?.context?.[InngestDurableStepIds.AGENTIC_EXECUTION]?.suspendPayload?.__workflow_meta?.runId,
+        });
+        const hookEvent = {
+          mastra,
+          agentId: input.agentId,
+          runId: original.runId,
+          threadId: input.state?.threadId,
+          resourceId: input.state?.resourceId,
+          // The live keys, such as the signed-in user, come from the caller that resumed the run, as on its steps.
+          requestContext: restoreRequestContext(
+            input.requestContextEntries,
+            new RequestContext(Object.entries(original.requestContext ?? {})),
+            undefined,
+            scopeGrant,
+          ),
+        };
+        const agentLookup = { agentVersionId: input.agentVersionId, logger: mastra?.getLogger?.() };
+        report = () =>
+          cancelled
+            ? fireDurableAbortHooks(hookEvent, agentLookup)
+            : fireDurableErrorHooks(hookEvent, agentLookup, failure);
+      }
       const defaultPubsub = new InngestPubSub(inngest, workflow.id, mastra?.getLogger?.());
       const pubsub = workflow.__getPubsubFactory()?.(defaultPubsub) ?? defaultPubsub;
       try {
         if (cancelled) {
           await emitAbortEvent(pubsub, original.runId, { steps: [], text: '' });
         } else {
-          const message = (event.data as { error?: { message?: string } }).error?.message;
-          await emitErrorEvent(pubsub, original.runId, new Error(message ?? 'The resumed agent run failed.'));
+          await emitErrorEvent(pubsub, original.runId, failure);
         }
       } catch (error) {
         mastra?.getLogger?.()?.warn?.(`[InngestAgent] run ${original.runId} failed to publish its end`, error);
       }
+      // Best effort: the run's subscribers see its end without waiting for a slow hook. The claim stays held until
+      // the hooks settle, so a later resume can't start while they run.
+      await report?.();
       await store.releaseRunOwnership(claim);
     },
   );

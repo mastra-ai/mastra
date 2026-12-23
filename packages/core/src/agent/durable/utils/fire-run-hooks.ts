@@ -146,7 +146,10 @@ export async function fireDurableStepFinishHooks(
   );
 }
 
-/** Reports a run that finished. A failed run is reported by onError, where it failed. */
+/**
+ * Reports a run that ended. A failed run is reported by onError, where it failed; an aborted one
+ * by onAbort.
+ */
 export async function fireDurableFinishHooks(
   event: Omit<RunHookEvent, 'eventId'>,
   lookup: AgentLookup,
@@ -156,7 +159,8 @@ export async function fireDurableFinishHooks(
     accumulatedUsage,
   }: { finishReason: string; text: string; accumulatedUsage: AccumulatedUsage | undefined },
 ): Promise<void> {
-  if (finishReason === 'error' || finishReason === 'abort') return;
+  if (finishReason === 'error') return;
+  if (finishReason === 'abort') return fireDurableAbortHooks(event, lookup);
   await fireDurableRunHooks(
     'onFinish',
     {
@@ -185,6 +189,11 @@ export function recordCompletedStepsUsage(
   if (!entry) return;
   entry.completedStepsUsage = runHookUsage(accumulatedUsage);
   entry.failedStepUsage = failedStepUsage && runHookUsage(failedStepUsage);
+}
+
+/** Reports a run that was aborted. Every process that reports the abort sends the same event id. */
+export async function fireDurableAbortHooks(event: Omit<RunHookEvent, 'eventId'>, lookup: AgentLookup): Promise<void> {
+  await fireDurableRunHooks('onAbort', { ...event, eventId: runHookEventId(event.runId, 'abort') }, lookup);
 }
 
 /**
