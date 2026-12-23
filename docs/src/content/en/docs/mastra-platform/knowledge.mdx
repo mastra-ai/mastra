@@ -114,7 +114,7 @@ export const supportAgent = new Agent({
 
 `tools: true` gives the agent tools to search and read pages (`knowledge_search`, `knowledge_read`) and to write them (`knowledge_page`, `knowledge_note`). Leave `tools` out for a read-only agent. To learn how agents use these tools, see [Agents and tools](/docs/knowledge/agents-and-tools).
 
-Set `scopes` on the agent to choose which scopes its runs hold. The `scopes` option on `PlatformKnowledge` does something else: it declares scope types in code, as described next.
+Set `scopes` on the agent to choose which scopes its runs hold. The `scopes` option on `PlatformKnowledge` does something else: it narrows what an app token can reach. To declare scope types in code, use `codeScopes`, as described next.
 
 ## Declare scopes in code
 
@@ -135,7 +135,7 @@ export const knowledge = new PlatformKnowledge({
 
 Before its first Knowledge call, `PlatformKnowledge` stores these declarations on the instance. Platform then shows them as managed in code, and you change them in your app, not in Platform. Each start sends the declarations again. When nothing changed, the instance stays as it is.
 
-`app` is required. It can have up to 64 letters, digits, dots, dashes or underscores, and starts with a letter or digit. Keep the name the same across deploys. If several apps share an instance, give each its own name, because the instance compares an app's declarations with the last ones sent under that name.
+`app` is required. It starts with a letter or digit, and can have up to 64 letters, digits, and the characters `.`, `-`, and `_`. Keep the name the same across deploys. If several apps share an instance, give each its own name, because the instance compares an app's declarations with the last ones sent under that name.
 
 Declaring a new scope type needs an organization access token with the `org:settings:manage` permission and write access to the instance. Without it, Knowledge calls fail with `KnowledgeScopeDeclarationForbiddenError`.
 
@@ -163,6 +163,10 @@ export const knowledge = new PlatformKnowledge({
 ```
 
 The instance refuses an outdated version, so two deploys can't overwrite each other's changes. Remove `expectedVersion` after the change is applied.
+
+`expectedVersion` only changes scope types that are already in code. To add a scope type and change another, deploy twice: first add the new one without `expectedVersion` and leave the others unchanged, then deploy the change.
+
+After a change is applied, the instance refuses the old declarations. If a server still running the old release restarts, or you roll back to that release, its Knowledge calls fail with `KnowledgeScopeDeclarationConflictError`. To roll back, deploy the old declarations with `expectedVersion` set to the config version from the error.
 
 A Knowledge service that can't store declared scopes refuses them with `KnowledgeScopeDeclarationUnsupportedError`. `PlatformKnowledge` never drops your declarations without telling you.
 

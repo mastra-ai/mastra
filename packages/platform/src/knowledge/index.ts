@@ -422,8 +422,9 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 /**
  * Scopes the app declares in code conflict with the instance's. Each conflict names the scope key and
  * why: `changed` (the code changed a scope it declared earlier), `manual` (the scope was created in
- * Platform, not in code), `not-code-owned` (the key is Platform's), or `stale-version` (the
- * `codeScopes.expectedVersion` the app sent is no longer the instance's config version).
+ * Platform, not in code), `not-code-owned` (the scope is new, and `codeScopes.expectedVersion` only
+ * changes scopes already in code), or `stale-version` (the `codeScopes.expectedVersion` the app sent
+ * is no longer the instance's config version).
  *
  * @experimental
  */
@@ -449,7 +450,7 @@ export class KnowledgeScopeDeclarationForbiddenError extends Error {
   override readonly name = 'KnowledgeScopeDeclarationForbiddenError';
   constructor(detail?: string) {
     super(
-      `PlatformKnowledge could not declare its scopes${detail ? `: ${detail}` : ''}. Declaring new scopes or changing ` +
+      `PlatformKnowledge could not declare its scopes${detail ? `: ${withoutFullStop(detail)}` : ''}. Declaring new scopes or changing ` +
         'code-managed ones needs an organization key with org:settings:manage and write access to the Knowledge instance.',
     );
   }
@@ -471,6 +472,12 @@ export class KnowledgeScopeDeclarationUnsupportedError extends Error {
   }
 }
 
+/** Service details usually end in a full stop; the messages here add their own. */
+const withoutFullStop = (detail: string) => detail.replace(/\.$/, '');
+
+const NEW_SCOPE_FIRST =
+  'deploy it first without `codeScopes.expectedVersion`, with your other declarations unchanged. Then deploy the changes to them.';
+
 function scopeConflictMessage(
   configVersion: number | undefined,
   conflicts: ReadonlyArray<{ key: string; reason: string }>,
@@ -481,15 +488,18 @@ function scopeConflictMessage(
       return `- "${key}" is managed in code and the app changed it. To apply the change, set \`codeScopes.expectedVersion\` to ${configVersion} in PlatformKnowledge for one deploy.`;
     }
     if (reason === 'stale-version') {
-      return `- "${key}": the instance config changed since the version the app sent; read it again and set \`codeScopes.expectedVersion\` to ${configVersion}.`;
+      return `- "${key}": the instance config changed since the version the app sent. To change a scope that is already in code, read the config again and set \`codeScopes.expectedVersion\` to ${configVersion}. If this scope is new, ${NEW_SCOPE_FIRST}`;
     }
-    if (reason === 'manual' || reason === 'not-code-owned') {
+    if (reason === 'not-code-owned') {
+      return `- "${key}" is new, and \`codeScopes.expectedVersion\` only changes scopes that are already in code. To add this scope, ${NEW_SCOPE_FIRST}`;
+    }
+    if (reason === 'manual') {
       return `- "${key}" is managed in Platform, not in code. Declare it under another key, or remove it from Platform's Knowledge settings first.`;
     }
     return `- "${key}": ${reason}.`;
   });
   return [
-    `PlatformKnowledge scopes conflict with the Knowledge instance${configVersion === undefined ? '' : ` (config version ${configVersion})`}${detail ? `: ${detail}` : ''}.`,
+    `PlatformKnowledge scopes conflict with the Knowledge instance${configVersion === undefined ? '' : ` (config version ${configVersion})`}${detail ? `: ${withoutFullStop(detail)}` : ''}.`,
     ...lines,
     'Nothing was changed, and Knowledge calls fail until the declared scopes match.',
   ].join('\n');
