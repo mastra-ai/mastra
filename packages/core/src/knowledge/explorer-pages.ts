@@ -377,42 +377,6 @@ async function countInBatches(
 }
 
 /**
- * Children of every parent in one graph level, in the tree's order: readable child scopes of scope
- * parents (scope pages only sit under scopes), then child pages, listed only for parents the level's
- * one count says have some. `null` lists the root scopes.
- */
-async function graphLevelChildren(
-  store: KnowledgePageStore,
-  level: Array<string | null>,
-  read: KnowledgeReadScope,
-  byId: Map<string, KnowledgePage>,
-): Promise<{ byParent: KnowledgePage[][]; truncated: boolean }> {
-  let truncated = false;
-  const parents = level.flatMap(id => (id === null ? [] : [byId.get(id)!]));
-  const pageCounts = await countInBatches(parents, ids => store.countChildPages({ parentIds: ids, read }));
-  const byParent: KnowledgePage[][] = [];
-  for (const parentId of level) {
-    const parent = parentId === null ? null : byId.get(parentId)!;
-    const children: KnowledgePage[] = [];
-    if (!parent || parent.isScope) {
-      const scopes = await visibleChildScopes(store, parentId, read, { remaining: MAX_KNOWLEDGE_EXPLORER_SCOPE_SCAN });
-      truncated ||= scopes.truncated;
-      children.push(...scopes.scopes);
-    }
-    if (parent && (!pageCounts || pageCounts[parent.id])) {
-      let cursor: string | undefined;
-      do {
-        const result = await store.listChildPages({ parentId: parent.id, read, cursor });
-        children.push(...result.pages);
-        cursor = result.nextCursor;
-      } while (cursor);
-    }
-    byParent.push(children);
-  }
-  return { byParent, truncated };
-}
-
-/**
  * A bounded graph: pages breadth-first under `rootId` (or every root scope `read` reaches), parent
  * edges between them, and mention edges from their readable notes. A hidden note never contributes
  * an edge, so the graph shows only links the caller could read.
@@ -442,25 +406,56 @@ export async function readKnowledgePageGraph(
     queue = [root.id];
   }
   // Tree parent of each walked page as the tree shows it (hoisted scopes attach to their visible parent).
-  // The walk goes a level at a time: one child-page count for the whole level, then a listing only for
-  // the parents that have children, so a tree of mostly leaf pages costs a few calls per level.
+  // The walk goes a level at a time and stops at the first page past the limit. Counting a parent's
+  // children can read all of them, so counts start with a few parents and double, up to a list batch:
+  // a graph that fills early leaves the rest of the level uncounted, and a tree of mostly leaf pages
+  // still costs a few calls per level.
   const treeParent = new Map<string, string>();
+  const include = (child: KnowledgePage, parentId: string | null) => {
+    if (byId.has(child.id)) return true;
+    if (pages.length >= limits.maxPages) return false;
+    add(child);
+    if (parentId !== null) treeParent.set(child.id, parentId);
+    queue.push(child.id);
+    return true;
+  };
+  let countBatch = 1;
   walk: while (queue.length) {
     const level = queue;
     queue = [];
-    const children = await graphLevelChildren(store, level, read, byId);
-    truncated ||= children.truncated;
+    let counts: Record<string, number> | null = null;
+    let countedTo = 0;
     for (const [i, parentId] of level.entries()) {
-      for (const child of children.byParent[i]!) {
-        if (byId.has(child.id)) continue;
-        if (pages.length >= limits.maxPages) {
+      const parent = parentId === null ? null : byId.get(parentId)!;
+      if (!parent || parent.isScope) {
+        const found = await visibleChildScopes(store, parentId, read, { remaining: MAX_KNOWLEDGE_EXPLORER_SCOPE_SCAN });
+        truncated ||= found.truncated;
+        for (const scope of found.scopes) {
+          if (include(scope, parentId)) continue;
           truncated = true;
           break walk;
         }
-        add(child);
-        if (parentId !== null) treeParent.set(child.id, parentId);
-        queue.push(child.id);
       }
+      if (!parent) continue;
+      if (i >= countedTo) {
+        const batch = level.slice(i, i + countBatch).flatMap(id => (id === null ? [] : [byId.get(id)!]));
+        // Listing one parent answers as much as counting it.
+        counts =
+          batch.length > 1 ? await countInBatches(batch, ids => store.countChildPages({ parentIds: ids, read })) : null;
+        countedTo = i + batch.length;
+        countBatch = Math.min(countBatch * 2, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+      }
+      if (counts && !counts[parent.id]) continue;
+      let cursor: string | undefined;
+      do {
+        const listed = await store.listChildPages({ parentId: parent.id, read, cursor });
+        for (const page of listed.pages) {
+          if (include(page, parentId)) continue;
+          truncated = true;
+          break walk;
+        }
+        cursor = listed.nextCursor;
+      } while (cursor);
     }
   }
 
