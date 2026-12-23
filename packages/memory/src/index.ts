@@ -1701,7 +1701,8 @@ export class Memory extends MastraMemory {
     const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
     const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
     const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
-    const generatedLowerBoundByThread = new Map<string, number>();
+    const storedTailByThread = new Map<string, number>();
+    const listedTimesByThread = new Map<string, Set<number>>();
     const validatedMessages: MastraDBMessage[] = [];
 
     for (const inputMessage of messages) {
@@ -1737,29 +1738,34 @@ export class Memory extends MastraMemory {
         if (existing) {
           message = { ...message, createdAt: existing.createdAt };
         } else if (participatesInBranchTree || mixedTrustedBatch) {
-          if (!generatedLowerBoundByThread.has(message.threadId)) {
-            const tail = await memoryStore.listMessages({
-              threadId: message.threadId,
-              page: 0,
-              perPage: 1,
-              orderBy: { field: 'createdAt', direction: 'DESC' },
-            });
-            const latest = tail.messages[0];
-            let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
-            if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
-            for (const child of ownerReadyChildren) {
-              lowerBound = Math.max(lowerBound, child.branchPointCreatedAt.getTime());
+          // The message list stamped this row after everything the run loaded. An input or stored row with a
+          // later time arrived while the run was working, so a usable time is kept: moving the row past it
+          // would change the order the model saw once the next run loads the thread.
+          let branchPointTime = ownerBranch ? ownerBranch.branchPointCreatedAt.getTime() : -Infinity;
+          for (const child of ownerReadyChildren) {
+            branchPointTime = Math.max(branchPointTime, child.branchPointCreatedAt.getTime());
+          }
+          let time = message.createdAt.getTime();
+          if (time <= branchPointTime) {
+            // A row must not land in a referenced branch prefix, so it goes after the stored rows.
+            if (!storedTailByThread.has(message.threadId)) {
+              const tail = await memoryStore.listMessages({
+                threadId: message.threadId,
+                page: 0,
+                perPage: 1,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              });
+              const latest = tail.messages[0];
+              storedTailByThread.set(message.threadId, latest ? new Date(latest.createdAt).getTime() : -Infinity);
             }
-            generatedLowerBoundByThread.set(message.threadId, lowerBound);
+            const listedBefore = latestTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+            time = Math.max(branchPointTime, storedTailByThread.get(message.threadId)!, listedBefore) + 1;
           }
-          const previousAccepted = latestTupleByThread.get(message.threadId);
-          const minimumTimestamp = Math.max(
-            generatedLowerBoundByThread.get(message.threadId)! + 1,
-            (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
-          );
-          if (message.createdAt.getTime() < minimumTimestamp) {
-            message = { ...message, createdAt: new Date(minimumTimestamp) };
-          }
+          const generatedBefore = latestGeneratedTupleByThread.get(message.threadId)?.createdAt.getTime() ?? -Infinity;
+          time = Math.max(time, generatedBefore + 1);
+          // On a shared time the ids decide the order, so step past the rows listed before this one.
+          while (listedTimesByThread.get(message.threadId)?.has(time)) time++;
+          if (time !== message.createdAt.getTime()) message = { ...message, createdAt: new Date(time) };
         }
       }
 
@@ -1807,6 +1813,9 @@ export class Memory extends MastraMemory {
           });
         }
       }
+
+      const listedTimes = listedTimesByThread.get(message.threadId!) ?? new Set<number>();
+      listedTimesByThread.set(message.threadId!, listedTimes.add(message.createdAt.getTime()));
 
       if (ownerBranch) {
         const lowerBound = {
