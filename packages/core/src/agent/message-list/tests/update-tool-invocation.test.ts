@@ -1307,4 +1307,40 @@ describe('MessageList.updateToolInvocation', () => {
     expect(part.toolInvocation.args).toEqual({ query: 'spec' });
     expect(part.toolInvocation.toolName).toBeUndefined();
   });
+  describe('background task results with a reused tool-call id', () => {
+    const tool = { toolCallId: 'call_research', toolName: 'research', args: {} };
+    const placeholder = (taskId: string, text: string) =>
+      makeAssistantMessage([
+        {
+          type: 'tool-invocation',
+          toolInvocation: { ...tool, state: 'result', result: text },
+          providerMetadata: { mastra: { backgroundTask: { taskId, status: 'running' } } },
+        },
+      ]);
+    const resultFor = (taskId: string, result: unknown) => ({
+      type: 'tool-invocation' as const,
+      toolInvocation: { ...tool, state: 'result' as const, result },
+      providerMetadata: { mastra: { backgroundTask: { taskId, status: 'completed' } } },
+    });
+    const resultOf = (list: MessageList, i: number) =>
+      (list.get.all.db()[i]?.content.parts[0] as any).toolInvocation.result;
+
+    it("writes an older task's result to its own placeholder, not a newer call with the same id", () => {
+      const list = new MessageList()
+        .add(placeholder('task-1', 'Background task started'), 'memory')
+        .add(placeholder('task-2', 'Background task started'), 'memory');
+
+      expect(list.updateToolInvocation(resultFor('task-1', { turn: 1 }))).toBe(true);
+
+      expect(resultOf(list, 0)).toEqual({ turn: 1 });
+      expect(resultOf(list, 1)).toBe('Background task started');
+    });
+
+    it('does not write a task result onto a different task when its own placeholder is gone', () => {
+      const list = new MessageList().add(placeholder('task-2', 'Background task started'), 'memory');
+
+      expect(list.updateToolInvocation(resultFor('task-1', { turn: 1 }))).toBe(false);
+      expect(resultOf(list, 0)).toBe('Background task started');
+    });
+  });
 });

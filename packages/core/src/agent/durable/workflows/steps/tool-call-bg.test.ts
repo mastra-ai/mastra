@@ -1582,3 +1582,159 @@ describe('durable tool-call model override policy (#31614, #31612)', () => {
     expect(seen).toEqual([{ enabled: true }]);
   });
 });
+
+describe('background results applied on a worker that did not start the run', () => {
+  const placeholder = (toolCallId: string, taskId: string) => ({
+    type: 'tool-invocation' as const,
+    toolInvocation: {
+      state: 'result' as const,
+      toolCallId,
+      toolName: TOOL_NAME,
+      args: {},
+      result: 'Background task started',
+    },
+    providerMetadata: { mastra: { backgroundTask: { taskId, status: 'running' } } },
+  });
+  const completedPart = (toolCallId: string, taskId: string) => ({
+    ...placeholder(toolCallId, taskId),
+    toolInvocation: { ...placeholder(toolCallId, taskId).toolInvocation, result: { from: taskId } },
+    providerMetadata: { mastra: { backgroundTask: { taskId, status: 'completed' } } },
+  });
+
+  /**
+   * A stored thread whose assistant message holds placeholders for `t-a` and `t-b`, on a worker whose
+   * registry has no live conversation. Saves replace whole messages, as storage adapters do.
+   */
+  async function setup(hooks: { duringRecall?: () => void; flushDelay?: (taskIds: string[]) => Promise<void> } = {}) {
+    const store = new Map<string, any>([
+      [
+        'user-1',
+        {
+          id: 'user-1',
+          role: 'user',
+          content: { format: 2, parts: [{ type: 'text', text: 'go' }] },
+          createdAt: new Date(1),
+        },
+      ],
+      [
+        'asst-1',
+        {
+          id: 'asst-1',
+          role: 'assistant',
+          content: { format: 2, parts: [placeholder('call-a', 't-a'), placeholder('call-b', 't-b')] },
+          createdAt: new Date(2),
+        },
+      ],
+    ]);
+    const memory = {
+      recall: vi.fn(async () => {
+        const messages = structuredClone([...store.values()]);
+        hooks.duringRecall?.();
+        return { messages };
+      }),
+    };
+    const flushStarted: string[] = [];
+    const saveQueueManager = {
+      flushMessages: vi.fn(async (list: any) => {
+        const messages = structuredClone(list.get.all.db());
+        const applied = messages
+          .flatMap((m: any) => m.content.parts)
+          .filter((p: any) => p.providerMetadata?.mastra?.backgroundTask?.status === 'completed')
+          .map((p: any) => p.providerMetadata.mastra.backgroundTask.taskId);
+        flushStarted.push(applied.join(','));
+        await hooks.flushDelay?.(applied);
+        for (const message of messages) store.set(message.id, message);
+      }),
+    };
+    const tasks: Record<string, any> = {};
+    const bgManager = { config: {}, listTasks: vi.fn(), getTask: vi.fn(async (id: string) => tasks[id] ?? null) };
+    vi.mocked(resolveBackgroundConfig).mockReturnValue({
+      runInBackground: true,
+      disposition: 'deferred',
+      timeoutMs: 30_000,
+      maxRetries: 0,
+    } as any);
+
+    const onResults: Record<string, any> = {};
+    for (const [toolCallId, taskId] of [
+      ['call-a', 't-a'],
+      ['call-b', 't-b'],
+    ] as const) {
+      vi.mocked(createBackgroundTask).mockImplementationOnce((_mgr: any, opts: any) => {
+        onResults[taskId] = opts.context.onResult;
+        return {
+          dispatch: vi.fn().mockResolvedValue({ task: { id: taskId }, fallbackToSync: false }),
+          checkIfRunning: vi.fn().mockResolvedValue(false),
+          restart: vi.fn(),
+          task: { id: taskId },
+          cancel: vi.fn(),
+          waitForCompletion: vi.fn(),
+        } as any;
+      });
+      setupRegistry({ messageList: undefined, memory, saveQueueManager, backgroundTaskManager: bgManager });
+      await executeStep(mockPubsub(), makeInitData(), { ...baseInput(), toolCallId });
+    }
+
+    // The manager records a task's terminal status before it calls `onResult`.
+    const complete = (taskId: string) => {
+      tasks[taskId] = {
+        id: taskId,
+        runId: RUN_ID,
+        toolCallId: taskId === 't-a' ? 'call-a' : 'call-b',
+        toolName: TOOL_NAME,
+        status: 'completed',
+        result: { from: taskId },
+      };
+    };
+    const finish = (taskId: string) => {
+      complete(taskId);
+      const task = tasks[taskId];
+      return onResults[taskId]({
+        ...task,
+        taskId,
+        agentId: AGENT_ID,
+        startedAt: new Date(),
+        completedAt: new Date(),
+      });
+    };
+    const storedResults = () => store.get('asst-1').content.parts.map((p: any) => p.toolInvocation.result);
+    return { store, complete, finish, flushStarted, storedResults };
+  }
+
+  it('saves results one at a time so a slow save does not put back a newer result', async () => {
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>(resolve => (releaseFirst = resolve));
+    const { finish, flushStarted, storedResults } = await setup({
+      // Hold the first save until the second task has finished and saved.
+      flushDelay: applied => (applied.length === 1 && applied[0] === 't-a' ? firstHeld : Promise.resolve()),
+    });
+
+    const first = finish('t-a');
+    await vi.waitFor(() => expect(flushStarted).toEqual(['t-a']));
+    const second = finish('t-b');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    releaseFirst();
+    await Promise.all([first, second]);
+
+    expect(storedResults()).toEqual([{ from: 't-a' }, { from: 't-b' }]);
+  });
+
+  it("keeps a result another process saved while this worker's copy was being read", async () => {
+    let state: Awaited<ReturnType<typeof setup>>;
+    state = await setup({
+      // Another worker finishes t-b and saves it after this worker has read the thread.
+      duringRecall: () => {
+        state.complete('t-b');
+        const message = state.store.get('asst-1');
+        state.store.set('asst-1', {
+          ...message,
+          content: { ...message.content, parts: [placeholder('call-a', 't-a'), completedPart('call-b', 't-b')] },
+        });
+      },
+    });
+
+    await state.finish('t-a');
+
+    expect(state.storedResults()).toEqual([{ from: 't-a' }, { from: 't-b' }]);
+  });
+});

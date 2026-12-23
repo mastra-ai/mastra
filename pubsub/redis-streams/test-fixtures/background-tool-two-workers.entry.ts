@@ -160,8 +160,15 @@ if (ROLE === 'worker') {
   const agent = mastra.getAgentById('researcher');
   const memoryStore = await mastra.getStorage()!.getStore('memory');
   const tasksStore = await mastra.getStorage()!.getStore('backgroundTasks');
-  const frame = (chunk: any) =>
-    chunk.type === 'tool-result' ? `tool-result:${JSON.stringify(chunk.payload?.result)}` : chunk.type;
+  // Keep the content a reader sees, not just the frame type, so live and replay must agree on it too.
+  const frame = (chunk: any) => {
+    const p = chunk.payload ?? {};
+    if (chunk.type === 'text-delta') return `text-delta:${p.text}`;
+    if (chunk.type === 'tool-call') return `tool-call:${p.toolName}:${JSON.stringify(p.args)}`;
+    if (chunk.type === 'tool-result') return `tool-result:${p.toolName}:${JSON.stringify(p.result)}`;
+    if (chunk.type === 'tool-error') return `tool-error:${p.toolName}:${JSON.stringify(p.error)}`;
+    return chunk.type;
+  };
   const drain = async (fullStream: AsyncIterable<any>) => {
     const frames: string[] = [];
     const ended = await Promise.race([

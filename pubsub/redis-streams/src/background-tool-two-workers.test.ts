@@ -75,7 +75,7 @@ describe('background tool completion in an evented agent across workers', () => 
         toolResults: [{ waitedMs: toolMs }],
         texts: ['bg-two-workers done: research dispatched', 'bg-two-workers done: research finished'],
       });
-      expect({ i, replay: replay.frames }).toEqual({ i, replay: live.frames });
+      expect({ i, replay }).toEqual({ i, replay: live });
     }
   }
 
