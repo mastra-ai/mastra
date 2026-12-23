@@ -845,27 +845,35 @@ describe('loading a level keeps the graph still', () => {
       }
     });
 
-    it.each(levels)('with nothing focused, draws the other roots where they were once %s load', (_, level) => {
-      const draw = (children: KnowledgePagePayload[], loaded: string[]) => {
-        const pages = [
-          page('org', null, { isScope: true, address: 'org:acme', position: 'a', childCount: level.length }),
-          ...Array.from({ length: 5 }, (_, index) =>
-            page(`team${index}`, null, { isScope: true, address: `team:${index}`, position: `b${index}` }),
-          ),
-          ...children,
-        ];
-        const graph = lazyGraph({ ...base, pages, loadedParents: new Set(['', ...loaded]), focusId: null });
-        return { graph, ...laidOut(graph.pages, graph.hub) };
-      };
-      const before = draw([], []);
-      const after = draw(
-        level.map(p => ({ ...p, parentId: 'org' })),
-        ['org'],
-      );
-      expect(before.positions.has('team4')).toBe(true);
-      for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
-        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
-      }
+    // Past 23 other roots, the rest share one '+N more scopes' circle, which must stay put too.
+    describe.each([5, 30])('with %i other roots', roots => {
+      it.each(levels)('with nothing focused, draws the other roots where they were once %s load', (_, level) => {
+        const draw = (children: KnowledgePagePayload[], loaded: string[]) => {
+          const pages = [
+            page('org', null, { isScope: true, address: 'org:acme', position: 'a', childCount: level.length }),
+            ...Array.from({ length: roots }, (_, index) =>
+              page(`team${index}`, null, {
+                isScope: true,
+                address: `team:${index}`,
+                position: `b${String(index).padStart(2, '0')}`,
+              }),
+            ),
+            ...children,
+          ];
+          const graph = lazyGraph({ ...base, pages, loadedParents: new Set(['', ...loaded]), focusId: null });
+          return { graph, ...laidOut(graph.pages, graph.hub) };
+        };
+        const before = draw([], []);
+        const after = draw(
+          level.map(p => ({ ...p, parentId: 'org' })),
+          ['org'],
+        );
+        expect(before.positions.has('team4')).toBe(true);
+        expect(before.graph.pages.some(isRestCircle)).toBe(roots > 23);
+        for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
+          expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+        }
+      });
     });
   });
 
