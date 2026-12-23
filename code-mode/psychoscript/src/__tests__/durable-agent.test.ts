@@ -82,6 +82,7 @@ describe.each(engines)('nested approval on DurableAgent (%s engine)', (engine, w
   function startProcess(
     shared: { storage: InMemoryStore; cache: SharedTestCache },
     built: ReturnType<typeof shopTools>,
+    requireToolApproval?: ({ toolName }: { toolName: string }) => boolean,
   ) {
     const { model } = programModel(PROGRAM);
     const agent = wrap({
@@ -93,6 +94,8 @@ describe.each(engines)('nested approval on DurableAgent (%s engine)', (engine, w
         tools: built.tools,
         memory: new MockMemory({ storage: shared.storage }),
         inputProcessors: [new PsychoscriptCodeModeProcessor()],
+        // A durable run takes a function policy only from the Agent's defaultOptions.
+        ...(requireToolApproval && { defaultOptions: { requireToolApproval } }),
       }),
     });
     const mastra = new Mastra({
@@ -108,13 +111,10 @@ describe.each(engines)('nested approval on DurableAgent (%s engine)', (engine, w
   it("evaluates the run's function-form requireToolApproval for each nested call", async () => {
     const built = shopTools({ refundNeedsApproval: false });
     const shared = { storage: new InMemoryStore(), cache: new SharedTestCache() };
-    const agent = startProcess(shared, built);
+    const agent = startProcess(shared, built, ({ toolName }) => toolName === 'refund');
     const memory = { thread: `thread-policy-${engine}`, resource: 'user-1' };
 
-    const first = await agent.stream('Refund order a', {
-      memory,
-      requireToolApproval: ({ toolName }: { toolName: string }) => toolName === 'refund',
-    });
+    const first = await agent.stream('Refund order a', { memory });
     const chunks = await readUntil(first, isApproval);
 
     expect(chunks.find(isApproval)?.payload).toMatchObject({ toolCallId: 'call-exec', toolName: 'refund' });

@@ -9,7 +9,6 @@ import { EventEmitterPubSub } from '../../../../events';
 import { CachingPubSub } from '../../../../events/caching-pubsub';
 import type { PubSub } from '../../../../events/pubsub';
 import { Mastra } from '../../../../mastra';
-import type { Processor } from '../../../../processors';
 import { RequestContext } from '../../../../request-context';
 import { InMemoryStore } from '../../../../storage';
 import { createTool } from '../../../../tools';
@@ -86,92 +85,6 @@ describeForAllEngines(
       } finally {
         release.resolve();
         unexpected?.detach();
-        observation?.detach();
-        await consuming;
-        run.cleanup?.();
-        await mastra.shutdown();
-        await pubsub.close();
-      }
-    });
-
-    // #26906: a fresh same-ID wrapper must reuse call-time processors/context, not defaults.
-    it('preserves live call-time processors and scoring data on another wrapper', async () => {
-      const llm = getMock();
-      llm.on(
-        { endpoint: 'chat', hasToolResult: false },
-        { toolCalls: [{ id: 'call_hold', name: 'hold', arguments: {} }] },
-      );
-      llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Live observer answer.' });
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const contexts: unknown[] = [];
-      const defaults: string[] = [];
-      const processor: Processor = {
-        id: 'call-time',
-        processOutputStream: ({ part, requestContext }) => {
-          contexts.push(requestContext.get('tenantId'));
-          return part;
-        },
-      };
-      const base = new Agent({
-        id: `shared-owner-${engine}`,
-        name: 'Shared owner',
-        instructions: 'Answer.',
-        model: model(),
-        outputProcessors: [
-          {
-            id: 'default',
-            processOutputStream: ({ part }) => {
-              defaults.push(part.type);
-              return part;
-            },
-          },
-        ],
-        tools: {
-          hold: createTool({
-            id: 'hold',
-            description: 'Wait.',
-            inputSchema: z.object({}),
-            execute: async () => {
-              entered.resolve();
-              await release.promise;
-              return { ready: true };
-            },
-          }),
-        },
-      });
-      const pubsub = new EventEmitterPubSub();
-      const producer = wrap(base, pubsub);
-      const mastra = new Mastra({ agents: { producer }, storage: new InMemoryStore(), pubsub, logger: false });
-      const observer = wrap(base, pubsub);
-      observer.__setMastra(mastra);
-      const run = await producer.stream('Live observer prompt', {
-        maxSteps: 3,
-        outputProcessors: [processor],
-        returnScorerData: true,
-        requestContext: new RequestContext([['tenantId', 'live-tenant']]),
-      });
-      const consuming = run.output.getFullOutput();
-      let observation: Awaited<ReturnType<typeof observer.observe>> | undefined;
-      try {
-        await entered.promise;
-        contexts.length = 0;
-        observation = await observer.observe(run.runId);
-        const observed = observation.output.getFullOutput();
-        // The producer is blocked, so replay alone must invoke the call-time processor.
-        await expect.poll(() => contexts.length).toBeGreaterThan(0);
-        expect(contexts.every(value => value === 'live-tenant')).toBe(true);
-        expect(defaults).toEqual([]);
-        release.resolve();
-        const [, full] = await Promise.all([consuming, observed]);
-        expect(full.text).toBe('Live observer answer.');
-        expect(JSON.stringify(full.scoringData?.input.inputMessages)).toContain('Live observer prompt');
-        expect(JSON.stringify(full.scoringData?.output)).toContain('Live observer answer.');
-        expect(contexts.every(value => value === 'live-tenant')).toBe(true);
-        expect(defaults).toEqual([]);
-        expect(llm.getRequests()).toHaveLength(2);
-      } finally {
-        release.resolve();
         observation?.detach();
         await consuming;
         run.cleanup?.();

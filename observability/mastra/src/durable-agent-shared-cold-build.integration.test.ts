@@ -17,7 +17,6 @@ import type { EventCallback } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { SpanType } from '@mastra/core/observability';
-import type { Processor, ProcessOutputStreamArgs } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
@@ -81,12 +80,6 @@ function scriptedModel(bus: RoutingPubSub) {
   });
   return { model, prompts };
 }
-
-/** Passes every chunk through; a call that passes it replaces the agent's output processors. */
-const passThrough = {
-  id: 'pass-through',
-  processOutputStream: async ({ part }: ProcessOutputStreamArgs) => part,
-} satisfies Processor;
 
 describe.each([false, true])(
   'tool calls that reach a server new to the run together (deliversAcrossProcesses: %s)',
@@ -223,15 +216,15 @@ describe.each([false, true])(
 
     const memoryOptions = { memory: { thread: THREAD_ID, resource: 'user-1' } };
 
-    // `callOutputProcessors`: the call replaced the output processors, so the tool steps leave output
-    // processing to the starting process and rebuild no processors at all. The model step that follows
+    // `callOutputProcessors`: the call turned the output processors off (a durable run takes only an empty
+    // list from the call), so the tool steps leave output processing to the starting process and rebuild no processors at all. The model step that follows
     // rebuilds in full and still runs the input processors.
     it.each([{ callOutputProcessors: false }, { callOutputProcessors: true }])(
       'ten calls share one rebuild, and the model step after them rebuilds in full (callOutputProcessors: $callOutputProcessors)',
       async ({ callOutputProcessors }) => {
         const { w2, storage, prompts, builds, toolRuns, stream } = await threeServers();
 
-        const output = await stream(callOutputProcessors ? { outputProcessors: [passThrough] } : {});
+        const output = await stream(callOutputProcessors ? { outputProcessors: [] } : {});
         expect(await output.text).toBe('Done.');
         // The shared build's span and the model step's rebuild span carry their metadata on the end event.
         const spansOf = (caller: string) => restoreSpans().filter(span => span.attributes?.caller === caller);
@@ -286,8 +279,8 @@ describe.each([false, true])(
     it('every call waiting on a build that fails recovers the same way, and the model step after them rebuilds in full', async () => {
       const { builds, toolRuns, prompts, stream } = await threeServers({ failFirstBuild: true });
 
-      // The call replaced the output processors, so a tool step whose rebuild fails goes on without the tools.
-      const output = await stream({ outputProcessors: [passThrough] });
+      // The call turned the output processors off, so a tool step whose rebuild fails goes on without the tools.
+      const output = await stream({ outputProcessors: [] });
       expect(await output.text).toBe('Done.');
 
       // The ten calls shared the failed build: each got a tool-not-found error, none ran.

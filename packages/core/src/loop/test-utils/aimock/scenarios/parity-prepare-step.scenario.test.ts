@@ -7,10 +7,11 @@
  * the request sent for that iteration without leaking a previous or static
  * value into later requests.
  *
- * On the wrapped engines `options.prepareStep` is stored on the in-process run
- * registry (never on the serialized workflow input) and invoked as a
- * `PrepareStepProcessor` at the start of every iteration of the durable
- * agentic loop, the same way it runs in the non-durable agent.
+ * Every case sets `prepareStep` in the agent's `defaultOptions`, because a
+ * durable run rejects one passed to the call. On the wrapped engines it never
+ * rides on the serialized workflow input; it runs as a `PrepareStepProcessor`
+ * at the start of every iteration of the durable agentic loop, the same way it
+ * runs in the non-durable agent.
  */
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -280,9 +281,10 @@ describeParity('prepare-step parity', target => {
           instructions: 'noop',
           model,
           tools: { allowedTool: tool, hiddenTool: hidden },
+          defaultOptions: { prepareStep },
         }),
       input: 'go',
-      options: { prepareStep, maxSteps: 3 },
+      options: { maxSteps: 3 },
     });
 
     // The hook fires once per LLM iteration; we expect 2 LLM calls and 2 fires.
@@ -301,19 +303,20 @@ describeParity('prepare-step parity', target => {
 
   it('prepares a serializable invocation without executing its live prepareStep closure', async () => {
     const { model, requests } = createRecordingModel({ tapes: [textOnlyTape('x')] });
+    const prepareStep = vi.fn();
     const baseAgent = new Agent({
       id: 'prepare-step-prep-agent',
       name: 'Prepare Step Prep Agent',
       instructions: 'noop',
       model,
+      defaultOptions: { prepareStep },
     });
     const wrapper =
       target === 'durable' ? createDurableAgent({ agent: baseAgent }) : createEventedAgent({ agent: baseAgent });
     hosts.push(new Mastra({ agents: { [baseAgent.id]: wrapper }, storage: new InMemoryStore(), logger: false }));
 
-    const prepareStep = vi.fn();
     const runId = `prepared-${target}`;
-    const prepared = await wrapper.prepare('hello', { runId, prepareStep });
+    const prepared = await wrapper.prepare('hello', { runId });
     const { workflowInput, registryEntry } = prepared;
 
     expect(prepared.runId).toBe(runId);
@@ -350,12 +353,12 @@ describeParity('prepare-step parity', target => {
           instructions: 'Run the requested step',
           model,
           tools: { step, kept },
+          defaultOptions: {
+            prepareStep: async ({ stepNumber }) => (stepNumber === 1 ? { tools: { kept } } : undefined),
+          },
         }),
       input: 'go',
-      options: {
-        maxSteps: 2,
-        prepareStep: async ({ stepNumber }) => (stepNumber === 1 ? { tools: { kept } } : undefined),
-      },
+      options: { maxSteps: 2 },
     });
 
     // Once per engine (plain + target): only the first step's call runs.
@@ -387,12 +390,10 @@ describeParity('prepare-step parity', target => {
           instructions: 'Run the requested step',
           model,
           tools: { step },
+          defaultOptions: { prepareStep: async () => ({ tools: { step } }) },
         }),
       input: 'go',
-      options: {
-        maxSteps: 3,
-        prepareStep: async () => ({ tools: { step } }),
-      },
+      options: { maxSteps: 3 },
     });
 
     // Twice per engine (plain + target).

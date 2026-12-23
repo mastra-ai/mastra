@@ -74,6 +74,7 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
+import { checkDurableCallOptions } from './call-options';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
@@ -85,7 +86,7 @@ import type {
   SerializableStructuredOutput,
 } from './types';
 import { readCarriedProcessorState } from './utils/carried-processor-state';
-import { defaultReportCallbacks, runOptionSources } from './utils/run-defaults';
+import { callOwnedOptions, defaultReportCallbacks, runOptionSources } from './utils/run-defaults';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -114,6 +115,7 @@ interface DurablePreparationAgent {
   maxRetries?: number;
   requestContextSchema?: StandardSchemaWithJSON<unknown>;
   getDefaultOptions(opts: { requestContext: RequestContext }): AgentExecutionOptions | Promise<AgentExecutionOptions>;
+  __getLogger?(): IMastraLogger;
   getScopes?(opts: { requestContext: RequestContext; scopes?: string[] }): Promise<string[]>;
   getInstructions(opts: { requestContext: RequestContext }): AgentInstructions | Promise<AgentInstructions>;
   __getModelAndModelList(opts: { requestContext: RequestContext; model?: unknown }): Promise<{
@@ -383,8 +385,21 @@ async function prepareInScope<OUTPUT>(
     ? ((rawExecOptions ?? {}) as PreparationExecutionOptions<OUTPUT>)
     : (deepMerge(
         withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
-        (rawExecOptions ?? {}) as Record<string, unknown>,
+        callOwnedOptions(rawExecOptions as Record<string, unknown> | undefined, await loadDefaultOptions()),
       ) as PreparationExecutionOptions<OUTPUT>);
+
+  // A resume checks the options it was passed itself; its preparation only rebuilds the run.
+  if (!resumedSpanData) {
+    checkDurableCallOptions({
+      agent,
+      agentId: publicAgentId,
+      options: execOptions,
+      defaults: await loadDefaultOptions(),
+      method: methodType,
+      logger: logger ?? typedAgent.__getLogger?.(),
+      requestContext,
+    });
+  }
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;

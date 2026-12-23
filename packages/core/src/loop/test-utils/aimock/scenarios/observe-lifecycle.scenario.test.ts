@@ -11,7 +11,6 @@
  *
  * observe() exists only on the durable engines, so `normal` and `fs` are skipped.
  */
-import { stepCountIs } from '@internal/ai-sdk-v5';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { MockMemory } from '../../../../memory/mock';
@@ -161,7 +160,7 @@ describeForAllEngines(
         },
       });
       const { agent } = await createSharedAgent(llm, { engine, tools: { slow_lookup: slowLookup } });
-      const run = await agent.stream('Go', { stopWhen: stepCountIs(3), maxSteps: 3 });
+      const run = await agent.stream('Go', { maxSteps: 3 });
       const producerDone = (run.output ?? run).consumeStream();
 
       try {

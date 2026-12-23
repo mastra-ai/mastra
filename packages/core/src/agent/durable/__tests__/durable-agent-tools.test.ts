@@ -254,7 +254,17 @@ describe('DurableAgent workflow input options', () => {
     const approvalResult = await durableAgent.prepare('Test', { requireToolApproval: true });
     expect(approvalResult.workflowInput.options.requireToolApproval).toBe(true);
 
-    const policyResult = await durableAgent.prepare('Test', { requireToolApproval: () => false });
+    const policyAgent = createDurableAgent({
+      agent: new Agent({
+        id: 'policy-options-agent',
+        name: 'Policy Options Agent',
+        instructions: 'Test',
+        model: mockModel as LanguageModelV2,
+        defaultOptions: { requireToolApproval: () => false },
+      }),
+      pubsub,
+    });
+    const policyResult = await policyAgent.prepare('Test');
     expect(policyResult.workflowInput.options.requireToolApproval).toBe(true);
   });
 });

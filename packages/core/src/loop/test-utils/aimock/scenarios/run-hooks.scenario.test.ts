@@ -252,7 +252,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
       runHooks: recordingHooks('agent', log),
     });
 
-    const result = await agent.generate('What is the status of alpha?', { stopWhen: stepCountIs(5) });
+    const result = await agent.generate('What is the status of alpha?', { maxSteps: 5 });
 
     expect(result.text).toBe(ANSWER);
     await vi.waitFor(() => expect(sequence(log)).toContain('agent:onFinish'));

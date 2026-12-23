@@ -1,8 +1,9 @@
 /**
  * Ported from validation harness case T23 (stop-when).
  *
- * The script would call `step` four times. `stopWhen` must end the run earlier, and the step it
- * ends on must be the same on plain, durable and evented agents. The predicate runs whenever the
+ * The script would call `step` four times. The agent's `defaultOptions.stopWhen` must end the run
+ * earlier, and the step it ends on must be the same on plain, durable and evented agents (a durable
+ * run rejects a `stopWhen` passed to the call). The predicate runs whenever the
  * model wants to continue (there is no `maxSteps` gate here), so with `maxSteps: 10` the predicate
  * is the only thing stopping the run:
  *   predicate      one tool turn, one model call
@@ -113,7 +114,9 @@ async function runT23(target: ParityTarget, variant: Variant) {
     model: script,
     buildAgent: ({ engine, model }) => {
       commits.set(engine, 0);
-      calls.set(engine, []);
+      // Built per engine so each predicate records only its own engine's steps.
+      const engineCalls: Array<{ name: string; steps: number }> = [];
+      calls.set(engine, engineCalls);
       return new Agent({
         id: 't23-agent',
         name: 't23',
@@ -121,17 +124,13 @@ async function runT23(target: ParityTarget, variant: Variant) {
         model,
         tools: { step: createStepTool(() => commits.set(engine, commits.get(engine)! + 1)) },
         memory: new MockMemory(),
+        defaultOptions: { stopWhen: stopWhenFor(variant, engineCalls) },
       });
     },
-    run: async handle => {
-      // Built per engine so each predicate records only its own engine's steps.
-      const engineCalls = calls.get(handle.engine)!;
-      const options: ParityStreamOptions = {
-        maxSteps: MAX_STEPS,
-        memory: { thread: `t23-thread-${variant}`, resource: 't23-resource' },
-        stopWhen: stopWhenFor(variant, engineCalls),
-      };
-      await handle.turn('Go.', options);
+    input: 'Go.',
+    options: {
+      maxSteps: MAX_STEPS,
+      memory: { thread: `t23-thread-${variant}`, resource: 't23-resource' },
     },
   });
 

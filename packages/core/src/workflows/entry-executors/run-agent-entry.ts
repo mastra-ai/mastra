@@ -100,7 +100,7 @@ export async function runAgentEntry(
 
   let stream: ReadableStream<any>;
 
-  const handleFinish = (result: any) => {
+  const recordFinish = (result: any) => {
     const resultWithObject = result as typeof result & { object?: unknown };
     finishResult = result;
     if (agentOptions?.structuredOutput?.schema && resultWithObject.object !== undefined) {
@@ -108,8 +108,15 @@ export async function runAgentEntry(
       structuredResultProduced = true;
     }
     streamPromise.resolve(result.text);
+  };
+  const handleFinish = (result: any) => {
+    recordFinish(result);
     void agentOptions?.onFinish?.(result);
   };
+  // A durable run takes no per-call onFinish of its own, so its result is read from the output
+  // once the stream ends, and only an onFinish the step was given goes to the agent.
+  const durable = hasDurableExecution(agent);
+  let durableOutput: { getFullOutput(): Promise<any> } | undefined;
 
   let cleanup: (() => void) | undefined;
 
@@ -134,16 +141,18 @@ export async function runAgentEntry(
         requestContext,
         actor: resolvedActor,
         ...observabilityContext,
-        onFinish: handleFinish,
+        ...(durable ? {} : { onFinish: handleFinish }),
         abortSignal,
       });
       const isDurableStreamResult =
         typeof streamResult.cleanup === 'function' && streamResult.output && typeof streamResult.output === 'object';
       const modelOutput = isDurableStreamResult ? streamResult.output : streamResult;
       cleanup = isDurableStreamResult ? streamResult.cleanup : undefined;
+      if (durable) durableOutput = modelOutput;
 
-      // handleFinish (the agent's onFinish) is the sole source of truth for the
-      // final text — the success side of .text is intentionally a no-op.
+      // handleFinish (the agent's onFinish), or getFullOutput() on a durable run, is
+      // the sole source of truth for the final text — the success side of .text is
+      // intentionally a no-op.
       // `modelOutput.text` can resolve with '' if a downstream output-processor
       // throws inside the base output's try/catch (see output.ts:970-973,978-981)
       // and it fires BEFORE handleFinish, so racing here would poison
@@ -175,6 +184,12 @@ export async function runAgentEntry(
 
     if (abortSignal.aborted) {
       return abort();
+    }
+
+    if (durableOutput) {
+      const output = await durableOutput.getFullOutput();
+      if (output.error) throw output.error;
+      recordFinish(output);
     }
 
     // A step that declared a structured-output schema but finished without an

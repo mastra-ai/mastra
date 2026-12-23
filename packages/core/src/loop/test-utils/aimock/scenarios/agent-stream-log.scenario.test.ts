@@ -430,12 +430,14 @@ describeForAllEngines('AIMock loop scenario: what a run keeps on its stream log'
         return messageList;
       },
     };
-    const { agent, mastra } = await createSharedAgent(llm, { engine });
+    const { agent, mastra } = await createSharedAgent(llm, {
+      engine,
+      defaultOptions: { outputProcessors: [rejectFirstDraft] },
+    });
     const live: any[] = [];
     const run: any = await agent.stream('Answer briefly.', {
       maxSteps: 5,
       maxProcessorRetries: 2,
-      outputProcessors: [rejectFirstDraft],
       onStepFinish: (step: any) => {
         live.push(step);
       },

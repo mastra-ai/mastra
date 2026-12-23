@@ -731,15 +731,17 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
       tools: {
         probe: createTool({ id: 'probe', description: 'Probe', inputSchema: z.object({}), execute: async () => 'ok' }),
       },
+      defaultOptions: {
+        // Runs after the loop drained signals and before the next step subscribes.
+        onIterationComplete: async ({ isFinal }) => {
+          if (!isFinal) await (await agent.sendSignal({ type: 'user', contents: 'GAP_SIGNAL' }, scope)).accepted;
+        },
+      },
     });
     const scope = { threadId: crypto.randomUUID(), resourceId: crypto.randomUUID() };
     const stream = await agent.stream('initial question', {
       memory: { thread: scope.threadId, resource: scope.resourceId },
       maxSteps: 3,
-      // Runs after the loop drained signals and before the next step subscribes.
-      onIterationComplete: async ({ isFinal }: { isFinal: boolean }) => {
-        if (!isFinal) await (await agent.sendSignal({ type: 'user', contents: 'GAP_SIGNAL' }, scope)).accepted;
-      },
     });
     const entry = globalRunRegistry.get(stream.runId)!;
     try {
@@ -791,6 +793,7 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
           throw new Error('Unreachable');
         },
       }),
+      defaultOptions: { onIterationComplete },
     });
     const scope = { threadId: crypto.randomUUID(), resourceId: crypto.randomUUID() };
     const stream = await agent.stream('initial question', {
@@ -800,7 +803,6 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
       onError,
       onAbort,
       onStepFinish,
-      onIterationComplete,
     });
     const entry = globalRunRegistry.get(stream.runId)!;
     const chunks: ChunkType[] = [];

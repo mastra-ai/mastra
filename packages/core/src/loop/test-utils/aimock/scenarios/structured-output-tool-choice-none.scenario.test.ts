@@ -44,11 +44,12 @@ describeForAllEngines('AIMock loop scenario: structured output with toolChoice n
       engine,
       workflows: { summarizeWorkflow: summarizeWorkflow() },
       model: () => gemini('gemini-2.5-flash'),
+      defaultOptions: { prepareStep: () => ({ toolChoice: 'none' }) },
     });
     return { llm, agent };
   }
 
-  async function run(options: Record<string, unknown>) {
+  async function run(options: Record<string, unknown> = {}) {
     const { llm, agent } = await createGeminiAgent();
     const result = await agent.stream('Return a short structured summary about exercise.', options);
     const output = result.output ?? result;
@@ -62,7 +63,6 @@ describeForAllEngines('AIMock loop scenario: structured output with toolChoice n
 
     const output = await agent.generate('Return a short structured summary about exercise.', {
       structuredOutput: { schema: z.object({ summary: z.string() }) },
-      prepareStep: () => ({ toolChoice: 'none' }),
     });
 
     expect(output.object).toEqual({ summary: 'Exercise keeps you healthy.' });
@@ -75,10 +75,7 @@ describeForAllEngines('AIMock loop scenario: structured output with toolChoice n
   it('sends no tool definitions when a step sets toolChoice none with a structured-output schema', async () => {
     getMock().on({}, { content: JSON.stringify({ summary: 'Exercise keeps you healthy.' }) });
 
-    const { llm, output } = await run({
-      structuredOutput: { schema: z.object({ summary: z.string() }) },
-      prepareStep: () => ({ toolChoice: 'none' }),
-    });
+    const { llm, output } = await run({ structuredOutput: { schema: z.object({ summary: z.string() }) } });
 
     expect(await output.object).toEqual({ summary: 'Exercise keeps you healthy.' });
     const [request] = llm.getRequests();
@@ -89,7 +86,7 @@ describeForAllEngines('AIMock loop scenario: structured output with toolChoice n
   it('keeps tool definitions for toolChoice none without a structured-output schema', async () => {
     getMock().on({}, { content: 'Exercise keeps you healthy.' });
 
-    const { llm, output } = await run({ prepareStep: () => ({ toolChoice: 'none' }) });
+    const { llm, output } = await run();
 
     expect(await output.text).toBe('Exercise keeps you healthy.');
     const [request] = llm.getRequests();

@@ -108,6 +108,7 @@ describe('DurableAgent skill tools under global requireToolApproval', () => {
       execute: findUserExecute,
     });
 
+    const policy = makePolicy();
     const baseAgent = new Agent({
       id: 'skill-approval-agent',
       name: 'Skill Approval Agent',
@@ -115,11 +116,11 @@ describe('DurableAgent skill tools under global requireToolApproval', () => {
       model: createSkillThenToolModel() as LanguageModelV2,
       tools: { findUser },
       workspace: createMockWorkspace(),
+      defaultOptions: { requireToolApproval: policy },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const policy = makePolicy();
-    const prep = await durableAgent.prepare('Activate find-skills and find Alice', { requireToolApproval: policy });
+    const prep = await durableAgent.prepare('Activate find-skills and find Alice');
     const events: AgentStreamEvent[] = [];
     pubsub.subscribe(AGENT_STREAM_TOPIC(prep.runId), event => {
       events.push(event as unknown as AgentStreamEvent);
@@ -127,7 +128,6 @@ describe('DurableAgent skill tools under global requireToolApproval', () => {
 
     const { cleanup } = await durableAgent.stream('Activate find-skills and find Alice', {
       runId: prep.runId,
-      requireToolApproval: policy,
     });
     await vi.waitFor(
       () => {

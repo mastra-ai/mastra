@@ -534,6 +534,8 @@ function setup({
       ...(withMemory && !inheritMemory ? { memory } : {}),
       tools: { wait, confirm },
       ...(inputProcessors ? { inputProcessors } : {}),
+      // A durable run rejects a stopWhen passed to the call.
+      ...(stopWhen ? { defaultOptions: { stopWhen } } : {}),
     }),
     pubsub,
   });
@@ -551,7 +553,6 @@ function setup({
         ...(memoryOptions.readOnly ? { options: { readOnly: true } } : {}),
       },
       maxSteps: 4,
-      ...(stopWhen ? { stopWhen } : {}),
       ...(totalMs ? { modelSettings: { timeout: { totalMs } } } : {}),
     });
     const chunks: Array<{ type: string; payload?: any; data?: any }> = [];

@@ -2717,7 +2717,7 @@ describeForAllEngines(
       );
 
       const streamOptions = {
-        stopWhen: stepCountIs(3),
+        maxSteps: 3,
         ...(opts.untilIdle !== undefined && { untilIdle: opts.untilIdle }),
       };
       const accepted = await shared.agent.sendSignal(

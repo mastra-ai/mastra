@@ -25,6 +25,18 @@ export const controllerRunBindingSchema = z.object({
 
 export type ControllerRunBinding = z.infer<typeof controllerRunBindingSchema>;
 
+const controllerRunOptions = new WeakSet<object>();
+
+/** Marks a function the AgentController built for its own run, which a durable run doesn't reject. */
+export function markControllerRunOption<T extends object>(fn: T): T {
+  controllerRunOptions.add(fn);
+  return fn;
+}
+
+export function isControllerRunOption(value: unknown): boolean {
+  return typeof value === 'function' && controllerRunOptions.has(value);
+}
+
 /** The part of a binding that fixes what a run executes with, wherever its steps run. */
 export type ControllerRunPins = Pick<ControllerRunBinding, 'modelId' | 'pins'>;
 

@@ -245,10 +245,12 @@ export {
 export { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
 export {
   callerReportCallbacks,
+  callOwnedOptions,
   restoreRunDefaults,
   runOptionSources,
   type RunOptionSources,
 } from './utils/run-defaults';
+export { checkDurableCallOptions } from './call-options';
 
 // Workflow creation
 export {

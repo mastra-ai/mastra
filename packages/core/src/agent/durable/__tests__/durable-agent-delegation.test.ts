@@ -257,21 +257,21 @@ describe('DurableAgent delegation hooks', () => {
           return result;
         });
       }
+      const messageFilter = vi.fn(({ messages }: { messages: ModelMessage[] }) =>
+        messages.filter(message => message.role === 'user'),
+      );
       const supervisor = new Agent({
         id: 'supervisor-context',
         name: 'supervisor-context',
         instructions: 'Delegate to worker.',
         model,
         agents: { worker: subAgent },
+        defaultOptions: { delegation: { messageFilter } },
       });
-      const messageFilter = vi.fn(({ messages }: { messages: ModelMessage[] }) =>
-        messages.filter(message => message.role === 'user'),
-      );
       const durableAgent = createDurableAgent({ agent: supervisor, pubsub });
       const { fullStream, cleanup } = await durableAgent.stream('Write a caption for the sunset photo', {
         runId,
         maxSteps: 3,
-        delegation: { messageFilter },
       });
       for await (const _chunk of fullStream) {
         // no-op
@@ -308,6 +308,7 @@ describe('DurableAgent delegation hooks', () => {
         instructions: 'Delegate to worker.',
         model,
         agents: { worker: makeSubAgent('worker', 'Finished') },
+        defaultOptions: { delegation: { messageFilter } },
         inputProcessors: [
           {
             id: 'observational-memory',
@@ -356,7 +357,7 @@ describe('DurableAgent delegation hooks', () => {
             : []),
         ],
       };
-      const output = await durableAgent.stream([userMessage], { maxSteps: 3, delegation: { messageFilter } });
+      const output = await durableAgent.stream([userMessage], { maxSteps: 3 });
       for await (const _chunk of output.fullStream) {
         // no-op
       }

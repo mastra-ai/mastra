@@ -73,7 +73,6 @@ describe("a processor's durableState on an evented run whose steps run on severa
     notes = 1,
     inputProcessors = () => [],
     outputProcessors = () => [],
-    callOutputProcessors,
     starterRunsSteps = true,
   }: {
     hosts: Process[];
@@ -81,8 +80,6 @@ describe("a processor's durableState on an evented run whose steps run on severa
     notes?: number;
     inputProcessors?: (process: Process) => InputProcessor[];
     outputProcessors?: (process: Process) => OutputProcessor[];
-    /** Passed to `stream()`, so only process A, which starts the run, holds them. */
-    callOutputProcessors?: OutputProcessor[];
     /** Whether process A, which starts the run, runs workers. Without them, every step runs on B. */
     starterRunsSteps?: boolean;
   }) {
@@ -137,10 +134,7 @@ describe("a processor's durableState on an evented run whose steps run on severa
     // Process A always starts the run; the first model step runs on hosts[0].
     await processes[hosts[0]!].startWorkers();
 
-    const output = await processes.A.getAgent('limited-agent').stream('Take a note.', {
-      maxSteps: hosts.length,
-      ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
-    });
+    const output = await processes.A.getAgent('limited-agent').stream('Take a note.', { maxSteps: hosts.length });
     const chunks: any[] = [];
     const read = (async () => {
       for await (const chunk of output.fullStream) chunks.push(chunk);
@@ -209,35 +203,6 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
     expect(log).toEqual(['step:1@A', 'step:1@B']);
   });
-
-  it.each([
-    { where: 'on one process', hosts: ['A', 'A', 'A'] as Process[] },
-    { where: 'when another process runs a step in between', hosts: ['A', 'B', 'A'] as Process[] },
-    {
-      // The agent's input processor has the same id, so B saves its values under that id.
-      where: 'when another process runs a step in between and saves values under the same id',
-      hosts: ['A', 'B', 'A'] as Process[],
-      inputProcessors: (): InputProcessor[] => [
-        {
-          id: 'answer-counter',
-          processLLMRequest: async ({ durableState }) => {
-            durableState.requests = next(durableState.requests);
-          },
-        },
-      ],
-    },
-  ])(
-    'continues the durableState of an output processor passed to stream() $where',
-    async ({ hosts, inputProcessors }) => {
-      const log: string[] = [];
-
-      // The starting process runs processors passed to stream() over every step's output.
-      const result = await run({ hosts, inputProcessors, callOutputProcessors: [answerCounter('A', log)] });
-
-      expect(result.modelCalls).toBe(3);
-      expect(log).toEqual(['step:1@A', 'step:2@A', 'step:3@A']);
-    },
-  );
 
   it('continues the durableState of an input processor that only takes part in the model request', async () => {
     const log: string[] = [];

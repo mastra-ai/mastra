@@ -71,6 +71,8 @@ import {
   DurableStepIds,
   fireDurableErrorHooks,
   callerReportCallbacks,
+  checkDurableCallOptions,
+  callOwnedOptions,
   runOptionSources,
 } from '@mastra/core/agent/durable';
 import type {
@@ -269,8 +271,10 @@ async function withDefaultOptions<T extends { requestContext?: AgentExecutionOpt
 ): Promise<{ options: T & Pick<AgentExecutionOptions, 'modelSettings'>; defaults: AgentExecutionOptions<any> }> {
   const defaults = (await agent.getDefaultOptions({ requestContext: options?.requestContext })) ?? {};
   return {
-    options: deepMerge(defaults as Record<string, unknown>, (options ?? {}) as Record<string, unknown>) as T &
-      Pick<AgentExecutionOptions, 'modelSettings'>,
+    options: deepMerge(
+      defaults as Record<string, unknown>,
+      callOwnedOptions(options as Record<string, unknown> | undefined, defaults),
+    ) as T & Pick<AgentExecutionOptions, 'modelSettings'>,
     defaults: defaults as AgentExecutionOptions<any>,
   };
 }
@@ -531,9 +535,9 @@ export interface InngestAgentResumeOptions<OUTPUT = undefined> {
    */
   abortSignal?: AbortSignal;
   /**
-   * Per-call tool lifecycle hooks for the resumed segment. Applied when the
-   * run's tools are still held in this process; function hooks are not
-   * serialized, so a resume in a fresh process cannot restore them.
+   * Tool lifecycle hooks. Function hooks throw, because a process that
+   * continues the run can't get them: set them in the agent's
+   * `defaultOptions.hooks` instead.
    */
   hooks?: AgentExecutionOptions<OUTPUT>['hooks'];
   /**
@@ -1943,6 +1947,14 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     },
 
     async resume(runId, resumeData, resumeOptions): Promise<InngestAgentStreamResult<TOutput>> {
+      // Everything passed here is the resume's own, so it's checked without the Agent's defaults.
+      checkDurableCallOptions({
+        agent,
+        agentId: agent.id,
+        options: resumeOptions,
+        method: 'resume',
+        logger: agent.__getLogger(),
+      });
       if (agentThreadStreamRuntime.isResumeFenced(runId, agent.getPubSub())) {
         await deleteFencedSuspendedRun(runId);
         throw new MastraError({

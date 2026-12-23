@@ -127,15 +127,15 @@ describeParity('basics parity', target => {
             instructions: 'original system message',
             model,
             tools: { echo },
+            defaultOptions: {
+              prepareStep: ({ stepNumber }) =>
+                stepNumber === 1
+                  ? { systemMessages: [{ role: 'system' as const, content: 'step-two-only override' }] }
+                  : undefined,
+            },
           }),
         input: 'run three model calls',
-        options: {
-          maxSteps: 3,
-          prepareStep: ({ stepNumber }) =>
-            stepNumber === 1
-              ? { systemMessages: [{ role: 'system' as const, content: 'step-two-only override' }] }
-              : undefined,
-        },
+        options: { maxSteps: 3 },
       });
 
       for (const engine of ['plain', target] as const) {
@@ -158,14 +158,14 @@ describeParity('basics parity', target => {
             instructions: 'original system message',
             model,
             tools: { echo },
+            defaultOptions: {
+              prepareStep: () => ({
+                systemMessages: [{ role: 'system' as const, content: 'every-step override' }],
+              }),
+            },
           }),
         input: 'run three model calls',
-        options: {
-          maxSteps: 3,
-          prepareStep: () => ({
-            systemMessages: [{ role: 'system' as const, content: 'every-step override' }],
-          }),
-        },
+        options: { maxSteps: 3 },
       });
 
       for (const engine of ['plain', target] as const) {
