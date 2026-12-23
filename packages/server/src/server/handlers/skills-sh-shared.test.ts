@@ -65,7 +65,7 @@ describe('skills.sh requests', () => {
   const mockFetch = vi.fn();
   const json = (body: unknown) => Response.json(body);
   const skill = (n: number) => ({ source: 'acme/skills', skillId: `s${n}`, name: `S${n}`, installs: n });
-  const summary = (n: number) => ({ id: `s${n}`, name: `S${n}`, installs: n, topSource: 'acme/skills' });
+  const summary = (n: number) => ({ id: `s${n}`, name: `s${n}`, installs: n, topSource: 'acme/skills' });
   const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
   const urls = () => mockFetch.mock.calls.map(call => call[0]);
 
@@ -90,6 +90,18 @@ describe('skills.sh requests', () => {
         count: 1,
       });
       expect(urls()).toEqual(['https://skills.sh/api/search?q=a%20b&limit=10']);
+    });
+
+    it.each([
+      ['reactcomponents', 'react:components', 'reactcomponents'],
+      ['plugin-structure', 'Plugin Structure', 'plugin-structure'],
+      ['ckm:design', 'ckm:design', 'ckmdesign'],
+    ])('names skill %s (%s) by a slug that can be installed', async (skillId, name, slug) => {
+      mockFetch.mockResolvedValueOnce(json({ skills: [{ ...skill(1), skillId, name }], count: 1 }));
+
+      const { skills } = await searchSkillsSh({ q: 'ab', limit: 10 });
+      expect(skills[0]).toMatchObject({ id: slug, name: slug });
+      expect(assertSafeSkillName(skills[0]!.name)).toBe(slug);
     });
 
     it('returns no results for a query skills.sh would reject as too short', async () => {

@@ -1593,7 +1593,7 @@ describe('Workspace Handlers', () => {
         json: async () => ({
           skills: [
             {
-              skillId: 'sk-1',
+              skillId: 'code-review',
               name: 'code-review',
               installs: 42,
               source: 'github',
@@ -1603,7 +1603,7 @@ describe('Workspace Handlers', () => {
               displayName: 'Code Review',
             },
             {
-              skillId: 'sk-2',
+              skillId: 'api-design',
               name: 'api-design',
               installs: 10,
               source: 'github',
@@ -1628,7 +1628,7 @@ describe('Workspace Handlers', () => {
       expect(result.searchType).toBe('query');
       expect(result.count).toBe(2);
       expect(result.skills).toHaveLength(2);
-      expect(result.skills[0]).toEqual({ id: 'sk-1', name: 'code-review', installs: 42, topSource: 'github' });
+      expect(result.skills[0]).toEqual({ id: 'code-review', name: 'code-review', installs: 42, topSource: 'github' });
     });
 
     it('should throw 502 when skills.sh API returns error', async () => {
@@ -1693,7 +1693,7 @@ describe('Workspace Handlers', () => {
         json: async () => ({
           skills: [
             {
-              skillId: 'sk-1',
+              skillId: 'popular-skill',
               name: 'popular-skill',
               installs: 100,
               source: 'github',
@@ -1718,7 +1718,12 @@ describe('Workspace Handlers', () => {
       expect(result.limit).toBe(10);
       expect(result.offset).toBe(0);
       expect(result.skills).toHaveLength(1);
-      expect(result.skills[0]).toEqual({ id: 'sk-1', name: 'popular-skill', installs: 100, topSource: 'github' });
+      expect(result.skills[0]).toEqual({
+        id: 'popular-skill',
+        name: 'popular-skill',
+        installs: 100,
+        topSource: 'github',
+      });
     });
 
     it('should throw 502 when API returns error', async () => {

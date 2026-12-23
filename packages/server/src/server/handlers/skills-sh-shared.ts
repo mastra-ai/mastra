@@ -167,7 +167,10 @@ function notFound(): never {
 }
 
 function toSkillSummary(skill: UpstreamSkill): SkillsShSkillSummary {
-  return { id: skill.skillId, name: skill.name, installs: skill.installs, topSource: skill.source };
+  // Clients install, preview and link by `name`, so it must be the slug. The display name can hold
+  // colons or spaces, and a few slugs still hold the colon that skills.sh also accepts without.
+  const slug = skill.skillId.replaceAll(':', '');
+  return { id: slug, name: slug, installs: skill.installs, topSource: skill.source };
 }
 
 /** Search skills.sh by query string. Throws HTTPException on upstream failure. */
