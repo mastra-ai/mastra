@@ -34,8 +34,9 @@ export function registerProjectsCommand(program: Command) {
           const { startProjectSetup } = await import('./setup.js');
           return startProjectSetup(opts.config, opts);
         }
-        if (!name || opts.validateOnly || opts.open === false)
-          throw new Error('Pass a project name or --config <file>.');
+        if (opts.validateOnly || opts.open === false)
+          throw new Error('--validate-only and --no-open need --config <file>.');
+        if (!name) throw new Error('Pass a project name or --config <file>.');
         const platform = await organizationClient(opts);
         const project = await platform.projects.create({ name, ...(opts.region ? { region: opts.region } : {}) });
         print(opts, project, () =>

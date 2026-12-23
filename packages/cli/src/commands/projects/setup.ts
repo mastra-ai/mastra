@@ -32,12 +32,29 @@ function describeConfigProblems(file: string, result: unknown) {
   ].join('\n');
 }
 
+/** Adds the line and column to a JSON.parse message when this Node version leaves them out. */
+function describeJsonError(text: string, message: string) {
+  if (/\bline \d+/.test(message)) return message;
+  const position = /at position (\d+)/.exec(message);
+  const lines = text.slice(0, position ? Number(position[1]) : text.length).split('\n');
+  return `${message} (line ${lines.length} column ${lines.at(-1)!.length + 1})`;
+}
+
 /** JSON, or YAML without aliases: an alias can expand a small file into a huge config. */
 export function parseProjectConfig(file: string, text: string): unknown {
+  const json = file.endsWith('.json');
   try {
-    return file.endsWith('.json') ? JSON.parse(text) : parse(text, { maxAliasCount: 0 });
-  } catch {
-    throw new Error(`Invalid project config: ${file}. Use JSON or YAML without aliases. See ${SPEC_URL}`);
+    return json ? JSON.parse(text) : parse(text, { maxAliasCount: 0 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message.trimEnd() : String(error);
+    // The yaml parser reports syntax errors as YAMLParseError, with the line, column and an excerpt.
+    // A ReferenceError means the file uses an alias, which the alias limit rejects.
+    const reason = json
+      ? describeJsonError(text, message)
+      : error instanceof ReferenceError
+        ? `YAML aliases (*name) are not allowed. Write the value out in full. (${message})`
+        : message;
+    throw new Error(`Invalid project config in ${file}: ${reason}\nSee ${SPEC_URL}`);
   }
 }
 
