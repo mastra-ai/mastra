@@ -857,9 +857,9 @@ export async function resolveKnowledgeBodyKeyRefs(
 }
 
 /**
- * A batched link repair that would stop at a cap the op-by-op refreshes enforce one write at a time
- * (namesakes, subtree size): the caller saves op by op instead, so the caps apply exactly as they do
- * there.
+ * A batched link repair that can't keep to a cap the op-by-op refreshes enforce one write at a time:
+ * a subtree past the move limit, or more pages of one name in the batch than a lookup returns. The
+ * caller saves op by op instead, so the caps apply exactly as they do there.
  */
 export class KnowledgeLinkRepairUnsupportedError extends Error {
   constructor(readonly reason: string) {
@@ -893,7 +893,7 @@ export interface KnowledgeLinkRepair {
  * calls run one after another after the writes. Linking pages past `limit` (default
  * {@link MAX_KNOWLEDGE_LINK_REPAIR_SOURCES}), in page id order, keep their links and come back in
  * `deferred`; the synced pages are always written. Throws {@link KnowledgeLinkRepairUnsupportedError},
- * having written nothing, when a namesake or subtree cap could bite.
+ * having written nothing, when a moved subtree passes its cap or the batch's own pages fill a name's lookup.
  */
 export async function repairKnowledgeLinks(
   storage: KnowledgeStorage,
@@ -933,8 +933,12 @@ export async function repairKnowledgeLinks(
       read: 'all',
       limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
     });
+    // Past the limit the newest namesakes are checked, and links to the rest keep their targets, as
+    // in a refresh. Only a batch whose own pages fill the lookup is refused: the one other page a
+    // link by that name could reach would be hidden behind them.
+    const own = new Set(affected.map(page => page.id));
     for (const found of Object.values(byName)) {
-      if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
+      if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES && found.every(page => own.has(page.id))) {
         throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
       }
       for (const namesake of found) namesakes.add(namesake.id);
