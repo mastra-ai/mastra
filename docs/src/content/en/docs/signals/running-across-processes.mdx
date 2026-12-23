@@ -100,7 +100,7 @@ Mastra coordinates a thread through storage when all of these are true:
 
 :::warning
 
-All servers that share threads must run a version of `@mastra/core` that coordinates them through storage. Older versions only check the lease, so an old and a new server can run the same thread at the same time. When you upgrade from an older version, stop the old servers before the new ones take traffic.
+All servers that share threads must run a version of `@mastra/core` that coordinates them through storage. Older versions only check the lease, so an old and a new server can both answer on the same thread. When you upgrade from an older version, stop the old servers before the new ones take traffic.
 
 :::
 
