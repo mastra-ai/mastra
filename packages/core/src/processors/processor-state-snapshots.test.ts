@@ -56,11 +56,13 @@ describe('model snapshots in the stream parts a processor state keeps (#32395)',
     ['the agent itself', (step: number) => stepFinish(step)],
   ])('are dropped from chunks of %s, while the live chunk stays whole', async (_name, chunk) => {
     const chunks = Array.from({ length: 9 }, (_, i) => chunk(i + 1));
+    const before = structuredClone(chunks);
     const { seen, emitted, kept } = await run(chunks);
 
     expect(kept).toHaveLength(9);
     expect(JSON.stringify(kept)).not.toContain(SNAPSHOT);
     expect(JSON.stringify(kept[8])).toContain('"totalTokens":9');
+    expect(chunks).toEqual(before);
     chunks.forEach((original, i) => {
       expect(seen[i]).toBe(original);
       expect(emitted[i]).toBe(original);
@@ -69,7 +71,9 @@ describe('model snapshots in the stream parts a processor state keeps (#32395)',
 
   it('keeps data a tool wrote itself', async () => {
     const chunk = delegated(stepFinish(1), 'USER');
+    const before = structuredClone(chunk);
     const { kept } = await run([chunk]);
     expect(kept[0]).toBe(chunk);
+    expect(chunk).toEqual(before);
   });
 });
