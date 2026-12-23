@@ -3613,6 +3613,139 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
       });
 
+      describe.each([
+        ['without a revision', {}],
+        ['with a strict revision', { strict: true, revision: 'r1' }],
+      ] as const)('an optional field added to an existing type, %s', (_, flags) => {
+        type Schema = NonNullable<KnowledgeConfig['propertySchemas']>[string];
+        const schemaWith = (added: Record<string, { type: 'string' | 'number' }>): Schema => ({
+          ...flags,
+          types: {
+            deploy: {
+              label: 'Deploy',
+              propertiesSchema: {
+                type: 'object',
+                properties: { env: { type: 'string' }, ...added },
+                required: ['env'],
+              },
+            },
+          },
+        });
+        const before = schemaWith({});
+        const after = schemaWith({ region: { type: 'string' } });
+        const page = (properties: Record<string, unknown>, body = 'Release notes'): Op => ({
+          op: 'upsert',
+          item: { sourceId: 'release', title: 'Release', body, schema: 'feed/slack', type: 'deploy', properties },
+        });
+        const start = channel({ orderBy: 'timeline', itemSchema: 'slack' });
+        const storedDeploy = async (knowledge: Knowledge) => {
+          const saved = (await (await knowledge.getStorage()).getSchemas())['feed/slack'] as Schema;
+          return saved.types!.deploy!.propertiesSchema;
+        };
+
+        it('saves the field on the next run, and keeps earlier items and pages', async () => {
+          await sequenceSetup(undefined, { slack: before }).run([
+            start,
+            deploy('m1', { env: 'prod' }),
+            page({ env: 'prod' }),
+          ]);
+          const { knowledge, run, sequencePage } = sequenceSetup(undefined, { slack: after });
+          const receipt = await run([start, deploy('m2', { env: 'prod', region: 'eu' })]);
+          expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { items: { created: 1, refused: 0 } } });
+          expect((await sequencePage('feed/general')).items.map(i => i.properties)).toEqual([
+            { env: 'prod' },
+            { env: 'prod', region: 'eu' },
+          ]);
+
+          const release = (await sequencePage('feed/release')).page!;
+          expect(release).toMatchObject({ properties: { env: 'prod' } });
+          const edited = await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'feed/release',
+            name: 'Release',
+            body: 'Edited by hand',
+            expected: { id: release.id, version: release.version },
+            author: 'ana',
+          });
+          expect(edited.page).toMatchObject({ body: 'Edited by hand', properties: { env: 'prod' } });
+          const sent = await run([page({ env: 'prod', region: 'eu' }, 'New notes')]);
+          expect(sent).toMatchObject({ outcome: 'succeeded', refused: [] });
+          expect((await sequencePage('feed/release')).page).toMatchObject({
+            properties: { env: 'prod', region: 'eu' },
+          });
+        });
+
+        it('keeps the field when an older version of the importer runs again', async () => {
+          await sequenceSetup(undefined, { slack: before }).run([start, deploy('m1', { env: 'prod' })]);
+          await sequenceSetup(undefined, { slack: after }).run([start, deploy('m2', { env: 'prod', region: 'eu' })]);
+          const older = sequenceSetup(undefined, { slack: before });
+          expect(await older.run([start, deploy('m3', { env: 'prod' })])).toMatchObject({
+            outcome: 'succeeded',
+            refused: [],
+          });
+          expect(await storedDeploy(older.knowledge)).toEqual(after.types!.deploy!.propertiesSchema);
+          const newer = sequenceSetup(undefined, { slack: after });
+          expect(await newer.run([start, deploy('m4', { env: 'prod', region: 'us' })])).toMatchObject({
+            outcome: 'succeeded',
+            refused: [],
+          });
+          expect((await newer.sequencePage('feed/general')).items).toHaveLength(4);
+        });
+
+        it('keeps both fields when two versions save different ones at once', async () => {
+          const { knowledge, run } = sequenceSetup(undefined, { slack: before });
+          await run([]);
+          const storage = await knowledge.getStorage();
+          await Promise.all(
+            [after, schemaWith({ attempt: { type: 'number' } })].map(slack =>
+              storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack } }),
+            ),
+          );
+          expect((await storedDeploy(knowledge))!.properties).toEqual({
+            env: { type: 'string' },
+            region: { type: 'string' },
+            attempt: { type: 'number' },
+          });
+        });
+      });
+
+      it('refuses only the item whose undeclared value does not fit a field added later', async () => {
+        const withRegion: typeof slack = {
+          types: {
+            deploy: {
+              label: 'Deploy',
+              propertiesSchema: {
+                type: 'object',
+                properties: { env: { type: 'string' }, region: { type: 'string' } },
+                required: ['env'],
+              },
+            },
+          },
+        };
+        const start = channel({ orderBy: 'timeline', itemSchema: 'slack' });
+        await sequenceSetup(undefined, { slack }).run([start, deploy('m1', { env: 'prod', region: 7 })]);
+        const { knowledge, run, sequencePage } = sequenceSetup(undefined, { slack: withRegion });
+        const receipt = await run([
+          start,
+          deploy('m1', { env: 'staging', region: 7 }),
+          deploy('m2', { env: 'prod', region: 'eu' }),
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 1, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'm1', reason: 'invalid' }],
+        });
+        const importers = (await knowledge.getStorage()).importers!;
+        expect((await importers.listRefusals!('b1')).items).toMatchObject([
+          { externalId: 'm1', field: 'properties.region' },
+        ]);
+        expect((await sequencePage('feed/general')).items[0]).toMatchObject({ properties: { env: 'prod', region: 7 } });
+        expect(await run([deploy('m1', { env: 'staging', region: 'eu' })])).toMatchObject({ refused: [] });
+        expect((await sequencePage('feed/general')).items[0]).toMatchObject({
+          properties: { env: 'staging', region: 'eu' },
+        });
+      });
+
       it('keeps omitted stored types when an older importer registers again', async () => {
         const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
         const { knowledge, run } = sequenceSetup(undefined, { slack: widened });
