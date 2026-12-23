@@ -84,6 +84,39 @@ function boot(directory: string, settingsPath: string, extra: Parameters<typeof 
   return createMastraCode({ ...bootConfig(directory, settingsPath), ...extra });
 }
 
+type Server = Awaited<ReturnType<typeof mountAgentControllerOnMastra>>;
+
+/** Run a tool the way an agent on that thread would. */
+async function callTool(server: Server, name: string, input: object, agent: object) {
+  const tools = await server.codeAgent.listTools({ requestContext: new RequestContext() });
+  const tool = (tools as Record<string, { execute: (...args: unknown[]) => Promise<{ content: string }> }>)[name]!;
+  return (await tool.execute(input, { agent })).content;
+}
+
+/** Fake the clock, and return a function that moves it to the next 5m fire and lists what was delivered where. */
+function collectFires(server: Server) {
+  const sent: string[] = [];
+  vi.spyOn(server.codeAgent, 'sendSignal').mockImplementation(((
+    signal: { contents: unknown },
+    target: { threadId: string },
+  ) => {
+    sent.push(`${signal.contents} on ${target.threadId}`);
+    return { accepted: Promise.resolve({ action: 'wake' }) };
+  }) as never);
+  // The real timer, for waiting on database work while the clock is faked.
+  const wait = setTimeout;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  return async (count: number) => {
+    sent.length = 0;
+    await vi.advanceTimersByTimeAsync(300_000 - (Date.now() % 300_000));
+    const deadline = performance.now() + 15_000;
+    while (sent.length < count && performance.now() < deadline) await new Promise(resolve => wait(resolve, 20));
+    // Leave time for a delivery that shouldn't happen to show up.
+    await new Promise(resolve => wait(resolve, 200));
+    return [...sent].sort();
+  };
+}
+
 describe('shutdown() on an embedded controller', () => {
   it('stops every loop the boot started and closes the storage and vector it opened', async () => {
     const { directory, settingsPath } = scratch();
@@ -142,56 +175,84 @@ describe('shutdown() on an embedded controller', () => {
   it('keeps and runs the schedules of every open session of a server across restarts', async () => {
     const { directory, settingsPath } = scratch();
     const serve = () => mountAgentControllerOnMastra({ ...bootConfig(directory, settingsPath), scheduleTools: true });
-    const call = async (server: Awaited<ReturnType<typeof serve>>, name: string, input: object, agent: object) => {
-      const tools = await server.codeAgent.listTools({ requestContext: new RequestContext() });
-      const tool = (tools as Record<string, { execute: (...args: unknown[]) => Promise<{ content: string }> }>)[name]!;
-      return (await tool.execute(input, { agent })).content;
-    };
     const server = await serve();
     const threads: Record<string, { threadId: string; resourceId: string }> = {};
     for (const id of ['a', 'b']) {
       const session = await server.controller.createSession({ id, resourceId: id });
       threads[id] = { threadId: session.thread.getId()!, resourceId: id };
       const trigger = { kind: 'every', interval: '5m' };
-      const created = await call(server, 'schedule_create', { trigger, prompt: `check ${id}` }, threads[id]);
+      const created = await callTool(server, 'schedule_create', { trigger, prompt: `check ${id}` }, threads[id]);
       expect(created).toMatch(/^Created schedule /);
     }
-    const listed = await call(server, 'schedule_list', {}, threads.a!);
+    const listed = await callTool(server, 'schedule_list', {}, threads.a!);
     expect(listed).toContain('check a');
     expect(listed).not.toContain('check b');
     await server.shutdown();
 
     const next = await serve();
-    const sent: unknown[] = [];
-    vi.spyOn(next.codeAgent, 'sendSignal').mockImplementation(((signal: { contents: unknown }) => {
-      sent.push(signal.contents);
-      return { accepted: Promise.resolve({ action: 'wake' }) };
-    }) as never);
-    // Leave I/O callbacks real so the database can finish its work.
-    // The real timer, for waiting on database work while the clock is faked.
-    const wait = setTimeout;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const fires = collectFires(next);
     try {
-      /** Move the clock to the next fire and collect what the open sessions deliver. */
-      const fires = async (count: number) => {
-        sent.length = 0;
-        await vi.advanceTimersByTimeAsync(300_000 - (Date.now() % 300_000));
-        const deadline = performance.now() + 15_000;
-        while (sent.length < count && performance.now() < deadline) await new Promise(resolve => wait(resolve, 20));
-        // Leave time for a delivery that shouldn't happen to show up.
-        await new Promise(resolve => wait(resolve, 200));
-        return [...sent].sort();
-      };
       await next.controller.createSession({ id: 'a', ...threads.a! });
-      expect(await call(next, 'schedule_list', {}, threads.a!)).toContain('check a');
-      expect(await fires(1)).toEqual(['check a']);
+      expect(await callTool(next, 'schedule_list', {}, threads.a!)).toContain('check a');
+      expect(await fires(1)).toEqual([`check a on ${threads.a!.threadId}`]);
       await next.controller.createSession({ id: 'b', ...threads.b! });
-      expect(await fires(2)).toEqual(['check a', 'check b']);
+      expect(await fires(2)).toEqual([`check a on ${threads.a!.threadId}`, `check b on ${threads.b!.threadId}`]);
       await next.controller.deleteSession({ sessionId: 'a' });
-      expect(await fires(1)).toEqual(['check b']);
+      expect(await fires(1)).toEqual([`check b on ${threads.b!.threadId}`]);
     } finally {
       vi.useRealTimers();
       await next.shutdown();
+    }
+  });
+
+  it("keeps a closed session's schedules until the server exits when the store has no per-thread schedules", async () => {
+    const { directory, settingsPath } = scratch();
+    const storage = new LibSQLStore({ id: 'no-partitions', url: `file:${path.join(directory, 'mastra.db')}` });
+    vi.spyOn((await storage.getStore('schedules'))!, 'forTenant').mockImplementation(() => {
+      throw new Error('not supported');
+    });
+    const server = await mountAgentControllerOnMastra({
+      ...bootConfig(directory, settingsPath),
+      storage,
+      storageBackend: 'libsql',
+      scheduleTools: true,
+    });
+    const fires = collectFires(server);
+    try {
+      const threads: Record<string, { threadId: string; resourceId: string }> = {};
+      // The third session shares the first one's resource, on a thread of its own.
+      for (const [id, resourceId] of [
+        ['a', 'a'],
+        ['b', 'b'],
+        ['c', 'a'],
+      ] as const) {
+        const session = await server.controller.createSession({ id, resourceId });
+        threads[id] = { threadId: (await session.thread.create()).id, resourceId };
+        expect(server.getThreadScheduler(session)!.persistent).toBe(false);
+        const input = { trigger: { kind: 'every', interval: '5m' }, prompt: `check ${id}` };
+        expect(await callTool(server, 'schedule_create', input, threads[id])).toMatch(/^Created schedule /);
+      }
+      const fired = (...ids: string[]) => ids.map(id => `check ${id} on ${threads[id]!.threadId}`);
+      const expectOwnSchedulesOnly = async (...ids: string[]) => {
+        for (const id of ids) {
+          const listed = await callTool(server, 'schedule_list', {}, threads[id]!);
+          expect(listed.match(/check \w/g)).toEqual([`check ${id}`]);
+        }
+      };
+      await expectOwnSchedulesOnly('a', 'b', 'c');
+      expect(await fires(3)).toEqual(fired('a', 'b', 'c'));
+
+      await server.controller.deleteSession({ sessionId: 'a' });
+      await expectOwnSchedulesOnly('b', 'c');
+      expect(await fires(2)).toEqual(fired('b', 'c'));
+
+      await server.controller.createSession({ id: 'a', ...threads.a! });
+      await expectOwnSchedulesOnly('a', 'b', 'c');
+      expect(await fires(3)).toEqual(fired('a', 'b', 'c'));
+    } finally {
+      vi.useRealTimers();
+      await server.shutdown();
+      await storage.close();
     }
   });
 
