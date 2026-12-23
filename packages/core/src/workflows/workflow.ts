@@ -88,6 +88,7 @@ import {
   HAND_BACK_STATE_SYMBOL,
   PARENT_STATE_SYMBOL,
   PUBSUB_SYMBOL,
+  CANCELABLE_WORKFLOW_RUN_STATUSES,
   TERMINAL_WORKFLOW_RUN_STATUSES,
   WORKFLOW_CANCELLED_SYMBOL,
 } from './constants';
@@ -5072,6 +5073,21 @@ export class Run<
   }
 
   /**
+   * Stores the run as canceled unless it finished since `cancel()` checked it, in which case this
+   * handle takes the stored status. Returns the header it stored, or null when it stored nothing.
+   */
+  protected async storeCanceled(): Promise<WorkflowRunHeader | null> {
+    const header = await this.runStorage.updateHeader({
+      status: 'canceled',
+      expectedStatus: CANCELABLE_WORKFLOW_RUN_STATUSES,
+    });
+    if (header) return header;
+    const stored = await this.runStorage.loadHeader();
+    if (stored && TERMINAL_WORKFLOW_RUN_STATUSES.has(stored.status)) this.workflowRunStatus = stored.status;
+    return null;
+  }
+
+  /**
    * Cancels the workflow execution.
    * This aborts any running execution and updates the workflow status to 'canceled' in storage,
    * along with the status of its suspended nested workflow runs.
@@ -5102,7 +5118,7 @@ export class Run<
     // This is necessary for suspended/waiting workflows where the abort signal won't be checked
     let header: WorkflowRunHeader | null;
     try {
-      header = await this.runStorage.updateHeader({ status: 'canceled' });
+      header = await this.storeCanceled();
     } catch {
       // Storage errors should not prevent cancellation from succeeding
       // The abort signal and in-memory status are already updated

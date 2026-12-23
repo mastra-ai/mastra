@@ -94,7 +94,7 @@ import type {
   NestedWorkflowParent,
   InferWorkflowRequestContext,
 } from '../../workflows/types';
-import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL } from '../constants';
+import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL, TERMINAL_WORKFLOW_RUN_STATUSES } from '../constants';
 import { resolveLegacyAgent } from '../entry-executors';
 import type { ClassifierStepOutput } from '../entry-executors';
 import { workflowTermination, completeWorkflowSpan } from '../execution-outcome';
@@ -3222,7 +3222,9 @@ export class EventedRun<
     await published;
 
     // Update storage directly for immediate status update (same pattern as Inngest)
-    await this.runStorage.updateHeader({ status: 'canceled' });
+    await this.storeCanceled();
+    // The run finished while the cancel was being published: it keeps its final status.
+    if (this.workflowRunStatus !== 'canceled' && TERMINAL_WORKFLOW_RUN_STATUSES.has(this.workflowRunStatus)) return;
     this.markCanceled();
 
     endCanceledRunSpan(this.workflowRunSpan);
