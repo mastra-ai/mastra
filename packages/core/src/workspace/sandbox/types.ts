@@ -114,8 +114,9 @@ export interface CommandOptions {
   /**
    * The agent tool call this command runs for. Set by the `execute_command` tool.
    * Recovering a durable run repeats an interrupted tool call under the same
-   * `toolCallId`, so a provider can use it to reuse the earlier command instead
-   * of starting it twice. Built-in providers ignore it.
+   * `runId` and `toolCallId`, so a provider can use the pair to reuse the earlier
+   * command instead of starting it twice. A `toolCallId` is only unique within
+   * its run. Built-in providers ignore this option.
    */
   invocation?: CommandInvocation;
 }

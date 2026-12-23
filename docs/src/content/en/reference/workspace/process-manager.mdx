@@ -119,7 +119,7 @@ const handle = await sandbox.processes.spawn('npm run dev', {
               name: 'invocation',
               type: 'CommandInvocation',
               description:
-                'The agent tool call this command runs for: `toolCallId`, plus `runId`, `agentId`, `threadId` and `resourceId` when known. Set by the `execute_command` tool. Recovering a durable run repeats an interrupted tool call under the same `toolCallId`, so a custom provider can use it to avoid starting the command twice. Built-in providers ignore it.',
+                'The agent tool call this command runs for: `toolCallId`, plus `runId`, `agentId`, `threadId` and `resourceId` when known. Set by the `execute_command` tool. Recovering a durable run repeats an interrupted tool call under the same `runId` and `toolCallId`, so a custom provider can use the pair to avoid starting the command twice. A `toolCallId` is only unique within its run. Built-in providers ignore this option.',
               isOptional: true,
             },
           ],
