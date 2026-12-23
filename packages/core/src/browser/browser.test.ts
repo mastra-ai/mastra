@@ -849,6 +849,31 @@ describe('getLastBrowserState', () => {
     expect(browser.getLastBrowserState('thread-b')).toBeUndefined();
   });
 
+  it('saves the state under the closing thread when another thread becomes current meanwhile', async () => {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    class SlowBrowser extends StatefulBrowser {
+      override async getBrowserState(): Promise<BrowserState> {
+        const state = await super.getBrowserState();
+        reading.resolve();
+        await release.promise;
+        return state;
+      }
+    }
+    const browser = new SlowBrowser('thread');
+    browser.setCurrentThread('thread-a');
+    await browser.launch();
+
+    const closing = browser.close();
+    await reading.promise;
+    browser.setCurrentThread('thread-b');
+    release.resolve();
+    await closing;
+
+    expect(browser.getLastBrowserState('thread-a')).toEqual(stateFor('https://thread-a.example/'));
+    expect(browser.getLastBrowserState('thread-b')).toBeUndefined();
+  });
+
   it('returns the shared state for any thread in shared scope', async () => {
     const browser = new StatefulBrowser('shared');
     browser.setCurrentThread('thread-a');

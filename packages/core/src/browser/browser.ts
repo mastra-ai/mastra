@@ -1025,11 +1025,12 @@ export abstract class MastraBrowser extends MastraBase {
     }
 
     // Save browser state before closing for potential restore on relaunch
-    const currentState = await this.getBrowserState();
+    const threadId = this.getCurrentThread();
+    const currentState = await this.getBrowserState(threadId);
     if (currentState && currentState.tabs.length > 0) {
       this.lastBrowserState = currentState;
       if (this.getScope() === 'thread') {
-        this.threadManager?.updateBrowserState(this.getCurrentThread(), currentState);
+        this.threadManager?.updateBrowserState(threadId, currentState);
       }
     }
 
