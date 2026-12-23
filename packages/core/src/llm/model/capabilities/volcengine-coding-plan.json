@@ -43,12 +43,6 @@
     "kimi-k3.1-pro"
   ],
   "reasoning": {
-    "doubao-seed-2.1-pro": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
     "glm-5.3-flash": [
       {
         "type": "effort",
@@ -64,10 +58,36 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
       }
     ],
     "kimi-k2.8-preview": [
@@ -82,32 +102,15 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "doubao-seed-evolving": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-v4-flash": [
       {
         "type": "toggle"
       }
     ],
-    "kimi-k3.1-pro": [
+    "doubao-seed-evolving": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.1-lite": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash-economy": [
@@ -119,19 +122,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3": [
+    "doubao-seed-2.1-pro": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
+    "doubao-seed-2.1-lite": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ]
   }

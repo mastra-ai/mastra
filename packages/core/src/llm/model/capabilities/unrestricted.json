@@ -17,12 +17,6 @@
     "qwen4-35b-a3b-uncensored"
   ],
   "reasoning": {
-    "glm-5.3-flash-uncensored": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "qwen4-35b-a3b-uncensored": [
       {
         "type": "effort",
@@ -35,7 +29,7 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "deepseek-v4.1-flash-uncensored": [
+    "deepseek-v4.1-flash-1214-uncensored": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -47,10 +41,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1214-uncensored": [
+    "deepseek-v4.1-flash-uncensored": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5.3-flash-uncensored": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }
