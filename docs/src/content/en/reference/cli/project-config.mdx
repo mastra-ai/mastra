@@ -1,0 +1,449 @@
+---
+title: 'Reference: Project config | CLI'
+description: 'Reference for the project config file that the mastra projects create command reads, including agents, connections, Vault, Knowledge pages, and Factory boards.'
+packages:
+  - 'mastra'
+---
+
+# Project config
+
+A project config is a YAML or JSON file that describes a project of managed agents: the agents and their instructions and tools, the accounts they connect to, the credentials in each agent's Vault, Knowledge pages and files, and Factory boards and intake rules. [`mastra projects create --config`](/reference/cli/mastra#mastra-projects) sends it to the platform, which validates it and returns a setup link.
+
+A config never holds secrets or IDs from another organization. It refers to everything by local keys, and the setup page in your browser asks for the accounts, repositories, GitHub organization and secrets the config needs. You can share a config, commit it, or have an agent write it.
+
+## Usage example
+
+```yaml title="project.yaml"
+version: 1
+project:
+  name: Support Desk
+connections:
+  github:
+    provider: github-app
+agents:
+  support:
+    name: Support
+    instructions: Answer billing questions using the project handbook.
+    model:
+      provider: mastra
+      name: __GATEWAY_API_OPENAI_MODEL__
+    browser: false
+    connections:
+      github:
+        allowTools: [list_issues, get_issue]
+        requireApproval: false
+    vault:
+      grants:
+        billing:
+          label: Billing API
+          credential:
+            type: source
+            source: http_header
+            params:
+              hosts: [api.billing.example.com]
+              header: Authorization
+```
+
+```bash
+mastra projects create --config project.yaml --validate-only
+mastra projects create --config project.yaml
+```
+
+The [software-factory and red-team templates](https://github.com/mastra-ai/mastra/tree/main/packages/cli/project-templates) are complete configs to start from.
+
+## File format
+
+YAML files can't use anchors or aliases, and files ending in `.json` are read as JSON. Keys for agents, connections, boards, phases, Knowledge pages, grants and version control bindings are lowercase slugs: a letter, then up to 62 lowercase letters, digits or hyphens, such as `security-scout`. Short text fields such as names and labels hold 1 to 200 characters.
+
+## Validation errors
+
+Invalid configs are rejected before anything is created. Each problem is reported with its path in the file and how to fix it, and every problem is reported at once:
+
+```text
+The project config is invalid (2 problems) in project.yaml:
+  agent: Unknown field "agent". Did you mean "agents"? Allowed fields here: "version", "project", "connections", "agents", "knowledge", "files", "factory".
+  factory.boards.work.phases[1].runner.agent: No agent "buildr". Did you mean "builder"? Declared agents: "planner", "builder", "reviewer".
+See https://mastra.ai/reference/cli/project-config
+```
+
+Paths use dots for fields and brackets for list positions, counted from 0.
+
+## Top-level fields
+
+<PropertiesTable
+  content={[
+    { name: 'version', type: '1', description: 'The config format version. Always 1.' },
+    {
+      name: 'project',
+      type: '{ name: string; region?: string }',
+      description:
+        'The project to create. name holds up to 64 characters. region is eu, us, or a deployment region; omit it for the default.',
+    },
+    {
+      name: 'connections',
+      type: 'Record<key, { provider: string }>',
+      description:
+        'Accounts the project connects to through Mastra Connect, such as provider: github-app. Setup asks you to choose or connect one account for each. Each provider can be declared once, and a project holds at most 20 connections.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'agents',
+      type: 'Record<key, Agent>',
+      description: 'The managed agents to create. See Agents.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'knowledge',
+      type: 'KnowledgePage[]',
+      description: 'Up to 500 Knowledge pages to create in the project. See Knowledge pages and files.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'files',
+      type: 'File[]',
+      description: 'Up to 500 files to upload to the project filesystem, each attached to a Knowledge page.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'factory',
+      type: 'Factory',
+      description: 'Factory boards, intake rules and repositories. Omit it for a project without Factory. See Factory.',
+      isOptional: true,
+    },
+  ]}
+/>
+
+## Agents
+
+Each key under `agents` creates one managed agent. Other parts of the config refer to the agent by its key.
+
+<PropertiesTable
+  content={[
+    { name: 'name', type: 'string', description: 'The agent name. Names must be unique, ignoring case.' },
+    { name: 'description', type: 'string', description: 'A short description of what the agent does.', isOptional: true },
+    { name: 'instructions', type: 'string', description: "The agent's instructions, up to 100,000 characters." },
+    {
+      name: 'model',
+      type: "{ provider: 'mastra'; name: string }",
+      description:
+        'A Mastra Gateway model, with its provider/model ID in name, as in the usage example. Omit it for the default model.',
+      isOptional: true,
+    },
+    {
+      name: 'codingPrompt',
+      type: 'boolean',
+      description: 'Makes the agent a coding agent, built on the coding preset.',
+      isOptional: true,
+    },
+    {
+      name: 'connectionAllowlist',
+      type: 'key[]',
+      description:
+        'Keys of other agents in the config that this agent can call as teammates. An agent cannot list itself.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'connections',
+      type: 'Record<key, AgentConnection>',
+      description:
+        'The project connections this agent can use, keyed by connection key, and which of their tools it can call.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'builtinTools',
+      type: 'string[]',
+      description: 'Built-in tools the agent can use, such as read, file, or factory_list_work_items.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'builtinToolApproval',
+      type: 'string[]',
+      description: 'Built-in tools that need approval before each call. Each must also be in builtinTools.',
+      isOptional: true,
+    },
+    {
+      name: 'browser',
+      type: 'boolean',
+      description: 'false denies every browser tool. Set browser or browserToolPolicy, not both.',
+      isOptional: true,
+    },
+    {
+      name: 'browserToolPolicy',
+      type: "Record<string, 'allow' | 'ask' | 'deny'>",
+      description: 'Sets each browser tool by name.',
+      isOptional: true,
+    },
+    {
+      name: 'vault',
+      type: 'AgentVault',
+      description: "The agent's own GitHub App and credentials. See Vault.",
+      isOptional: true,
+    },
+    {
+      name: 'deployMcp',
+      type: 'boolean',
+      description: "Connects the MCP server of the project's production deploy. Unset means on.",
+      isOptional: true,
+    },
+    {
+      name: 'isolatedEnvironment',
+      type: 'boolean',
+      description:
+        "Gives the agent its own empty environment instead of the project's Factory environment, so it inherits no repository or credentials. Setup checks that the environment is isolated before it finishes.",
+      isOptional: true,
+    },
+  ]}
+/>
+
+### Agent connections
+
+<PropertiesTable
+  content={[
+    {
+      name: 'allowTools',
+      type: 'string[]',
+      description: "The connection's tools the agent can call. Omit it to allow every tool.",
+      isOptional: true,
+    },
+    {
+      name: 'requireApproval',
+      type: 'boolean | string[]',
+      description: 'true asks for approval before every call, false never asks, and a list asks only for those tools.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    { name: 'alwaysAllow', type: 'string[]', description: 'Tools that never need approval.', isOptional: true },
+  ]}
+/>
+
+### Vault
+
+Each agent has its own Vault. The config names each credential and where it can be sent. Setup asks for its secret in the browser and stores it in Vault, so a grant's secret never goes in the config.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'github',
+      type: "{ preset?: 'code' | 'read_only' }",
+      description:
+        'Creates a GitHub App for this agent alone, so its commits, pull requests and reviews show under its own name. code can push branches, open pull requests and post reviews; read_only can only read. Setup asks once for the GitHub organization, then sends you to GitHub to create and install each app. Creating GitHub Apps needs organization admin access.',
+      isOptional: true,
+    },
+    {
+      name: 'grants',
+      type: 'Record<key, Grant>',
+      description: 'Up to 20 credentials, keyed by grant key. Setup asks for each secret.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+  ]}
+/>
+
+Each grant has a `label` and a `credential` with `type: source` and one of these sources:
+
+| `source` | `params` | Secret entered at setup |
+| - | - | - |
+| `http_header` | `hosts`: 1 to 20 exact lowercase hostnames the header is sent to, without schemes, paths, ports or wildcards. `header`: the header name, such as `Authorization`, to show without opening the secret. | A JSON object of header name to full value. |
+| `gcp-logging` | None | A Google Cloud service-account key. |
+| `gcp-monitoring` | None | A Google Cloud service-account key. |
+
+## Knowledge pages and files
+
+<PropertiesTable
+  content={[
+    { name: 'knowledge[].key', type: 'key', description: 'The page key. Files refer to their page by it.' },
+    { name: 'knowledge[].name', type: 'string', description: 'The page title.' },
+    { name: 'knowledge[].body', type: 'string', description: 'The page body, up to 100,000 characters.' },
+    {
+      name: 'knowledge[].properties',
+      type: 'Record<string, JSON>',
+      description:
+        "Structured properties. Setup adds setupId and artifacts itself, so the config can't set them. Properties and the page's file references must fit within 16 KiB.",
+      isOptional: true,
+    },
+    {
+      name: 'files[].path',
+      type: 'string',
+      description:
+        'A relative path of up to 512 characters, using letters, digits, ., _ and -, with / between segments. Paths must be unique, and a file cannot sit under another file.',
+    },
+    { name: 'files[].content', type: 'string', description: 'The file content, up to 500,000 characters.' },
+    {
+      name: 'files[].encoding',
+      type: "'utf8' | 'base64'",
+      description: 'How content is encoded.',
+      isOptional: true,
+      defaultValue: "'utf8'",
+    },
+    { name: 'files[].page', type: 'key', description: 'The Knowledge page the file belongs to.' },
+  ]}
+/>
+
+## Factory
+
+Factory needs organization admin access to set up.
+
+<PropertiesTable
+  content={[
+    {
+      name: 'boards',
+      type: 'Record<key, { name: string; phases: Phase[] }>',
+      description:
+        'At least one board, each with 1 to 100 phases in order. The first phase is where new cards land and must be kind: resting. The key review is reserved.',
+    },
+    {
+      name: 'rules',
+      type: 'Rule[]',
+      description: 'Up to 500 intake rules that place work on a board. Names must be unique.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+    {
+      name: 'versionControl',
+      type: 'Record<key, { connection: key; repository?: string }>',
+      description:
+        'Repositories the Factory works in. connection must be a connection with provider github-app or github-app-oauth. repository is owner/name; omit it to choose the repository at setup.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'intake',
+      type: '{ source: key; issues: boolean; pullRequests: boolean }[]',
+      description:
+        'Which versionControl bindings bring GitHub issues and pull requests into the Factory. source is a versionControl key, listed once. issues and pullRequests must both be true or both false. Setup turns intake on last, after the repositories are linked and the rules are in place.',
+      isOptional: true,
+      defaultValue: '[]',
+    },
+  ]}
+/>
+
+### Phases
+
+<PropertiesTable
+  content={[
+    { name: 'key', type: 'key', description: 'The phase key, unique on its board.' },
+    { name: 'name', type: 'string', description: 'The phase name.' },
+    {
+      name: 'kind',
+      type: "'resting' | 'working' | 'terminal'",
+      description:
+        'resting holds cards until something moves them, working runs an agent on each card, and terminal ends the card.',
+    },
+    { name: 'nextPhases', type: 'key[]', description: 'Phases on the same board that cards can move to from here.' },
+    {
+      name: 'runner',
+      type: 'Runner',
+      description: 'The agent that works each card. Required on working phases and only allowed there.',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'string[]',
+      description: 'Extra tools the runner gets in this phase. Working phases only.',
+      isOptional: true,
+    },
+    {
+      name: 'autoStart',
+      type: 'boolean',
+      description: 'Starts the runner as soon as a card arrives. Working phases only.',
+      isOptional: true,
+    },
+    {
+      name: 'resumeOnChild',
+      type: 'key',
+      description: "When a child card finishes, wakes this phase's cards at the named phase on the same board.",
+      isOptional: true,
+    },
+    {
+      name: 'exitTool',
+      type: '{ id: string; autoApprove: boolean; approved: key }',
+      description:
+        'The tool the runner calls to leave the phase, whether its call needs approval, and the outcome taken when it is approved. Working phases only.',
+      isOptional: true,
+    },
+    {
+      name: 'outcomes',
+      type: '{ key: key; label: string; to: key }[]',
+      description:
+        'Up to 100 ways the runner can finish. to is this phase or one of its nextPhases. Working phases only.',
+      isOptional: true,
+    },
+  ]}
+/>
+
+A `runner` takes these fields:
+
+<PropertiesTable
+  content={[
+    { name: 'agent', type: 'key', description: 'The key of the agent that runs.' },
+    {
+      name: 'skill',
+      type: 'string',
+      description:
+        "The skill started when a card enters the phase. Without one, the agent is prompted with the card and the runner's instructions.",
+      isOptional: true,
+    },
+    {
+      name: 'context',
+      type: 'string',
+      description: 'The session the phase runs in. Phases that name the same context share one session per card.',
+      isOptional: true,
+      defaultValue: "'work'",
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      description: 'Text appended to every run the phase starts, up to 4,000 characters.',
+      isOptional: true,
+    },
+    {
+      name: 'goal',
+      type: '{ objective: string; maxRuns: number }',
+      description:
+        "Pursues the phase's work as a goal: a judge keeps the agent working until the objective is met, pausing for a person after maxRuns judged turns. objective holds up to 4,000 characters, and maxRuns is 1 to 200.",
+      isOptional: true,
+    },
+  ]}
+/>
+
+### Rules
+
+<PropertiesTable
+  content={[
+    { name: 'name', type: 'string', description: 'The rule name, unique across the config.' },
+    { name: 'enabled', type: 'boolean', description: 'Whether the rule runs.', isOptional: true, defaultValue: 'true' },
+    {
+      name: 'on',
+      type: 'string[]',
+      description:
+        'Events that trigger the rule: work_item.opened, work_item.reopened, work_item.updated, work_item.closed, pull_request.opened, pull_request.reopened, pull_request.updated, pull_request.synchronized, pull_request.review_requested, pull_request.merged, or pull_request.closed.',
+    },
+    {
+      name: 'when',
+      type: "{ operator: 'AND' | 'OR'; conditions: Condition[] }",
+      description:
+        'Up to 20 conditions the event must meet, or groups of up to 20 conditions, one level deep. Each condition has a field, such as source.kind or actor.trusted, an operator, and a value. equals and not_equals take a single value; in and not_in take a list.',
+      isOptional: true,
+    },
+    {
+      name: 'target',
+      type: '{ boardKey: key; phaseKey: key }',
+      description: 'The board and phase where the rule places the card.',
+    },
+  ]}
+/>
+
+## Setup
+
+`mastra projects create --config` returns a link to a setup page. Open it as the same user in the same organization within 23 hours. The page asks for what the config can't hold, then creates the project, agents, Vault grants, Knowledge pages, Factory and GitHub Apps one step at a time. If setup stops, reopen the link to resume from the step that failed. Completed steps aren't repeated, and secrets you entered are never saved with the progress.
+
+## Related
+
+- [`mastra projects`](/reference/cli/mastra#mastra-projects)

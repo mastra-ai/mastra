@@ -358,7 +358,14 @@ export async function startPlatformApi() {
     if (path === '/v1/project-setups' && method === 'POST') {
       if (req.headers['x-organization-id'] !== ORG_ID) return send(403, {});
       if (body.config?.project?.name !== 'Research Bot' || body.config.version !== 1) {
-        return send(400, { detail: 'Invalid project config' });
+        // The platform explains each problem with its path in the config.
+        return send(400, {
+          detail: 'The project config is invalid (2 problems)',
+          errors: [
+            { field: 'version', message: 'Found 2. Allowed values: 1.' },
+            { field: 'project', message: 'Missing required field "project" (object).' },
+          ],
+        });
       }
       return body.validateOnly
         ? send(200, { valid: true })

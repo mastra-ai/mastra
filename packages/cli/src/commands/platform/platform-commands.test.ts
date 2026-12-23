@@ -20,7 +20,7 @@ beforeEach(async () => {
 }, 60_000);
 
 describe('mastra projects', () => {
-  it('validates a config and returns a resumable Studio link without creating the project', async () => {
+  it('validates a config and returns a resumable setup link without creating the project', async () => {
     const count = platform.projects.size;
     const file = join(cli.env.HOME!, 'project.yaml');
     await writeFile(file, 'version: 1\nproject:\n  name: Research Bot\n');
@@ -30,7 +30,16 @@ describe('mastra projects', () => {
     const setup = await cli.json<{ setupUrl: string; setupId: string }>(args);
     expect(setup.setupUrl).toBe(`${platform.url}/orgs/org_1/projects/create/config/${setup.setupId}`);
     await writeFile(file, 'version: 2');
-    expect((await cli.run([...args, '--no-open'])).stderr).toContain('Invalid project config');
+    const invalid = await cli.run([...args, '--no-open']);
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain(
+      [
+        `The project config is invalid (2 problems) in ${file}:`,
+        '  version: Found 2. Allowed values: 1.',
+        '  project: Missing required field "project" (object).',
+        'See https://mastra.ai/reference/cli/project-config',
+      ].join('\n'),
+    );
     expect(platform.projects.size).toBe(count);
   }, 120_000);
 
