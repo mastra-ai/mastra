@@ -6,11 +6,12 @@ import type { WorkflowsStorage } from '../../../storage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import type { RunFence } from '../../../storage/run-fencing';
 import type { CreatedAgentSignal } from '../../signals';
-import { AgentThreadLeaseConflictError } from '../../thread-stream-runtime';
+import { AgentThreadLeaseConflictError, SignalAlreadyAnsweredError } from '../../thread-stream-runtime';
 import { RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from '../constants';
 import { DurableExecutionFenceError, EXECUTION_ABANDONED_ERROR_ID, EXECUTION_LEASE_TTL_MS } from '../execution-fence';
 import type { ExecutionFence } from '../execution-fence';
 import { untilAborted } from '../run-registry';
+import { RepeatedWakeSignal } from './repeated-wake-signal';
 import { loadConsumedSignalIds, loadLoopSnapshot, loadThreadHolder, stoppedStatus } from './saved-run';
 import type { ThreadHolder } from './saved-run';
 import type { SignalRunAdmissionStore, StoredStartInput } from './thread-store-lookup';
@@ -32,8 +33,11 @@ export interface EnteringRun {
 export interface ThreadTurnOptions extends EnteringRun {
   thread: { threadId: string; resourceId: string };
   mode: ThreadTurnMode;
-  /** Resolves when the holder ends or parks. `holderIsLive`: its run claim was live when it was read. */
-  waitForHolder: (holderRunId: string, holderIsLive: boolean) => Promise<unknown>;
+  /**
+   * Resolves when the holder ends or parks, with the final status it announced, if that was heard.
+   * `holderIsLive`: its run claim was live when it was read.
+   */
+  waitForHolder: (holderRunId: string, holderIsLive: boolean) => Promise<string | undefined>;
   fence: RunFence;
   store: SignalRunAdmissionStore;
   workflowsStore: WorkflowsStorage;
@@ -48,23 +52,34 @@ const runOutsideCallerContext = AsyncLocalStorage.snapshot();
 /** One run's turn on its thread. It waits for the run that holds the thread, has it recovered, or takes over. */
 export class ThreadTurn {
   readonly #notRecoverableHere = new Set<string>();
-  /** The last run this one waited for. */
-  waitedFor: string | undefined;
+  readonly #wakeSignal: RepeatedWakeSignal | undefined;
+  /** The run this one waits for, until another run or none has the thread. */
+  #waitedFor?: { runId: string; endStatus?: string };
+  holdsThread = false;
 
-  constructor(private readonly options: ThreadTurnOptions) {}
+  constructor(private readonly options: ThreadTurnOptions) {
+    const { wakeSignal, store, thread } = options;
+    this.#wakeSignal = wakeSignal && new RepeatedWakeSignal(store, thread.threadId, wakeSignal);
+  }
 
-  /** Resolves once the run holds the thread. An aborted run still gets a free thread, but never takes one over. */
+  /**
+   * Resolves once the run holds the thread. An aborted run still gets a free thread, but never takes one over. Rejects
+   * when a run it waited for took its wake signal, sent again meanwhile.
+   */
   async take(): Promise<void> {
     const { abortSignal, mastra, agentId, fence } = this.options;
     let result = await this.#tryTake();
+    this.holdsThread = result.acquired;
 
     while (!result.acquired) {
       abortSignal?.throwIfAborted();
 
       // No holder: the thread was given back while the store answered.
       if (result.holder !== null) {
-        const tookOver = await this.#passHolder(result.holder);
-        if (tookOver) return;
+        if (result.holder !== this.#waitedFor?.runId) await this.#stopIfSignalWasTaken();
+
+        this.holdsThread = await this.#passHolder(result.holder);
+        if (this.holdsThread) break;
       }
 
       // A stopping server would hold the thread without answering.
@@ -74,7 +89,19 @@ export class ThreadTurn {
       }
 
       result = await this.#tryTake();
+      this.holdsThread = result.acquired;
     }
+
+    await this.#stopIfSignalWasTaken();
+  }
+
+  /** Called when the thread has left the run this one waited for. */
+  async #stopIfSignalWasTaken(): Promise<void> {
+    const left = this.#waitedFor;
+    this.#waitedFor = undefined;
+    if (!left || !(await this.#wakeSignal?.wasTakenBy(left.endStatus))) return;
+
+    throw new SignalAlreadyAnsweredError(this.options.fence.runId, left.runId);
   }
 
   async #tryTake(predecessor?: { fence: RunFence; consumedIds: string[] }) {
@@ -130,10 +157,17 @@ export class ThreadTurn {
         break;
     }
 
-    if (tookOver) return true;
+    if (tookOver) {
+      // The end of the others was not heard, so what they saved tells how it went.
+      const endStatus = { crashed: 'failed', parked: 'suspended' }[holder.status as string];
+      if (this.#waitedFor && endStatus) this.#waitedFor.endStatus = endStatus;
+      return true;
+    }
 
-    this.waitedFor = holderRunId;
-    await untilAborted(waitForHolder(holderRunId, holder.status === 'live'), abortSignal);
+    this.#waitedFor ??= { runId: holderRunId };
+    const endStatus = await untilAborted(waitForHolder(holderRunId, holder.status === 'live'), abortSignal);
+    // The run can still hold the thread just after it announced its end. The next wait then hears nothing.
+    this.#waitedFor.endStatus = endStatus ?? this.#waitedFor.endStatus;
     return false;
   }
 
