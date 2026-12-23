@@ -39,10 +39,7 @@ export type { DbClient } from '../client';
 
 /** Tables retention can prune: the core tables plus the run fencing and storage v2 run tables, which aren't in TABLE_NAMES. */
 export type PrunableTable =
-  | TABLE_NAMES
-  | typeof TABLE_WORKFLOW_RUN_OWNERS
-  | typeof TABLE_WORKFLOW_RUNS
-  | typeof TABLE_MEMORY_RUN_FENCES;
+  TABLE_NAMES | typeof TABLE_WORKFLOW_RUN_OWNERS | typeof TABLE_WORKFLOW_RUNS | typeof TABLE_MEMORY_RUN_FENCES;
 
 const POSTGRES_MAX_BIND_PARAMETERS = 65_535;
 
@@ -1830,10 +1827,10 @@ export class PgDB extends MastraBase {
 
   /**
    * A concurrent build that stays blocked by another transaction is skipped with a
-   * warning, and the next init rebuilds it. Pass `required` for an index the domain
-   * can't run without: its build waits for as long as it takes.
+   * warning, and the next init rebuilds it. A unique index is never skipped, because
+   * writes would go unchecked without it: its build waits for as long as it takes.
    */
-  async createIndex(options: CreateIndexOptions, { required = false }: { required?: boolean } = {}): Promise<void> {
+  async createIndex(options: CreateIndexOptions): Promise<void> {
     try {
       const {
         name,
@@ -1877,7 +1874,7 @@ export class PgDB extends MastraBase {
       const quotedIndexName = `"${parseSqlIdentifier(name, 'index name')}"`;
       const sql = `CREATE ${uniqueStr}INDEX ${concurrentStr}IF NOT EXISTS ${quotedIndexName} ON ${fullTableName} ${methodStr}(${columnsStr})${withStr}${tablespaceStr}${whereStr}`;
 
-      if (await this.buildIndexOrSkip(name, schemaName, sql, !!concurrentStr && !required)) {
+      if (await this.buildIndexOrSkip(name, schemaName, sql, !!concurrentStr && !unique)) {
         snapshot?.indexes.add(name);
       }
     } catch (error) {
@@ -1908,8 +1905,9 @@ export class PgDB extends MastraBase {
   async createIndexFromStatement(indexName: string, sql: string): Promise<void> {
     const snapshot = this.schemaSnapshot;
     if (snapshot?.indexes.has(indexName)) return;
-    const concurrent = /^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i.test(sql);
-    if (await this.buildIndexOrSkip(indexName, this.schemaName || 'public', sql, concurrent)) {
+    // Doesn't match CREATE UNIQUE INDEX, which must not be skipped.
+    const canSkip = /^\s*CREATE\s+INDEX\s+CONCURRENTLY\b/i.test(sql);
+    if (await this.buildIndexOrSkip(indexName, this.schemaName || 'public', sql, canSkip)) {
       snapshot?.indexes.add(indexName);
     }
   }

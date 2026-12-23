@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import { Client, Pool } from 'pg';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { PoolAdapter } from '../../client';
+import { PgDB } from '../../db';
 import { PostgresStore } from '../../index';
 import { workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './index';
 
@@ -162,4 +164,43 @@ describe('workflow snapshot expression index build on an existing table', () => 
       await pool.end();
     }
   }, 90000);
+
+  it('waits for a blocked unique index instead of skipping it', async () => {
+    const name = 'wf_blocked_unique_idx';
+    const reader = await connect();
+    const pool = new Pool({ connectionString, max: 1 });
+    let build: Promise<void> | undefined;
+    try {
+      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await reader.query(`SELECT count(*) FROM ${table}`);
+
+      build = new PgDB({ client: new PoolAdapter(pool), schemaName }).createIndex({
+        name,
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: ['workflow_name', 'run_id'],
+        unique: true,
+      });
+      // Longer than the 5s limit on indexes that can be skipped.
+      const outcome = await Promise.race([
+        build.then(() => 'finished'),
+        new Promise(resolve => setTimeout(resolve, 7000, 'waiting')),
+      ]);
+      expect(outcome).toBe('waiting');
+
+      await reader.query('ROLLBACK');
+      await build;
+      const { rows } = await admin.query(
+        `SELECT i.indisvalid FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relname = $2`,
+        [schemaName, name],
+      );
+      expect(rows).toEqual([{ indisvalid: true }]);
+    } finally {
+      await reader.end();
+      await build?.catch(() => {});
+      await pool.end();
+    }
+  }, 60000);
 });

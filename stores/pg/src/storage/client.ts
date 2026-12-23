@@ -385,9 +385,6 @@ function truncateQuery(query: string, maxLength = 100): string {
 }
 
 /**
- * Adapter that wraps a pg.Pool to implement DbClient.
- */
-/**
  * Runs `query` with a session `lock_timeout`, then restores the previous value.
  * `SET LOCAL` needs a transaction, which `CREATE INDEX CONCURRENTLY` rejects.
  * A transaction pooler may run each statement on a different backend, so a session
@@ -410,14 +407,18 @@ async function queryWithLockTimeout(
     await client.query(query);
     return;
   }
-  await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
   try {
+    // Inside the try: a client-side timeout can reject this after the server applied it.
+    await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
     await client.query(query);
   } finally {
     await client.query(`SET lock_timeout = ${session.lock_timeout}`).catch(onRestoreError);
   }
 }
 
+/**
+ * Adapter that wraps a pg.Pool to implement DbClient.
+ */
 export class PoolAdapter implements DbClient {
   constructor(
     public readonly $pool: Pool,

@@ -200,7 +200,7 @@ export class SchedulesPG extends SchedulesStorage {
       ifNotExists: ['tenant_id', 'tenant_key'],
     });
     // Required (not a default index): it is what keeps a tenant's ids unique.
-    for (const def of SchedulesPG.getTenantKeyIndexDefs()) await this.#db.createIndex(def, { required: true });
+    for (const def of SchedulesPG.getTenantKeyIndexDefs()) await this.#db.createIndex(def);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
