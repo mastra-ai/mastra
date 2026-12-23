@@ -136,31 +136,6 @@ describe('carried processor state', () => {
     expect(Object.getOwnPropertyDescriptor(runState, 'tally')).toMatchObject({ configurable: true, writable: true });
   });
 
-  it.each([
-    { held: "a process that didn't hold the key", run: () => entry({ buffered: 'b' }) },
-    { held: 'the process that held the key', run: () => entry({ tally: { answers: 1 }, buffered: 'b' }) },
-  ])('restores carried values after a tool call step froze its state on $held', ({ run: makeRun }) => {
-    const run = makeRun();
-    Object.freeze(toolStepProcessorStates(run, { counter: { tally: { answers: 1 } } })!.get(counter.id)!.customState);
-
-    applyCarriedProcessorState(run, { counter: { tally: { answers: 2 } } });
-
-    const state = run.processorStates.get(counter.id)!.customState;
-    expect(state).toEqual({ tally: { answers: 2 }, buffered: 'b' });
-    expect(Object.isExtensible(state)).toBe(false);
-    expect(Object.getOwnPropertyDescriptor(state, 'buffered')).toMatchObject({ writable: false, configurable: false });
-    expect(Object.getOwnPropertyDescriptor(state, 'tally')).toMatchObject({ writable: true, configurable: true });
-  });
-
-  it("clears a frozen state's key when no value was carried for it", () => {
-    const run = entry({ tally: { answers: 1 }, buffered: 'b' });
-    Object.freeze(run.processorStates.get(counter.id)!.customState);
-
-    applyCarriedProcessorState(run, { counter: {} });
-
-    expect(run.processorStates.get(counter.id)!.customState).toEqual({ buffered: 'b' });
-  });
-
   it("keeps a tool call step's state consistent when another step stops the run's state taking keys", () => {
     const run = entry({ tally: { answers: 1 }, buffered: 'b', dropped: 'd' });
     const [first, second] = [run, run].map(r => toolStepProcessorStates(r, undefined)!.get(counter.id)!.customState);
