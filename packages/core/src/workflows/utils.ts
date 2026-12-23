@@ -1021,6 +1021,13 @@ export function omitPriorCompletionFields<T extends Record<string, unknown>>(
   return rest;
 }
 
+/** Fails a `.foreach()` whose previous step returned nothing to iterate. */
+export function assertForeachInput(input: unknown): void {
+  if (input === null || input === undefined) {
+    throw new TypeError(`.foreach() needs an array, but the previous step returned ${input}`);
+  }
+}
+
 /**
  * Resolves the effective concurrency for a foreach entry at execution time.
  *
