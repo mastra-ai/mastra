@@ -806,6 +806,68 @@ describe('loading a level keeps the graph still', () => {
     });
   });
 
+  describe('when the level that loads is the one at the centre', () => {
+    const levels: [string, KnowledgePagePayload[]][] = [
+      ['one page', plain(1)],
+      ['six pages', plain(6)],
+      ['twenty pages', plain(20)],
+      ['48 pages', plain(48)],
+      ['sixty pages', plain(60)],
+      ['five scopes of different types', mixedScopes(5)],
+      ['twelve scopes of different types', mixedScopes(12)],
+      ['pages with children of their own', plain(20).map((p, index) => ({ ...p, childCount: (index % 3) * 7 }))],
+    ];
+
+    it.each(levels)("draws every other page where it was once the focused page's %s load", (_, level) => {
+      const links = Array.from({ length: 3 }, (_, index) => page(`link${index}`, 'elsewhere'));
+      const draw = (children: KnowledgePagePayload[], loaded: string[]) => {
+        const pages = [
+          page('org', null, { isScope: true, address: 'org:acme', childCount: 3 }),
+          page('resource', 'org', { childCount: level.length }),
+          page('guides', 'org', { childCount: 12 }),
+          page('notes', 'org', { childCount: 6 }),
+          ...children,
+        ];
+        const loadedParents = new Set(['', 'org', ...loaded]);
+        const graph = lazyGraph({ ...base, pages, loadedParents, focusId: 'resource' });
+        const shown = [...graph.pages, ...links];
+        return { shown, ...laidOut(shown, 'resource', new Set(links.map(link => link.id))) };
+      };
+      const before = draw([], []);
+      const after = draw(
+        level.map(p => ({ ...p, parentId: 'resource' })),
+        ['resource'],
+      );
+      expect(before.positions.has('guides')).toBe(true);
+      for (const { id } of before.shown.filter(p => !isChildPlaceholder(p))) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+
+    it.each(levels)('with nothing focused, draws the other roots where they were once %s load', (_, level) => {
+      const draw = (children: KnowledgePagePayload[], loaded: string[]) => {
+        const pages = [
+          page('org', null, { isScope: true, address: 'org:acme', position: 'a', childCount: level.length }),
+          ...Array.from({ length: 5 }, (_, index) =>
+            page(`team${index}`, null, { isScope: true, address: `team:${index}`, position: `b${index}` }),
+          ),
+          ...children,
+        ];
+        const graph = lazyGraph({ ...base, pages, loadedParents: new Set(['', ...loaded]), focusId: null });
+        return { graph, ...laidOut(graph.pages, graph.hub) };
+      };
+      const before = draw([], []);
+      const after = draw(
+        level.map(p => ({ ...p, parentId: 'org' })),
+        ['org'],
+      );
+      expect(before.positions.has('team4')).toBe(true);
+      for (const { id } of before.graph.pages.filter(p => !isChildPlaceholder(p))) {
+        expect(after.positions.get(id), id).toEqual(before.positions.get(id));
+      }
+    });
+  });
+
   describe.each([3, 6, 12, 20])('with a page focused that has %i children', childCount => {
     // great ─ grand ─ parent ─┬ focus ─ k00 (a level that loads), k01, ...
     //                         └ eight siblings
