@@ -1899,7 +1899,20 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       return walk(root!.id);
     }
 
-    for (const mode of ['batched', 'op by op'] as const) {
+    /** Runs `work` as on a store with no set-based read of who wrote a page. */
+    async function perPageHistory<T>(knowledge: Knowledge, work: () => Promise<T>): Promise<T> {
+      const proto = Object.getPrototypeOf(await knowledge.getStorage()) as object;
+      const own = Object.getOwnPropertyDescriptor(proto, 'getPagesWrittenOnlyBy');
+      if (!own) return work();
+      Object.defineProperty(proto, 'getPagesWrittenOnlyBy', { ...own, value: undefined });
+      try {
+        return await work();
+      } finally {
+        Object.defineProperty(proto, 'getPagesWrittenOnlyBy', own);
+      }
+    }
+
+    for (const mode of ['batched', 'batched with a history read per page', 'op by op'] as const) {
       describe(`an item left out and included again, saved ${mode}`, () => {
         const LONG = 'A sentence of the source text. '.repeat(120).trim();
         const start = async (ops: KnowledgeImporterPageOp[]) => {
@@ -1910,7 +1923,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           // The first flush makes the folder op by op; later ones can save batched.
           await fixture.run([upsert({ sourceId: 'other' })]);
           const run = (next: KnowledgeImporterPageOp[], id?: string) =>
-            mode === 'batched' ? fixture.run(next, id) : perOp(fixture.knowledge, () => fixture.run(next, id));
+            mode === 'batched'
+              ? fixture.run(next, id)
+              : (mode === 'op by op' ? perOp : perPageHistory)(fixture.knowledge, () => fixture.run(next, id));
           await run(ops);
           const storage = await fixture.knowledge.getStorage();
           /** Stops tracking the items without touching their pages, as an importer does for a source left out. */
@@ -2035,8 +2050,33 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           expect(await page('notion/folder')).toMatchObject({ body: 'their text' });
         });
 
+        for (const [length, imported] of [
+          ['short', 'imported text'],
+          ['long', LONG],
+        ] as const) {
+          it(`keeps the note holding a person's text when their page had ${length} imported text`, async () => {
+            const { run, page, leaveOut, notes, edit } = await start([]);
+            await edit('their text');
+            await run([upsert({ sourceId: 'p1', body: imported })]);
+            await leaveOut(['p1']);
+            expect(
+              await run([upsert({ sourceId: 'p1', body: 'new text' }), upsert({ sourceId: 'other', body: 'changed' })]),
+            ).toMatchObject({ outcome: 'succeeded', counts: { updated: 2, refused: 0 } });
+            expect(await page('notion/p1')).toMatchObject({ body: 'new text' });
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+
+            // A later edit is newer than the note, so it is what the next takeover keeps.
+            await leaveOut(['p1']);
+            await edit('their newer text');
+            await run([upsert({ sourceId: 'p1', body: 'newest text' })]);
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their newer text')]);
+            await run([{ op: 'remove', sourceId: 'p1' }]);
+            expect(await page('notion/p1')).toMatchObject({ body: 'their newer text' });
+          });
+        }
+
         it("keeps the page's text when its history is missing", async () => {
-          const { storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+          const { knowledge, storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
           await edit('their text');
           await run([{ op: 'declare', item: { sourceId: 'p1', title: 'Renamed' } }]);
           await leaveOut(['p1']);
@@ -2044,12 +2084,49 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             .spyOn(Object.getPrototypeOf(storage) as typeof storage, 'listPageActivity')
             .mockResolvedValue({ events: [] });
           try {
-            await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+            await perPageHistory(knowledge, () => run([upsert({ sourceId: 'p1', body: 'new text' })]));
           } finally {
             history.mockRestore();
           }
           expect(await page('notion/p1')).toMatchObject({ body: 'new text' });
           expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+        });
+
+        it('takes back its own page after others moved it, merged into it or restored it', async () => {
+          const { knowledge, storage, run, page, leaveOut, notes } = await start([upsert({ sourceId: 'p1' })]);
+          await leaveOut(['p1']);
+          const at = { scope: 'docs:acme', author: 'user:ana' };
+          await knowledge.upsertPage({ ...at, path: 'away', name: 'Away', body: '' });
+          await knowledge.movePage({ ...at, path: 'notion/p1', parent: 'away' });
+          await knowledge.movePage({ ...at, path: 'away/p1', parent: 'notion' });
+          await knowledge.upsertPage({ ...at, path: 'draft', name: 'Draft', body: 'their draft' });
+          const source = (await page('draft'))!;
+          const own = (await page('notion/p1'))!;
+          await storage.mergePages({
+            sourceId: source.id,
+            targetId: own.id,
+            sourceVersion: source.version,
+            provenance: { author: 'user:ana' },
+          });
+          if (storage.restoreDeletedPage) {
+            const live = (await page('notion/p1'))!;
+            const deleted = await storage.deletePage({
+              id: live.id,
+              expectedVersion: live.version,
+              deletedBy: 'user:ana',
+            });
+            await storage.restoreDeletedPage({
+              id: deleted.id,
+              expectedVersion: deleted.version,
+              provenance: { author: 'user:ana' },
+              validate: async () => {},
+            });
+          }
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await page('notion/p1')).toMatchObject({ id: own.id, body: 'new text' });
+          expect(await notes('notion/p1')).toEqual([]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/p1')).toBeNull();
         });
 
         it("keeps another importer's text", async () => {
