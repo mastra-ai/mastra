@@ -147,13 +147,21 @@ describe.each(versions)('a finished run keeps its status (storage v%s)', storage
       const method = storageVersion === 2 ? 'updateWorkflowRunHeader' : 'updateWorkflowState';
       const original = (store[method] as any).bind(store);
       const suspendWritten = gate();
+      // The handle and then the cancel processor each store `canceled`.
+      const bothCanceledStored = gate();
+      let canceledWrites = 0;
       let suspends = 0;
       vi.spyOn(store, method as any).mockImplementation(async (args: any) => {
+        if (args.opts.status === 'canceled') {
+          const result = await original(args);
+          if (++canceledWrites === 2) bothCanceledStored.open();
+          return result;
+        }
         if (args.opts.status !== 'suspended') return original(args);
         suspends++;
         await remote.cancel();
-        // Let the processor store the cancel's end too, so it can't hide a late suspend.
-        await new Promise(resolve => setTimeout(resolve, 50));
+        // Hold the suspend until the processor has stored the cancel's end, so that write can't hide a late suspend.
+        await bothCanceledStored.opened;
         const result = await original(args);
         suspendWritten.open();
         return result;

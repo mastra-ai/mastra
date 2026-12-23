@@ -310,6 +310,16 @@ describe('StagehandBrowser', () => {
       expect(browser.getLastBrowserState()).toEqual(expect.objectContaining({ closeReason: 'user' }));
     });
 
+    it("keeps each thread's last state separate after close (#34368)", async () => {
+      const threaded = new StagehandBrowser({ scope: 'thread' });
+      threaded.setCurrentThread('thread-a');
+      await threaded.ensureReady();
+      await threaded.close();
+
+      expect(threaded.getLastBrowserState('thread-a')?.tabs[0]?.url).toBe('https://example.com');
+      expect(threaded.getLastBrowserState('thread-b')).toBeUndefined();
+    });
+
     describe('when the CDP connection closes', () => {
       // Fires every transport-close handler the provider registered (none on a provider that never listened).
       const closeTransport = (why: string) => {
