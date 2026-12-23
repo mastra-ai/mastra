@@ -112,27 +112,41 @@ describe('shared OpenAPI schemas (#33659)', () => {
     expect(inline(responseSchemaOf(paths, '/x'), document.components.schemas).properties.office.type).toBe('object');
   });
 
-  it('keeps refs that point inside a component working', () => {
-    const components: Record<string, any> = {
-      Order: {
-        type: 'object',
-        properties: { billing: z.toJSONSchema(address()), shipping: z.toJSONSchema(address()) },
+  const rawRoute = (path: string, schema: unknown) =>
+    registerApiRoute(path as `/${string}`, {
+      method: 'GET',
+      handler: async (c: any) => c.json({}),
+      openapi: {
+        responses: { 200: { description: 'ok', content: { 'application/json': { schema: schema as any } } } },
       },
-    };
-    const raw = { $ref: '#/components/schemas/Order/properties/billing/properties/city' };
-    convertCustomRoutesToOpenAPIPaths(
-      [
-        registerApiRoute('/city', {
-          method: 'GET',
-          handler: async (c: any) => c.json({}),
-          openapi: {
-            responses: { 200: { description: 'ok', content: { 'application/json': { schema: raw as any } } } },
-          },
-        }),
-      ],
-      components,
-    );
+    });
+  const order = () => ({
+    type: 'object',
+    properties: { billing: z.toJSONSchema(address()), shipping: z.toJSONSchema(address()) },
+  });
+
+  it.each(['$ref', '$dynamicRef'])('keeps a %s that points inside a component working', keyword => {
+    const components: Record<string, any> = { Order: order() };
+    const city = { [keyword]: '#/components/schemas/Order/properties/billing/properties/city' };
+    convertCustomRoutesToOpenAPIPaths([rawRoute('/city', city)], components);
     expect(components.Order.properties.billing.properties.city.type).toBe('string');
+  });
+
+  it.each(['#/paths/~1orders~1{id}', '#/paths/~1orders~1%7Bid%7D'])('keeps refs into %s working', path => {
+    const pointer = '/get/responses/200/content/application~1json/schema/properties/billing/properties/city';
+    const paths = convertCustomRoutesToOpenAPIPaths(
+      [rawRoute('/orders/:id', order()), rawRoute('/city', { $ref: path + pointer })],
+      {},
+    );
+    expect(responseSchemaOf(paths, '/orders/{id}').properties.billing.properties.city.type).toBe('string');
+  });
+
+  it('keeps schemas under an $id inline', () => {
+    const schema = { $id: 'https://example.com/order', ...order() };
+    const components: Record<string, any> = { Order: structuredClone(schema) };
+    const paths = convertCustomRoutesToOpenAPIPaths([rawRoute('/orders', schema)], components);
+    expect(responseSchemaOf(paths, '/orders')).toEqual(schema);
+    expect(components).toEqual({ Order: schema });
   });
 
   it('keeps the built-in spec small, without dangling refs', () => {

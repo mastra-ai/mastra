@@ -268,6 +268,8 @@ type SchemaVisitor = (schema: any, name: string) => any;
 /** Rebuilds a schema from its visited subschemas. Data such as `default` and `enum` is kept as is. */
 function mapSubschemas(schema: any, name: string, visit: SchemaVisitor): any {
   if (!schema || typeof schema !== 'object') return schema;
+  // An `$id` sets a new base URI, so refs to the document's components don't resolve inside it.
+  if (typeof schema.$id === 'string') return schema;
   const result: Record<string, any> = Object.create(null);
   for (const [keyword, value] of Object.entries<any>(schema)) {
     if (SCHEMA_MAP_KEYWORDS.has(keyword) && value && typeof value === 'object') {
@@ -309,17 +311,30 @@ function mapOperationSchemas(operation: any, visit: SchemaVisitor): any {
   return result;
 }
 
+/** Undoes the URI and JSON Pointer escaping of a ref. */
+function decodePointer(pointer: string): string {
+  let decoded = pointer;
+  try {
+    decoded = decodeURIComponent(pointer);
+  } catch {
+    // A hand-written ref can hold a bare `%`.
+  }
+  return decoded.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
 /**
  * Moves every schema that `paths` and `components` repeat into `components` and replaces each
  * copy with a ref. Updates both maps in place, without changing the schema objects they hold.
  */
 function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPIComponentSchemas): void {
-  // A ref can also point inside a component. Leave those components as they are, so it still resolves.
+  // A ref can also point inside a component or path. Leave those as they are, so it still resolves.
   const pinned = new Set<string>();
-  rewriteRefs([paths, components], ref => {
-    const [, name] = /^#\/components\/schemas\/([^/]+)\//.exec(ref) ?? [];
-    if (name) pinned.add(name.replace(/~1/g, '/').replace(/~0/g, '~'));
-    return ref;
+  JSON.stringify([paths, components], (key, value) => {
+    if ((key === '$ref' || key === '$dynamicRef') && typeof value === 'string') {
+      const [, parent] = /^#(\/components\/schemas\/[^/]+|\/paths\/[^/]+)\//.exec(value) ?? [];
+      if (parent) pinned.add(decodePointer(parent));
+    }
+    return value;
   });
 
   const keys = new WeakMap<object, string | undefined>();
@@ -335,7 +350,7 @@ function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPICom
   };
 
   const names = new Map<string, string>();
-  const existing = Object.entries(components).filter(([name]) => !pinned.has(name));
+  const existing = Object.entries(components).filter(([name]) => !pinned.has(`/components/schemas/${name}`));
   for (const [name, schema] of existing) {
     const key = keyOf(schema);
     if (key && !names.has(key)) names.set(key, name);
@@ -343,7 +358,8 @@ function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPICom
 
   const visitAll = (visit: SchemaVisitor) => {
     const visitedComponents = existing.map(([name, schema]) => [name, mapSubschemas(schema, name, visit)] as const);
-    const visitedPaths = Object.entries(paths).map(([path, item]) => {
+    const sharedPaths = Object.entries(paths).filter(([path]) => !pinned.has(`/paths/${path}`));
+    const visitedPaths = sharedPaths.map(([path, item]) => {
       const visited = Object.create(null);
       for (const [method, operation] of Object.entries(item)) visited[method] = mapOperationSchemas(operation, visit);
       return [path, visited] as const;
