@@ -883,6 +883,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   const writtenOnlyHere = async (page: KnowledgePage) => {
     if (page.createdBy.author !== provenance.author) return false;
     let cursor: string | undefined;
+    let created = false;
     do {
       const out = await input.storage.listPageActivity({
         pageId: page.id,
@@ -891,9 +892,10 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         ...(cursor ? { cursor } : {}),
       });
       if (out.events.some(e => e.action === 'page-updated' && e.provenance.author !== provenance.author)) return false;
+      created ||= out.events.some(e => e.action === 'page-created');
       cursor = out.nextCursor;
     } while (cursor);
-    return true;
+    return created;
   };
 
   const forget = async (node: KnowledgeImporterNodeRecord) => {
@@ -1372,9 +1374,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         adopted = !!fresh.body;
       } else {
         await release(fresh.id);
-        adopted = !!holder || !(await writtenOnlyHere(fresh));
+        const ours = !holder && (await writtenOnlyHere(fresh));
+        // Its own page can still hold someone's text in a note, from a folder it absorbed.
+        adopted = !ours || (await keptBodyNotes(fresh.id)).length > 0;
         // Saved whatever this op sends: a later upsert, not this one, may be what replaces the body.
-        if (!holder && adopted) await keepBody(fresh.id, fresh.body ?? '');
+        if (!holder && !ours) await keepBody(fresh.id, fresh.body ?? '');
       }
       record = await validate(fresh, destination.page);
       page = await storage.updatePage({
