@@ -57,6 +57,7 @@ import { isProcessorWorkflow } from '../../../../processors/is-processor-workflo
 import { ProcessorRunner } from '../../../../processors/runner';
 import { RequestContext } from '../../../../request-context';
 import { persistProcessorDataChunk } from '../../../../stream/base/output';
+import { formatInvalidToolArgsMessage } from '../../../../stream/tool-call-args';
 import type { ChunkType } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import {
@@ -179,6 +180,7 @@ const durableToolCallInputSchema = z.object({
   toolName: z.string(),
   scopeGrant: z.object({ version: z.literal(1), scopes: z.array(z.string()) }).optional(),
   args: z.record(z.string(), z.any()).optional(),
+  argsParseError: z.string().optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
@@ -681,13 +683,15 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       }>();
 
       const { runId, options: agentOptions, state } = initData;
-      // A failure that ends the run takes the run's usage, this step's model call included, to `onError`.
+      // A failure that ends the run takes the run's usage, this step's model call included, to `onError`. No
+      // onStepFinish reported the call.
       const endingRun = (error: Error) =>
-        withRunUsage(
-          error,
-          initData.accumulatedUsage &&
+        withRunUsage(error, {
+          totalUsage:
+            initData.accumulatedUsage &&
             runHookUsage(calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage)),
-        );
+          usage: typedInput.stepUsage && runHookUsage(typedInput.stepUsage),
+        });
       const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
@@ -1188,11 +1192,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
 
       // Preserve parse failure as a tool error, before approval hooks or argument spreading.
       if (args === null || args === undefined) {
-        const error = serializeError(
-          new Error(
-            `Tool "${toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
-          ),
-        );
+        const error = serializeError(new Error(formatInvalidToolArgsMessage(toolName, typedInput.argsParseError)));
         await publishUnrunToolError(error);
         return { ...typedInput, error, ...(processorDataParts.length ? { processorDataParts } : {}) };
       }
@@ -3466,7 +3466,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             existingProviderMetadata: providerMetadata as Record<string, unknown> | undefined,
             parentSpan: stepSpan,
           })) as typeof providerMetadata;
-        } else if (toModelOutput && outcome.status === 'success') {
+        } else if (toModelOutput && outcome.status === 'success' && !wasSuspended && outcome.rawResult != null) {
           modelOutputComputed = true;
           const mappingSpan = stepSpan?.createChildSpan({
             type: SpanType.MAPPING,

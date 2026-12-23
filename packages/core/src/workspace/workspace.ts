@@ -139,7 +139,7 @@ export interface WorkspaceConfig<
   /**
    * Filesystem provider instance, or a resolver function for dynamic per-request filesystems.
    *
-   * Static: Pass a LocalFilesystem, AgentFS, or any WorkspaceFilesystem instance.
+   * Static: Pass a LocalFilesystem, AgentFSFilesystem, or any WorkspaceFilesystem instance.
    * Dynamic: Pass a function `({ requestContext }) => WorkspaceFilesystem` to resolve
    * a different filesystem per request. The resolver is called at tool execution time.
    *
@@ -150,7 +150,7 @@ export interface WorkspaceConfig<
   /**
    * Sandbox provider instance, or a resolver function for dynamic per-request sandboxes.
    *
-   * Static: Pass a LocalSandbox, ComputeSDKSandbox, or any WorkspaceSandbox instance.
+   * Static: Pass a LocalSandbox, E2BSandbox, or any WorkspaceSandbox instance.
    * Dynamic: Pass a function `({ requestContext }) => WorkspaceSandbox` to resolve
    * a different sandbox per request. The resolver is called at tool execution time.
    *

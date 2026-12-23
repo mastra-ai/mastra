@@ -495,6 +495,8 @@ export interface DurableToolCallInput {
   scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
+  /** Why the arguments could not be parsed. */
+  argsParseError?: string;
   /** Provider-specific metadata */
   providerMetadata?: SharedV2ProviderMetadata;
   /** Whether the tool was already executed by the provider */
@@ -943,6 +945,8 @@ export interface RunRegistryEntry {
   completedStepsState?: SerializedMessageListState;
   /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
   completedStepsUsage?: RunHookUsage;
+  /** Usage of the completed step whose `stopWhen` threw, which no `onStepFinish` reported; `onError` reports it */
+  failedStepUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.

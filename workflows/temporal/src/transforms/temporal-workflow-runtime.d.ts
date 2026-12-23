@@ -38,6 +38,8 @@ export interface TracingParams {
   tracingPolicy?: TracingPolicy;
   /** The span to start when it is not a step span: a parallel, a branch, a loop, a sleep or a condition. */
   span?: { type: SpanType; name: string; attributes?: Record<string, unknown> };
+  /** The policy of each workflow in the run that has one, by workflow id. A nested workflow uses its own. */
+  tracingPolicies?: Record<string, TracingPolicy>;
 }
 
 export interface WorkflowExecutionResult {

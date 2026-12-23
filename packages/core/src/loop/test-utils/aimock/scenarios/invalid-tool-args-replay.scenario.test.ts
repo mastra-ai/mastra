@@ -134,6 +134,18 @@ describeForAllEngines('AIMock scenario: tool call with arguments that are not va
     expect(first.chunks?.some(chunk => chunk.type === 'tool-error')).toBe(true);
   });
 
+  it('tells the model why the arguments failed without quoting them (#32385)', async () => {
+    const args = '{"note": "secret-token" oops}';
+    const { first, tool } = await sendToolCall({ args });
+
+    expect(tool.executions).toBe(0);
+    const toolMessage = (first.requests[1]!.body as any).messages.find((m: any) => m.role === 'tool');
+    expect(toolMessage.content).toContain(`invalid JSON at position 24, ${args.length} characters received`);
+    expect(toolMessage.content).toContain('The tool was not run');
+    expect(toolMessage.content).not.toContain('secret-token');
+    expect(toolMessage.content).not.toContain('oops');
+  });
+
   // Normal/fs check for unparsed arguments after beforeApproval. Moving that guard is
   // outside the durable/evented follow-up's scope and awaits separate approval.
   const itFailsOnNormalEngines = engine === 'normal' || engine === 'fs' ? it.fails : it;

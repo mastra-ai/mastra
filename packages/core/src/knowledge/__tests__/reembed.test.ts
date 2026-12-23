@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { APICallError } from '@internal/ai-sdk-v5';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
@@ -38,7 +39,15 @@ class MemoryVector extends MastraVector {
       .map(id => this.label(id))
       .sort();
   }
+  upserts = 0;
+  /** Upserts left to fail; -1 fails them all. */
+  failUpserts = 0;
   async upsert({ indexName, ids, vectors, metadata }: UpsertVectorParams): Promise<string[]> {
+    this.upserts++;
+    if (this.failUpserts !== 0) {
+      if (this.failUpserts > 0) this.failUpserts--;
+      throw new Error('Connection terminated');
+    }
     const index = this.indexes.get(indexName)!;
     ids!.forEach((id, i) => {
       const source = metadata?.[i];
@@ -233,6 +242,93 @@ describe('Knowledge reembed()', () => {
     };
     beforeEach(() => {
       batches.length = 0;
+    });
+    describe('publishing a batch', () => {
+      const records = async (prefix: string) => {
+        const store = (await storage.getStore('knowledge'))!;
+        const namespace = createHash('sha256')
+          .update(JSON.stringify(['knowledge-models-v1', vector.id]))
+          .digest('hex');
+        return (await store.listIndexRecords({ namespace, prefix, limit: 1000 })).map(row => JSON.parse(row.value));
+      };
+      const published = async () => (await records('source:')).map(row => row.source.id).sort();
+      /** Every vector left in the store belongs to a published source. */
+      const expectNoStrays = async () => {
+        const ids = (await records('source:')).flatMap(row => row.ids);
+        expect([...vector.indexes.values()].flatMap(index => [...index.rows.keys()]).sort()).toEqual(ids.sort());
+      };
+      /** Runs `change` once, after the batch's vectors are written and before they are published. */
+      const duringUpsert = (change: () => Promise<unknown>) => {
+        const upsert = vector.upsert.bind(vector);
+        vi.spyOn(vector, 'upsert').mockImplementationOnce(async input => {
+          const ids = await upsert(input);
+          await change();
+          return ids;
+        });
+      };
+
+      it('writes index records a fixed number of times, however many pages the batch has', async () => {
+        const store = (await storage.getStore('knowledge'))!;
+        const count = async (limit: number) => {
+          vector = new MemoryVector();
+          Object.assign(vector, { id: `vector-${limit}` });
+          const reads = vi.spyOn(store, 'readIndexRecords');
+          const commits = vi.spyOn(store, 'commitIndexRecords');
+          vector.upserts = 0;
+          await make(8).reembed({ limit });
+          const calls = { reads: reads.mock.calls.length, commits: commits.mock.calls.length, upserts: vector.upserts };
+          reads.mockRestore();
+          commits.mockRestore();
+          return calls;
+        };
+        const two = await count(2);
+        const five = await count(5);
+        expect(five.upserts).toBe(1);
+        expect(five.commits).toBe(two.commits);
+      });
+
+      it.each(['edit', 'delete'] as const)('lets an %s made while the batch is stored win', async change => {
+        const pages = await pageIds(scope);
+        const changed = pages.find(page => page.name === 'Acme 2')!;
+        const store = (await storage.getStore('knowledge'))!;
+        duringUpsert(() =>
+          change === 'edit'
+            ? plain.upsertPage({ scope, path: 'p2', name: 'Acme 2', body: 'New body' })
+            : store.deletePage({ id: changed.id, expectedVersion: changed.version, provenance: { author: 'host' } }),
+        );
+        await make(8).reembed({ scope });
+        const ids = await published();
+        expect(ids).not.toContain(changed.id);
+        for (const page of pages) if (page.id !== changed.id) expect(ids).toContain(page.id);
+        await expectNoStrays();
+      });
+
+      it('publishes the other pages when another writer publishes one of them first', async () => {
+        const pages = await pageIds(scope);
+        duringUpsert(() => withEmbedder({ calls: 0 }).reembed({ scope, limit: 1 }));
+        const result = await make(8).reembed({ scope });
+        expect(result.failed).toEqual([]);
+        for (const page of pages) expect(await published()).toContain(page.id);
+        await expectNoStrays();
+      });
+
+      it('publishes nothing it did not store, and finishes on the next run', async () => {
+        const store = (await storage.getStore('knowledge'))!;
+        const commit = store.commitIndexRecords.bind(store);
+        const stop = vi.spyOn(store, 'commitIndexRecords').mockImplementation(async input => {
+          if (input.changes.some(change => change.key.startsWith('source:'))) throw new Error('Process stopped');
+          return commit(input);
+        });
+        expect((await make(8).reembed({ scope })).failed.length).toBeGreaterThan(0);
+        expect(await published()).toEqual([]);
+        stop.mockRestore();
+        vector.failUpserts = -1;
+        expect((await make(8).reembed({ scope })).failed.length).toBeGreaterThan(0);
+        expect(await published()).toEqual([]);
+        vector.failUpserts = 0;
+        expect((await make(8).reembed({ scope })).failed).toEqual([]);
+        expect(await published()).toHaveLength(6);
+      });
     });
     it.each([
       [400, null],
