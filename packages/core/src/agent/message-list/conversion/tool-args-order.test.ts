@@ -88,6 +88,26 @@ describe('tool argument key order', () => {
     expect(inputs((await reload(listOf(messages)).get.all.aiV5.llmPrompt()) as any[])).toEqual([RAW]);
   });
 
+  it('keeps the order and both Gemini thought signatures of a server tool call', async () => {
+    const google = (thoughtSignature: string) => ({ google: { serverToolCallId: 'call-1', thoughtSignature } });
+    const built = responseMessages({
+      call: { providerExecuted: true, providerMetadata: google('call-signature') },
+      result: { ...result, providerMetadata: google('result-signature') },
+    });
+    const v6App = new MessageList({ threadId: 'thread-1' });
+    v6App.add(jsonb(JSON.parse(JSON.stringify((listOf(built).get.all as any).aiV6.ui()))), 'input');
+
+    for (const list of [listOf(built), reload(listOf(built)), v6App]) {
+      const prompt = (await list.get.all.aiV5.llmPrompt()) as any[];
+      const parts = prompt.flatMap(m => (Array.isArray(m.content) ? m.content : []));
+      const signature = (type: string) => parts.find(p => p.type === type)?.providerOptions.google.thoughtSignature;
+
+      expect(inputs(prompt)).toEqual([RAW]);
+      expect(signature('tool-call')).toBe('call-signature');
+      expect(signature('tool-result')).toBe('result-signature');
+    }
+  });
+
   it('keeps the order when a later result message brings its own Mastra metadata', async () => {
     const list = listOf([
       ...responseMessages(),

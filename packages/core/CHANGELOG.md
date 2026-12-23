@@ -1,5 +1,68 @@
 # @mastra/core
 
+## 1.92.0-alpha.12
+
+### Minor Changes
+
+- Added the `ObservabilityReader` type and `reader` option on the observability registry config, so observability reads can be answered from somewhere other than the app's observability storage. ([#33708](https://github.com/mastra-ai/mastra/pull/33708))
+
+### Patch Changes
+
+- Fixed `agent.listSuspendedRuns()` running out of memory when many large runs are suspended. Without a `threadId`, it now reads full snapshots one run at a time instead of up to 100 at once. ([#34287](https://github.com/mastra-ai/mastra/pull/34287))
+
+- Fixed `CachingPubSub.subscribe()` replaying past events. When wrapping a transport that retains history (such as Redis Streams or Valkey Streams), subscribing without options delivered events published before the subscription. Plain fan-out subscriptions now start from the latest event, matching the documented live-only behavior. Passing `startFrom` explicitly, using a consumer `group`, and the replay APIs (`subscribeWithReplay`, `subscribeFromOffset`) behave as before. ([#34259](https://github.com/mastra-ai/mastra/pull/34259))
+
+- Fixed Gemini tool calls that returned empty objects for recursive child nodes. Mastra changes only what Gemini, or the AI SDK's Gemini conversion, rejects or ignores. Before, every schema was rewritten: `additionalProperties` and `$schema` were removed, type arrays became `nullable`, `z.any()` became a long `anyOf`, and every constraint was moved into description text. ([#33933](https://github.com/mastra-ai/mastra/pull/33933))
+
+  AI SDK 6 now preserves nullability when converting to OpenAPI. Unrestricted fields such as `z.any()` and `resumeData` accept arrays containing nulls or nested arrays.
+
+  What still changes, and why:
+
+  - A recursive schema keeps its `$ref`. Before, recursion was cut off, and Gemini then sent child nodes as empty objects. Root self-references and pointers to nested schemas now point to root-level definitions, because the AI SDK conversion only follows those. For `@ai-sdk/google` 1.x, which ignores references, Mastra expands nested references. Cycles and references beyond 128 open definitions or 256 KiB of copied definitions fall back to a plain object. Recursive unions no longer cause a stack overflow when an optional argument is null.
+  - The `allOf` that zod puts around a described `$ref` is merged into the property. With the wrapper, Gemini sent the object as a string. Mastra converts date strings in intersection members back to dates before validation. String discriminators select the matching object before Mastra removes omitted fields.
+  - A root union of objects (for example `z.discriminatedUnion`) becomes one object, because Gemini needs an object root.
+  - A tuple's `items` list becomes one `items` schema, and an array without `items` gets one. Gemini rejects both.
+  - `oneOf` becomes `anyOf`. A type array whose types carry their own keywords (for example `items` or `properties`) is split into `anyOf` branches.
+  - An `enum` or `const` that is not a non-empty string is removed, and its allowed values go into the description. A non-empty string `const` gets a matching `enum`.
+  - `pattern`, `maxLength`, number bounds, `multipleOf`, item counts, `uniqueItems` and `contains` are also described in words, because the AI SDK conversion drops them or Gemini ignores them. So are closed objects without properties, record value types, `patternProperties`, `propertyNames`, `if`/`then`/`else`, and the `duration` and `relative-json-pointer` formats, which Gemini ignores. The keywords stay in the schema. One tool's descriptions quote at most 64 KiB of nested schemas; past that, the description says that a schema was omitted. When copies made for references would pass 64 KiB, they refer to nested definitions instead.
+  - When a nullable field is sent as an `anyOf` with one other branch, its description moves into that branch. The AI SDK conversion keeps only the branch's description.
+
+  Tool arguments are still validated against the original schema. A `null` that Gemini sends for an optional field that can't be null is read as left out.
+
+- Fixed tool-result images being silently dropped when their MIME type was not lowercase (for example `IMAGE/PNG` or `Image/Png` forwarded from an HTTP `Content-Type` header). Anthropic received an empty tool result and OpenAI Responses received `input_file` instead of `input_image`, on both AI SDK v6 and v7 providers. Tool-result media types now have their type/subtype lowercased (parameters such as `charset` are kept) before conversion, so images are classified correctly and providers receive a canonical media type. ([#34256](https://github.com/mastra-ai/mastra/pull/34256))
+
+- Fixed `toModelOutput` being ignored for tools that run in the browser when Observational Memory is on. The model received the raw tool result, such as a full base64 screenshot, instead of the mapped output. ([#34310](https://github.com/mastra-ai/mastra/pull/34310))
+
+- Fixed `cloneWorkflow()` producing a workflow with an empty definition. Clones ran correctly but reported zero steps, an empty `stepGraph`, empty `serializedStepGraph` in run snapshots, and dropped nested workflow steps (including the suspended child step) from run details. Clones now carry the original's steps and serialized step graph, so the workflow list, workflow details, and run history match the original. ([#34258](https://github.com/mastra-ai/mastra/pull/34258))
+
+- Fixed `resumeStream()`, `approveToolCall()` and `declineToolCall()` failing with `AGENT_RESUME_NO_SNAPSHOT_FOUND` for a run that was suspended before its agent became durable. The run now finishes on the engine that started it. ([#34287](https://github.com/mastra-ai/mastra/pull/34287))
+
+- Fixed evented workflows hanging when a `.foreach()` step returned `null` or `undefined` for an item. The run now finishes with the same output as the default engine, for example `[10, null, undefined, 40]`, and failed or suspended runs read back from storage show plain `null`/`undefined` for those items. ([#34254](https://github.com/mastra-ai/mastra/pull/34254))
+
+- Fixed evented workflows losing `setState()` updates made inside a nested workflow that runs as a `.parallel()` or `.branch()` arm. The updates were dropped when another arm finished later. ([#34283](https://github.com/mastra-ai/mastra/pull/34283))
+
+- Fixed Gemini requests failing with HTTP 400 on the step after a Google server tool, such as Google Search, ran alongside a local tool. The thought signatures Gemini attaches to the tool call and its result are now both kept and sent back on the right part. ([#34162](https://github.com/mastra-ai/mastra/pull/34162))
+
+- Fixed a notification summary being posted twice when two dispatches run over the same due notifications at once, for example two instances whose schedulers fire the same tick, or one dispatch step that is delivered twice. Each dispatch now claims a notification's due summary before sending it, and only the dispatch that claims it summarizes it. The summary signal id is now derived from the notifications it summarizes, so a summary that is still sent twice is written as one message. ([#34290](https://github.com/mastra-ai/mastra/pull/34290))
+
+  Notifications storage gains `claimNotificationSummary({ threadId, id, now })`, a conditional write that clears `summaryAt` only while the summary is due. The PostgreSQL, LibSQL and MongoDB adapters implement it natively. Other adapters fall back to a read then a write, which is not atomic.
+
+- Fixed `OrchestrationWorker` continuing to execute newly submitted workflows after `stopWorkers()` succeeded. If a previous stop failed before the pubsub subscription was removed, the worker was still marked as stopped, so later stops skipped the leftover subscription. A failed stop now leaves the worker running, and retrying `stopWorkers()` removes the subscription. ([#34257](https://github.com/mastra-ai/mastra/pull/34257))
+
+- Fixed concise model-error log lines leaking the provider's explanation into the message string. Providers can echo submitted text (for example a content-filter error quoting the prompt), and because it was part of the message, a logger's structured-field redaction could not remove it. The ERROR/WARN line now carries only the status, error code, request id and run id, and the provider's explanation is passed as a separate `{ reason }` argument that your logger can redact. ([#34261](https://github.com/mastra-ai/mastra/pull/34261))
+
+- Fixed a durable agent run that fails after `recoverActiveRuns()` or `recoverAllDurableAgents()` restarts it never reporting the failure on its thread. Thread subscribers now see the run as failed, and the thread is free for new messages. ([#34285](https://github.com/mastra-ai/mastra/pull/34285))
+
+- Fixed subagent result references (`delegation.enableResultReferences`) breaking after a durable agent suspends and resumes. A delegation could no longer reuse an earlier result through `contextFromRefs`, and new results could get an ID that was already issued, such as a second `helperAgent-1`. References are now restored from earlier subagent results in the conversation, and new IDs continue after the highest existing one. ([#34151](https://github.com/mastra-ai/mastra/pull/34151))
+
+- Fixed runs recovered after `mastra.shutdown()` calling the model again instead of continuing the tool call that was interrupted. This happened with the in-memory store, where a saved run lost track of its active step when that step was aborted. ([#34293](https://github.com/mastra-ai/mastra/pull/34293))
+
+- Fixed the workspace type docs naming sandbox and filesystem classes that don't exist. The examples now use real providers, such as `E2BSandbox` from `@mastra/e2b`. ([#34281](https://github.com/mastra-ai/mastra/pull/34281))
+
+- Fixed `run.timeTravel()` into a `.branch()` with more than one condition. Everything after the branch was dropped: the run finished with an empty result and never ran the following steps, or, when a nested workflow suspended after the recovered step, the run stayed `suspended` with nothing left to resume and every later `resume()` failed. Steps after the branch now run with the branch's output, and the nested workflow resumes to completion. ([#34304](https://github.com/mastra-ai/mastra/pull/34304))
+- Updated dependencies [[`2f6b205`](https://github.com/mastra-ai/mastra/commit/2f6b2056293741c19f4546b3308d8ccd0ed9f995), [`9e8a12a`](https://github.com/mastra-ai/mastra/commit/9e8a12a168181c72bdca6edacb2c46c02e9c90e7)]:
+  - @mastra/schema-compat@1.5.0-alpha.4
+
 ## 1.92.0-alpha.11
 
 ### Minor Changes

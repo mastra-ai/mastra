@@ -13,8 +13,8 @@ import type {
 import type { AIV5Type, AIV6Type, MessageSource } from '../types';
 import {
   getResponseResultProviderMetadata,
-  omitResponseResultItemIds,
-  preserveResponseItemIdsOnMerge,
+  omitResultSideMetadata,
+  mergeToolResultProviderMetadata,
 } from '../utils/response-item-metadata';
 import { dropStaleToolArgsOrder } from '../utils/tool-args-order';
 import { sanitizeToolName } from '../utils/tool-name';
@@ -102,18 +102,8 @@ function mergeToolUIPartProviderMetadata(
 
   // Merge per provider namespace so a result that only sets `mastra.modelOutput` keeps
   // the call-time keys sitting beside it.
-  const merged: AIV6Type.ProviderMetadata = { ...callMetadata };
-  for (const [providerKey, resultValue] of Object.entries(resultMetadata)) {
-    const callValue = merged[providerKey];
-    merged[providerKey] = callValue ? { ...callValue, ...resultValue } : resultValue;
-  }
-
   return toMastraProviderMetadata(
-    preserveResponseItemIdsOnMerge(
-      callMetadata as Record<string, unknown>,
-      resultMetadata as Record<string, unknown>,
-      merged as Record<string, unknown>,
-    ) as AIV6Type.ProviderMetadata,
+    mergeToolResultProviderMetadata(callMetadata, resultMetadata) as AIV6Type.ProviderMetadata,
   );
 }
 
@@ -641,7 +631,7 @@ export class AIV6Adapter {
           // below), so the internal key must not ride along on the public call
           // metadata — v6's own convertToModelMessages would forward it to the
           // provider as `providerOptions.openai.resultItemId`.
-          callProviderMetadata: omitResponseResultItemIds(
+          callProviderMetadata: omitResultSideMetadata(
             dropStaleToolArgsOrder(part.providerMetadata as Record<string, unknown> | undefined, input),
           ) as typeof part.providerMetadata,
           title: part.title,

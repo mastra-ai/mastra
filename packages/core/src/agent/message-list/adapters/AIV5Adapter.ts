@@ -24,7 +24,7 @@ import type {
 import type { AIV5Type } from '../types';
 import { findToolCall } from '../utils/provider-compat';
 import { hasReplayableReasoningMetadata } from '../utils/reasoning-metadata';
-import { preserveResponseItemIdsOnMerge } from '../utils/response-item-metadata';
+import { mergeToolResultProviderMetadata } from '../utils/response-item-metadata';
 import { dropStaleToolArgsOrder, preserveToolArgsOrder } from '../utils/tool-args-order';
 import { sanitizeToolName } from '../utils/tool-name';
 import { normalizeToolOutput, unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
@@ -1115,17 +1115,13 @@ export class AIV5Adapter {
             (matchingV2Part as { providerExecuted?: boolean }).providerExecuted = resultProviderExecuted;
           }
           if (toolResultPart.providerOptions) {
-            // When the call and result carry different Responses item ids
-            // (e.g. OpenAI hosted tool_search: tsc_… call / tso_… output),
-            // keep both so next-turn replay can reference each item.
-            matchingV2Part.providerMetadata = preserveToolArgsOrder(
-              matchingV2Part.providerMetadata,
-              preserveResponseItemIdsOnMerge(
-                matchingV2Part.providerMetadata as Record<string, unknown> | undefined,
-                toolResultPart.providerOptions as Record<string, unknown> | undefined,
-                toolResultPart.providerOptions as Record<string, unknown>,
-              ) as AIV5Type.ProviderMetadata,
-            );
+            // When the call and result carry different Responses item ids or
+            // Google thought signatures, keep both so next-turn replay can
+            // give each half its own.
+            matchingV2Part.providerMetadata = mergeToolResultProviderMetadata(
+              matchingV2Part.providerMetadata as Record<string, unknown> | undefined,
+              toolResultPart.providerOptions as Record<string, unknown> | undefined,
+            ) as AIV5Type.ProviderMetadata;
             matchingV2Part.createdAt = getMastraCreatedAt(toolResultPart.providerOptions) ?? matchingV2Part.createdAt;
           }
         } else {
