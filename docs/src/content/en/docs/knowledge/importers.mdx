@@ -296,7 +296,9 @@ An item is refused when it can't be written, for example when someone changes th
 
 ## Upgrade an existing database
 
-Saving pages before their text needs one more table, `mastra_knowledge_importer_page_fills`. PostgreSQL and LibSQL databases created with the current adapter version already have it. Opening a store never adds it to an existing database. Without it, your current importers and everything else in Knowledge keep working.
+The `mastra_knowledge_importer_page_fills` table prepares for a later importer feature: saving pages first and filling in their text over later runs. That feature isn't available yet, and nothing uses the table.
+
+PostgreSQL and LibSQL databases created with the current adapter version already have the table. Opening a store never adds it to an existing database. Without it, your current importers and everything else in Knowledge keep working.
 
 Run the upgrade once for each existing database, or once for each PostgreSQL schema:
 
