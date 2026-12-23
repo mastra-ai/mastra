@@ -683,7 +683,9 @@ function toolsBuildKey(options: RebuildRunToolsOptions): string {
       scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
     },
     options.requestContextEntries !== undefined,
+    options.liveRequestContext !== undefined,
     Boolean(options.rehydrateProcessors),
+    Boolean(options.getRunMessages),
   ]);
 }
 
@@ -1037,8 +1039,17 @@ export async function rebuildRunToolsFromMastra(options: {
    * absent. See `restoreRequestContext`.
    */
   requestContext?: RequestContext;
+  /** The current caller's own context, when this process holds it. Used instead of the snapshot. */
+  liveRequestContext?: RequestContext;
   /** Restore processors for tool execution, not persistence-only rebuilds. */
   rehydrateProcessors?: boolean;
+  /**
+   * Reads the run's transcript, for a step about to run a tool call. Tools that input processors add per
+   * model step (tool search) are then rebuilt too: that model step may have run in another process.
+   */
+  getRunMessages?: () => Promise<ReturnType<MessageList['get']['all']['db']> | undefined>;
+  /** Reads the processors' `durableState` the model step saved, which outlives messages memory prunes mid-run. */
+  getProcessorState?: () => Promise<SerializableDurableState['processorState']>;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
   /** The step's own abort signal: the step stops waiting for a build another step started when it fires. */
@@ -1161,7 +1172,7 @@ async function buildRunTools(
     const resolveRequestContext = restoreRequestContext(
       requestContextEntries,
       requestContext,
-      undefined,
+      options.liveRequestContext,
       state.scopeGrant,
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
@@ -1172,6 +1183,8 @@ async function buildRunTools(
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
+    const runMessages = await options.getRunMessages?.();
+    const processorState = await options.getProcessorState?.();
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1184,6 +1197,9 @@ async function buildRunTools(
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+        runMessages,
+        processorState,
+        includeMetaTools: Boolean(options.getRunMessages),
         prepareSpanParent: restore.span,
       }),
     );

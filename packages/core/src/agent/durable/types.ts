@@ -511,6 +511,11 @@ export interface DurableToolCallInput {
   output?: unknown;
   /** Tool names enabled for the step that produced this call, or null if a processor cleared the restriction */
   activeTools?: string[] | null;
+  /**
+   * True when the step that produced this call had the tool, false when the step removed it. Absent when the
+   * step never had it, and on calls from earlier versions.
+   */
+  offered?: boolean;
   /** First-chunk clock of the step that produced this call, applied when spans end on suspend */
   completionStartTime?: Date;
   /** Time to first token of the same step, applied the same way */
