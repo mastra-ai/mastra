@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { PoolAdapter } from '../../client';
+import { PgDB } from '../../db';
 import { PostgresStore } from '../../index';
 import { workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './index';
 
@@ -118,5 +120,87 @@ describe('workflow snapshot expression index build on an existing table', () => 
       [schemaName, indexNames[0]],
     );
     expect(rows).toEqual([{ indisvalid: true }]);
+  }, 60000);
+
+  it('finishes init while an old snapshot blocks the builds, and the next init builds the indexes', async () => {
+    const validIndexes = async () => {
+      const { rows } = await admin.query<{ relname: string }>(
+        `SELECT c.relname FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relname = ANY($2) AND i.indisvalid
+          ORDER BY c.relname`,
+        [schemaName, indexNames],
+      );
+      return rows.map(row => row.relname);
+    };
+    for (const name of indexNames) {
+      await admin.query(`DROP INDEX IF EXISTS "${schemaName}"."${name}"`);
+    }
+
+    const reader = await connect();
+    // One connection, so the check below sees the session that init used.
+    const pool = new Pool({ connectionString, max: 1, options: '-c lock_timeout=45s' });
+    let init: Promise<void> | undefined;
+    try {
+      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await reader.query(`SELECT count(*) FROM ${table}`);
+
+      init = new PostgresStore({ id: 'wf-old-snapshot-store', pool, schemaName }).init();
+      const outcome = await Promise.race([
+        init.then(() => 'finished'),
+        new Promise(resolve => setTimeout(resolve, 30000, 'still blocked')),
+      ]);
+      expect(outcome).toBe('finished');
+      expect(await validIndexes()).toEqual([]);
+      expect((await pool.query('SHOW lock_timeout')).rows).toEqual([{ lock_timeout: '45s' }]);
+
+      await reader.query('ROLLBACK');
+      await new PostgresStore({ id: 'wf-old-snapshot-retry', pool, schemaName }).init();
+      expect(await validIndexes()).toEqual([...indexNames].sort());
+    } finally {
+      await reader.end();
+      await init?.catch(() => {});
+      await pool.end();
+    }
+  }, 90000);
+
+  it('waits for a blocked unique index instead of skipping it', async () => {
+    const name = 'wf_blocked_unique_idx';
+    const reader = await connect();
+    const pool = new Pool({ connectionString, max: 1 });
+    let build: Promise<boolean> | undefined;
+    try {
+      await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await reader.query(`SELECT count(*) FROM ${table}`);
+
+      build = new PgDB({ client: new PoolAdapter(pool), schemaName }).createIndex({
+        name,
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: ['workflow_name', 'run_id'],
+        unique: true,
+      });
+      // Longer than the 5s limit on indexes that can be skipped.
+      const outcome = await Promise.race([
+        build.then(() => 'finished'),
+        new Promise(resolve => setTimeout(resolve, 7000, 'waiting')),
+      ]);
+      expect(outcome).toBe('waiting');
+
+      await reader.query('ROLLBACK');
+      await build;
+      const { rows } = await admin.query(
+        `SELECT i.indisvalid FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = $1 AND c.relname = $2`,
+        [schemaName, name],
+      );
+      expect(rows).toEqual([{ indisvalid: true }]);
+    } finally {
+      await reader.end();
+      await build?.catch(() => {});
+      await pool.end();
+    }
   }, 60000);
 });
