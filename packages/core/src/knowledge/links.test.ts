@@ -164,12 +164,16 @@ describe('a new page whose name more pages share than one lookup returns', () =>
     expect(await links()).toEqual([linked.id]);
     await new Promise(resolve => setTimeout(resolve, 5));
     const add = (count: number) => Promise.all(Array.from({ length: count }, (_, i) => untitled(here.id, `new${i}`)));
+    const addElsewhere = async (count: number) => {
+      for (let i = 0; i < count; i++) await untitled(other.id, `newer${i}`);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    };
     const repair = (pages: KnowledgePage[]) =>
       repairKnowledgeLinks(storage, {
         synced: pages,
         refreshed: pages.map(page => ({ page, withDescendants: false })),
       });
-    return { storage, links, add, repair };
+    return { storage, links, add, addElsewhere, repair };
   }
 
   it('re-resolves links to the newest pages of that name in one batched repair, as one by one', async () => {
@@ -184,6 +188,20 @@ describe('a new page whose name more pages share than one lookup returns', () =>
     );
     expect(await single.links()).toEqual([]);
   });
+
+  it.each([
+    [50, 50],
+    [25, 97],
+    [1, 120],
+  ])(
+    'clears a link to a page of this scope behind %i pages of the batch and %i newer ones elsewhere',
+    async (own, newer) => {
+      const { links, add, addElsewhere, repair } = await setup(0);
+      await addElsewhere(newer);
+      await repair(await add(own));
+      expect(await links()).toEqual([]);
+    },
+  );
 
   it('refuses a batch whose own pages fill the lookup, which would hide the page a link reaches', async () => {
     const { links, add, repair } = await setup(0);
