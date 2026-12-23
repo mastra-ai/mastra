@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import { ToolSearchProcessor } from '../../../processors/processors/tool-search';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -31,7 +32,8 @@ function connect(broker: SerializingPubSub): SerializingPubSub {
   return connection;
 }
 
-const calledTools = ['find_invoice', 'delete_invoice', 'find_invoice', 'delete_invoice'];
+const agentTools = ['find_invoice', 'delete_invoice', 'find_invoice', 'delete_invoice'];
+const searchedTools = ['load_tool', 'delete_invoice', 'find_invoice', 'delete_invoice'];
 
 describe('a tool a processor removed from the step, on the evented engine', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
@@ -39,13 +41,18 @@ describe('a tool a processor removed from the step, on the evented engine', () =
     for (const fn of cleanup.splice(0).reverse()) await fn();
   });
 
-  it.each([
+  const hosts = [
     ['one process', true, 0],
     ['the starting process and 1 worker', true, 1],
     ['the starting process and 2 workers', true, 2],
     ['2 workers', false, 2],
     ['3 workers', false, 3],
-  ])('does not run with %s', async (_name, starterRunsWorkers, workers) => {
+  ] as const;
+
+  it.each([
+    ...hosts.map(host => ['of the agent', agentTools, ...host] as const),
+    ...hosts.map(host => ['another processor loaded', searchedTools, ...host] as const),
+  ])('%s does not run (%s, %s)', async (_tool, calledTools, _hosts, starterRunsWorkers, workers) => {
     const storage = new InMemoryStore();
     const broker = new SerializingPubSub();
     const cache = new InMemoryServerCache();
@@ -56,7 +63,14 @@ describe('a tool a processor removed from the step, on the evented engine', () =
         const step = prompt.filter(message => message.role === 'tool').length;
         const toolName = calledTools[step];
         const parts: LanguageModelV2StreamPart[] = toolName
-          ? [{ type: 'tool-call', toolCallId: `call-${step}`, toolName, input: '{"id":"1"}' }]
+          ? [
+              {
+                type: 'tool-call',
+                toolCallId: `call-${step}`,
+                toolName,
+                input: JSON.stringify(toolName === 'load_tool' ? { toolName: 'delete_invoice' } : { id: '1' }),
+              },
+            ]
           : [
               { type: 'text-start', id: 't' },
               { type: 'text-delta', id: 't', delta: 'Done.' },
@@ -94,8 +108,14 @@ describe('a tool a processor removed from the step, on the evented engine', () =
         name: 'Billing',
         instructions: 'Find invoices.',
         model,
-        tools: { find_invoice: tool('find_invoice'), delete_invoice: tool('delete_invoice') },
+        tools: {
+          find_invoice: tool('find_invoice'),
+          ...(calledTools === agentTools ? { delete_invoice: tool('delete_invoice') } : {}),
+        },
         inputProcessors: [
+          ...(calledTools === searchedTools
+            ? [new ToolSearchProcessor({ tools: { delete_invoice: tool('delete_invoice') } })]
+            : []),
           {
             id: 'remove-delete',
             processInputStep: ({ tools }) => {
@@ -126,6 +146,6 @@ describe('a tool a processor removed from the step, on the evented engine', () =
     for await (const _chunk of output.fullStream);
 
     expect(await output.text).toBe('Done.');
-    expect(executed).toEqual(['find_invoice', 'find_invoice']);
+    expect(executed).toEqual(calledTools.filter(name => name === 'find_invoice'));
   });
 });

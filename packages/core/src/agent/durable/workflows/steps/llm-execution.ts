@@ -1218,6 +1218,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // 5. Prepare tools - cast through unknown as CoreTool and ToolSet are structurally compatible at runtime
             let currentModel = model;
             let currentTools = tools as unknown as ToolSet;
+            // Set when a processor chose this step's tools, so a tool missing from them was not offered.
+            let processorsSetTools = false;
             let currentToolChoice = execOptions.toolChoice as ToolChoice<ToolSet> | undefined;
             let currentActiveTools = execOptions.activeTools;
             // Per-entry settings shallow-merge over call-time settings, timeout
@@ -1535,6 +1537,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   writer: inputStepWriter,
                 });
                 ownership?.throwIfLost();
+                processorsSetTools = !!processInputStepResult.tools && processInputStepResult.tools !== currentTools;
                 const merged = composeStepInput(
                   {
                     messageId: currentMessageId,
@@ -3125,7 +3128,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       activeTools: currentActiveTools ?? null,
                       offered: hasTool(currentTools, payload.toolName)
                         ? true
-                        : hasTool(tools, payload.toolName)
+                        : processorsSetTools || hasTool(tools, payload.toolName)
                           ? false
                           : undefined,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
