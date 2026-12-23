@@ -9,6 +9,7 @@ import { readKnowledgeItemLinks } from './explorer-pages';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import {
   KnowledgeLinkRefreshIncompleteError,
+  KnowledgeLinkRepairUnsupportedError,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   refreshKnowledgeItemLinks,
   refreshKnowledgeLinksTo,
@@ -125,6 +126,98 @@ describe('a renamed page with more linkers than one refresh takes', () => {
     expect(repaired.deferred).toEqual(ids.slice(100));
     expect(await target({ id: ids[99]! })).toBeNull();
     expect(await target({ id: ids[100]! })).toBe(home.id);
+  });
+});
+
+describe('a new page whose name more pages share than one lookup returns', () => {
+  /** `old` pages named "Untitled" in another scope, then one here that a page links by name. */
+  async function setup(old: number) {
+    const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const scopeOf = async (address: string) =>
+      (
+        await storage.materializeScope({
+          address,
+          declaration: 'org:$orgId',
+          name: address,
+          parentId: null,
+          provenance,
+        })
+      ).scope;
+    const other = await scopeOf('org:other');
+    const here = await scopeOf('org:acme');
+    const untitled = (parentId: string, key: string) =>
+      storage.createPage({ parentId, key, name: 'Untitled', provenance });
+    for (let i = 0; i < old; i++) await untitled(other.id, `u${i}`);
+    // Pages are looked up newest first.
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const linked = await untitled(here.id, 'linked');
+    const linker = await storage.createPage({
+      parentId: here.id,
+      key: 'linker',
+      name: 'Linker',
+      body: '[[Untitled]]',
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, linker);
+    const links = async () =>
+      (await storage.listPageLinks({ pageIds: [linker.id], read: 'all', direction: 'out' })).map(link => link.toPageId);
+    expect(await links()).toEqual([linked.id]);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const add = (count: number) => Promise.all(Array.from({ length: count }, (_, i) => untitled(here.id, `new${i}`)));
+    const addElsewhere = async (count: number) => {
+      for (let i = 0; i < count; i++) await untitled(other.id, `newer${i}`);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    };
+    const repair = (pages: KnowledgePage[]) =>
+      repairKnowledgeLinks(storage, {
+        synced: pages,
+        refreshed: pages.map(page => ({ page, withDescendants: false })),
+      });
+    return { storage, links, add, addElsewhere, repair };
+  }
+
+  it('re-resolves links to the newest pages of that name in one batched repair, as one by one', async () => {
+    const batched = await setup(120);
+    await batched.repair(await batched.add(1));
+    // Two pages here are named "Untitled" now, so the name alone links neither.
+    expect(await batched.links()).toEqual([]);
+
+    const single = await setup(120);
+    await expect(refreshKnowledgeLinksTo(single.storage, await single.add(1))).rejects.toBeInstanceOf(
+      KnowledgeLinkRefreshIncompleteError,
+    );
+    expect(await single.links()).toEqual([]);
+  });
+
+  it.each([
+    [50, 50],
+    [25, 97],
+    [1, 120],
+  ])(
+    'clears a link to a page of this scope behind %i pages of the batch and %i newer ones elsewhere',
+    async (own, newer) => {
+      const { links, add, addElsewhere, repair } = await setup(0);
+      await addElsewhere(newer);
+      await repair(await add(own));
+      expect(await links()).toEqual([]);
+    },
+  );
+
+  it('refuses a batch whose own pages fill the lookup, which would hide the page a link reaches', async () => {
+    const { links, add, repair } = await setup(0);
+    await expect(repair(await add(99))).resolves.toBeDefined();
+    expect(await links()).toEqual([]);
+
+    const full = await setup(0);
+    await expect(full.repair(await full.add(100))).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
+  });
+
+  it('refuses a batch whose own pages fill the lookup of their scope, whatever newer pages exist elsewhere', async () => {
+    const { add, addElsewhere, repair } = await setup(0);
+    const pages = await add(100);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await addElsewhere(5);
+    await expect(repair(pages)).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
   });
 });
 
