@@ -394,6 +394,73 @@ describe('provisioning protocol', () => {
         expect(logs.warn).toEqual([expect.stringContaining('are still being removed')]);
       });
 
+      it('leaves a recreated index alone when another delete finishes first', async () => {
+        const name = uniqueName('overlap');
+        await readyManaged(name);
+        // `b` finishes the same delete and creates the index again right before `a` lists the search indexes.
+        const list = (a as any).listSearchIndexRows.bind(a);
+        let newId: string | undefined;
+        (a as any).listSearchIndexRows = async (collection: unknown, only: string | undefined, phase: string) => {
+          if (phase === 'delete' && !newId) {
+            await b.deleteIndex({ indexName: name });
+            await b.createIndex({ indexName: name, dimension: 4 });
+            newId = await listedId(db, name, `${name}_vector_index`);
+          }
+          return list(collection, only, phase);
+        };
+        try {
+          await a.deleteIndex({ indexName: name });
+        } finally {
+          delete (a as any).listSearchIndexRows;
+        }
+        expect(newId).toBeDefined();
+        expect(await listedId(db, name, `${name}_vector_index`)).toBe(newId);
+        expect((await entry(name))?.deleting).toBeUndefined();
+      });
+
+      describe.each([
+        ['listing', 'list'],
+        ['dropping', 'drop'],
+      ])('when %s its search indexes fails', (_label, step) => {
+        const failWith = (error: Error) =>
+          hooks(
+            a,
+            step === 'list'
+              ? {
+                  listSearchIndexesStub: (_n: string | undefined, phase: string) => {
+                    if (phase === 'delete') throw error;
+                    return undefined;
+                  },
+                }
+              : { beforeSearchIndexDrop: () => Promise.reject(error) },
+          );
+
+        it.each([
+          { code: 13, codeName: 'Unauthorized', message: 'not authorized on db to execute command' },
+          { code: 8000, codeName: 'AtlasError', message: 'user is not allowed to do action [listSearchIndexes]' },
+        ])('drops the collection and warns if the user has no permission ($codeName)', async error => {
+          const name = uniqueName('forbidden');
+          await readyManaged(name);
+          const logs = captureLogs(a);
+          failWith(new MongoServerError(error));
+          await a.deleteIndex({ indexName: name });
+          expect(await entry(name)).toBeNull();
+          expect(await db.listCollections({ name }).toArray()).toEqual([]);
+          expect(logs.warn).toEqual([expect.stringContaining('not allowed to')]);
+        });
+
+        it('throws any other error and finishes on a retry', async () => {
+          const name = uniqueName('otherr');
+          await readyManaged(name);
+          failWith(new MongoServerError({ code: 8000, codeName: 'AtlasError', message: 'internal error' }));
+          await expect(a.deleteIndex({ indexName: name })).rejects.toThrow('internal error');
+          expect(await db.listCollections({ name }).toArray()).toHaveLength(1);
+          checker.restoreHooks();
+          await a.deleteIndex({ indexName: name });
+          expect(await entry(name)).toBeNull();
+        });
+      });
+
       it('keeps the collection when another index starts using it during the wait', async () => {
         const name = uniqueName('attached');
         const ids = await readyManaged(name);
