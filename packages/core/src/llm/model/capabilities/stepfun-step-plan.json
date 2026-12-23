@@ -1,18 +1,31 @@
 {
-  "attachment": ["step-3.7-flash", "step-5", "stepaudio-2.5-chat"],
-  "temperature": ["step-3.5-flash", "step-3.5-flash-2603", "step-3.7-flash", "step-5", "stepaudio-2.5-chat"],
-  "structuredOutput": ["step-3.5-flash", "step-3.5-flash-2603", "step-3.7-flash", "step-5"],
+  "attachment": ["deepseek-v4.1-flash", "step-3.7-flash", "step-5", "stepaudio-2.5-chat"],
+  "temperature": [
+    "deepseek-v4.1-flash",
+    "step-3.5-flash",
+    "step-3.5-flash-2603",
+    "step-3.7-flash",
+    "step-5",
+    "stepaudio-2.5-chat"
+  ],
+  "structuredOutput": ["deepseek-v4.1-flash", "step-3.5-flash", "step-3.5-flash-2603", "step-3.7-flash", "step-5"],
   "reasoning": {
+    "step-3.5-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "step-3.7-flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "step-3.5-flash-2603": [
-      {
-        "type": "effort",
-        "values": ["low", "high"]
       }
     ],
     "step-5": [
@@ -21,7 +34,7 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "step-3.5-flash": [
+    "step-3.5-flash-2603": [
       {
         "type": "effort",
         "values": ["low", "high"]

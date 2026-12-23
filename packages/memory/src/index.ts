@@ -3825,6 +3825,7 @@ ${workingMemory}`;
           messages: messageList.get.all.db(),
           systemMessages: messageList.getAllSystemMessages(),
           state: {},
+          durableState: {},
           retryCount: 0,
           abort: reason => {
             throw new Error(reason);

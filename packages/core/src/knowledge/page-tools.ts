@@ -40,6 +40,7 @@ import {
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
+import { parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -379,7 +380,11 @@ function writesSequences(storage: KnowledgeStorage): boolean {
 function sequenceTime(tool: string, field: string, value: string | undefined): Date | undefined {
   if (value === undefined) return undefined;
   const time = parseKnowledgeSequenceTime(value);
-  if (!time) throw new Error(`${tool}: ${field} must be an ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.`);
+  if (!time)
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_DATE_INVALID',
+      `${tool}: ${field} must be an ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.`,
+    );
   return time;
 }
 
@@ -419,7 +424,8 @@ async function itemWriteSchema(host: KnowledgePageToolHost, sequence: KnowledgeS
   if (sequence.itemSchema === null) return null;
   const resolved = (await host.schemas?.schema(sequence.itemSchema)) ?? null;
   if (!resolved) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_SEQUENCE_SCHEMA_MISSING',
       `knowledge_sequence: this sequence's item schema "${sequence.itemSchema}" is no longer in Knowledge config, so its items can't be written until it is back.`,
     );
   }
@@ -714,19 +720,22 @@ async function createKnowledgePageAtPath(
     .reverse()
     .map(page => page.key);
   const problem = knowledgePagePathProblem(titles, parentKeys.length, knowledgeLimits(run.storage).pageDepth);
-  if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
+  if (problem)
+    throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_PATH_INVALID', `Page name "${name}" is a path, but ${problem}.`);
   if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_PATH_INVALID',
       `Page name "${name}" is a path, but parent "${parent.name}" (or one of its parents) has no key, so the path can't be followed from it.`,
     );
   }
   const keys = titles.map(knowledgeImportKey);
   const leafKey = args.key ?? keys.at(-1)!;
   const keyProblem = knowledgePageKeyProblem(leafKey);
-  if (keyProblem) throw new Error(keyProblem);
+  if (keyProblem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', keyProblem);
   const long = [...keys.slice(0, -1), leafKey].find(pageKey => [...pageKey].length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
   if (long !== undefined) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_PATH_INVALID',
       `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
     );
   }
@@ -734,7 +743,8 @@ async function createKnowledgePageAtPath(
   // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
   const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
   if (address && knowledgeLinkRefKey(ref).length > knowledgeLimits(run.storage).linkRefLength) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_PATH_INVALID',
       `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${knowledgeLimits(run.storage).linkRefLength} a [[link]] can reach; use shorter titles or key.`,
     );
   }
@@ -749,17 +759,27 @@ async function createKnowledgePageAtPath(
     if (!(await run.storage.getPageByPath({ scopeId: chain.at(-1)!.id, path, read: run.read }))) break;
     // A page under an existing parent with the leaf's key: only possible when every parent exists.
     if (path === paths.at(-1)) {
-      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_PATH_TAKEN',
+        `"${name}" already exists at that path; edit it, or pick another name or key.`,
+      );
     }
     found++;
   }
   // A title may hold "|", but a page this creates may not take it into its key; existing parents keep theirs.
   for (const path of paths.slice(found)) {
     const separatorProblem = knowledgePageKeySeparatorProblem(path.at(-1)!);
-    if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
+    if (separatorProblem)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_PATH_INVALID',
+        `Page name "${name}" is a path, but ${separatorProblem}`,
+      );
   }
   const changed = (segments: string[]) =>
-    new Error(`"${segments.join('/')}" changed while "${name}" was being created; try again.`);
+    new KnowledgeToolInputError(
+      'KNOWLEDGE_PAGE_PATH_CHANGED',
+      `"${segments.join('/')}" changed while "${name}" was being created; try again.`,
+    );
   const isConflict = (error: unknown) => (error as Error | undefined)?.name === 'KnowledgePageKeyConflictError';
   const write = async (storage: KnowledgeStorage) => {
     const made: KnowledgePage[] = [];
@@ -775,7 +795,11 @@ async function createKnowledgePageAtPath(
       create: async (under, key, title, path) => {
         // A parent the check above found may be gone by now; the folder made in its place takes no "|" key.
         const separatorProblem = knowledgePageKeySeparatorProblem(key);
-        if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
+        if (separatorProblem)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_PAGE_PATH_INVALID',
+            `Page name "${name}" is a path, but ${separatorProblem}`,
+          );
         try {
           const page = await storage.createPage({ parentId: under.id, key, name: title, body: '', provenance });
           made.push(page);
@@ -806,7 +830,10 @@ async function createKnowledgePageAtPath(
       return { created, made };
     } catch (error) {
       if (!isConflict(error)) throw error;
-      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_PAGE_PATH_TAKEN',
+        `"${name}" already exists at that path; edit it, or pick another name or key.`,
+      );
     }
   };
   return run.storage.getCapabilities().supportsTransactions ? run.storage.transaction(write) : write(run.storage);
@@ -2151,15 +2178,23 @@ function writtenBody(
   if (args.body !== undefined) {
     const written = args.body.split('\n').filter(line => line.trim());
     if (written.length && written.every(line => NUMBERED_LINE.test(line))) {
-      throw new Error(
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_BODY_LINE_NUMBERS',
         `This body still has the line numbers a ${read} put in front of each line ("12│"). Write the text without them.`,
       );
     }
   }
   if (args.range) {
-    if (args.body === undefined) throw new Error('range needs body: the text that replaces those lines.');
+    if (args.body === undefined)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_BODY_REQUIRED',
+        'range needs body: the text that replaces those lines.',
+      );
     if (args.expectedVersion === undefined) {
-      throw new Error('A range write needs expectedVersion, the version the range was read at.');
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_VERSION_REQUIRED',
+        'A range write needs expectedVersion, the version the range was read at.',
+      );
     }
     // At another version the store refuses the write anyway; the range only means something at this one.
     if (args.expectedVersion !== page.version) return { body: args.body };
@@ -2167,11 +2202,15 @@ function writtenBody(
     let start = lines.startOffset(args.range.start);
     let end = lines.endOffset(args.range.end);
     if (start > end) {
-      throw new Error(`The range starts after it ends. Pass the range a ${read} returned.`);
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_INVALID',
+        `The range starts after it ends. Pass the range a ${read} returned.`,
+      );
     }
     // A read from `start` returns at most this window, so a wider range can't be one a read gave.
     if (end > knowledgeBodyWindow(lines, start, stored.length, maxTokens).end) {
-      throw new Error(
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_RANGE_INVALID',
         `Lines ${args.range.start.line}–${args.range.end.line} run past what one ${read} from line ${args.range.start.line} shows, so this can't be a range a read gave you. ` +
           'Edit the body part by part: write each part back with the range its own read returned.',
       );
@@ -2189,7 +2228,8 @@ function writtenBody(
     };
   }
   if (args.body !== undefined && estimateTokenCount(stored) > maxTokens) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_BODY_REPLACE_TOO_LARGE',
       `This page's body is ${stored.length} characters, more than one ${read} returns, and a body write without a range replaces all of it. ` +
         (canRead
           ? 'Write back only the lines you read, with the range that read returned and its expectedVersion; ' +
@@ -2233,7 +2273,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       (host.allowBulkEdits
         ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
         : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
-      '`scope` is only for where content lands (create, move destination); an edit takes none or the page\'s own scope (any other is refused; use op "move" to change scope), and merges take none. ' +
+      '`scope` is only for where content lands (create, move destination); an edit takes none or the page\'s own scope (any other is refused; use op "move" to change scope), and likewise only its current `parent` and `key`, and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
       type: 'object',
@@ -2335,35 +2375,54 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
     execute: async (input, context) => {
       const args = input as PageInput;
       if (host.requireExpectedVersion && (args.page || args.op !== 'write') && args.expectedVersion === undefined) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_EXPECTED_VERSION_REQUIRED',
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
-      if (hasPageFacts(args) && args.op !== 'write') throw new Error('Page facts require a write.');
+      if (hasPageFacts(args) && args.op !== 'write')
+        throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_FACTS_NOT_WRITE', 'Page facts require a write.');
       if (args.sequence && (args.op !== 'write' || args.page)) {
-        throw new Error('knowledge_page: sequence is taken only when creating a page.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEQUENCE_NOT_CREATE',
+          'knowledge_page: sequence is taken only when creating a page.',
+        );
       }
       if (!host.allowBulkEdits && (args.withChildren !== undefined || args.expectedPages !== undefined)) {
-        throw new Error('withChildren and expectedPages need tools.write.allowBulkEdits in the Knowledge config.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_BULK_DELETE_DISABLED',
+          'withChildren and expectedPages need tools.write.allowBulkEdits in the Knowledge config.',
+        );
       }
-      if (args.withChildren && args.op !== 'delete') throw new Error('withChildren only applies to op "delete".');
+      if (args.withChildren && args.op !== 'delete')
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_BULK_DELETE_NOT_DELETE',
+          'withChildren only applies to op "delete".',
+        );
       if (args.withChildren && args.expectedPages === undefined) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_BULK_DELETE_COUNT_REQUIRED',
           'withChildren needs expectedPages: how many pages you expect to delete, the page itself included.',
         );
       }
       if (args.occurredAt !== undefined && args.op !== 'write') {
-        throw new Error('knowledge_page: occurredAt is taken only when writing a page.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_OCCURRED_AT_NOT_WRITE',
+          'knowledge_page: occurredAt is taken only when writing a page.',
+        );
       }
       if (args.occurredAt === null && !args.page) {
-        throw new Error('knowledge_page: occurredAt null clears it on an edit; leave it out when creating a page.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_OCCURRED_AT_CLEAR_ON_CREATE',
+          'knowledge_page: occurredAt null clears it on an edit; leave it out when creating a page.',
+        );
       }
       const occurredAt =
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
       // Checked before the run starts, which can create held scope pages.
       const separatorProblem =
         args.op === 'write' && args.key !== undefined && knowledgePageKeySeparatorProblem(args.key);
-      if (separatorProblem) throw new Error(separatorProblem);
+      if (separatorProblem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
@@ -2423,9 +2482,6 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.parent || args.key) {
-            throw new Error('Editing a page takes no parent or key; use op "move" to relocate it.');
-          }
           if (
             args.name === undefined &&
             args.description === undefined &&
@@ -2433,11 +2489,15 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             occurredAt === undefined &&
             !hasPageFacts(args)
           ) {
-            throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_EDIT_EMPTY',
+              'Editing a page needs at least one of name, description, body or occurredAt.',
+            );
           }
           // A scope naming the page's own home (by address or id) is redundant, so it's ignored; any other is a move.
           const notItsScope = (address: string) =>
-            new Error(
+            new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_EDIT_PLACEMENT',
               `"${args.page}" lives in scope "${address}"; editing it takes that scope or none. Use op "move" to relocate it.`,
             );
           const checkScope = async (home: KnowledgePage) => {
@@ -2445,7 +2505,19 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
             if (!named?.isScope || named.id !== home.id) throw notItsScope(home.address ?? home.id);
           };
-          if (args.scope) {
+          // The same goes for a parent or key that says where the page already is.
+          const notItsPlace = () =>
+            new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_EDIT_PLACEMENT',
+              'Editing a page takes only its current parent and key, or neither; use op "move" to relocate it.',
+            );
+          const checkPlace = async (current: KnowledgePage) => {
+            if (args.key && args.key !== current.key) throw notItsPlace();
+            if (!args.parent) return;
+            const named = await run.page(args.parent, undefined, { createsNothing: true }).catch(() => undefined);
+            if (!named || named.id !== current.parentId) throw notItsPlace();
+          };
+          if (args.scope || args.parent || args.key) {
             // Checked before the lookup below can create a held scope left for its first write, so a refused
             // edit leaves it uncreated.
             const existing = await run
@@ -2457,17 +2529,30 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               // points into. The lookup and the check after it still decide whether the edit is allowed.
               const addresses = run.addressesOf(args.page);
               if (!addresses.length) throw existing;
-              const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
-              const scope = (named?.isScope && named.address) || args.scope;
-              if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+              if (args.parent || args.key) {
+                // The page isn't there to compare with, but a path reference says its key and parent itself.
+                const parsed = args.page.includes('#') ? parseKnowledgePageRef(args.page) : undefined;
+                if (!parsed) throw notItsPlace();
+                const above = parsed.path.slice(0, -1);
+                const parent = above.length ? `${parsed.scope}#${above.join('/')}` : parsed.scope;
+                if (args.key && args.key !== parsed.path.at(-1)) throw existing;
+                if (args.parent && args.parent !== parent) throw existing;
+              }
+              if (args.scope) {
+                const named = await run.page(args.scope, undefined, { createsNothing: true }).catch(() => undefined);
+                const scope = (named?.isScope && named.address) || args.scope;
+                if (!addresses.includes(scope)) throw notItsScope(addresses[0]!);
+              }
             } else {
               await checkScope(await run.scopeOf(existing));
+              await checkPlace(existing);
             }
           }
           const page = await run.page(args.page, 'editor');
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');
           await checkScope(home);
+          await checkPlace(page);
           if (
             page.isScope &&
             (hasPageFacts(args) ||
@@ -2475,7 +2560,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               args.description !== undefined ||
               occurredAt !== undefined)
           ) {
-            throw new Error(
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_SCOPE_PAGE_BODY_ONLY',
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
             );
           }
@@ -2506,7 +2592,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
           return done(updated, { links: args.body === undefined ? undefined : await bodyLinks(updated) });
         }
-        if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
+        if (!args.scope || !args.name)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_PAGE_CREATE_FIELDS_REQUIRED',
+            'Creating a page needs scope and name.',
+          );
         const isPath = args.name.includes('/');
         // A path create into a held scope not created yet creates it in the path's own write, so a refused
         // path leaves no empty scope behind.
@@ -2520,7 +2610,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
           parent = args.parent ? await run.page(args.parent) : scope;
           if (parent.id !== scope.id && parent.scopeId !== scope.id) {
-            throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PARENT_SCOPE_MISMATCH',
+              `Parent "${args.parent}" is not in scope "${args.scope}".`,
+            );
           }
         }
         const orderBy = args.sequence?.orderBy;
@@ -2530,7 +2623,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
           if (!(await host.schemas?.schema(itemSchema))) {
             const known = (await host.schemas?.names()) ?? [];
-            throw new Error(
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PROPERTY_SCHEMA_UNKNOWN',
               `knowledge_page: no property schema is named "${itemSchema}"; ${known.length ? `Knowledge config has ${known.map(name => `"${name}"`).join(', ')}` : 'Knowledge config has none'}.`,
             );
           }
@@ -2577,13 +2671,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         return done(created, { links: await bodyLinks(created), madeParents: made });
       }
 
-      if (!args.page) throw new Error(`op "${args.op}" needs page.`);
+      if (!args.page) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_REQUIRED', `op "${args.op}" needs page.`);
       const page = await run.page(args.page, undefined, { refusesScope: true });
       if (page.isScope) throw new KnowledgeScopePageRefusedError(args.page);
       const home = await run.scopeOf(page);
       const template = await host.runtime.templatePageRef(page);
       if (template) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_DECLARED_PAGE_FIXED',
           `"${template}" is declared in config; change the scope's pages to ${args.op === 'move' ? 'move' : 'remove'} it.`,
         );
       }
@@ -2615,7 +2710,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
         } catch (error) {
           if (error instanceof KnowledgePageHasChildrenError) {
-            throw new Error(
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_HAS_CHILDREN',
               host.allowBulkEdits
                 ? await knowledgePageHasChildrenMessage(storage, page)
                 : `"${page.name}" has child pages; move or delete them first.`,
@@ -2632,7 +2728,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
 
       if (args.op === 'move') {
-        if (!args.scope) throw new Error('Moving a page needs the destination scope.');
+        if (!args.scope)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_PAGE_MOVE_SCOPE_REQUIRED',
+            'Moving a page needs the destination scope.',
+          );
         const crossScope = args.scope !== home.address;
         const destination = crossScope
           ? await run.targetScope(args.scope, 'owner', 'Moving a page across scopes')
@@ -2640,7 +2740,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         await run.require(home, crossScope ? 'owner' : 'editor', 'Moving a page');
         const parent = args.parent ? await run.page(args.parent) : destination;
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
-          throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_PARENT_SCOPE_MISMATCH',
+            `Parent "${args.parent}" is not in scope "${args.scope}".`,
+          );
         }
         const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
@@ -2653,7 +2756,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         return done(moved);
       }
 
-      if (!args.into) throw new Error('Merging needs into: the page that remains.');
+      if (!args.into)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MERGE_TARGET_REQUIRED',
+          'Merging needs into: the page that remains.',
+        );
       const target = await run.page(args.into, 'editor', { refusesScope: true });
       await run.require(home, 'owner', 'Merging a page away');
       const targetHome = await run.scopeOf(target);
@@ -2735,7 +2842,10 @@ function noteTool(host: KnowledgePageToolHost) {
       const stamps = async (action: string, home?: KnowledgePage) => {
         if (!args.scope?.length) {
           if (home) return [home.id];
-          throw new Error(`${action} needs scope: the stamp scopes.`);
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_NOTE_STAMP_REQUIRED',
+            `${action} needs scope: the stamp scopes.`,
+          );
         }
         const scopes: KnowledgePage[] = [];
         for (const address of new Set(args.scope)) scopes.push(await run.targetScope(address, 'contributor', action));
@@ -2743,9 +2853,11 @@ function noteTool(host: KnowledgePageToolHost) {
       };
 
       if (args.op === 'add') {
-        if (!args.page || !args.text) throw new Error('Adding a note needs page and text.');
+        if (!args.page || !args.text)
+          throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_FIELDS_REQUIRED', 'Adding a note needs page and text.');
         const when = args.when ? new Date(args.when) : undefined;
-        if (when && Number.isNaN(when.getTime())) throw new Error(`Invalid when: "${args.when}".`);
+        if (when && Number.isNaN(when.getTime()))
+          throw new KnowledgeToolInputError('KNOWLEDGE_DATE_INVALID', `Invalid when: "${args.when}".`);
         const page = await run.page(args.page, 'contributor');
         const home = await run.scopeOf(page);
         await run.require(home, 'contributor', 'Adding a note');
@@ -2767,7 +2879,7 @@ function noteTool(host: KnowledgePageToolHost) {
         };
       }
 
-      if (!args.note) throw new Error(`op "${args.op}" needs note.`);
+      if (!args.note) throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_REQUIRED', `op "${args.op}" needs note.`);
       const { note, page } = await visibleNote(run, args.note);
       await run.require(
         await run.scopeOf(page),
@@ -3309,13 +3421,26 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const args = input as SequenceWriteInput;
       const agentId = (context as KnowledgeRunContext | undefined)?.agent?.agentId;
       if (!agentId)
-        throw new Error("knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.");
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEQUENCE_AGENT_REQUIRED',
+          "knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.",
+        );
       // Checked before the run starts, so a malformed call materializes no scope.
-      if (args.op === 'append' && !args.in) throw new Error('Appending an item needs in: the sequence page.');
+      if (args.op === 'append' && !args.in)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEQUENCE_TARGET_REQUIRED',
+          'Appending an item needs in: the sequence page.',
+        );
       if (args.op !== 'append' && (!args.item || args.version === undefined))
-        throw new Error(`op "${args.op}" needs item and version.`);
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEQUENCE_ITEM_VERSION_REQUIRED',
+          `op "${args.op}" needs item and version.`,
+        );
       if ([args.position, args.after, args.before].filter(field => field !== undefined).length > 1)
-        throw new Error('knowledge_sequence: give at most one of position, after and before.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEQUENCE_POSITION_CONFLICT',
+          'knowledge_sequence: give at most one of position, after and before.',
+        );
       let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const sequences = run.storage.sequences;
@@ -3368,11 +3493,19 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       // An item by its ref, on `page` when given; unknown and unreadable read the same.
       const itemAt = async (ref: string, on?: KnowledgePage) => {
         const match = ITEM_REF.exec(ref);
-        if (!match) throw new Error(`"${ref}" is not an item ref (\`<page ref>@<id>\`).`);
+        if (!match)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SEQUENCE_ITEM_REF_INVALID',
+            `"${ref}" is not an item ref (\`<page ref>@<id>\`).`,
+          );
         const { page, sequence } = on
           ? { page: on, sequence: (await sequenceOf(run, on))! }
           : await sequencePage(match[1]!);
-        if (on && (await run.page(match[1]!)).id !== on.id) throw new Error(`Item "${ref}" is on another sequence.`);
+        if (on && (await run.page(match[1]!)).id !== on.id)
+          throw new KnowledgeToolInputError(
+            'KNOWLEDGE_SEQUENCE_ITEM_ELSEWHERE',
+            `Item "${ref}" is on another sequence.`,
+          );
         const item = await sequences.getItem({ sequenceId: page.id, id: match[2]!, read: run.read });
         if (!item) throw new KnowledgeNotFoundError(ref);
         return { page, sequence, item };

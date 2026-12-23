@@ -33,12 +33,10 @@ const toolResultOutput = (output: any) => {
 };
 
 describe('aiV5ModelMessageToV2PromptMessage stable tool payload key order', () => {
-  it('serializes tool-call input independent of key order, recursing into objects and keeping array order', () => {
-    const a = toolCallInput({ query: 'x', limit: 5, filter: { b: 1, a: [{ z: 1, y: 2 }, 3] } });
-    const b = toolCallInput({ filter: { a: [{ y: 2, z: 1 }, 3], b: 1 }, limit: 5, query: 'x' });
+  it('sends tool-call input in the key order it was written', () => {
+    const input = { query: 'x', limit: 5, filter: { b: 1, a: [{ z: 1, y: 2 }, 3] } };
 
-    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
-    expect(JSON.stringify(a)).toBe('{"filter":{"a":[{"y":2,"z":1},3],"b":1},"limit":5,"query":"x"}');
+    expect(JSON.stringify(toolCallInput(input))).toBe(JSON.stringify(input));
   });
 
   it('serializes json and error-json tool-result values independent of key order', () => {
@@ -64,16 +62,16 @@ describe('aiV5ModelMessageToV2PromptMessage stable tool payload key order', () =
   });
 
   it('keeps an own __proto__ key as data', () => {
-    const input = toolCallInput(JSON.parse('{"b":1,"__proto__":{"x":1},"a":2}')) as Record<string, unknown>;
+    const { value } = toolResultOutput({ type: 'json', value: JSON.parse('{"b":1,"__proto__":{"x":1},"a":2}') });
 
-    expect(Object.prototype.hasOwnProperty.call(input, '__proto__')).toBe(true);
-    expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
-    expect(JSON.stringify(input)).toBe('{"__proto__":{"x":1},"a":2,"b":1}');
+    expect(Object.prototype.hasOwnProperty.call(value, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+    expect(JSON.stringify(value)).toBe('{"__proto__":{"x":1},"a":2,"b":1}');
   });
 
   it('does not mutate the source message', () => {
     const original = { query: 'x', limit: 5 };
-    toolCallInput(original);
+    toolResultOutput({ type: 'json', value: original });
 
     expect(Object.keys(original)).toEqual(['query', 'limit']);
   });
@@ -109,26 +107,26 @@ describe('MessageList llmPrompt after a jsonb round-trip (#26828)', () => {
     return list;
   };
 
-  const toolPayloads = (prompt: any[]) =>
+  const toolResults = (prompt: any[]) =>
     prompt
       .flatMap(m => (typeof m.content === 'string' ? [] : m.content))
-      .filter((p: any) => p.type === 'tool-call' || p.type === 'tool-result')
-      .map((p: any) => JSON.stringify(p.type === 'tool-call' ? p.input : p.output));
+      .filter((p: any) => p.type === 'tool-result')
+      .map((p: any) => JSON.stringify(p.output));
 
-  it('produces identical tool payload bytes before and after restoring from jsonb-ordered state', async () => {
+  it('produces identical tool result bytes before and after restoring from jsonb-ordered state', async () => {
     const list = buildList();
     const restored = new MessageList({ threadId: 'thread-1' }).deserialize(
       jsonbOrder(JSON.parse(JSON.stringify(list.serialize()))) as ReturnType<MessageList['serialize']>,
     );
 
-    const before = toolPayloads(await list.get.all.aiV5.llmPrompt());
-    const after = toolPayloads(await restored.get.all.aiV5.llmPrompt());
-    expect(before).toHaveLength(2);
+    const before = toolResults(await list.get.all.aiV5.llmPrompt());
+    const after = toolResults(await restored.get.all.aiV5.llmPrompt());
+    expect(before).toHaveLength(1);
     expect(after).toEqual(before);
 
-    const beforeV6 = toolPayloads(await list.get.all.aiV6.llmPrompt());
-    const afterV6 = toolPayloads(await restored.get.all.aiV6.llmPrompt());
-    expect(beforeV6).toHaveLength(2);
+    const beforeV6 = toolResults(await list.get.all.aiV6.llmPrompt());
+    const afterV6 = toolResults(await restored.get.all.aiV6.llmPrompt());
+    expect(beforeV6).toHaveLength(1);
     expect(afterV6).toEqual(beforeV6);
   });
 });

@@ -1,7 +1,11 @@
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
 import type { RequestContext } from '../../request-context';
+import { resolveRunFence } from '../../storage/run-fencing';
+import type { RunFence } from '../../storage/run-fencing';
+import type { WorkflowRunState } from '../../workflows/types';
 import type { MessageList } from '../message-list';
+import type { SerializedMessageListState } from '../message-list/state';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
@@ -16,22 +20,36 @@ import { resolveRunMemory } from './utils/resolve-runtime';
  */
 export const CONSUMED_SIGNAL_IDS_KEY = 'consumedSignalIds';
 
+/** Storage version 1 keeps the state in `context.__state`, version 2 in `value`. */
+export function savedWorkflowState(snapshot: WorkflowRunState | null | undefined): unknown {
+  return (snapshot?.context as Record<string, unknown> | undefined)?.__state ?? snapshot?.value;
+}
+
 /** The consumed set in workflow state. A run started before the set existed has consumed nothing. */
 export function readConsumedSignalIds(state: unknown): string[] {
   const ids = (state as { [CONSUMED_SIGNAL_IDS_KEY]?: unknown } | undefined)?.[CONSUMED_SIGNAL_IDS_KEY];
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
 }
 
-/** Ids of the signals the run was started with. They reach the transcript as input, not through a drain. */
-export function inputSignalIds(messageList: MessageList): string[] {
-  return messageList.get.input
-    .db()
-    .filter(message => message.role === 'signal')
-    .map(message => message.id);
+/**
+ * Ids of the signals the run started with, including those an input processor removed. Without them the stored
+ * original would be added back to the prompt. An id that was no signal matches no stored row.
+ */
+export function inputSignalIds(messageList: MessageList, saved: SerializedMessageListState): string[] {
+  const signals = messageList.get.input.db().filter(message => message.role === 'signal');
+  const signalIds = signals.map(message => message.id);
+
+  const savedIds = new Set(saved.messages.map(message => message.id));
+  const removedIds = saved.newUserMessagesPersisted.filter(id => !savedIds.has(id));
+
+  return [...signalIds, ...removedIds];
 }
 
 type DurableRunInput = Partial<
-  Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored'>
+  Pick<
+    DurableAgenticWorkflowInput,
+    'agentId' | 'agentVersionId' | 'requestContextEntries' | 'signalsStored' | 'holdsThreadInStorage'
+  >
 > & {
   state?: Partial<Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'scopeGrant'>>;
 };
@@ -126,6 +144,7 @@ export function closeStoredSignalRun({
   requestContext,
   state,
   deadline,
+  fence,
 }: {
   mastra: Mastra | undefined;
   runId: string;
@@ -135,6 +154,8 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
+  /** Defaults to the fence of the run this is called in. */
+  fence?: RunFence;
 }): Promise<boolean> | undefined {
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
   if (!resolving) return undefined;
@@ -157,7 +178,13 @@ export function closeStoredSignalRun({
         return false;
       }
       const saved = typeof state === 'function' ? await state() : state;
-      await queue.store.closeSignalRun({ threadId: queue.threadId, runId, consumedIds: readConsumedSignalIds(saved) });
+      await queue.store.closeSignalRun({
+        threadId: queue.threadId,
+        runId,
+        consumedIds: readConsumedSignalIds(saved),
+        // Without a thread lease, only this stops a run from closing a thread that another run took over.
+        fence: input?.holdsThreadInStorage ? resolveRunFence(queue.store, fence, runId) : undefined,
+      });
       return true;
     } catch (error) {
       mastra?.getLogger?.()?.warn?.('Could not close the stored signals of an ended run', { runId, error });
@@ -184,13 +211,20 @@ export async function claimStoredSignals({
   runId,
   consumed,
   logger,
+  fence,
 }: {
   queue: ThreadSignalsStore;
   runId: string;
   consumed: readonly string[];
   logger?: IMastraLogger;
+  fence?: RunFence;
 }): Promise<StoredSignalDrain> {
-  const rows = await store.claimPendingSignals({ threadId, runId, consumedIds: [...consumed] });
+  const rows = await store.claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds: [...consumed],
+    fence,
+  });
   const signals = storedRowsToSignals(rows, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
   );
@@ -235,6 +269,7 @@ export function storedSignalDrain({
         runId,
         consumed: readConsumedSignalIds(await getState([CONSUMED_SIGNAL_IDS_KEY])),
         logger,
+        fence: input?.holdsThreadInStorage ? resolveRunFence(queue.store, undefined, runId) : undefined,
       });
     } catch (error) {
       logger?.warn?.('Could not read the stored signals of a run', { runId, error });

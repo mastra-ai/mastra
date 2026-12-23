@@ -3501,7 +3501,10 @@ describe('storage v2 memory', () => {
     await run.cancel();
 
     expect(calls.map(c => c.call)).toEqual(['loadWorkflowRunHeader', 'updateWorkflowRunHeader']);
-    expect(calls[1]!.args.opts).toEqual({ status: 'canceled' });
+    expect(calls[1]!.args.opts).toEqual({
+      status: 'canceled',
+      expectedStatus: ['running', 'waiting', 'suspended', 'pending', 'paused', 'skipped'],
+    });
     const stored = await storage.stores.workflows!.loadWorkflowRunHeader({ workflowName: 'gated', runId: run.runId });
     expect(stored?.header.status).toBe('canceled');
   });

@@ -184,4 +184,5 @@ export const isolatedTestFiles = [
   'src/workspace/sandbox/local-sandbox.test.ts', // vi.mock,env
   'src/workspace/sandbox/teardown-context.browser-safety.test.ts', // global,reset-modules
   'src/workspace/skills/skill-versioning.test.ts', // global
+  'src/workspace/tools/__tests__/output-token-window.test.ts', // vi.mock
 ];
