@@ -211,6 +211,14 @@ describe('a new page whose name more pages share than one lookup returns', () =>
     const full = await setup(0);
     await expect(full.repair(await full.add(100))).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
   });
+
+  it('refuses a batch whose own pages fill the lookup of their scope, whatever newer pages exist elsewhere', async () => {
+    const { add, addElsewhere, repair } = await setup(0);
+    const pages = await add(100);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await addElsewhere(5);
+    await expect(repair(pages)).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
+  });
 });
 
 describe('a new page that shares a heavily linked name', () => {
