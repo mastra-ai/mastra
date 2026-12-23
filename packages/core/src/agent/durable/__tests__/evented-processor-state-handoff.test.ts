@@ -215,6 +215,38 @@ describe("a processor's durableState on an evented run whose steps run on severa
     expect(log).toEqual(['request:1@A', 'request:2@B']);
   });
 
+  it('carries the keys of every processor that shares an id', async () => {
+    const log: string[] = [];
+    const requests = (process: Process): InputProcessor => ({
+      id: 'counter',
+      durableState: ['requests'],
+      processLLMRequest: async ({ state }) => {
+        state.requests = ((state.requests as number | undefined) ?? 0) + 1;
+        log.push(`request:${state.requests}@${process}`);
+      },
+    });
+    const answers = (process: Process): OutputProcessor => ({
+      id: 'counter',
+      durableState: ['answers'],
+      processOutputStream: async ({ part, state }) => {
+        if (part.type === 'text-delta') {
+          state.answers = ((state.answers as number | undefined) ?? 0) + 1;
+          log.push(`answer:${state.answers}@${process}`);
+        }
+        return part;
+      },
+    });
+
+    const result = await run({
+      hosts: ['A', 'B'],
+      inputProcessors: process => [requests(process)],
+      outputProcessors: process => [answers(process)],
+    });
+
+    expect(result.modelCalls).toBe(2);
+    expect(log).toEqual(['request:1@A', 'answer:1@A', 'request:2@B', 'answer:2@B']);
+  });
+
   it('gives a process that ran an earlier step the carried state, not its own copy', async () => {
     const log: string[] = [];
     // Counts the answers it sees; stream counts carry, and the final count is read at the end.
@@ -334,5 +366,34 @@ describe("a processor's durableState on an evented run whose steps run on severa
 
     expect(result.modelCalls).toBe(2);
     expect(log).toEqual(['tool:1', 'tool:2', 'result:2']);
+  });
+
+  it.each([
+    { where: 'on one process', hosts: ['A', 'A'] as Process[], expected: ['request:1', 'request:2'] },
+    {
+      // A's frozen state still holds the first step's count when it runs the third step.
+      where: 'when another process runs a step in between',
+      hosts: ['A', 'B', 'A'] as Process[],
+      expected: ['request:1', 'request:2', 'request:3'],
+    },
+  ])('keeps counting after a processor freezes its state $where', async ({ hosts, expected }) => {
+    const log: string[] = [];
+    // Freezing the state object leaves the nested tally editable, as it does on a plain Agent.
+    const counter = (): InputProcessor => ({
+      id: 'request-counter',
+      durableState: ['tally'],
+      processLLMRequest: async ({ state }) => {
+        const tally = (state.tally ??= { requests: 0 }) as { requests: number };
+        tally.requests += 1;
+        log.push(`request:${tally.requests}`);
+        Object.freeze(state);
+      },
+    });
+
+    const result = await run({ hosts, inputProcessors: () => [counter()] });
+
+    expect(result.chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(result.modelCalls).toBe(hosts.length);
+    expect(log).toEqual(expected);
   });
 });
