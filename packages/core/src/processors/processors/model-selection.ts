@@ -168,7 +168,10 @@ type SelectionState = {
   primary?: unknown;
 };
 
-/** Set once the runner moves to a fallback model; selection then stays off for the run. */
+/**
+ * Set in `durableState` once the runner moves to a fallback model; selection then stays off for the
+ * run, including in a process that runs its later steps, so it doesn't select the failed model again.
+ */
 const FELL_BACK_KEY = '__modelSelectionFellBack';
 
 /**
@@ -200,8 +203,6 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
   readonly name = 'model-selection';
 
   readonly id: string;
-  /** Carries the fallback to a process that runs the run's later steps, so it doesn't select the failed model again. */
-  readonly durableState = [FELL_BACK_KEY];
   private classifierOrId!: Classifier<any> | string;
   private onDecision?: (decision: ModelSelectionDecision) => void | Promise<void>;
   private resolvedClassifier?: Classifier<any>;
@@ -373,7 +374,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
       decided: true,
       model: this.carried(args.requestContext),
     }) as SelectionState;
-    if (!routerState.model || args.state[FELL_BACK_KEY]) {
+    if (!routerState.model || args.durableState[FELL_BACK_KEY]) {
       return {};
     }
 
@@ -382,7 +383,7 @@ export class ModelSelectionProcessor<const Q extends ClassifierQuestions = Class
     // moved off the primary model the selected model is dropped for the rest of the run.
     routerState.primary ??= args.model;
     if (args.model !== routerState.primary) {
-      args.state[FELL_BACK_KEY] = true;
+      args.durableState[FELL_BACK_KEY] = true;
       return {};
     }
 
