@@ -20,7 +20,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH,
 } from '../../storage/domains/knowledge/pages';
-import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
+import type { KnowledgeNote, KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
@@ -95,6 +95,10 @@ const ORIGINAL_BODY_NOTE_HEADINGS = [ORIGINAL_BODY_NOTE, 'Written by hand before
  * had their own id used the prefix alone.
  */
 const originalBodyNotePrefix = (pageId: string) => `knowledge-import-original:${pageId}`;
+const isKeptBodyNote = (pageId: string, note: KnowledgeNote) => {
+  const prefix = originalBodyNotePrefix(pageId);
+  return note.id === prefix || note.id.startsWith(`${prefix}:`);
+};
 
 /** Embedding work for after commit. */
 export type KnowledgeImportEmbedJob = { kind: 'index'; pageId: string } | { kind: 'remove'; pageId: string };
@@ -839,12 +843,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
    */
   /** A page's live kept-body notes, oldest first. */
   const keptBodyNotes = async (pageId: string) => {
-    const prefix = originalBodyNotePrefix(pageId);
     const kept = [];
     let cursor: string | undefined;
     do {
       const out = await storage.listNotes({ pageId, read: 'all', ...(cursor ? { cursor } : {}) });
-      kept.push(...out.notes.filter(note => note.id === prefix || note.id.startsWith(`${prefix}:`)));
+      kept.push(...out.notes.filter(note => isKeptBodyNote(pageId, note)));
       cursor = out.nextCursor;
     } while (cursor);
     return kept;
@@ -874,28 +877,44 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
   };
   /**
-   * Whether this binding created the page and nobody else has edited it since: one of its own, left
-   * behind when its source was left out. The page's last writer doesn't tell: a rename by the
-   * importer can follow a person's edit. Call it with the page locked. Activity is read from the
-   * store itself, which a batched save's working copy doesn't hold; that copy only adds this binding's
-   * own writes.
+   * Whether only this binding wrote what the page holds now: it created the page and nobody else has
+   * edited it, or nobody else has since `kept`, the page's kept-body note, was written. The page's
+   * last writer doesn't tell: a rename by the importer can follow a person's edit. A page with
+   * missing history doesn't count. Call it with the page locked. It reads the store itself, as a
+   * batched save's working copy adds only this binding's own writes.
    */
-  const writtenOnlyHere = async (page: KnowledgePage) => {
-    if (page.createdBy.author !== provenance.author) return false;
+  const writtenOnlyHere = async (page: KnowledgePage, kept: string | undefined) => {
+    const { author } = provenance;
+    if (!kept && page.createdBy.author !== author) return false;
+    const gathered = overlay?.writtenOnly(page.id);
+    if (gathered !== undefined) return gathered;
+    const store = input.storage;
+    if (store.getPagesWrittenOnlyBy) {
+      const noteIds = kept ? [kept] : [];
+      return (await store.getPagesWrittenOnlyBy({ pageIds: [page.id], noteIds, author })).length > 0;
+    }
+    const ascending = store.getCapabilities().supportsActivityAscending;
+    const events = [];
     let cursor: string | undefined;
-    let created = false;
     do {
-      const out = await input.storage.listPageActivity({
+      const out = await store.listPageActivity({
         pageId: page.id,
         read: 'all',
         limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+        ...(ascending ? { order: 'asc' as const } : {}),
         ...(cursor ? { cursor } : {}),
       });
-      if (out.events.some(e => e.action === 'page-updated' && e.provenance.author !== provenance.author)) return false;
-      created ||= out.events.some(e => e.action === 'page-created');
+      events.push(...out.events);
       cursor = out.nextCursor;
     } while (cursor);
-    return created;
+    if (!ascending) events.reverse();
+    let only = false;
+    for (const event of events) {
+      if (event.action === 'page-created') only = event.provenance.author === author;
+      else if (event.action === 'note-added' && event.noteId === kept) only = true;
+      else if (event.action === 'page-updated' && event.provenance.author !== author) only = false;
+    }
+    return only;
   };
 
   const forget = async (node: KnowledgeImporterNodeRecord) => {
@@ -1374,9 +1393,11 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         adopted = !!fresh.body;
       } else {
         await release(fresh.id);
-        const ours = !holder && (await writtenOnlyHere(fresh));
-        // Its own page can still hold someone's text in a note, from a folder it absorbed.
-        adopted = !ours || (await keptBodyNotes(fresh.id)).length > 0;
+        // A note can hold someone's text while the page holds only this binding's: from an earlier
+        // takeover, or a folder absorbed. That note stays, and removal gives its text back.
+        const kept = holder ? undefined : (await keptBodyNotes(fresh.id)).at(-1)?.id;
+        const ours = !holder && (await writtenOnlyHere(fresh, kept));
+        adopted = !ours || !!kept;
         // Saved whatever this op sends: a later upsert, not this one, may be what replaces the body.
         if (!holder && !ours) await keepBody(fresh.id, fresh.body ?? '');
       }
@@ -2003,6 +2024,18 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
             missing,
             locked,
             reread,
+            ...(real.storage.getPagesWrittenOnlyBy && {
+              writtenOnly: async notes =>
+                new Set(
+                  await real.storage.getPagesWrittenOnlyBy!({
+                    pageIds: [...notes.keys()],
+                    noteIds: [...notes]
+                      .flatMap(([id, list]) => list.filter(n => isKeptBodyNote(id, n)).slice(-1))
+                      .map(n => n.id),
+                    author: provenance.author,
+                  }),
+                ),
+            }),
           });
           if (!rows) throw new BatchFallback('lock-churn');
           locked = rows.locked;

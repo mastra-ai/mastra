@@ -564,6 +564,12 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPageSubtrees(input);
   }
 
+  override getPagesWrittenOnlyBy(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>> {
+    return this.#pages.getPagesWrittenOnlyBy(input);
+  }
+
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {

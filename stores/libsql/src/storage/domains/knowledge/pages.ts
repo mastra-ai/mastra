@@ -1712,6 +1712,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return (await this.#hydrateNotes(this.#read, rows))[0] ?? null;
   }
 
+  /** The pages only `author` wrote, from their history in the order it was saved. */
+  async getPagesWrittenOnlyBy(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]> {
+    if (!input.pageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pageId FROM "${T.activity}" WHERE pageId IN (SELECT value FROM json_each(?1))
+       GROUP BY pageId
+       HAVING MAX(CASE WHEN (action = 'page-created' AND json_extract(provenance, '$.author') = ?3)
+           OR (action = 'note-added' AND noteId IN (SELECT value FROM json_each(?2))) THEN seq END)
+         > COALESCE(MAX(CASE WHEN action = 'page-updated' AND json_extract(provenance, '$.author') IS NOT ?3 THEN seq END), 0)`,
+      [jsonList(input.pageIds), jsonList(input.noteIds), input.author],
+    );
+    return rows.map(row => String(row.pageId));
+  }
+
   /** Every live note {@link listNotes} returns for each page, all pages of them: one note query plus stamps and mentions. */
   async listNotesByPages(input: {
     pageIds: string[];

@@ -778,6 +778,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
   /**
+   * Of these pages, the ones nobody but `author` has written since `author` created them, or since
+   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing. A page whose
+   * history doesn't show where that started is left out. Order edits as they were saved, not by
+   * their timestamps: one that waited for the page's lock can carry the earlier time.
+   *
+   * @experimental
+   */
+  getPagesWrittenOnlyBy?(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]>;
+  /**
    * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
    * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
    * `limit`. Every requested id is a key; a missing root maps to `[]`. Takes no read scope, like

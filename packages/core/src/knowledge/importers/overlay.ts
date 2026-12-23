@@ -139,6 +139,8 @@ export interface ImportOverlayRows {
   nodesByPage: Map<string, string | null>;
   paths: Map<string, string | null>;
   notes: Map<string, KnowledgeNote[]>;
+  /** Pages found at a path with no node: whether only this binding wrote what they hold now. */
+  written: Map<string, boolean>;
   positions: Map<string, string | null>;
   locked: Set<string>;
   /** Pages whose live ordinary children are all among `pages`. */
@@ -166,6 +168,7 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
   nodesByPage: new Map(),
   paths: new Map(),
   notes: new Map(),
+  written: new Map(),
   positions: new Map(),
   locked: new Set(),
   complete: new Set(),
@@ -207,6 +210,7 @@ const copyRows = (rows: ImportOverlayRows): ImportOverlayRows => ({
   nodesByPage: new Map(rows.nodesByPage),
   paths: new Map(rows.paths),
   notes: new Map(rows.notes),
+  written: new Map(rows.written),
   positions: new Map(rows.positions),
   locked: new Set(rows.locked),
   complete: new Set(rows.complete),
@@ -264,6 +268,11 @@ export class ImportOverlay {
     };
     this.storage = this.#storage(now);
     this.importers = this.#importers();
+  }
+
+  /** Whether only this binding wrote what the page holds; undefined when it wasn't read. */
+  writtenOnly(pageId: string): boolean | undefined {
+    return this.#state.rows.written.get(pageId);
   }
 
   get writes(): KnowledgePageWrite[] {
@@ -977,6 +986,8 @@ export interface ImportGatherInput {
   pageIds: Iterable<string>;
   /** Called once nodes and page chains are read: the paths, parents and notes the ops will need. */
   plan: (rows: ImportOverlayRows) => ImportGatherPlan;
+  /** Which of these pages, given with their live notes, only this binding has written. Left out where the store has no set-based read for it. */
+  writtenOnly?: (notes: Map<string, KnowledgeNote[]>) => Promise<Set<string>>;
   /** Asked for and not given in an earlier decide pass. */
   missing?: ImportOverlayMissing;
 }
@@ -1161,6 +1172,13 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
   if (notes.length) {
     const listed = await storage.listNotesByPages!({ pageIds: notes, read: 'all' });
     for (const id of notes) rows.notes.set(id, listed[id] ?? []);
+    const untracked = new Map(
+      held.filter(id => rows.nodesByPage.get(id) === null).map(id => [id, rows.notes.get(id)!] as const),
+    );
+    if (input.writtenOnly && untracked.size) {
+      const written = await input.writtenOnly(untracked);
+      for (const id of untracked.keys()) rows.written.set(id, written.has(id));
+    }
   }
 
   const positions = [...new Set([...plan.positions, ...(missing?.positions ?? [])])];
