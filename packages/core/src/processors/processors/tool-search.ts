@@ -831,9 +831,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     // recorded via the store and become available on the model's next step.
     const loadedToolNames = new Set(await this.store.getLoadedNames(storeContext));
     // An earlier step of this run may have loaded tools in another process, whose in-memory state is
-    // not visible here. The run's own messages record them.
+    // not visible here. The run's own messages record them, including those memory has already saved.
     if (!(this.store instanceof ContextLoadedToolStore)) {
-      const messages = messageList.get.response.db();
+      const messages = await messageList.getRunResponseMessages();
       for (const name of deriveLoadedNamesFromMessages({ messages })) loadedToolNames.add(name);
     }
 

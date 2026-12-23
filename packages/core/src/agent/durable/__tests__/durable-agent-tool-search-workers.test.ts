@@ -11,6 +11,7 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { ToolSearchProcessor } from '../../../processors';
+import type { InputProcessor } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -21,6 +22,30 @@ class SerializingPubSub extends EventEmitterPubSub {
     return super.publish(topic, JSON.parse(JSON.stringify(event)));
   }
 }
+
+/**
+ * One host's connection to the shared broker. Instances on the same bus object hand steps back to the one
+ * that started the run, which separate processes cannot do, so each host needs a bus identity of its own.
+ */
+function connect(broker: SerializingPubSub): SerializingPubSub {
+  const connection: SerializingPubSub = new Proxy(broker, {
+    get(target, key) {
+      if (key === '__rawBus') return () => connection;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return connection;
+}
+
+/** Observational memory saves the previous step's response this way before the next model step. */
+const drainResponse: InputProcessor = {
+  id: 'drain-response',
+  processInputStep: ({ messageList }) => {
+    const saved = messageList.clear.response.db();
+    if (saved.length > 0) messageList.add(saved, 'memory');
+  },
+};
 
 const call = (id: string, toolName: string, input: object): LanguageModelV2StreamPart => ({
   type: 'tool-call',
@@ -46,9 +71,13 @@ describe('ToolSearchProcessor on the evented engine', () => {
     for (const fn of cleanup.splice(0).reverse()) await fn();
   });
 
-  async function run(storageMode: 'in-memory' | 'context', workers: number) {
+  async function run(
+    storageMode: 'in-memory' | 'context',
+    workers: number,
+    { starterRunsWorkers = workers === 0, drain = false } = {},
+  ) {
     const storage = new InMemoryStore();
-    const pubsub = new SerializingPubSub();
+    const broker = new SerializingPubSub();
     const cache = new InMemoryServerCache();
     const offered: string[][] = [];
     const executed: string[] = [];
@@ -79,6 +108,7 @@ describe('ToolSearchProcessor on the evented engine', () => {
         instructions: 'Find a tool.',
         model,
         inputProcessors: [
+          ...(drain ? [drainResponse] : []),
           new ToolSearchProcessor({
             storage: storageMode,
             ttl: 0,
@@ -97,13 +127,20 @@ describe('ToolSearchProcessor on the evented engine', () => {
         ],
         durable: { executionEngine: 'evented' as const },
       });
-      const mastra = new Mastra({ agents: { searcher: agent }, storage, pubsub, cache, logger: false, ...options });
+      const mastra = new Mastra({
+        agents: { searcher: agent },
+        storage,
+        pubsub: connect(broker),
+        cache,
+        logger: false,
+        ...options,
+      });
       cleanup.push(() => mastra.shutdown());
       return mastra;
     };
 
-    const starter = workers ? instance('api', { workers: false }) : instance('A');
-    if (!workers) await starter.startWorkers();
+    const starter = instance('starter', starterRunsWorkers ? {} : { workers: false });
+    if (starterRunsWorkers) await starter.startWorkers();
     for (let i = 1; i <= workers; i++) await instance(`w${i}`).startWorkers();
 
     const output = await starter.getAgent('searcher').stream('Weather in Oslo?', { maxSteps: steps.length });
@@ -129,6 +166,17 @@ describe('ToolSearchProcessor on the evented engine', () => {
       ['three workers', 3],
     ])('finds and runs a loaded tool with %s', async (_name, workers) => {
       expect(await run(storageMode, workers)).toEqual(expected);
+    });
+
+    it.each([1, 2, 3])(
+      'finds and runs a loaded tool when the starting process shares steps with %i workers',
+      async workers => {
+        expect(await run(storageMode, workers, { starterRunsWorkers: true })).toEqual(expected);
+      },
+    );
+
+    it.each([2, 3])('keeps a loaded tool after memory saved the response, with %i workers', async workers => {
+      expect(await run(storageMode, workers, { drain: true })).toEqual(expected);
     });
   });
 });

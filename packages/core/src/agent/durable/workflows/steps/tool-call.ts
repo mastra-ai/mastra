@@ -1038,12 +1038,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       // The snapshot is of an earlier model step when this process's transcript lacks the call: the step that
-      // made it ran in another process and may have offered tools this one has not seen. Tools built here for
-      // the live caller are never stale: a rebuild uses the starting caller's saved context, so it could give
-      // whoever approved the call a tool only the starting caller has.
+      // made it ran in another process and may have offered tools this one has not seen.
       const snapshotPredatesCall =
         hasAuthoritativeToolSnapshot &&
-        !getLiveRunRequestContext(registryEntry, runId, requestContext) &&
         !!registryEntry?.messageList &&
         !registryEntry.messageList.get.all
           .db()
@@ -1076,6 +1073,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             options: agentOptions,
             requestContextEntries: initData.requestContextEntries,
             requestContext,
+            // The saved context is the starting caller's. When this process holds the current caller's, build
+            // with that, so whoever approved a call never gets a tool only the starting caller has.
+            liveRequestContext: snapshotPredatesCall
+              ? getLiveRunRequestContext(registryEntry, runId, requestContext)
+              : undefined,
             rehydrateProcessors: !leavesOutputToCaller,
             getRunMessages,
             logger,

@@ -683,6 +683,7 @@ function toolsBuildKey(options: RebuildRunToolsOptions): string {
       scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
     },
     options.requestContextEntries !== undefined,
+    options.liveRequestContext !== undefined,
     Boolean(options.rehydrateProcessors),
     Boolean(options.getRunMessages),
   ]);
@@ -1038,6 +1039,8 @@ export async function rebuildRunToolsFromMastra(options: {
    * absent. See `restoreRequestContext`.
    */
   requestContext?: RequestContext;
+  /** The current caller's own context, when this process holds it. Used instead of the snapshot. */
+  liveRequestContext?: RequestContext;
   /** Restore processors for tool execution, not persistence-only rebuilds. */
   rehydrateProcessors?: boolean;
   /**
@@ -1167,7 +1170,7 @@ async function buildRunTools(
     const resolveRequestContext = restoreRequestContext(
       requestContextEntries,
       requestContext,
-      undefined,
+      options.liveRequestContext,
       state.scopeGrant,
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
