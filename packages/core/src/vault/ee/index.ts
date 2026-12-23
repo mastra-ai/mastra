@@ -82,6 +82,10 @@ export interface VaultGrant extends VaultScope {
    * cannot use a delegated grant. Absent: only the owning user can use it; every agent is refused.
    */
   delegateAgentId?: string;
+  /** The agents allowed to use this environment-owned grant. Absent or empty: no agent can use it. */
+  approvedAgentIds?: string[];
+  /** When this environment-owned grant stops working. Absent: it works until revoked. */
+  expiresAt?: Date;
   createdAt: Date;
   revokedAt?: Date;
 }
@@ -109,6 +113,10 @@ export interface NewVaultGrant extends VaultScope {
   hosts?: string[];
   credential: NewVaultCredential;
   delegateAgentId?: string;
+  /** Environment-owned grants only. Without it, no agent can use the grant. */
+  approvedAgentIds?: string[];
+  /** Environment-owned grants only. */
+  expiresAt?: Date;
 }
 
 /** Signs and verifies session tokens without exposing key material. */
@@ -331,7 +339,7 @@ type OwnerScope = VaultScope &
     | { userId: string; agentId?: never; workloadId?: never; environmentOwned?: never }
     | { agentId: string; userId?: never; workloadId?: never; environmentOwned?: never }
     | { workloadId: string; userId?: never; agentId?: never; environmentOwned?: never }
-    /** Owned by `environmentId`; usable by every agent acting in that exact scope. */
+    /** Owned by `environmentId`; usable by its `approvedAgentIds` acting in that exact scope. */
     | { environmentOwned: true; environmentId: string; userId?: never; agentId?: never; workloadId?: never }
   );
 
@@ -339,7 +347,8 @@ type OwnerScope = VaultScope &
 export interface VaultBroker {
   readonly grants: {
     create(
-      input: OwnerScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'delegateAgentId'>,
+      input: OwnerScope &
+        Pick<NewVaultGrant, 'hosts' | 'label' | 'credential' | 'delegateAgentId' | 'approvedAgentIds' | 'expiresAt'>,
     ): Promise<VaultGrant>;
     list(input: OwnerScope): Promise<VaultGrant[]>;
     revoke(input: OwnerScope & { grantId: string }): Promise<boolean>;

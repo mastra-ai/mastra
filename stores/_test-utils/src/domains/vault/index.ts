@@ -83,6 +83,8 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       const users = await vault.listActiveGrants({ orgId, ownerKind: 'user', ownerId: 'alice' });
       expect(users.find(g => g.id === delegated.id)?.delegateAgentId).toBe('agent-a');
       expect(users.find(g => g.id === direct.id)?.delegateAgentId).toBeUndefined();
+      expect(users.find(g => g.id === direct.id)?.approvedAgentIds).toBeUndefined();
+      expect(users.find(g => g.id === direct.id)?.expiresAt).toBeUndefined();
       const agents = await vault.listActiveGrants({ orgId, ownerKind: 'agent', ownerId: 'agent-a' });
       expect(agents.map(g => g.id)).toEqual([agentOwned.id]);
       const workloads = await vault.listActiveGrants({ orgId, ownerKind: 'workload', ownerId: 'agent-a' });
@@ -166,11 +168,15 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
         label: 'env',
         hosts: ['api.example.com'],
         credential: { type: 'source' as const, source: 'src', params: {} },
+        approvedAgentIds: ['marlow', 'sally'],
+        expiresAt: new Date(Date.now() + 60_000),
         createdAt: new Date(),
         keyId: 'key',
         mac: 'mac',
       };
       await vault.insertGrant(grant);
+      const [saved] = await vault.listActiveGrants({ ...scope, ...owner });
+      expect(saved).toMatchObject({ approvedAgentIds: grant.approvedAgentIds, expiresAt: grant.expiresAt });
       expect((await vault.listActiveGrants({ ...scope, ...owner })).map(g => g.ownerKind)).toEqual(['environment']);
       const forOwners = await vault.listActiveGrantsForOwners({
         ...scope,

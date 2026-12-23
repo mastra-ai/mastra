@@ -28,18 +28,6 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
   };
 }
 
-function parseOwnerKind(kind: unknown): VaultSubject['kind'] {
-  if (
-    kind === 'user' ||
-    kind === 'agent' ||
-    kind === 'workload' ||
-    kind === 'environment' ||
-    kind === 'sandbox' ||
-    kind === 'server'
-  )
-    return kind;
-  throw new Error('Invalid Vault owner kind');
-}
 function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
   return {
     id: String(row.id),
@@ -48,12 +36,14 @@ function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
     orgId: String(row.orgId),
     projectId: row.projectId == null ? undefined : String(row.projectId),
     environmentId: row.environmentId == null ? undefined : String(row.environmentId),
-    ownerKind: parseOwnerKind(row.ownerKind),
+    ownerKind: String(row.ownerKind) as VaultSubject['kind'],
     ownerId: String(row.ownerId),
     label: String(row.label),
     hosts: parse<string[]>(row.hosts) ?? [],
     credential: parse(row.credential)!,
     delegateAgentId: row.delegateAgentId == null ? undefined : String(row.delegateAgentId),
+    approvedAgentIds: parse<string[]>(row.approvedAgentIds),
+    expiresAt: row.expiresAt == null ? undefined : new Date(String(row.expiresAt)),
     secretCiphertext: row.secretCiphertext == null ? undefined : String(row.secretCiphertext),
     createdAt: new Date(String(row.createdAt)),
     revokedAt: row.revokedAt == null ? undefined : new Date(String(row.revokedAt)),
@@ -105,10 +95,23 @@ export class VaultLibSQL extends VaultStorage {
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_GRANTS}" (
       "id" TEXT PRIMARY KEY, "keyId" TEXT NOT NULL, "mac" TEXT NOT NULL, "orgId" TEXT NOT NULL,"projectId" TEXT,"environmentId" TEXT, "ownerKind" TEXT NOT NULL, "ownerId" TEXT NOT NULL,
       "label" TEXT NOT NULL, "hosts" TEXT NOT NULL, "credential" TEXT NOT NULL, "secretCiphertext" TEXT,
-      "createdAt" TEXT NOT NULL, "revokedAt" TEXT, "delegateAgentId" TEXT)`);
+      "createdAt" TEXT NOT NULL, "revokedAt" TEXT, "delegateAgentId" TEXT, "approvedAgentIds" TEXT, "expiresAt" TEXT)`);
+    for (const column of ['approvedAgentIds', 'expiresAt']) await this.#addGrantColumn(column);
     await this.#client.execute(
       `CREATE INDEX IF NOT EXISTS idx_vault_grants_owner ON "${TABLE_VAULT_GRANTS}" ("orgId", "ownerKind", "ownerId")`,
     );
+  }
+
+  async #addGrantColumn(column: string) {
+    const exists = async () =>
+      (await this.#client.execute(`PRAGMA table_info("${TABLE_VAULT_GRANTS}")`)).rows.some(r => r.name === column);
+    if (await exists()) return;
+    try {
+      await this.#client.execute(`ALTER TABLE "${TABLE_VAULT_GRANTS}" ADD COLUMN "${column}" TEXT`);
+    } catch (error) {
+      // Another server may have added it first.
+      if (!(await exists())) throw error;
+    }
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -164,8 +167,8 @@ export class VaultLibSQL extends VaultStorage {
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.execute({
-      sql: `INSERT INTO "${TABLE_VAULT_GRANTS}" ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","keyId","mac","delegateAgentId")
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      sql: `INSERT INTO "${TABLE_VAULT_GRANTS}" ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","keyId","mac","delegateAgentId","approvedAgentIds","expiresAt")
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [
         g.id,
         g.orgId,
@@ -182,6 +185,8 @@ export class VaultLibSQL extends VaultStorage {
         g.keyId,
         g.mac,
         g.delegateAgentId ?? null,
+        json(g.approvedAgentIds),
+        g.expiresAt?.toISOString() ?? null,
       ],
     });
   }
