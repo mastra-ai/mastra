@@ -6,6 +6,7 @@ import { stepCountIs } from '@internal/ai-sdk-v5';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { MockMemory } from '../../../../memory/mock';
+import { RequestContext } from '../../../../request-context';
 import { ToolResultTruncationProcessor } from '../../../../processors/processors/tool-result-truncation';
 import { createTool } from '../../../../tools';
 import { LocalFilesystem } from '../../../../workspace/filesystem';
@@ -13,11 +14,11 @@ import { Workspace } from '../../../../workspace/workspace';
 import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
 
 /**
- * Story: an agent with a workspace queries a database that returns 480 rows.
- * ToolResultTruncationProcessor sees the workspace, writes the rows to a file in it and sends
- * the model a short preview that names the file. The model reads and searches the file with the
- * workspace tools it already has: no `readToolResult` tool is added. The app, the stream and
- * memory must still see all 480 rows.
+ * Story: an agent with a workspace queries a database that returns 480 rows. With
+ * `storage: 'workspace'`, ToolResultTruncationProcessor writes the rows to a file in the
+ * workspace and sends the model a short preview that names the file. The model reads and
+ * searches the file with the workspace tools it already has: no `readToolResult` tool is added.
+ * The app, the stream and memory must still see all 480 rows.
  */
 
 const ROWS = Array.from({ length: 480 }, (_, i) => ({
@@ -75,9 +76,13 @@ const readLog = createTool({
   execute: async () => LOG,
 });
 
-/** No `storage`: the processor picks the workspace file because the agent has a workspace. */
-function truncation(storage?: 'in-memory' | 'workspace') {
-  return new ToolResultTruncationProcessor({ maxTokens: 300, previewLines: 3, storage });
+/** Writes to the workspace unless a test names another `storage`. `undefined` is the processor's default. */
+function truncation(...storage: ['auto' | undefined] | []) {
+  return new ToolResultTruncationProcessor({
+    maxTokens: 300,
+    previewLines: 3,
+    storage: storage.length === 0 ? 'workspace' : storage[0],
+  });
 }
 
 /** Content of the tool message answering `toolCallId` in a captured chat request. */
@@ -315,7 +320,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     expect(JSON.stringify(requests.map((r: any) => r.body))).not.toContain('4111-0000');
   });
 
-  it('falls back to the in-memory reader when the workspace read tool is turned off', async () => {
+  it("falls back to the in-memory reader with storage: 'auto' when the workspace read tool is turned off", async () => {
     const noReadTool = new Workspace({
       filesystem: new LocalFilesystem({ basePath: tempDir }),
       tools: { mastra_workspace_read_file: { enabled: false } },
@@ -327,7 +332,7 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
       prompt: 'Find Northfield.',
       tools: { queryDatabase },
       workspace: noReadTool,
-      inputProcessors: [truncation()],
+      inputProcessors: [truncation('auto')],
       stopWhen: stepCountIs(4),
       fixtures: llm => {
         llm.on(
@@ -354,14 +359,14 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     await expect(fs.readdir(path.join(tempDir, 'tool-results'))).rejects.toThrow();
   });
 
-  it("keeps results in memory with storage: 'in-memory', though the agent has a workspace", async () => {
+  it('keeps results in memory by default, though the agent has a workspace', async () => {
     const { requests } = await runLoopScenario({
       engine,
       llm: getMock(),
       prompt: 'Load the totals.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation('in-memory')],
+      inputProcessors: [truncation(undefined)],
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
@@ -377,14 +382,14 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     await expect(fs.readdir(path.join(tempDir, 'tool-results'))).rejects.toThrow();
   });
 
-  it("writes the file with storage: 'workspace'", async () => {
+  it("writes the file with storage: 'auto' when the agent has a workspace", async () => {
     const { requests } = await runLoopScenario({
       engine,
       llm: getMock(),
       prompt: 'Load the totals.',
       tools: { queryDatabase },
       workspace,
-      inputProcessors: [truncation('workspace')],
+      inputProcessors: [truncation('auto')],
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
@@ -398,6 +403,58 @@ describeForAllEngines('AIMock loop scenario: tool result truncation to a workspa
     expect(toolNames(requests[1])).not.toContain('readToolResult');
     expect(toolMessage(requests[1], 'call_1')).toBe(ROWS_PREVIEW);
     expect(await onDisk(ROWS_PATH)).toBe(ROWS_FILE);
+  });
+
+  it("writes each user's result to that user's own filesystem when the workspace picks one per request", async () => {
+    // The setup the docs give for separate storage per user: the workspace has no fixed filesystem.
+    const perUser = new Workspace({
+      filesystem: ({ requestContext }) =>
+        new LocalFilesystem({ basePath: path.join(tempDir, requestContext.get('user-id') as string) }),
+    });
+    const filesOf = (user: string) => fs.readdir(path.join(tempDir, user, 'tool-results')).catch(() => [] as string[]);
+
+    const runAs = (user: string) =>
+      runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Find Northfield.',
+        tools: { queryDatabase },
+        workspace: perUser,
+        requestContext: new RequestContext([['user-id', user]]),
+        inputProcessors: [truncation()],
+        stopWhen: stepCountIs(4),
+        fixtures: llm => {
+          llm.on(
+            { endpoint: 'chat', hasToolResult: false },
+            { toolCalls: [{ id: 'call_1', name: 'queryDatabase', arguments: { sql: 'select * from totals' } }] },
+          );
+          llm.on(
+            { endpoint: 'chat', toolCallId: 'call_1' },
+            {
+              toolCalls: [
+                {
+                  id: 'call_2',
+                  name: 'mastra_workspace_read_file',
+                  arguments: { path: ROWS_PATH, offset: 305, limit: 1 },
+                },
+              ],
+            },
+          );
+          llm.on({ endpoint: 'chat', toolCallId: 'call_2' }, { content: 'Northfield.' });
+        },
+      });
+
+    const ada = await runAs('ada');
+
+    // The file is in ada's filesystem only, and the read tool finds it there.
+    expect(toolMessage(ada.requests[1], 'call_1')).toBe(ROWS_PREVIEW);
+    expect(toolMessage(ada.requests[2], 'call_2')).toContain('305→{"total":1300,"vendor":"Northfield"},');
+    expect(await filesOf('ada')).toHaveLength(1);
+    expect(await filesOf('grace')).toEqual([]);
+
+    await runAs('grace');
+    expect(await filesOf('grace')).toHaveLength(1);
+    expect(await filesOf('ada')).toHaveLength(1);
   });
 
   it('wraps a one-line result in the file so the model can read its end with the workspace read tool', async () => {

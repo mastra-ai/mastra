@@ -8,6 +8,7 @@ import { estimateTokenCount } from 'tokenx';
 import { z } from 'zod/v4';
 import type { MastraDBMessage } from '../../agent/message-list';
 import { readModelOutput } from '../../loop/shared/steps/tool-result-commit-core';
+import { RequestContext } from '../../request-context';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../../workspace/constants';
 import { CompositeFilesystem } from '../../workspace/filesystem/composite-filesystem';
@@ -56,7 +57,11 @@ export interface ToolResultTruncationProcessorOptions {
    *   the agent has no workspace that can write to `directory`.
    * - `'auto'`: `'workspace'` on a step where the agent's workspace can write to `directory` and
    *   the model can call its read tool, `'in-memory'` otherwise.
-   * @default 'auto'
+   *
+   * A file stays in the workspace until something deletes it, and anything that can read the
+   * workspace can read it. When callers must not see each other's tool results, give each its
+   * own filesystem before choosing `'workspace'` or `'auto'`.
+   * @default 'in-memory'
    */
   storage?: 'auto' | 'in-memory' | 'workspace';
   /**
@@ -99,11 +104,10 @@ type LargeResult = { part: LanguageModelV2ToolResultPart; serialized: string; va
  * Keeps large tool results out of the prompt. A tool result over `maxTokens` is replaced, in the
  * prompt sent to the model only, with a numbered preview of its first lines.
  *
- * For an agent without a workspace, the lines are held in memory for the current step and the
- * model reads them with a `readToolResult` tool this processor adds: by line offset, to the end
- * by leaving out `limit`, or by a literal search. For an agent with a workspace, the result is
- * written to a workspace file instead and the model reads it with the workspace file tools.
- * `storage` forces one or the other.
+ * By default the lines are held in memory for the current step and the model reads them with a
+ * `readToolResult` tool this processor adds: by line offset, to the end by leaving out `limit`,
+ * or by a literal search. With `storage: 'workspace'` the result is written to a file in the
+ * agent's workspace instead and the model reads it with the workspace file tools.
  *
  * Either way the model reads the value it would have seen: after redaction and `toModelOutput`.
  * The app, the stream and stored history keep the full original result.
@@ -147,7 +151,7 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     this.maxTokens = maxTokens;
     this.previewLines = previewLines;
     this.enableSearch = options.enableSearch ?? true;
-    this.storage = options.storage ?? 'auto';
+    this.storage = options.storage ?? 'in-memory';
     this.directory = (options.directory ?? 'tool-results').replace(/\/+$/, '');
     if (!this.directory) {
       throw new Error('ToolResultTruncationProcessor: directory must not be empty');
@@ -173,7 +177,8 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     if (this.storage === 'workspace') return;
     if (!this.hasLargeResult(messages, stepState)) return;
     if (this.storage === 'auto') {
-      const { filesystem, readTool } = fileAccess(await agent?.getWorkspace({ requestContext }), this.directory);
+      const workspace = await agent?.getWorkspace({ requestContext });
+      const { filesystem, readTool } = await fileAccess(workspace, requestContext, this.directory);
       if (filesystem && isOffered(readTool, tools, activeTools)) return;
     }
     // A tool of the same name is the app's own: never shadow it.
@@ -219,9 +224,10 @@ export class ToolResultTruncationProcessor implements Processor<'tool-result-tru
     tools,
     activeTools,
     workspace,
+    requestContext,
     state,
   }: ProcessLLMRequestArgs): Promise<ProcessLLMRequestResult> {
-    const { filesystem, readTool, grepTool, readTokens } = fileAccess(workspace, this.directory);
+    const { filesystem, readTool, grepTool, readTokens } = await fileAccess(workspace, requestContext, this.directory);
     // The model must be able to read the file, or a truncated result is lost to it.
     const canRead = isOffered(readTool, tools, activeTools);
     if (this.storage === 'auto' && !(filesystem && canRead)) return;
@@ -506,11 +512,17 @@ function isOffered(
  * Where a result file in `directory` of `workspace` would be written, and the workspace tools
  * that read it. `filesystem` is set only when the workspace can write there.
  */
-function fileAccess(workspace: AnyWorkspace | undefined, directory: string) {
+async function fileAccess(
+  workspace: AnyWorkspace | undefined,
+  requestContext: RequestContext | undefined,
+  directory: string,
+) {
   // A workspace can rename its tools, so ask it what the model calls them.
   const toolsConfig = workspace?.getToolsConfig();
   const read = toolsConfig?.[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
-  const filesystem = workspace?.filesystem;
+  // A workspace can pick its filesystem per request, for example one per user: ask it for this
+  // request's, which is the one the workspace tools read from.
+  const filesystem = await workspace?.resolveFilesystem({ requestContext: requestContext ?? new RequestContext() });
   // A workspace with mounts sends each path to one of them. The directory may sit outside them
   // all, or in one that is read-only.
   const target = filesystem instanceof CompositeFilesystem ? filesystem.getFilesystemForPath(directory) : filesystem;

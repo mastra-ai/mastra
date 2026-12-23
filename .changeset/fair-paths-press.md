@@ -25,8 +25,8 @@ Use readToolResult with toolCallId="call_1" and optional pattern. Lines: 482
 Next offset=4
 ```
 
-For an agent with a workspace, the processor writes each large result to a workspace file instead. The model reads it with the workspace file tools it already has, and no `readToolResult` tool is added. Set `storage` to force one or the other:
+Results stay in memory by default. Set `storage: 'workspace'` to write each large result to a file in the agent's workspace instead. The model reads it with the workspace file tools it already has, and no `readToolResult` tool is added. `storage: 'auto'` writes a file when the workspace can write to the results directory and the model can call the workspace read tool, and keeps the result in memory otherwise.
 
 ```ts
-new ToolResultTruncationProcessor({ maxTokens: 300, storage: 'in-memory' }); // or 'workspace'
+new ToolResultTruncationProcessor({ maxTokens: 300, storage: 'workspace' }); // or 'auto'
 ```

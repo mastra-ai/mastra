@@ -5,6 +5,7 @@ import type { LanguageModelV2Prompt, LanguageModelV2ToolResultOutput } from '@ai
 import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { RequestContext } from '../../request-context';
 import { LocalFilesystem } from '../../workspace/filesystem';
 import { Workspace } from '../../workspace/workspace';
 import type { AnyWorkspace } from '../../workspace/workspace';
@@ -317,6 +318,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       tools?: Record<string, unknown>;
       activeTools?: string[];
       state?: Record<string, unknown>;
+      requestContext?: RequestContext;
     } = {},
   ) {
     const prompt: LanguageModelV2Prompt = [
@@ -331,6 +333,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       tools: step.tools ?? fileTools,
       activeTools: step.activeTools,
       state: step.state ?? {},
+      requestContext: step.requestContext,
     } as unknown as ProcessLLMRequestArgs);
     const sent = result && 'prompt' in result ? result.prompt! : prompt;
     return (sent[0]!.content as Array<{ output: { value: string } }>)[0]!.output.value;
@@ -347,6 +350,7 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     processor: ToolResultTruncationProcessor,
     workspace: AnyWorkspace | undefined,
     tools: Record<string, unknown> = fileTools,
+    requestContext?: RequestContext,
   ) {
     const state = {};
     const stepResult = await processor.processInputStep({
@@ -354,11 +358,12 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       tools,
       state,
       agent: { getWorkspace: async () => workspace },
+      requestContext,
     } as unknown as ProcessInputStepArgs);
     const stepTools = stepResult?.tools ?? tools;
     return {
       toolNames: Object.keys(stepTools),
-      sent: await request(processor, rows('row'), { workspace, tools: stepTools, state }),
+      sent: await request(processor, rows('row'), { workspace, tools: stepTools, state, requestContext }),
     };
   }
 
@@ -370,7 +375,8 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
   const readOnlyWorkspace = () =>
     new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir, readOnly: true }) });
   const noReadTool = () => localWorkspace({ tools: { mastra_workspace_read_file: { enabled: false } } });
-  const inMounts = { directory: '/data/tool-results' };
+  const auto = { storage: 'auto' } as const;
+  const autoInMounts = { ...auto, directory: '/data/tool-results' };
 
   // Where the rest of a large result goes, for each `storage` and kind of workspace. A file means
   // no reader tool is added; the reader means no file is written.
@@ -383,33 +389,52 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
       goesTo: 'file' | 'reader',
     ]
   >([
-    ['by default, to a file when the agent has a workspace', {}, () => localWorkspace(), fileTools, 'file'],
-    ['by default, to the reader when the agent has no workspace', {}, () => undefined, { fetch: {} }, 'reader'],
-    ['by default, to the reader when the workspace is read-only', {}, readOnlyWorkspace, fileTools, 'reader'],
+    ['by default, to the reader though the agent has a workspace', {}, () => localWorkspace(), fileTools, 'reader'],
+    ["with storage: 'in-memory', to the reader", { storage: 'in-memory' }, () => localWorkspace(), fileTools, 'reader'],
+    ["with storage: 'workspace', to a file", { storage: 'workspace' }, () => localWorkspace(), fileTools, 'file'],
+    ["with storage: 'auto', to a file when the agent has a workspace", auto, () => localWorkspace(), fileTools, 'file'],
     [
-      'by default, to the reader when the workspace read tool is off',
-      {},
+      "with storage: 'auto', to the reader when the agent has no workspace",
+      auto,
+      () => undefined,
+      { fetch: {} },
+      'reader',
+    ],
+    [
+      "with storage: 'auto', to the reader when the workspace is read-only",
+      auto,
+      readOnlyWorkspace,
+      fileTools,
+      'reader',
+    ],
+    [
+      "with storage: 'auto', to the reader when the workspace read tool is off",
+      auto,
       noReadTool,
       { mastra_workspace_grep: {} },
       'reader',
     ],
-    ['by default, to the reader when the directory is outside every mount', {}, () => mounted(), fileTools, 'reader'],
     [
-      'by default, to the reader when the directory is in a read-only mount',
-      inMounts,
+      "with storage: 'auto', to the reader when the directory is outside every mount",
+      auto,
+      () => mounted(),
+      fileTools,
+      'reader',
+    ],
+    [
+      "with storage: 'auto', to the reader when the directory is in a read-only mount",
+      autoInMounts,
       () => mounted(true),
       fileTools,
       'reader',
     ],
-    ['by default, to a file when the directory is in a writable mount', inMounts, () => mounted(), fileTools, 'file'],
     [
-      "with storage: 'in-memory', to the reader though the agent has a workspace",
-      { storage: 'in-memory' },
-      () => localWorkspace(),
+      "with storage: 'auto', to a file when the directory is in a writable mount",
+      autoInMounts,
+      () => mounted(),
       fileTools,
-      'reader',
+      'file',
     ],
-    ["with storage: 'workspace', to a file", { storage: 'workspace' }, () => localWorkspace(), fileTools, 'file'],
   ])('sends the rest of a result, %s', async (_name, options, workspace, tools, goesTo) => {
     const processor = new ToolResultTruncationProcessor({ maxTokens: 50, ...options });
 
@@ -452,6 +477,30 @@ describe('ToolResultTruncationProcessor with a workspace', () => {
     expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
     expect(await request(processor, 'small', { state })).toBe('small');
     expect(await request(processor, rows('row'), { state })).toMatch(/^Full result saved to /);
+  });
+
+  it("writes each caller's result to the filesystem the workspace picks for that request", async () => {
+    // The setup the docs give for separate storage per user: the workspace has no fixed filesystem.
+    const perUser = new Workspace({
+      filesystem: ({ requestContext }) =>
+        new LocalFilesystem({ basePath: path.join(tempDir, requestContext.get('user-id') as string) }),
+    });
+    const as = (user: string) => new RequestContext([['user-id', user]]);
+    const filesOf = (user: string) => fs.readdir(path.join(tempDir, user, 'tool-results')).catch(() => [] as string[]);
+
+    const forced = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'workspace' });
+    const preview = await request(forced, rows('row'), { workspace: perUser, requestContext: as('ada') });
+
+    expect(await fs.readFile(path.join(tempDir, 'ada', savedPath(preview)), 'utf8')).toBe(rows('row'));
+    expect(await filesOf('grace')).toEqual([]);
+
+    // 'auto' sees the same filesystem when it decides whether to add the reader.
+    const detected = new ToolResultTruncationProcessor({ maxTokens: 50, storage: 'auto' });
+    const { toolNames } = await step(detected, perUser, fileTools, as('grace'));
+
+    expect(toolNames).not.toContain('readToolResult');
+    expect(await filesOf('grace')).toHaveLength(1);
+    expect(await filesOf('ada')).toHaveLength(1);
   });
 
   it('keeps two results that share a tool call id in separate files', async () => {

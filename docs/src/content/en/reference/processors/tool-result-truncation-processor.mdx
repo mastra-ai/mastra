@@ -11,7 +11,7 @@ The `ToolResultTruncationProcessor` is an **input processor** that keeps large t
 
 Only the outgoing prompt changes. Your application, the stream, and stored history keep the full original result.
 
-For an agent with a workspace, the processor writes each large result to a workspace file instead. The model then reads the file with its workspace file tools, and no `readToolResult` tool is added. See [Store results in a workspace file](#store-results-in-a-workspace-file).
+By default, the rest of a result stays in memory for the step. Set `storage: 'workspace'` to write each large result to a file in the agent's workspace instead. The model then reads the file with its workspace file tools, and no `readToolResult` tool is added. See [Store results in a workspace file](#store-results-in-a-workspace-file).
 
 ## Usage example
 
@@ -77,7 +77,7 @@ export const agent = new Agent({
               description:
                 "Where the rest of a truncated result goes. `'in-memory'` keeps it in memory for the step and adds the `readToolResult` tool. `'workspace'` writes it to a file in the agent's workspace, which the model reads with the workspace file tools. `'auto'` uses `'workspace'` on a step where the agent's workspace can write to `directory` and the model can call its read tool, and `'in-memory'` otherwise.",
               isOptional: true,
-              defaultValue: "'auto'",
+              defaultValue: "'in-memory'",
             },
             {
               name: 'directory',
@@ -197,7 +197,7 @@ A tool call ID that wasn't truncated in the current step returns `RESULT_UNAVAIL
 
 ## Store results in a workspace file
 
-When the agent has a [workspace](/reference/workspace/workspace-class) with a writable filesystem, such as [`LocalFilesystem`](/reference/workspace/local-filesystem), the processor writes each over-budget result to a file in it and adds no tool. You don't pass the workspace to the processor. It uses the one the agent's tools use on that step:
+With `storage: 'workspace'`, the processor writes each over-budget result to a file in the agent's [workspace](/reference/workspace/workspace-class) and adds no tool. The workspace needs a writable filesystem, such as [`LocalFilesystem`](/reference/workspace/local-filesystem). You don't pass the workspace to the processor. It uses the one the agent's tools use on that step:
 
 ```typescript title="src/mastra/agents/data-agent.ts"
 import { Agent } from '@mastra/core/agent'
@@ -217,6 +217,7 @@ export const agent = new Agent({
     new ToolResultTruncationProcessor({
       maxTokens: 300,
       previewLines: 3,
+      storage: 'workspace',
     }),
   ],
 })
@@ -241,21 +242,30 @@ The file holds the value the model would have seen, laid out the same way as the
 - **Page size**: Results of the workspace read and search tools are never truncated or written to a file. Set their size with the workspace's [`maxOutputTokens` tool config](/reference/workspace/workspace-class#tool-configuration).
 - **Renamed tools**: The preview uses the names the workspace gives its tools.
 - **Cleanup**: The processor doesn't delete result files. They stay until you remove them or the workspace is discarded.
-- **Access**: Anything that can read the workspace can read the result files. Don't share one workspace between users whose tool results must stay separate.
+- **Access**: Anything that can read the workspace can read the result files, including other callers of an agent that shares one workspace. When tool results must stay separate, give each user or thread its own filesystem. See [Filesystems per user or thread](/docs/sandbox/filesystem#filesystems-per-user-or-thread). The processor writes to the filesystem the workspace resolves for the request.
 
 ### Choose where results go
 
-By default, the processor decides on each step. It writes a workspace file when the agent's workspace can write to `directory` and the model can call the workspace read tool. Otherwise it keeps the result in memory and adds `readToolResult`. Set `storage` to force one:
+Results stay in memory unless you set `storage`:
 
 ```typescript
-// Always keep results in memory, even when the agent has a workspace
+// Default: keep results in memory, even when the agent has a workspace
 new ToolResultTruncationProcessor({ storage: 'in-memory' })
 
 // Always write a workspace file
 new ToolResultTruncationProcessor({ storage: 'workspace' })
+
+// Write a workspace file when one can be written and read, otherwise keep results in memory
+new ToolResultTruncationProcessor({ storage: 'auto' })
 ```
 
-With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or the workspace can't write to `directory`.
+A file is written only when all of these hold:
+
+- `storage` is `'workspace'` or `'auto'`.
+- The workspace can write to `directory`. In a workspace with mounts, that means a directory inside a writable mount.
+- The model can call the workspace read tool on that step.
+
+With `storage: 'workspace'`, the processor throws an error if an over-budget result arrives and the agent has no workspace, or the workspace can't write to `directory`. With `storage: 'auto'`, it keeps the result in memory and adds `readToolResult` instead.
 
 ## When the processor leaves results untouched
 
@@ -265,9 +275,9 @@ When results stay in memory, the processor sends the full result when the model 
 - `toolChoice` is `'none'` or forces a specific tool.
 - A later processor or `prepareStep()` removes `readToolResult` from the step's tools or active tools.
 
-With `storage: 'workspace'`, the processor sends the full result when the workspace read tool is turned off or isn't among the step's tools or active tools. With the default `storage`, it keeps the result in memory in that case.
+With `storage: 'workspace'`, the processor sends the full result when the workspace read tool is turned off or isn't among the step's tools or active tools. With `storage: 'auto'`, it keeps the result in memory in that case.
 
-Lines kept in memory last for the current step only. Without a workspace, the processor needs no sandbox or external store.
+Lines kept in memory last for the current step only and need no sandbox or external store.
 
 ## Related
 
