@@ -9,11 +9,13 @@ const workflowName = 'tool-args-order';
 const config = {
   host: process.env.MYSQL_HOST || 'localhost',
   port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
-  database: process.env.MYSQL_DB || 'mastra',
+  user: process.env.MYSQL_ROOT_USER || 'root',
+  password: process.env.MYSQL_ROOT_PASSWORD || 'root',
+  allowPublicKeyRetrieval: true,
 };
-const store = new MySQLStore({ ...config, id: 'tool-args-order', allowPublicKeyRetrieval: true, max: 3 });
+// Its own database: the shared storage suite deletes every saved run in the default one.
+const database = `run_args_order_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+const store = new MySQLStore({ ...config, database, id: 'tool-args-order', max: 3 });
 const pool = createPool({ ...config, connectionLimit: 1 });
 let workflows: WorkflowsStorage;
 
@@ -37,11 +39,13 @@ const snapshot = (runId: string, context: Record<string, unknown>) => ({ ...head
 const text = (value: unknown) => JSON.stringify(value);
 
 beforeAll(async () => {
+  await pool.query(`CREATE DATABASE \`${database}\``);
   await store.init();
   workflows = (await store.getStore('workflows'))!;
 });
 afterAll(async () => {
   await store.close?.();
+  await pool.query(`DROP DATABASE IF EXISTS \`${database}\``);
   await pool.end();
 });
 
@@ -78,7 +82,7 @@ describe('tool call arguments in saved workflow runs', () => {
 
   it('loads rows saved without the key order, and rows another version edited since', async () => {
     const edit = (sql: string, params: unknown[]) =>
-      pool.query(`UPDATE mastra_workflow_snapshot SET snapshot = ${sql} WHERE run_id = ?`, params);
+      pool.query(`UPDATE ${database}.mastra_workflow_snapshot SET snapshot = ${sql} WHERE run_id = ?`, params);
     const save = async (calls: unknown[]) => {
       const runId = randomUUID();
       await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: snapshot(runId, { llm: step(calls) }) });

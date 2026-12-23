@@ -6,17 +6,19 @@ import { MockMemory } from '@mastra/core/memory';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '@mastra/core/test-utils/llm-mock';
 import { createTool } from '@mastra/core/tools';
 import { createPool } from 'mysql2/promise';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { MySQLStore } from './index';
 
 const CONFIG = {
   host: process.env.MYSQL_HOST || 'localhost',
   port: Number(process.env.MYSQL_PORT) || 3306,
-  user: process.env.MYSQL_USER || 'mastra',
-  password: process.env.MYSQL_PASSWORD || 'mastra',
-  database: process.env.MYSQL_DB || 'mastra',
+  user: process.env.MYSQL_ROOT_USER || 'root',
+  password: process.env.MYSQL_ROOT_PASSWORD || 'root',
+  allowPublicKeyRetrieval: true,
 };
+// Its own database: the shared storage suite deletes every saved run in the default one.
+const database = `agent_args_order_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
 
 // Not alphabetical, not the tool's schema order, and not the order MySQL's JSON type gives.
 const ARGUMENTS = '{"zip":"75001","options":{"units":"c","days":[{"to":2,"from":1}]},"city":"Paris"}';
@@ -27,14 +29,19 @@ const pool = createPool({ ...CONFIG, connectionLimit: 1 });
 const ENGINES = ['default', 'durable'] as const;
 type Engine = (typeof ENGINES)[number];
 
+beforeAll(async () => {
+  await pool.query(`CREATE DATABASE \`${database}\``);
+});
+
 afterAll(async () => {
   for (const store of stores) await store.close?.();
+  await pool.query(`DROP DATABASE IF EXISTS \`${database}\``);
   await pool.end();
 });
 
 /** A separate process: its own store, Mastra and agent over the same database. */
 async function startProcess(engine: Engine, chunks: any[]) {
-  const storage = new MySQLStore({ ...CONFIG, allowPublicKeyRetrieval: true, id: `args-${randomUUID()}`, max: 3 });
+  const storage = new MySQLStore({ ...CONFIG, database, id: `args-${randomUUID()}`, max: 3 });
   await storage.init();
   stores.push(storage);
   const replayed: string[][] = [];
@@ -97,7 +104,7 @@ async function drain(stream: any) {
 /** The run's snapshot, as MySQL holds it. */
 async function savedText(runId: string): Promise<string> {
   const [rows] = await pool.query<any[]>(
-    'SELECT CAST(snapshot AS CHAR) AS saved FROM mastra_workflow_snapshot WHERE run_id = ?',
+    `SELECT CAST(snapshot AS CHAR) AS saved FROM ${database}.mastra_workflow_snapshot WHERE run_id = ?`,
     [runId],
   );
   return rows.map(row => row.saved).join('\n');
