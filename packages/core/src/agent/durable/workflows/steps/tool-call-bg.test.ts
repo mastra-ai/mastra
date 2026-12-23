@@ -3,7 +3,9 @@ import { z } from 'zod/v4';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
 import { MastraTimeoutError } from '../../../../loop/timeout';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
+import { RequestContext } from '../../../../request-context';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT, getRunAgentScopes, setRunAgentScopes } from '../../../scopes';
 import { globalRunRegistry } from '../../run-registry';
 import { createDurableToolCallStep } from './tool-call';
 
@@ -1648,6 +1650,8 @@ describe('background results applied on a worker that did not start the run', ()
       duringRecall?: () => void;
       flushDelay?: (taskIds: string[]) => Promise<void>;
       actor?: unknown;
+      scopeGrant?: unknown;
+      toolExecute?: (args: unknown, options: any) => unknown;
     } = {},
     initOverrides: Record<string, any> = {},
   ) {
@@ -1701,12 +1705,14 @@ describe('background results applied on a worker that did not start the run', ()
     } as any);
 
     const onResults: Record<string, any> = {};
+    const runTask: Record<string, () => Promise<unknown>> = {};
     for (const [toolCallId, taskId] of [
       ['call-a', 't-a'],
       ['call-b', 't-b'],
     ] as const) {
       vi.mocked(createBackgroundTask).mockImplementationOnce((_mgr: any, opts: any) => {
         onResults[taskId] = opts.context.onResult;
+        runTask[taskId] = () => opts.context.executor.execute(opts.args, {});
         return {
           dispatch: vi.fn().mockResolvedValue({ task: { id: taskId }, fallbackToSync: false }),
           checkIfRunning: vi.fn().mockResolvedValue(false),
@@ -1716,11 +1722,19 @@ describe('background results applied on a worker that did not start the run', ()
           waitForCompletion: vi.fn(),
         } as any;
       });
-      setupRegistry({ messageList: undefined, memory, saveQueueManager, backgroundTaskManager: bgManager });
+      setupRegistry({
+        messageList: undefined,
+        memory,
+        saveQueueManager,
+        backgroundTaskManager: bgManager,
+        ...(hooks.toolExecute
+          ? { tools: { [TOOL_NAME]: { execute: vi.fn(hooks.toolExecute), backgroundConfig: { enabled: true } } } }
+          : {}),
+      });
       await executeStep(
         mockPubsub(),
         makeInitData(initOverrides),
-        { ...baseInput(), toolCallId },
+        { ...baseInput(), toolCallId, ...(hooks.scopeGrant ? { scopeGrant: hooks.scopeGrant } : {}) },
         undefined,
         hooks.actor,
       );
@@ -1749,7 +1763,7 @@ describe('background results applied on a worker that did not start the run', ()
       });
     };
     const storedResults = () => store.get('asst-1').content.parts.map((p: any) => p.toolInvocation.result);
-    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager };
+    return { store, complete, finish, flushStarted, storedResults, memory, saveQueueManager, runTask };
   }
 
   it("does not save to the stored thread when the call's own transcript transform is not available here", async () => {
@@ -1788,6 +1802,31 @@ describe('background results applied on a worker that did not start the run', ()
     const actors = vi.mocked(authorizeDurableMemory).mock.calls.map(([, args]) => (args as any).actor);
     expect(actors.length).toBeGreaterThan(0);
     expect(actors.every(actor => actor === caller)).toBe(true);
+  });
+
+  it('checks memory access with the scopes the tool narrowed its request context to', async () => {
+    const { finish, runTask } = await setup(
+      {
+        scopeGrant: { version: 1, scopes: ['notes:read', 'notes:write'] },
+        // The tool drops one of the run's scopes from its request context while it runs.
+        toolExecute: async (_args, options) => {
+          const toolContext = new RequestContext();
+          options[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT](toolContext);
+          setRunAgentScopes(toolContext, ['notes:read']);
+          return { from: 't-a' };
+        },
+      },
+      { requestContextEntries: {} },
+    );
+
+    await runTask['t-a']!();
+    await finish('t-a');
+
+    const scopes = vi
+      .mocked(authorizeDurableMemory)
+      .mock.calls.map(([, args]) => getRunAgentScopes((args as any).requestContext));
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(scopes.every(s => s.length === 1 && s[0] === 'notes:read')).toBe(true);
   });
 
   it('saves results one at a time so a slow save does not put back a newer result', async () => {
