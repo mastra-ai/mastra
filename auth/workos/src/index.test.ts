@@ -1173,16 +1173,17 @@ describe('MastraAuthWorkos organization pin', () => {
   });
 
   it.each([
-    ['a member', [membership(OTHER), membership(PINNED)], [PINNED]],
-    ['a non-member', [membership(OTHER)], []],
-  ])('lists no other organization on a trusted token for %s', async (_name, memberships, listed) => {
+    ['an active member', [membership(OTHER), membership(PINNED)], [PINNED]],
+    ['an inactive member', [membership(OTHER), membership(PINNED, 'inactive')], undefined],
+    ['a non-member', [membership(OTHER)], undefined],
+  ])('checks membership on a trusted token for %s', async (_name, memberships, listed) => {
     memberOf(...memberships);
     vi.mocked(verifyJwks).mockResolvedValue({ sub: 'user_1', org_id: PINNED });
     const auth = createAuth({ organizationId: PINNED, trustJwtClaims: true });
 
     const user = await auth.authenticateToken('jwt', bearerRequest() as never);
 
-    expect(user?.organizationId).toBe(PINNED);
+    expect(user?.organizationId).toBe(listed && PINNED);
     expect(user?.memberships?.map(m => m.organizationId)).toEqual(listed);
   });
 
