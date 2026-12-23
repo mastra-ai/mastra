@@ -1,4 +1,4 @@
-import { Knowledge, knowledgeMemoryScopes, validateKnowledgePageRecord } from '@mastra/core/knowledge';
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
 import {
   KnowledgeConflictError,
@@ -96,7 +96,7 @@ export function createKnowledgeTypedPageTests(
       });
       expect(await read(ordinary.id)).not.toHaveProperty('properties');
     });
-    it('edits and moves a page bound to a known earlier definition without rebinding it', async () => {
+    it('edits and moves a page saved before an optional property was added, without rebinding it', async () => {
       const { store } = await setup();
       const define = (properties: Record<string, { type: 'number' | 'string' }>): KnowledgePropertySchema => ({
         strict: true,
@@ -108,20 +108,14 @@ export function createKnowledgeTypedPageTests(
       const after = define({ price: { type: 'number' }, note: { type: 'string' } });
       const storage = new MastraCompositeStore({ id: 'typed-pages', domains: { knowledge: store } });
       const at = (path: string) => ({ scope: 'org:acme', path, name: path });
-      const open = (
-        config: Pick<ConstructorParameters<typeof Knowledge>[0], 'propertySchemas' | 'schemaPredecessors'>,
-      ) => new Knowledge({ storage, scopes: { ...knowledgeMemoryScopes(), 'docs:$id': {} }, ...config });
-      const { page } = await open({ propertySchemas: { books: before } }).upsertPage({ ...at('story'), ...facts });
-      const fresh = await validateKnowledgePageRecord({
-        storage: store,
-        propertySchemas: { books: after },
-        input: facts,
-      });
-      const known = { books: { current: fresh!.schemaBinding!.fingerprint, bindings: [page.schemaBinding!] } };
-      await expect(
-        open({ propertySchemas: { books: after } }).upsertPage({ ...at('story'), body: 'refused' }),
-      ).rejects.toThrow(/pinned definition/);
-      const knowledge = open({ propertySchemas: { books: after }, schemaPredecessors: known });
+      const open = (books: KnowledgePropertySchema) =>
+        new Knowledge({
+          storage,
+          scopes: { ...knowledgeMemoryScopes(), 'docs:$id': {} },
+          propertySchemas: { books },
+        });
+      const { page } = await open(before).upsertPage({ ...at('story'), ...facts });
+      const knowledge = open(after);
       const { page: edited } = await knowledge.upsertPage({
         ...at('story'),
         properties: { price: 2, note: 'signed' },
