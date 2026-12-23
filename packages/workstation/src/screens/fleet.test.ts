@@ -712,7 +712,7 @@ describe('Fleet as a tab of Agents', { timeout: 30_000 }, () => {
 describe('diagnosing a failing agent from the fleet', { timeout: 60_000 }, () => {
   /** Fleet with Mastra Code (the stand-in) beside it. */
   async function openWithMastraCode() {
-    const mastraCode = fixtureMastraCode(server!.gateway);
+    const mastraCode = fixtureMastraCode();
     const app = renderApp(
       { platform: server!.platform, resourceId, mastraCode: mastraCode.options },
       { columns: 140, rows: 40 },

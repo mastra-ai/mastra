@@ -106,6 +106,7 @@ export class TerminalPane {
   #keyboard: number[] = [];
   #exit: TerminalExit | undefined;
   #disposed = false;
+  #osc = new Map<number, Set<(data: string) => void>>();
 
   constructor(options: TerminalPaneOptions) {
     this.#terminal = new xterm.Terminal({
@@ -206,6 +207,25 @@ export class TerminalPane {
       bracketedPaste: bracketedPasteMode,
       keyboardFlags: this.keyboardFlags,
     };
+  }
+
+  /**
+   * Called with the data of each `OSC <code> ; <data>` the program writes, such as a message from the
+   * editor's profile; returns an unsubscribe function. The sequence is swallowed, never drawn.
+   */
+  onOsc(code: number, listener: (data: string) => void): () => void {
+    let listeners = this.#osc.get(code);
+    if (!listeners) {
+      const added = new Set<(data: string) => void>();
+      listeners = added;
+      this.#osc.set(code, added);
+      this.#terminal.parser.registerOscHandler(code, data => {
+        for (const listen of added) listen(data);
+        return true;
+      });
+    }
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   }
 
   /** Called whenever the screen changes or the program exits; returns an unsubscribe function. */

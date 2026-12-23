@@ -1,6 +1,7 @@
-import type { MastraProject } from '@mastra/platform';
+import type { MastraProject, PlatformAgent } from '@mastra/platform';
 import { statusOf } from '../conversation.js';
 import { STEP_TIMEOUT_SECONDS } from './exec.js';
+import type { SandboxExec } from './exec.js';
 
 export interface EditorSandboxOptions {
   project: Pick<MastraProject, 'createSandbox' | 'sandboxes' | 'environments'>;
@@ -12,6 +13,34 @@ export interface EditorSandboxOptions {
   sandboxStore?: {
     load(): Promise<string | undefined> | string | undefined;
     save(sandboxId: string): Promise<void> | void;
+  };
+}
+
+/** Where managed agents work in their sandbox. */
+const AGENT_WORKING_DIRECTORY = '/workspace';
+
+/**
+ * The sandbox an agent works in for one thread, found without starting one: undefined until the agent
+ * has run a command there. Neovim starts where the agent works, or in the sandbox user's home.
+ */
+export function threadSandboxWorkspace(options: {
+  agent: Pick<PlatformAgent, 'getThreadSandbox'>;
+  /** Runs a command in a sandbox, with the same credentials Neovim uses there. */
+  exec: (sandboxId: string) => SandboxExec;
+  resourceId: string;
+  threadId: string;
+}): (onStep?: (step: string) => void) => Promise<{ sandboxId: string; cwd: string } | undefined> {
+  return async onStep => {
+    onStep?.("Finding the agent's sandbox…");
+    const sandbox = await options.agent.getThreadSandbox(options.threadId, { resourceId: options.resourceId });
+    if (!sandbox) return undefined;
+    onStep?.("Reaching the agent's sandbox…");
+    const result = await options.exec(sandbox.id)(
+      `cd ${AGENT_WORKING_DIRECTORY} 2>/dev/null && pwd || printf %s "$HOME"`,
+      { timeoutSeconds: STEP_TIMEOUT_SECONDS },
+    );
+    if (result.exitCode !== 0) throw new Error(`Couldn't reach sandbox ${sandbox.id}: ${result.stderr.trim()}`);
+    return { sandboxId: sandbox.id, cwd: result.stdout.trim() };
   };
 }
 

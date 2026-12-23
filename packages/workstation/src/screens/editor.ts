@@ -7,19 +7,27 @@ import type { Env } from '../components/screen.js';
 import { fitLine, fitStart, paint } from '../components/style.js';
 import { describeError, safeText } from '../conversation.js';
 import { checkNvimRelease, EditorSession } from '../editor/editor-session.js';
-import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
+import type { EditorAsk, EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import type { SandboxExec } from '../editor/exec.js';
 import { terminalInput } from '../editor/keys.js';
 import { forwardMouse, loadPty } from '../editor/terminal-pane.js';
 import type { TerminalMouseEvent } from '../mastracode/sgr.js';
 
-/** Where the editor runs: the project's sandbox. */
+/** Where the editor runs: the project's sandbox, or an agent's sandbox for one thread. */
 export interface EditorSource {
-  /** The sandbox and where to start in it, creating it when needed; undefined when the project can't have one. */
+  /** The sandbox and where to start in it, creating it when needed; undefined when there's none to open. */
   workspace(onStep: (step: string) => void): Promise<{ sandboxId: string; cwd: string } | undefined>;
+  /** Whose sandbox it is, on the status line. Defaults to "sandbox". */
+  label?: string;
+  /** Said when `workspace` finds no sandbox. */
+  missing?: string;
+  /** Where unsaved buffers are reported, so two editors don't overwrite each other's. Defaults to "editor". */
+  dirtyKey?: string;
   exec(sandboxId: string): SandboxExec;
   connect: EditorConnect;
   nvim?: NvimRelease;
+  /** The user asked the agent about lines in the editor (Space a). */
+  ask?: (ask: EditorAsk) => void;
 }
 
 type EditorState =
@@ -94,7 +102,10 @@ export class EditorView extends Screen {
     if (!workspace) {
       this.#state = {
         kind: 'ended',
-        state: { kind: 'setup', message: 'This project has no environment to create a sandbox in.' },
+        state: {
+          kind: 'setup',
+          message: this.source.missing ?? 'This project has no environment to create a sandbox in.',
+        },
       };
       this.changed();
       return;
@@ -108,6 +119,7 @@ export class EditorView extends Screen {
       cols: this.#size.cols,
       rows: this.#size.rows,
       ...(this.source.nvim ? { nvim: this.source.nvim } : {}),
+      theme: this.env.theme.name,
       onStep: step,
       signal: abort.signal,
     });
@@ -115,10 +127,15 @@ export class EditorView extends Screen {
       session.dispose();
       return;
     }
-    const unsubscribe = session.pane.onChange(() => {
+    const stopChanges = session.pane.onChange(() => {
       this.env.invalidate();
       this.#scheduleModifiedCheck(session);
     });
+    const stopAsks = session.onAsk(ask => this.source.ask?.(ask));
+    const unsubscribe = () => {
+      stopChanges();
+      stopAsks();
+    };
     this.#state = { kind: 'open', session, unsubscribe };
     void session.pane.exited.then(exit => {
       if (this.#state.kind !== 'open' || this.#state.session !== session) return;
@@ -164,7 +181,11 @@ export class EditorView extends Screen {
     }
     const check = (async () => {
       try {
-        const count = Number(await session.remote("len(getbufinfo({'bufmodified': 1}))"));
+        const count = Number(
+          await session.remote(
+            "len(filter(getbufinfo({'bufmodified': 1}), {_, b -> getbufvar(b.bufnr, '&buftype') ==# ''}))",
+          ),
+        );
         if (this.#state.kind === 'open' && this.#state.session === session) this.#markModified(count || 0);
       } catch {
         // Neovim is gone or busy; the next change asks again, and an ended editor clears the mark.
@@ -206,7 +227,7 @@ export class EditorView extends Screen {
       this.changed();
     }
     this.env.dirty.set(
-      'editor',
+      this.source.dirtyKey ?? 'editor',
       count === 0 ? undefined : count === 1 ? 'an unsaved Neovim buffer' : `${count} unsaved Neovim buffers`,
     );
   }
@@ -248,7 +269,11 @@ export class EditorView extends Screen {
     // repository).
     const notice = this.#notice ? ` · ${safeText(this.#notice)}` : '';
     const unsaved = this.#modified ? ` · ${this.#modified} unsaved` : '';
-    let where = state.kind === 'open' ? `Neovim · ${state.session.sandboxId}${unsaved}` : 'Neovim · sandbox';
+    const label = this.source.label ? `${safeText(this.source.label)} · ` : '';
+    let where =
+      state.kind === 'open'
+        ? `Neovim · ${label}${state.session.sandboxId}${unsaved}`
+        : `Neovim · ${safeText(this.source.label ?? 'sandbox')}`;
     const room = width - visibleWidth(`${where}${notice} · `);
     if (state.kind === 'open' && room >= 16) where += ` · ${fitStart(state.session.cwd, room)}`;
     const status = fitLine(

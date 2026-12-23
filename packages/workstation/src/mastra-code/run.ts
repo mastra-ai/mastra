@@ -1,17 +1,26 @@
 import { createWorkstationTools } from '@mastra/platform';
 import type { MastraPlatform } from '@mastra/platform';
+import { useProjectThreads } from './env.js';
 import type { MastraCodeLaunchContext } from './env.js';
+import { operatorInstructions } from './operator.js';
+import { PLATFORM_MCP_SERVER, startPlatformMcpRelay } from './platform-mcp.js';
 
 const HOST_INSTRUCTIONS = `You run inside Mastra Workstation, beside the person's Mastra Platform project. Besides your
 coding tools you have that project's Platform tools: read and change its managed agents, traces,
 infrastructure, knowledge, memory and connections, delegate to its agents, and diagnose failing runs.`;
 
+const platformMcpInstructions = (projectId: string) => `The \`${PLATFORM_MCP_SERVER}\` MCP server is the Platform's own,
+signed in as this person. It adds what the tools above don't do: queries and aggregates over many traces and spans,
+logs, score and metric analysis, dashboards, reading and writing Knowledge pages, and deploys. Its tools that take a
+\`project\` argument want \`${projectId}\`, the open project.`;
+
 /**
  * Runs Mastra Code, the TUI, in this process for the Workstation that started it (`launch` comes from
- * `takeMastraCodeLaunch`). The project's Platform tools join Mastra Code's own, and its inference goes
- * to the Mastra Gateway the Workstation set up (`MASTRA_GATEWAY_URL` and `MASTRA_GATEWAY_API_KEY` in
- * the environment). Everything else is the person's own Mastra Code: settings, threads, skills,
- * plugins and approvals, which cover the Platform tools too. Resolves when Mastra Code exits.
+ * `takeMastraCodeLaunch`). The project's Platform tools join Mastra Code's own, and each thread is told
+ * how to act as operator of the project's managed agents, with a snapshot of them from when it started.
+ * Everything else is the person's own Mastra Code: models, settings, threads, skills, plugins and
+ * approvals, which cover the Platform tools too. Its threads are kept per project. Resolves once Mastra Code is running; Mastra Code
+ * ends the process when it exits.
  */
 export async function runMastraCode(options: {
   platform: MastraPlatform;
@@ -24,15 +33,27 @@ export async function runMastraCode(options: {
     confirm: async () => true,
     ...(launch.resourceId ? { resourceId: launch.resourceId } : {}),
   });
-  // Mastra Code reads its own command line, so it gets none of the launcher's, only `--new`: the latest
-  // thread here is often open in a standalone Mastra Code already, and two sessions on one thread
+  // Each project's threads are its own, apart from other projects' and a standalone Mastra Code's.
+  useProjectThreads(launch.projectId);
+  // Mastra Code reads its own command line, so it gets none of the launcher's, only `--new`: the
+  // project's latest thread may be open in another Workstation, and two sessions on one thread
   // would interleave. /threads resumes any of them.
   process.argv = [...process.argv.slice(0, 2), '--new'];
+  // The Platform's MCP server, through a relay that keeps the sign-in current. It replaces a
+  // `mastra-platform` server of the person's own config, which would otherwise sign in separately.
+  // It lives as long as this process: `runTui` returns once Mastra Code is running, and Mastra Code
+  // ends the process when it exits.
+  const relay = await startPlatformMcpRelay(project);
   const { runTui } = await import('mastracode/run-tui');
   await runTui({
     createMastraCode: {
       extraTools: tools,
-      hostInstructions: `${HOST_INSTRUCTIONS}\n\n${instructions}`,
+      mcpServers: { [PLATFORM_MCP_SERVER]: { url: relay.url } },
+      hostInstructions: operatorInstructions(
+        project,
+        launch.projectId,
+        `${HOST_INSTRUCTIONS}\n\n${platformMcpInstructions(launch.projectId)}\n\n${instructions}`,
+      ),
     },
   });
 }

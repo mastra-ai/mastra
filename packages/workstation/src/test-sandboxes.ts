@@ -79,16 +79,34 @@ if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
   const sandbox = (id: string) => sandboxes.get(id);
   const authorized = (header: string | undefined) => header === `Bearer ${token}`;
 
+  const create = (existing?: string) => {
+    const id = `sbx-${sandboxes.size + 1}`;
+    const home = existing ?? join(root, id);
+    if (!existing) mkdirSync(home);
+    const record = { id, home, createdAt: new Date().toISOString(), destroyed: false };
+    sandboxes.set(id, record);
+    return record;
+  };
+  /** The sandbox each managed agent's thread runs commands in, keyed `agentId/resourceId/threadId`. */
+  const threads = new Map<string, string>();
+
   app.post('/v1/e2b/projects/:projectId/sandbox', async c => {
     if (!authorized(c.req.header('authorization'))) return c.json({ error: 'Unauthorized' }, 401);
     const body = (await c.req.json()) as Record<string, unknown>;
     state.creates.push(body);
-    const id = `sbx-${sandboxes.size + 1}`;
-    const home = join(root, id);
-    mkdirSync(home);
-    const record = { id, home, createdAt: new Date().toISOString(), destroyed: false };
-    sandboxes.set(id, record);
-    return c.json({ id, status: 'running', createdAt: record.createdAt, instanceUrl: null }, 201);
+    const record = create();
+    return c.json({ id: record.id, status: 'running', createdAt: record.createdAt, instanceUrl: null }, 201);
+  });
+
+  // Managed agents' read-only lookup: a thread's live sandbox, never one started for the asking.
+  app.get('/v1/server/projects/:projectId/agents/:agentId/threads/:threadId/sandbox', c => {
+    const { agentId, threadId } = c.req.param();
+    const id = threads.get(`${agentId}/${c.req.query('resourceId')}/${threadId}`);
+    const record = id ? sandbox(id) : undefined;
+    if (!record || record.destroyed) return c.json({ sandbox: null });
+    return c.json({
+      sandbox: { id: record.id, environmentId: 'env-staging', status: 'ready', createdAt: record.createdAt },
+    });
   });
 
   app.get('/v1/e2b/projects/:projectId/sandbox/:sandboxId', c => {
@@ -168,6 +186,15 @@ if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
       const record = sandbox(id);
       if (!record || record.destroyed) throw new Error(`fixture: no sandbox ${id}`);
       return { file: 'sh', args: ['-c', command], cwd: record.home, env: environment(record) };
+    },
+    /**
+     * Starts the sandbox an agent works in for a thread, as its first command there would. `home` makes
+     * an existing directory the sandbox's, such as the one the agent's file tools work in.
+     */
+    startForThread(agentId: string, resourceId: string, threadId: string, options: { home?: string } = {}): string {
+      const record = create(options.home);
+      threads.set(`${agentId}/${resourceId}/${threadId}`, record.id);
+      return record.id;
     },
     /** The live sandboxes. */
     ids: () => [...sandboxes.values()].filter(record => !record.destroyed).map(record => record.id),

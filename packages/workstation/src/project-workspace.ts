@@ -1,5 +1,5 @@
 import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { MastraPlatformError } from '@mastra/platform';
 import type { MastraProject, PlatformEnvironment } from '@mastra/platform';
@@ -15,17 +15,29 @@ import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint, rule } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
-import type { EditorConnect, NvimRelease } from './editor/editor-session.js';
+import { askPrompt } from './editor/editor-session.js';
+import type { EditorAsk, EditorConnect, NvimRelease } from './editor/editor-session.js';
 import { EditorSandbox } from './editor/sandbox.js';
 import { sshEditorConnect } from './editor/ssh.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
-import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
+import type {
+  DomainId,
+  InfrastructureCategory,
+  MemoryLink,
+  ObservabilityView,
+  TraceLink,
+  WorkspaceScope,
+} from './navigation.js';
+import { PlatformKey } from './platform-key.js';
+import type { PlatformKeyStore } from './platform-key.js';
 import { Agents } from './projects.js';
-import { AgentTabs } from './screens/agent-tabs.js';
+import { AgentTabs, agentStrip } from './screens/agent-tabs.js';
+import type { AgentStripTarget, AgentTab } from './screens/agent-tabs.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
+import type { EditorSource } from './screens/editor.js';
 import { FAILURE_SCAN, FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
@@ -41,6 +53,7 @@ const EDITOR_LEAVE = 'Ctrl+\\ back to Mastra Code';
 const EDITOR_OPEN = 'Ctrl+E editor';
 /** While Mastra Code has the keys, the one that hands them back. */
 const MASTRA_CODE_LEAVE = 'Ctrl+\\ navigation';
+const EDITOR_THREAD_LEAVE = 'Ctrl+\\ back to the thread';
 /** Every footer ends with these, so they are where the eye expects them from any section. */
 const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
 type Overlay = 'palette' | 'help' | undefined;
@@ -129,6 +142,7 @@ export class ProjectWorkspace extends Screen {
   /** Per section, the palette item last run from it. */
   readonly #lastJump = new Map<string, string>();
   #scope: WorkspaceScope = {};
+  #key?: PlatformKey;
   #environments: PlatformEnvironment[] = [];
   #environmentState?: ViewState = { kind: 'loading', message: 'Loading environments…' };
   #localNotice = '';
@@ -136,6 +150,10 @@ export class ProjectWorkspace extends Screen {
   #agents?: View;
   /** Kept between agents, so returning shows the list at once while it reloads. */
   #agentTabs?: AgentTabs;
+  /** A guarded switch or return waiting for its confirming Ctrl+A. */
+  #pendingAgentAction?: { action: string; run: () => void };
+  /** Where the open agent's tab row put its labels, so clicks can land on them. */
+  #strip?: { start: number; end: number; target: AgentStripTarget }[];
   #traces?: Traces;
   #infrastructure?: Infrastructure;
   #development?: Development;
@@ -158,14 +176,18 @@ export class ProjectWorkspace extends Screen {
     public projectName: string,
     private readonly resourceId: string,
     private readonly handlers: ProjectWorkspaceHandlers,
-    private readonly options: { mastraCode?: MastraCodeOptions; editor?: WorkspaceEditorOptions } = {},
+    private readonly options: {
+      mastraCode?: MastraCodeOptions;
+      editor?: WorkspaceEditorOptions;
+      platformKeys?: PlatformKeyStore;
+      openUrl?: (url: string) => void;
+    } = {},
   ) {
     super(env);
     this.#agents = this.#agentsView();
     // The Mastra Code section is the default view, so it exists before the first render.
     this.#mastraCode = new MastraCodeView(
       env,
-      project,
       { projectId, resourceId, organizationId: handlers.organizationId },
       options.mastraCode,
     );
@@ -182,14 +204,18 @@ export class ProjectWorkspace extends Screen {
           if (disposed) return;
           this.#environments = items;
           if (this.#infrastructure) this.#infrastructure.environments = items;
+          if (this.#traces) this.#traces.environments = items;
           this.#environmentState = items.length
             ? undefined
             : { kind: 'empty', message: 'This project has no environments.' };
+          // Infrastructure says what an empty project means for the category on screen itself.
+          if (this.#infrastructure) this.#infrastructure.environmentState = undefined;
           this.changed();
         })
         .catch(error => {
           if (disposed) return;
           this.#environmentState = errorState(error);
+          if (this.#infrastructure) this.#infrastructure.environmentState = this.#environmentState;
           this.changed();
         });
       return () => {
@@ -205,23 +231,28 @@ export class ProjectWorkspace extends Screen {
       }
   }
 
+  #ensureAgentTabs(): AgentTabs {
+    this.#agentTabs ??= new AgentTabs(
+      this.env,
+      new Agents(
+        this.env,
+        this.project,
+        (id, options) => this.#openAgent(id, options),
+        () => this.#newAgent(),
+      ),
+      () => this.#fleetView(),
+    );
+    return this.#agentTabs;
+  }
+
   #agentsView(options: { configure?: boolean; threadId?: string } = {}): View {
     const agentId = this.#agentId;
     if (!agentId) {
       if (this.#agentTabs) this.#agentTabs.list.reload();
-      else
-        this.#agentTabs = new AgentTabs(
-          this.env,
-          new Agents(
-            this.env,
-            this.project,
-            (id, options) => this.#openAgent(id, options),
-            () => this.#newAgent(),
-          ),
-          () => this.#fleetView(),
-        );
-      return this.#agentTabs;
+      return this.#ensureAgentTabs();
     }
+    // The open agent's tab row lists every agent, so the list loads even when a link opened the agent.
+    this.#ensureAgentTabs();
     return new Workspace(
       this.env,
       this.project,
@@ -232,6 +263,12 @@ export class ProjectWorkspace extends Screen {
         onTrace: link => this.#openTrace(link),
         onMemory: link => this.#openMemory(link),
         openDialog: options => this.handlers.openDialog(options),
+        agentName: id => this.#agentTabs?.list.agents.find(agent => agent.id === id)?.name,
+        editor: build => {
+          const reach = this.#editorReach();
+          return new EditorView(this.env, { ...reach, ...build(reach) });
+        },
+        exec: sandboxId => this.#editorReach().exec(sandboxId),
       },
       options,
     );
@@ -239,10 +276,42 @@ export class ProjectWorkspace extends Screen {
 
   /** Opens the Agents section on its Fleet tab. */
   #showFleet() {
-    this.#openAgent(undefined);
+    this.#leaveAgent('fleet');
+  }
+
+  /**
+   * Closes the open agent for the agent list or Fleet (`tab`, or the tab it was left on), asking
+   * first when that would discard unsent input.
+   */
+  #leaveAgent(tab?: AgentTab) {
+    const leave = () => {
+      this.#openAgent(undefined);
+      this.#choose('agents');
+      if (tab) this.#agentTabs?.show(tab);
+      this.#syncVisible();
+    };
+    this.#guardAgent('return to agents', leave);
+  }
+
+  /**
+   * Runs `run` when the open agent can be left without losing input; otherwise asks, and the Ctrl+A
+   * that confirms runs this same action rather than plain "return to agents".
+   */
+  #guardAgent(action: string, run: () => void) {
+    if (!this.#agentId) return run();
+    const confirmed = () => {
+      this.#pendingAgentAction = undefined;
+      run();
+    };
+    this.#pendingAgentAction = { action, run: confirmed };
+    this.env.shell.guard('a', action, confirmed);
+  }
+
+  /** Opens another agent in place of the open one, asking first when that would discard unsent input. */
+  #switchAgent(agentId: string, name: string) {
     this.#choose('agents');
-    this.#agentTabs?.show('fleet');
-    this.#syncVisible();
+    if (agentId === this.#agentId) return;
+    this.#guardAgent(`open ${name}`, () => this.#openAgent(agentId));
   }
 
   #fleetView(): FleetView {
@@ -318,7 +387,7 @@ export class ProjectWorkspace extends Screen {
   }
 
   #openTrace(link: Omit<TraceLink, 'id'>) {
-    this.#choose('traces');
+    this.#choose('traces', true, undefined, 'traces');
     this.#traces!.link = { ...link, id: ++this.#traceLinks };
   }
 
@@ -394,33 +463,66 @@ export class ProjectWorkspace extends Screen {
     return this.#domain === 'infrastructure' ? this.#infrastructure?.category : undefined;
   }
 
-  /** Opens the rail entry at `index`: its domain and, for infrastructure, its category. */
-  #chooseEntry(index: number) {
-    const entry = railEntries[index];
-    if (entry) this.#choose(entry.domain, true, entry.category);
+  /** The Traces view on screen, used to highlight the matching rail entry. */
+  #tracesView(): ObservabilityView | undefined {
+    return this.#domain === 'traces' ? (this.#traces?.view ?? 'traces') : undefined;
   }
 
-  #choose(next: DomainId, focusContent = true, category?: InfrastructureCategory) {
+  #currentEntry(): number {
+    return Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory(), this.#tracesView()));
+  }
+
+  /** Opens the rail entry at `index`: its domain and, for infrastructure or traces, its category or view. */
+  #chooseEntry(index: number) {
+    const entry = railEntries[index];
+    if (entry) this.#choose(entry.domain, true, entry.category, entry.view);
+  }
+
+  #choose(next: DomainId, focusContent = true, category?: InfrastructureCategory, view?: ObservabilityView) {
     this.#domain = next;
-    if (next === 'traces' && !this.#traces)
-      this.#traces = new Traces(this.env, this.project, this.#scope, trace =>
-        this.#diagnose(
-          // The trace id alone: span names are telemetry, so they reach the model only through the
-          // diagnosis tools, which redact what they read.
-          `Diagnose trace ${trace.traceId}: why did it fail?`,
-          `Enter asks Mastra Code to diagnose ${trace.traceId}; its diagnosis tools only read.`,
-        ),
+    if (next === 'traces' && !this.#traces) {
+      this.#traces = new Traces(
+        this.env,
+        this.project,
+        this.#scope,
+        trace =>
+          this.#diagnose(
+            // The trace id alone: span names are telemetry, so they reach the model only through the
+            // diagnosis tools, which redact what they read.
+            `Diagnose trace ${trace.traceId}: why did it fail?`,
+            `Enter asks Mastra Code to diagnose ${trace.traceId}; its diagnosis tools only read.`,
+          ),
+        scope => {
+          this.#setScope(scope);
+          this.changed();
+        },
       );
+      this.#traces.environments = this.#environments;
+    }
     if (next === 'infrastructure' && !this.#infrastructure) {
-      this.#infrastructure = new Infrastructure(this.env, this.project, this.#scope);
+      this.#infrastructure = new Infrastructure(
+        this.env,
+        this.project,
+        this.#scope,
+        scope => {
+          this.#setScope(scope);
+          this.changed();
+        },
+        this.#platformKey(),
+      );
       this.#infrastructure.environments = this.#environments;
+      const state = this.#environmentState;
+      this.#infrastructure.environmentState = state?.kind === 'empty' ? undefined : state;
     }
     if (next === 'development' && !this.#development) this.#development = new Development(this.env, this.project);
-    if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
+    if (next === 'knowledge' && !this.#knowledge)
+      this.#knowledge = new Knowledge(this.env, this.project, this.#platformKey());
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
-    if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
+    if (next === 'connections' && !this.#connections)
+      this.#connections = new Connections(this.env, this.project, this.options.openUrl);
     if (category && this.#infrastructure) this.#infrastructure.show(category);
-    this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
+    if (view && this.#traces) this.#traces.show(view);
+    this.#sectionCursor = this.#currentEntry();
     this.#syncVisible();
     this.#overlay = undefined;
     this.#localNotice = '';
@@ -442,7 +544,7 @@ export class ProjectWorkspace extends Screen {
         railEntries.forEach((item, index) => {
           if (item.group) group = item.group;
           entries.push({
-            id: `entry:${item.domain}${item.category ? `:${item.category}` : ''}`,
+            id: `entry:${item.domain}${item.category ? `:${item.category}` : ''}${item.view ? `:${item.view}` : ''}`,
             label: item.label,
             hint: group.toLowerCase(),
             run: () => this.#chooseEntry(index),
@@ -476,8 +578,7 @@ export class ProjectWorkspace extends Screen {
         hint: agent.id === this.#agentId ? 'agents · open' : 'agents',
         run: () => {
           close();
-          this.#choose('agents');
-          this.#openAgent(agent.id);
+          this.#switchAgent(agent.id, agent.name);
         },
       })),
       {
@@ -543,7 +644,7 @@ export class ProjectWorkspace extends Screen {
   }
 
   #content(): View | undefined {
-    if (this.#domain === 'agents') return this.#agents;
+    if (this.#domain === 'agents') return this.#threadEditor() ?? this.#agents;
     if (this.#domain === 'traces') return this.#traces;
     if (this.#domain === 'infrastructure') return this.#infrastructure;
     if (this.#domain === 'development') return this.#development;
@@ -554,26 +655,42 @@ export class ProjectWorkspace extends Screen {
     return undefined;
   }
 
-  /** See `EditorView.settleUnsaved`. */
+  /** See `EditorView.settleUnsaved`; the project's editor and every agent thread's. */
   settleUnsaved(): Promise<void> | undefined {
-    return this.#editor?.settleUnsaved();
+    const settling = [this.#editor?.settleUnsaved(), this.#agentWorkspace()?.settleUnsaved()].filter(
+      (promise): promise is Promise<void> => Boolean(promise),
+    );
+    return settling.length ? Promise.all(settling).then(() => undefined) : undefined;
+  }
+
+  #agentWorkspace(): Workspace | undefined {
+    return this.#agents instanceof Workspace ? this.#agents : undefined;
+  }
+
+  /** Neovim in the open agent thread's sandbox, while it shows in the Agents section. */
+  #threadEditor(): EditorView | undefined {
+    return this.#domain === 'agents' ? this.#agentWorkspace()?.editor : undefined;
   }
 
   /** Mastra Code or Neovim has focus: every key but Ctrl+\\ and quit goes to it. */
   get capturesKeys(): boolean {
     return (
-      this.#domain === 'mastra-code' &&
-      (this.#editing || this.#mastraCode.isOpen) &&
+      ((this.#domain === 'mastra-code' && (this.#editing || this.#mastraCode.isOpen)) ||
+        Boolean(this.#threadEditor())) &&
       this.#focus === 'content' &&
       !this.#overlay &&
       !this.env.shell.confirming
     );
   }
 
+  /** The organization API key Knowledge, file systems and browser sessions read with, shared between them. */
+  #platformKey(): PlatformKey {
+    return (this.#key ??= new PlatformKey(this.project, this.options.platformKeys));
+  }
+
   #editorView(): EditorView {
     if (this.#editor) return this.#editor;
-    const options = this.options.editor ?? {};
-    const sandboxStore = options.sandboxStore;
+    const sandboxStore = this.options.editor?.sandboxStore;
     const sandbox = (this.#sandbox ??= new EditorSandbox({
       project: this.project,
       ...(sandboxStore
@@ -585,11 +702,24 @@ export class ProjectWorkspace extends Screen {
           }
         : {}),
     }));
-    const sandboxes = this.project.sandboxes;
     this.#editor = new EditorView(this.env, {
+      ...this.#editorReach(),
       workspace: onStep => sandbox.workspace(onStep),
+      ask: ask => this.#askAbout(ask),
+    });
+    return this.#editor;
+  }
+
+  /** How Neovim reaches a sandbox: its commands, its SSH connection and the Neovim it installs. */
+  #editorReach(): Pick<EditorSource, 'exec' | 'connect' | 'nvim'> {
+    const options = this.options.editor ?? {};
+    // The workspace proxy turns down a CLI sign-in, so sandboxes are reached with the organization key.
+    const key = this.#platformKey();
+    const sandboxes = () => key.project.sandboxes;
+    return {
       exec: sandboxId => async (command, execOptions) => {
-        const { exitCode, stdout, stderr } = await sandboxes.exec(sandboxId, command, execOptions);
+        await key.ready;
+        const { exitCode, stdout, stderr } = await sandboxes().exec(sandboxId, command, execOptions);
         return { exitCode, stdout, stderr };
       },
       connect:
@@ -597,11 +727,18 @@ export class ProjectWorkspace extends Screen {
         sshEditorConnect({
           dir: options.sshDir ?? join(tmpdir(), `mastra-workstation-ssh-${userInfo().username}`),
           lease: (sandboxId, publicKey, signal) =>
-            sandboxes.createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
+            sandboxes().createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
         }),
       ...(options.nvim ? { nvim: options.nvim } : {}),
-    });
-    return this.#editor;
+    };
+  }
+
+  /** Lines picked in the editor go to Mastra Code with the question left to the user; Ctrl+E goes back. */
+  #askAbout(ask: EditorAsk) {
+    const { prompt, notice } = askPrompt(ask, "the project's sandbox");
+    this.#editing = false;
+    this.#choose('mastra-code');
+    this.#mastraCode.prefill(prompt, notice, { keepLines: true });
   }
 
   /** Opens Mastra Code with a diagnosis prompt ready to send. */
@@ -627,22 +764,20 @@ export class ProjectWorkspace extends Screen {
     const shell = this.env.shell;
     if (this.capturesKeys) {
       if (!isKey(data, 'ctrl+\\')) this.#content()?.handleKey(data);
+      else if (this.#threadEditor()) this.#agentWorkspace()?.closeEditor();
       else if (this.#editing) this.#showEditor(false);
       else {
         this.#focus = 'rail';
-        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
+        this.#sectionCursor = this.#currentEntry();
         this.changed();
       }
       return true;
     }
     // The guard owns confirmation, so Ctrl+A must reach it while one is pending.
     if (isKey(data, 'ctrl+a')) {
-      const leave = () => {
-        this.#openAgent(undefined);
-        this.#choose('agents');
-      };
-      if (this.#agentId) shell.guard('a', 'return to agents', leave);
-      else leave();
+      const pending = shell.confirming ? this.#pendingAgentAction : undefined;
+      if (pending) shell.guard('a', pending.action, pending.run);
+      else this.#leaveAgent();
       return true;
     }
     if (shell.confirming) return false;
@@ -671,7 +806,7 @@ export class ProjectWorkspace extends Screen {
       if (this.#overlay) this.#overlay = undefined;
       else if (this.#focus === 'content' && !this.#content()?.handleKey(data)) {
         this.#focus = 'rail';
-        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
+        this.#sectionCursor = this.#currentEntry();
       }
       this.changed();
       return true;
@@ -681,7 +816,7 @@ export class ProjectWorkspace extends Screen {
       if (this.#focus === 'rail') this.#focus = 'content';
       else if (!this.#content()?.handleKey(data)) {
         this.#focus = 'rail';
-        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
+        this.#sectionCursor = this.#currentEntry();
       }
       this.changed();
       return true;
@@ -722,8 +857,9 @@ export class ProjectWorkspace extends Screen {
       return `Ctrl+A agents · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
       return `Ctrl+A agents · Ctrl+R refresh · ${GLOBAL_KEYS}`;
+    if (this.#threadEditor()) return `${EDITOR_THREAD_LEAVE} · Ctrl+Q quit`;
     if (this.#domain === 'agents' && this.#agentId)
-      return `Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
+      return `Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure · Ctrl+F files · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentTabs?.tab === 'fleet')
       return `←→ tabs · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents') return `←→ tabs · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
@@ -753,7 +889,8 @@ export class ProjectWorkspace extends Screen {
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
     if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
-    const terminal = this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : undefined;
+    const terminal =
+      this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : this.#threadEditor();
     if (terminal && event.col > railWidth(width)) {
       // As below: the body starts after the 3-line header, the pane after the section's title and rule.
       const bodyRow = event.row - 3;
@@ -782,8 +919,19 @@ export class ProjectWorkspace extends Screen {
     const view = this.#content();
     if (!view) return;
     // The content pane sits after the rail and a space; its section starts under the 2-line title and a blank.
-    const localRow = row - 3;
+    let localRow = row - 3;
     const localCol = Math.max(0, event.col - sideWidth - 2);
+    // An open agent sits under its tab row.
+    const strip = this.#agents instanceof Workspace && this.#domain === 'agents' ? this.#strip : undefined;
+    if (strip) {
+      if (localRow === 0 && !wheel) {
+        const hit = strip.find(item => localCol >= item.start && localCol < item.end);
+        if (hit) this.#stripClick(hit.target);
+        this.changed();
+        return;
+      }
+      localRow--;
+    }
     if (wheel) {
       if (view.wheel?.(wheel, localRow, localCol)) this.changed();
       return;
@@ -791,6 +939,14 @@ export class ProjectWorkspace extends Screen {
     this.#focus = 'content';
     if (localRow >= 0) view.click?.(localRow, localCol);
     this.changed();
+  }
+
+  #stripClick(target: AgentStripTarget) {
+    if (target.kind === 'tab') this.#leaveAgent(target.tab);
+    else {
+      const name = this.#agentTabs?.list.agents.find(agent => agent.id === target.id)?.name ?? target.id;
+      this.#switchAgent(target.id, name);
+    }
   }
 
   render(width: number, height: number, focused: boolean): string[] {
@@ -824,12 +980,22 @@ export class ProjectWorkspace extends Screen {
     else {
       const sectionHeight = bodyHeight - 3;
       const view = this.#content();
-      const section = view
-        ? view.render(inner, sectionHeight, contentActive)
-        : stateView(theme, inner, {
-            kind: 'not-implemented',
-            message: `${domain.label} inspection is not part of this build yet. Nothing has been loaded, so this is not an empty result.`,
-          }).slice(1);
+      this.#strip = undefined;
+      let section: string[];
+      if (view instanceof Workspace) {
+        const strip = agentStrip(theme, inner, this.#agentTabs?.list.agents ?? [], {
+          id: view.agentId,
+          name: view.agentName,
+        });
+        this.#strip = strip.targets;
+        section = [strip.line, ...view.render(inner, Math.max(1, sectionHeight - 1), contentActive)];
+      } else
+        section = view
+          ? view.render(inner, sectionHeight, contentActive)
+          : stateView(theme, inner, {
+              kind: 'not-implemented',
+              message: `${domain.label} inspection is not part of this build yet. Nothing has been loaded, so this is not an empty result.`,
+            }).slice(1);
       content = [
         ...block(
           sectionTitle(
@@ -851,6 +1017,7 @@ export class ProjectWorkspace extends Screen {
       currentProjectName: this.projectName,
       domain: this.#domain,
       category: this.#infraCategory(),
+      view: this.#tracesView(),
       sectionCursor: this.#sectionCursor,
       focus: focused && this.#focus === 'rail' && !this.#overlay ? 'sections' : undefined,
       collapsed,

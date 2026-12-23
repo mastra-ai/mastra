@@ -1,5 +1,4 @@
 import { visibleWidth } from '@earendil-works/pi-tui';
-import type { MastraProject } from '@mastra/platform';
 import { stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
 import { isKey } from '../components/keys.js';
@@ -13,32 +12,14 @@ import type { PtySpawn } from '../editor/terminal-pane.js';
 import { MASTRA_CODE_ENV } from '../mastra-code/env.js';
 import type { TerminalMouseEvent } from '../mastracode/sgr.js';
 
-/** How the Mastra Code section starts Mastra Code and reaches Gateway inference. */
+/** How the Mastra Code section starts Mastra Code. */
 export interface MastraCodeOptions {
   /**
    * The command that runs Mastra Code for the Workstation: a process that calls `runMastraCode` (the
-   * `mastra workstation` launcher re-runs itself). The project, the person and the Gateway reach it in
-   * its environment. Without one, the section says Mastra Code can't start.
+   * `mastra workstation` launcher re-runs itself). The project and the person reach it in its
+   * environment. Without one, the section says Mastra Code can't start.
    */
   launch?: { command: string; args?: string[] };
-  /** Gateway base URL. Defaults to `MASTRA_GATEWAY_URL`, then the Gateway's public host. */
-  gatewayUrl?: string;
-  /** A Gateway key to use instead of the one the Workstation creates. Defaults to `MASTRA_GATEWAY_API_KEY`. */
-  gatewayApiKey?: string;
-  /**
-   * The Gateway model Mastra Code starts on, as `provider/model` (defaults to `openai/gpt-5-mini`).
-   * `MASTRACODE_MODEL_ID` in the environment wins, and `/models` switches it in Mastra Code.
-   */
-  model?: string;
-  /**
-   * Where the Workstation keeps the Gateway key it creates for itself. Read before creating one and
-   * written right after, keyed by project so one store serves every project. Without a store a
-   * created key lives for the session.
-   */
-  keyStore?: {
-    load(projectId: string): Promise<string | undefined> | string | undefined;
-    save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void> | void;
-  };
   /** Starts the process under a PTY; node-pty's `spawn` unless replaced. */
   spawn?: PtySpawn;
 }
@@ -50,8 +31,6 @@ export interface MastraCodeContext {
   organizationId?: () => string | undefined;
 }
 
-const DEFAULT_GATEWAY_URL = 'https://gateway-api.mastra.ai';
-const DEFAULT_MODEL = 'openai/gpt-5-mini';
 /** The longest a prompt waits for Mastra Code to start reading keys before it is pasted anyway. */
 const PASTE_WAIT_MS = 10_000;
 
@@ -62,22 +41,19 @@ type State =
   | { kind: 'ended'; state: ViewState };
 
 /**
- * Mastra Code, the person's own, running on this machine in the content pane. Its inference goes to
- * the project's Mastra Gateway, and it has the project's Platform tools besides its own. While it has
- * focus every key goes to it; the workspace keeps only Ctrl+\, which hands focus back, and quit.
+ * Mastra Code, the person's own, running on this machine in the content pane, with the project's
+ * Platform tools besides its own. While it has focus every key goes to it; the workspace keeps only
+ * Ctrl+\, which hands focus back, and quit.
  */
 export class MastraCodeView extends Screen {
   #state: State = { kind: 'idle' };
   #size = { cols: 80, rows: 24 };
   #notice = '';
-  /** The Gateway key Mastra Code runs on: configured, loaded from the key store, or created here. */
-  #key?: string;
   /** Prompts waiting for Mastra Code to start reading keys. */
   #queued: string[] = [];
 
   constructor(
     env: Env,
-    private readonly project: MastraProject,
     private readonly context: MastraCodeContext,
     private readonly options: MastraCodeOptions = {},
   ) {
@@ -120,12 +96,7 @@ export class MastraCodeView extends Screen {
 
   async #open(launch: NonNullable<MastraCodeOptions['launch']>) {
     const spawn = this.options.spawn ?? (await loadPty());
-    const key = await this.#resolveKey();
     if (this.#state.kind !== 'starting') return;
-    const gatewayUrl = (this.options.gatewayUrl ?? process.env.MASTRA_GATEWAY_URL ?? DEFAULT_GATEWAY_URL).replace(
-      /\/+$/,
-      '',
-    );
     const organizationId = this.context.organizationId?.();
     const pane = new TerminalPane({
       spawn,
@@ -139,9 +110,6 @@ export class MastraCodeView extends Screen {
         [MASTRA_CODE_ENV.projectId]: this.context.projectId,
         [MASTRA_CODE_ENV.resourceId]: this.context.resourceId,
         ...(organizationId ? { [MASTRA_CODE_ENV.organizationId]: organizationId } : {}),
-        MASTRA_GATEWAY_URL: gatewayUrl,
-        MASTRA_GATEWAY_API_KEY: key,
-        MASTRACODE_MODEL_ID: process.env.MASTRACODE_MODEL_ID || `mastra/${this.options.model ?? DEFAULT_MODEL}`,
         // This Mastra Code is the Workstation's own; updating it means updating the Workstation.
         MASTRACODE_DISABLE_UPDATE_CHECK: '1',
       },
@@ -166,44 +134,13 @@ export class MastraCodeView extends Screen {
   }
 
   /**
-   * The key Mastra Code runs on: a configured one when given, otherwise the one this Workstation
-   * created for the project, creating it the first time Mastra Code starts.
-   */
-  async #resolveKey(): Promise<string> {
-    const configured = this.options.gatewayApiKey ?? process.env.MASTRA_GATEWAY_API_KEY;
-    if (configured) return configured;
-    if (this.#key) return this.#key;
-    const stored = await this.options.keyStore?.load(this.context.projectId);
-    if (stored) return (this.#key = stored);
-    this.#step('Creating a Gateway key for this workstation…');
-    try {
-      const created = await this.project.gateway.createKey({
-        label: 'Mastra Workstation',
-        spendLimit: { limitUsd: '25', reset: { every: 1, unit: 'month' } },
-      });
-      await this.options.keyStore?.save(this.context.projectId, { keyId: created.keyId, apiKey: created.apiKey });
-      this.#notice = 'Created the "Mastra Workstation" Gateway key ($25/month limit, editable on the Gateway page).';
-      return (this.#key = created.apiKey);
-    } catch (error) {
-      throw new Error(
-        `No Gateway key is configured and creating one failed: ${describeError(error)} Set MASTRA_GATEWAY_API_KEY to use a key of your own.`,
-      );
-    }
-  }
-
-  #step(step: string) {
-    if (this.#state.kind !== 'starting') return;
-    this.#state.step = step;
-    this.changed();
-  }
-
-  /**
    * Puts `prompt` in Mastra Code's prompt for the person to send (or edit first), starting Mastra Code
    * if it isn't running. It's pasted, so it never sends itself.
    */
-  prefill(prompt: string, notice: string): void {
-    // Names in the prompt come from telemetry: one line, no terminal control sequences.
-    this.#queued.push(safeText(prompt).replace(/\s+/g, ' ').trim());
+  prefill(prompt: string, notice: string, options: { keepLines?: boolean } = {}): void {
+    // Names in the prompt come from telemetry: no terminal control sequences, and one line unless it holds code.
+    const text = safeText(prompt);
+    this.#queued.push(options.keepLines ? text.replaceAll('\t', '  ') : text.replace(/\s+/g, ' ').trim());
     this.#notice = notice;
     const state = this.#state;
     if (state.kind === 'open') void this.#pasteQueued(state.pane);

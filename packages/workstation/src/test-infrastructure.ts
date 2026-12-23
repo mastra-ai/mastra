@@ -316,6 +316,13 @@ export interface InfrastructureControls {
   hold: (category: InfrastructureCategory) => () => void;
   /** Bytes the bucket stand-in wrote for each object read, so tests can prove previews stop early. */
   bytesSent: () => Map<string, number>;
+  /**
+   * Makes the workspace proxy's routes (bucket objects, browser sessions) take only this API key and
+   * refuse the sign-in, as the real proxy refuses a person's token; `undefined` lets the sign-in back.
+   */
+  requireApiKey: (apiKey: string | undefined) => void;
+  /** The bearer credential on every workspace proxy request. */
+  proxyCredentials: () => string[];
   resources: Record<string, ProjectResources>;
   close: () => void;
 }
@@ -331,6 +338,9 @@ export function mountInfrastructure(
   // Every unreleased hold, including ones a later hold on the same category replaced.
   const pending = new Set<() => void>();
   const bytesSent = new Map<string, number>();
+  let apiKey: string | undefined;
+  const proxyCredentials: string[] = [];
+  const proxied = /^\/v1\/(e2b\/projects\/[^/]+\/fs|projects\/[^/]+\/browsers)(\/|$)/;
 
   const gate = async (project: string, category: InfrastructureCategory): Promise<Response | undefined> => {
     await holds.get(category)?.promise;
@@ -354,7 +364,14 @@ export function mountInfrastructure(
     app.use(path, async (c, next) => {
       if (!resourcePath.test(c.req.path)) return next();
       requests.push(`${c.req.method} ${c.req.path}`);
-      if (c.req.header('authorization') !== `Bearer ${token}`) return c.json({ error: 'Unauthorized' }, 401);
+      const authorization = c.req.header('authorization');
+      if (proxied.test(c.req.path)) {
+        proxyCredentials.push(authorization?.replace(/^Bearer /, '') ?? '');
+        if (authorization !== `Bearer ${apiKey ?? token}`)
+          return c.json({ error: { message: 'Missing or invalid credentials', type: 'authentication_error' } }, 401);
+        // The Platform API takes an organization key as well as the sign-in.
+      } else if (authorization !== `Bearer ${token}` && !(apiKey && authorization === `Bearer ${apiKey}`))
+        return c.json({ error: 'Unauthorized' }, 401);
       if (c.req.method !== 'GET') return c.json({ error: 'fixture: resource stand-ins are read-only' }, 405);
       return next();
     });
@@ -528,6 +545,10 @@ export function mountInfrastructure(
       };
     },
     bytesSent: () => new Map(bytesSent),
+    requireApiKey: key => {
+      apiKey = key;
+    },
+    proxyCredentials: () => [...proxyCredentials],
     resources,
     close: () => {
       for (const resume of pending) resume();

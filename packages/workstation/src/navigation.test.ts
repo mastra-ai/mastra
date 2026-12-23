@@ -79,13 +79,17 @@ const rowOf = (app: App, text: string, railOnly = false) =>
     .split('\n')
     .findIndex(line => (railOnly ? line.slice(0, 22) : line).includes(text)) + 1;
 
+/** The environment chip row with `chip` current, then the status line containing `status`. */
+const scoped = (chip: string, status: string) =>
+  new RegExp(`\\[${chip}\\][^\\n]*\\n.*${status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+
 describe('Project workspace navigation', () => {
   it('reaches every section from the rail without opening an agent and labels the environment scope', async () => {
     const { app } = await openProject();
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
-    expect(frame(app)).toContain('us region · all environments');
+    expect(frame(app)).toMatch(scoped('All', 'us region'));
     await press(app, '3', '│ Infrastructure');
     await vi.waitFor(() => expect(frame(app)).toContain('Project-wide · 2 environments'));
     await press(app, '4', '│ Knowledge');
@@ -100,17 +104,16 @@ describe('Project workspace navigation', () => {
     await press(app, '7', '│ Datasets');
     await vi.waitFor(() => expect(frame(app)).toMatch(/Datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');
-    await press(app, '2', 'All project traces, including managed agents.');
+    await press(app, '2', 'All project traces, logs and scores, including managed agents.');
     // The rail cursor browses without opening; Enter opens the entry, Deploys landing on its category.
     await press(app, keys.escape, '↑↓ move');
-    app.stdin.write(keys.down);
-    app.stdin.write(keys.down);
+    for (const _ of ['Logs', 'Datasets', 'Scores', 'Deploys']) app.stdin.write(keys.down);
     await press(app, '\r', 'Project resources only.');
     expect(frame(app)).toContain('Project-wide');
 
     await jump(app, 'staging', 'Environment: staging');
     expect(frame(app)).toContain('Environment resources from staging; project resources are always shown.');
-    await jump(app, 'Traces', 'Traces filtered to staging.');
+    await jump(app, 'Traces', 'Traces, logs and scores filtered to staging.');
     await jump(app, 'Agents', 'Managed agents are project-wide; staging does not filter them.');
     expect(frame(app)).toContain('Environment: staging');
     await jump(app, 'Project-wide', 'Managed agents are project-wide.');
@@ -126,8 +129,8 @@ describe('Project workspace navigation', () => {
     }
     expect(frame(app)).not.toContain('1 Agents');
     await press(app, keys.escape, '↑↓ move');
-    // Down the rail to Databases.
-    for (let step = 0; step < 10; step++) app.stdin.write(keys.down);
+    // Down the rail to Databases, past Logs and Scores, which open Traces on their own list.
+    for (let step = 0; step < 12; step++) app.stdin.write(keys.down);
     await press(app, '\r', /3 databases/);
     // The category arrows inside the section move the rail highlight with them.
     await press(app, keys.right, /2 environments/);
@@ -157,7 +160,9 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('half-written');
     app.stdin.write(keys.escape);
     await gone(app, 'will be discarded');
-    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
+    expect(frame(app)).toContain(
+      'Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure',
+    );
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.ctrlQ, 'Ctrl+Q again to quit');
@@ -178,6 +183,27 @@ describe('Project workspace navigation', () => {
     // The list is kept between agents but opens afresh: the earlier filter is gone.
     expect(frame(app)).toContain('type to filter');
     expect(frame(app)).not.toContain('of 2');
+  });
+
+  it('switches threads with a click on the thread list', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    await press(app, 'Hello', 'Hello');
+    await press(app, '\r', reply);
+    await press(app, keys.ctrlN, '● Ready');
+    await gone(app, reply);
+
+    // The first thread sits under "+ New thread"; one click opens it, without Tab first.
+    const newRow = rowOf(app, '+ New thread');
+    await vi.waitFor(() => expect(frame(app).split('\n')[newRow]!.slice(0, 30).trim()).not.toBe(''));
+    click(app, newRow + 1, 26);
+    await vi.waitFor(() => expect(frame(app)).toContain(reply));
+    // The conversation keeps the keys after the click, so typing goes to the draft.
+    await press(app, 'typed', 'typed');
+
+    // A click on "+ New thread" starts a fresh conversation.
+    click(app, rowOf(app, '+ New thread'), 26);
+    await gone(app, reply);
   });
 
   it('cycles chat → threads → rail with Tab and backtracks with Escape in order', async () => {
@@ -202,7 +228,7 @@ describe('Project workspace navigation', () => {
     await gone(app, '› q');
 
     await press(app, '/help', '/help');
-    await press(app, '\r', '/approve toolCallId');
+    await press(app, '\r', '/instructions Text');
     await press(app, keys.escape, 'Send a message to start the thread');
     expect(frame(app)).toContain('Tab threads · Ctrl+N new thread');
     await press(app, keys.escape, '↑↓ move');
@@ -221,6 +247,40 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('Environment: staging');
     await press(app, keys.escape, 'Second project');
     expect(frame(app)).not.toContain('Support');
+  });
+
+  it('switches straight from one open agent to another, to Fleet and back to the list', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    // The open agent sits under a tab row naming every agent, so another is one click away.
+    const stripRow = () => rowOf(app, 'Fleet │');
+    const strip = () => frame(app).split('\n')[stripRow() - 1]!;
+    const threadsAgent = () => frame(app).split('\n')[rowOf(app, ' Threads')]!;
+    await vi.waitFor(() => expect(strip()).toMatch(/Agents\s+Fleet │ .*Support.*Publisher/));
+    await vi.waitFor(() => expect(threadsAgent()).toContain('Support'));
+    await press(app, 'half-written', 'half-written');
+    // Leaving would drop the draft, so the click only asks; Ctrl+A confirms that same switch.
+    click(app, stripRow(), strip().indexOf('Publisher') + 2);
+    await press(app, '', 'will be discarded. Ctrl+A again to open Publisher');
+    expect(frame(app)).toContain('half-written');
+    app.stdin.write(keys.ctrlA);
+    await vi.waitFor(() => expect(threadsAgent()).toContain('Publisher'));
+    expect(frame(app)).not.toContain('half-written');
+
+    // The Fleet tab closes the agent and opens Fleet.
+    click(app, stripRow(), strip().indexOf('Fleet') + 2);
+    await press(app, '', 'Tab agents/activity');
+    expect(frame(app)).not.toContain('Fleet │');
+
+    // Back on the list tab, the strip's Agents tab works the same way from another open agent.
+    await press(app, keys.ctrlA, 'Tab agents/activity');
+    app.stdin.write('\x1b[D');
+    await press(app, '', 'Managed agents');
+    await openSupport(app);
+    await vi.waitFor(() => expect(strip()).toContain('Support'));
+    click(app, stripRow(), strip().indexOf('Agents') + 2);
+    await press(app, '', 'Managed agents');
+    expect(frame(app)).not.toContain('Fleet │');
   });
 
   it('navigates with the mouse: wheel and clicks over lists, rail entries, tabs and projects', async () => {

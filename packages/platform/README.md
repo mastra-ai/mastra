@@ -196,7 +196,7 @@ Signal reads parse the thread's stored messages with the same semantics the Mana
 
 ### Traces and logs
 
-`getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. The query service places projects in `us` or `eu`; if your endpoint map has an entry for the project's exact region (for example `apac`), that endpoint is used instead, as deploys with that region's endpoint export there; add it only when they do. A region code the Platform doesn't list is refused rather than placed in `us`. Map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object). The SDK doesn't guess hostnames or fall back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
+`getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. The query service places projects in `us` or `eu`; if your endpoint map has an entry for the project's exact region (for example `apac`), that endpoint is used instead, as deploys with that region's endpoint export there; add it only when they do. A region code the Platform doesn't list is refused rather than placed in `us`. On the production Platform (`https://platform.mastra.ai`, the default API URL) the SDK uses the Platform's own query services, so no setup is needed. Against any other API, such as staging or a local Platform, map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object); either one also overrides the production defaults. The SDK never falls back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
 
 ```ts
 import { MastraPlatform } from '@mastra/platform';
@@ -283,6 +283,23 @@ With a user-session token, `platform.listOrganizations()` lists the organization
 const organizations = await platform.listOrganizations();
 const eu = platform.withOrganization(organizations.find(org => org.name === 'Acme EU')!.id);
 const projects = await eu.projects.list();
+```
+
+Knowledge, file systems, sandboxes and browser sessions accept organization API keys and project tokens, but not a person's CLI sign-in. `project.withAccessToken(key)` returns the same project and organization reading with another credential, so a tool signed in as a person can read them with an organization API key. The original handle is unchanged.
+
+```ts
+const keyed = project.withAccessToken(process.env.MASTRA_ORG_API_KEY!);
+const files = await keyed.inspectFilesystem('fs_123');
+```
+
+`project.requestMcp(init)` sends one request to the Platform's hosted MCP server (`/v1/mcp`) with the client's credentials and organization, and returns the response unread, JSON or an event stream. A host can relay it to an MCP client that holds no credentials of its own; any `authorization` or `x-organization-id` header in `init` is replaced.
+
+```ts
+const response = await project.requestMcp({
+  method: 'POST',
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+});
 ```
 
 ### Environments

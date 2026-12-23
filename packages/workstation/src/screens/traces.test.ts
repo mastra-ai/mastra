@@ -86,11 +86,20 @@ const lineOf = (app: App, text: string) =>
     .split('\n')
     .find(line => line.includes(text)) ?? '';
 
+/** The environment chip row with `chip` current, then the status line containing `status`. */
+const scoped = (chip: string, status: string) =>
+  new RegExp(`\\[${chip}\\][^\\n]*\\n.*${status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+
+/** A left click at a 0-based frame row and column. */
+const click = (app: App, row: number, col: number) =>
+  app.stdin.write(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`);
+
 describe('Traces', () => {
   it('opens a trace, walks its span tree and shows a span’s payload only when asked', async () => {
     const app = await openProject();
     await openTraces(app);
-    expect(frame(app)).toContain('us region · all environments · no filters · page 1 of 2 · 33 traces');
+    expect(frame(app)).toMatch(scoped('All', 'us region · no filters · page 1 of 2 · 33 traces'));
+    expect(frame(app)).toContain('Environment [All] production  staging');
 
     await press(app, keys.down, /▸|agent run: Support/);
     await press(app, '\r', 'trace trace-support · 3 spans');
@@ -142,7 +151,8 @@ describe('Traces', () => {
     await press(app, '/', 'filter ›');
     await press(app, ' agent:support', 'agent:support');
     await press(app, '\r', 'status:error agent:support');
-    await vi.waitFor(() => expect(frame(app)).toContain('No traces match these filters.'));
+    // No failures is good news, and reads that way.
+    await vi.waitFor(() => expect(frame(app)).toContain('✦ No failed traces match these filters. Nothing is on fire.'));
     const query = requests().at(-1)!.query;
     expect(query).toMatchObject({ status: 'error', entityType: 'agent', entityId: 'support' });
     expect(query.environment).toBeUndefined();
@@ -160,7 +170,7 @@ describe('Traces', () => {
     const app = await openProject();
     await jump(app, 'staging', 'Environment: staging');
     await openTraces(app, 'agent run: Publisher');
-    expect(frame(app)).toContain('us region · environment staging');
+    expect(frame(app)).toMatch(scoped('staging', 'us region'));
     expect(frame(app)).not.toContain('nightly-sync');
     expect(frame(app)).not.toContain('agent run: Support');
     // Staging is the older environment and in the EU, but production decides where spans are stored.
@@ -215,7 +225,8 @@ describe('Traces', () => {
     resume();
     await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'EU concierge');
-    expect(frame(app)).toContain('eu region · all environments');
+    expect(frame(app)).toMatch(scoped('All', 'eu region · no filters'));
+    expect(frame(app)).toContain('preview-two');
     expect(app.frames.slice(switched).some(item => item.includes('agent run: Support'))).toBe(false);
     const second = requests().filter(request => request.project === secondProjectId);
     expect(second.length).toBeGreaterThan(0);
@@ -284,8 +295,148 @@ describe('Traces', () => {
     // Leaving the linked trace steps back through the lookup to the selected environment's traces.
     await escape(app, `trace ${traceId}`);
     expect(frame(app)).toContain('this thread · all environments');
-    await press(app, keys.escape, 'us region · environment staging');
+    await press(app, keys.escape, scoped('staging', 'us region'));
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Publisher'));
+  });
+
+  it('charts the loaded traces over the list, and g hides the charts for more rows', async () => {
+    const app = await openProject();
+    await openTraces(app);
+    await vi.waitFor(() => expect(frame(app)).toContain('── pulse'));
+    expect(frame(app)).toContain('25 traces on this page');
+    expect(lineOf(app, 'outcome')).toMatch(/● \d+ ok/);
+    expect(lineOf(app, 'latency')).toMatch(/p50 \S+ · p95 \S+/);
+    expect(frame(app)).toMatch(/ agents\s+\S+\s+● health-check 22/);
+    // A click still lands on the trace drawn under it, below the charts.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('agent run: Support'));
+    click(app, row, lineOf(app, 'agent run: Support').indexOf('agent run'));
+    click(app, row, lineOf(app, 'agent run: Support').indexOf('agent run'));
+    await vi.waitFor(() => expect(frame(app)).toContain('trace trace-support · 3 spans'));
+    await press(app, keys.escape, '── pulse');
+    await press(app, 'g', '↑↓ select');
+    expect(frame(app)).not.toContain('── pulse');
+    await press(app, 'g', '── pulse');
+  });
+
+  it('shows where a trace spent its time, and w turns the span tree into a waterfall', async () => {
+    const app = await openProject();
+    await openTraces(app);
+    await press(app, keys.down, /▸|agent run: Support/);
+    await press(app, '\r', 'trace trace-support · 3 spans');
+    await vi.waitFor(() => expect(frame(app)).toContain('Run          run-support'));
+    expect(frame(app)).toContain('◷ 4.0s · ✦ 1 model call · 1 tool call · ✓ clean run · slowest llm:');
+    // The root's details split its time between its children and itself.
+    await see(app, () => expect(frame(app)).toMatch(/Where the time went[\s\S]*● model 2\.0s  ● itself 2\.0s/));
+    // The root covers the whole trace.
+    expect(frame(app)).toMatch(/Timeline\s+█+\s+100% · from \+0ms/);
+
+    await press(app, 'w', 'w details');
+    expect(frame(app)).not.toContain('[Overview]');
+    // Each span is a bar placed where it ran: the tool call starts after the trace does.
+    const tool = lineOf(app, 'tool: lookup-order');
+    const root = lineOf(app, 'agent run: Support');
+    expect(tool.indexOf('█')).toBeGreaterThan(root.indexOf('█'));
+    // A click picks the span under it, and w goes back to its details.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('tool: lookup-order'));
+    click(app, row, tool.indexOf('tool:'));
+    await press(app, 'w', '[Overview]');
+    await vi.waitFor(() => expect(frame(app)).toContain('Name         tool: lookup-order'));
+  });
+
+  it('charts logs by level, names the loudest message, and v shows one level at a time', async () => {
+    const app = await openProject();
+    await jump(app, 'Logs', scoped('All', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('── levels'));
+    expect(frame(app)).toContain('✕ 1 error on this page · v shows one level');
+
+    await press(app, 'v', 'level:error');
+    await vi.waitFor(() => expect(frame(app)).not.toContain('nightly-sync started'));
+    expect(frame(app)).toContain('Connection refused');
+    const logReads = () => requests().filter(request => request.path === '/api/observability/logs');
+    expect(logReads().at(-1)!.query.level).toBe('error');
+    // Filtered to one level, the panel stops suggesting it.
+    expect(frame(app)).not.toContain('v shows one level');
+
+    await press(app, 'v', 'level:warn');
+    await vi.waitFor(() => expect(frame(app)).toContain('Publisher is waiting for approval'));
+    await press(app, 'v', 'level:info');
+    await press(app, 'v', 'level:debug');
+    await vi.waitFor(() => expect(frame(app)).toContain('No debug logs recorded for this selection'));
+    await press(app, 'v', 'level:fatal');
+    await vi.waitFor(() => expect(frame(app)).toContain('✦ No fatal logs recorded for this selection, all quiet'));
+    await press(app, 'v', scoped('All', 'logs · page 1'));
+    await vi.waitFor(() => expect(logReads().at(-1)!.query.level).toBeUndefined());
+  });
+
+  it('lists the project’s scores from the rail, opens a score’s trace and returns to the scores', async () => {
+    const app = await openProject();
+    await jump(app, 'Scores', scoped('All', 'scores · page 1 of 1 · 2 scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    expect(lineOf(app, 'Answer relevancy')).toContain('0.92');
+    // Each scorer is summarized over the list, with a meter only for scores on a 0–1 scale.
+    expect(lineOf(app, '── scorers')).toContain('2 scores on this page');
+    expect(frame(app)).toMatch(/● Answer relevancy\s+n 1\s+avg 0\.92/);
+    expect(frame(app)).toContain('Toxicity');
+    // The selected score's reason is shown, redacted like every other recorded text.
+    await vi.waitFor(() => expect(frame(app)).toContain('Answered with the order status.'));
+    expect(frame(app)).not.toContain('sk-score-secret');
+    expect(requests().at(-1)!.path).toBe('/api/observability/scores');
+
+    await press(app, '\r', 'trace trace-support · 3 spans');
+    // The trace's own scores are read exactly by trace ID.
+    await press(app, 's', 'scores for trace trace-support');
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    expect(frame(app)).not.toContain('Toxicity');
+    const scoreReads = requests().filter(request => request.path === '/api/observability/scores');
+    expect(scoreReads.at(-1)!.query.traceId).toBe('trace-support');
+    await escape(app, 'scores for trace');
+    expect(frame(app)).toContain('trace trace-support · 3 spans');
+    await press(app, keys.escape, scoped('All', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Toxicity'));
+    // The rail opened Scores, so Esc goes back to navigation rather than to the trace list.
+    await press(app, keys.escape, '↑↓ move');
+  });
+
+  it('keeps the selected environment on the scores and logs the rail opens', async () => {
+    const app = await openProject();
+    await jump(app, 'staging', 'Environment: staging');
+    await jump(app, 'Scores', scoped('staging', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Toxicity'));
+    expect(frame(app)).not.toContain('Answer relevancy');
+    expect(requests().at(-1)!.query.environment).toBe('staging');
+
+    await jump(app, 'Logs', scoped('staging', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Publisher is waiting for approval'));
+    expect(frame(app)).not.toContain('nightly-sync started');
+    await press(app, '\r', 'trace trace-staging');
+    await press(app, keys.escape, scoped('staging', 'logs'));
+  });
+
+  it('switches environments from the chips over traces, logs and scores, without Ctrl+K', async () => {
+    const app = await openProject();
+    await jump(app, 'Scores', scoped('All', 'scores'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Answer relevancy'));
+    // One click on a chip filters the list to that environment.
+    const row = frame(app)
+      .split('\n')
+      .findIndex(line => line.includes('[All] production'));
+    const line = frame(app).split('\n')[row]!;
+    click(app, row, line.lastIndexOf('staging') + 2);
+    await see(app, () => expect(frame(app)).toMatch(scoped('staging', 'scores')));
+    await vi.waitFor(() => expect(frame(app)).not.toContain('Answer relevancy'));
+    expect(frame(app)).toContain('Toxicity');
+    const scoreReads = () => requests().filter(request => request.path === '/api/observability/scores');
+    expect(scoreReads().at(-1)!.query.environment).toBe('staging');
+    // The workspace scope moved with it, so Logs opens on staging too.
+    await jump(app, 'Logs', scoped('staging', 'logs'));
+    // `e` steps past the last environment back to all of them.
+    await press(app, 'e', scoped('All', 'logs'));
+    await vi.waitFor(() => expect(frame(app)).toContain('nightly-sync started'));
+    await press(app, 'e', scoped('production', 'logs'));
   });
 });
 
@@ -293,7 +444,7 @@ describe('Diagnose from Traces', { timeout: 60_000 }, () => {
   /** Traces with Mastra Code (the stand-in) beside them, at a size the hints fit on one line. */
   async function openWithMastraCode() {
     server = await startTestPlatform();
-    const mastraCode = fixtureMastraCode(server.gateway);
+    const mastraCode = fixtureMastraCode();
     const app = track(
       renderApp({ platform: server.platform, resourceId, mastraCode: mastraCode.options }, { columns: 140, rows: 40 }),
     );

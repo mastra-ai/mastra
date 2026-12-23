@@ -76,8 +76,9 @@ export interface MastraProjectOptions {
   fetch?: typeof fetch;
   /**
    * Observability query endpoints by observability region (`us`, `eu`), used by `getObservability()`.
-   * Falls back to the JSON object in `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`. Each must be an
-   * https URL (http only for localhost). Traces are never read from another region's endpoint.
+   * Falls back to the JSON object in `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`, then, on the production
+   * Platform API, to its own endpoints; other APIs need one of the two. Each must be an https URL (http
+   * only for localhost). Traces are never read from another region's endpoint.
    */
   observabilityEndpoints?: ObservabilityEndpoints;
 }
@@ -167,6 +168,45 @@ export class MastraProject {
     this.#organizationId = organizationId;
     this.#api = api;
     this.#projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? tokenProjectId(accessToken);
+  }
+
+  /**
+   * The same project and organization reading with another credential. Makes no request. Knowledge,
+   * file systems, sandboxes and browser sessions accept organization API keys and project tokens but
+   * not a person's CLI sign-in, so a tool signed in as a person reads them with a key through this.
+   */
+  withAccessToken(accessToken: string): MastraProject {
+    return new MastraProject({
+      ...this.#options,
+      accessToken,
+      apiUrl: this.#apiUrl,
+      organizationId: this.#organizationId,
+      projectId: this.#projectId,
+    });
+  }
+
+  /**
+   * Sends one request to the Platform's hosted MCP server (`/v1/mcp`, the tools the Platform offers
+   * MCP clients: observability queries, dashboards, deploys, knowledge, memory and more) with this
+   * client's credentials, organization and `fetch`. The response is returned unread, as JSON or an
+   * event stream, so a host can relay it to an MCP client that holds no credentials of its own.
+   */
+  requestMcp(init: {
+    method: string;
+    headers?: RequestInit['headers'];
+    body?: RequestInit['body'];
+    signal?: AbortSignal;
+  }): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set('authorization', `Bearer ${this.#accessToken}`);
+    if (this.#organizationId) headers.set('x-organization-id', this.#organizationId);
+    else headers.delete('x-organization-id');
+    return (this.#options.fetch ?? fetch)(`${this.#apiUrl.replace(/\/$/, '')}/v1/mcp`, {
+      method: init.method,
+      headers,
+      body: init.body ?? null,
+      signal: init.signal,
+    });
   }
 
   /** The organization this client acts in, when one was given or resolved. */
@@ -274,6 +314,7 @@ export class MastraProject {
         projectId: this.projectId,
         organizationId: this.#organizationId,
         accessToken: this.#accessToken,
+        apiUrl: this.#apiUrl,
         endpoints: this.#options.observabilityEndpoints,
         fetch: this.#options.fetch,
       },

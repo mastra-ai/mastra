@@ -41,7 +41,8 @@ async function press(app: TestApp, input: string, expected: string | RegExp) {
 
 /** Moves the list cursor onto the row whose name matches `name` (a regex fragment). */
 async function select(app: TestApp, name: string) {
-  const row = new RegExp(`(▸|\\s)● ${name}`);
+  // Anchored to the list's edge, so a chart legend naming the same role never matches.
+  const row = new RegExp(`│ (▸| )● ${name}`);
   await see(app, () => expect(frame(app)).toMatch(row));
   const lines = frame(app).split('\n');
   const target = lines.findIndex(line => row.test(line));
@@ -141,6 +142,13 @@ describe('Memory', () => {
     await press(app, '\r', `mem-agents › user ${resourceId}`);
     await see(app, () => expect(frame(app)).toMatch(/▸● user .*Hello/));
     expect(frame(app)).toContain(`› ${threadId}`);
+    // The thread's shape: a column per message, colored by who spoke.
+    expect(frame(app)).toContain('── conversation');
+    expect(frame(app)).toMatch(/turns\s+● user 1\s+● assistant 1/);
+    expect(frame(app)).toMatch(/length\s+~\d+ words/);
+    await press(app, 'g', 'g graphs');
+    expect(frame(app)).not.toContain('── conversation');
+    await press(app, 'g', '── conversation');
     await select(app, 'assistant ');
     expect(detail(app)).toContain(reply.replace(/\s/g, ''));
     await press(app, 'o', '› Support observations');

@@ -20,10 +20,13 @@ export type InfrastructureCategory =
   | 'sandboxes'
   | 'browsers';
 
+/** Which list the Traces section opens on: traces, the project's logs, or its scores. */
+export type ObservabilityView = 'traces' | 'logs' | 'scores';
+
 /**
  * The sidebar, grouped and named like the Platform app's project sidebar: Agents, then
  * Observability, Evaluation and Infrastructure groups. Entries that share the Infrastructure
- * section open it on their category.
+ * section open it on their category; entries that share Traces open it on their view.
  */
 export interface RailEntry {
   domain: DomainId;
@@ -31,13 +34,16 @@ export interface RailEntry {
   /** A muted group heading rendered above this entry. */
   group?: string;
   category?: InfrastructureCategory;
+  view?: ObservabilityView;
 }
 
 export const railEntries: readonly RailEntry[] = [
   { domain: 'mastra-code', label: 'Mastra Code' },
   { domain: 'agents', label: 'Agents' },
-  { domain: 'traces', label: 'Traces', group: 'Observability' },
+  { domain: 'traces', label: 'Traces', group: 'Observability', view: 'traces' },
+  { domain: 'traces', label: 'Logs', view: 'logs' },
   { domain: 'development', label: 'Datasets', group: 'Evaluation' },
+  { domain: 'traces', label: 'Scores', view: 'scores' },
   { domain: 'infrastructure', label: 'Deploys', group: 'Infrastructure', category: 'deploys' },
   { domain: 'memory', label: 'Memory' },
   { domain: 'knowledge', label: 'Knowledge' },
@@ -70,7 +76,9 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope, tab?: 'list' 
         ? `Managed agents are project-wide; ${environment} does not filter them.`
         : 'Managed agents are project-wide.';
     case 'traces':
-      return environment ? `Traces filtered to ${environment}.` : 'All project traces, including managed agents.';
+      return environment
+        ? `Traces, logs and scores filtered to ${environment}.`
+        : 'All project traces, logs and scores, including managed agents.';
     case 'development':
       return 'Datasets and experiments are project-wide.';
     case 'infrastructure':
@@ -88,7 +96,7 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope, tab?: 'list' 
     case 'connections':
       return 'Project, personal and agent-owned; environments do not filter them.';
     case 'mastra-code':
-      return 'Mastra Code on this machine, with this project’s Platform tools; inference goes through its Gateway.';
+      return 'Mastra Code on this machine, with this project’s Platform tools.';
   }
 }
 

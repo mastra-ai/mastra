@@ -38,7 +38,7 @@ describe('the editor without a PTY binding', () => {
 
   it('says why Mastra Code is off, and leaves the rest of the Workstation working', async () => {
     server = await startTestPlatform();
-    const mastraCode = fixtureMastraCode(server.gateway);
+    const mastraCode = fixtureMastraCode();
     const app = renderApp(
       { platform: server.platform, resourceId, mastraCode: mastraCode.options },
       { columns: 120, rows: 40 },

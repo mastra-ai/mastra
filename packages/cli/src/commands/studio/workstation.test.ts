@@ -14,10 +14,6 @@ const launched = vi.hoisted(() => ({
         platform: MastraPlatform;
         mastraCode?: {
           launch?: { command: string; args?: string[] };
-          keyStore?: {
-            load(projectId: string): Promise<string | undefined>;
-            save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void>;
-          };
         };
         editor?: {
           sshDir?: string;
@@ -138,19 +134,6 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     process.env.MASTRA_ORG_ID = 'org_env';
     await launch();
     expect(orgHeaders).toEqual(['org_env']);
-  });
-
-  it('keeps the Gateway keys the Workstation creates beside the saved login, one per project', async () => {
-    await launch();
-    const store = launched.options!.mastraCode!.keyStore!;
-    expect(await store.load('proj-a')).toBeUndefined();
-    await store.save('proj-a', { keyId: 'wk-a', apiKey: 'key-a' });
-    await store.save('proj-b', { keyId: 'wk-b', apiKey: 'key-b' });
-    expect(await store.load('proj-a')).toBe('key-a');
-    expect(await store.load('proj-b')).toBe('key-b');
-    // The file holds keys, so only the user can read it.
-    const file = await stat(join(home, '.mastra', 'workstation-gateway-keys.json'));
-    expect(file.mode & 0o777).toBe(0o600);
   });
 
   it('keeps each project’s sandbox beside the saved login, so a later launch reconnects to it', async () => {

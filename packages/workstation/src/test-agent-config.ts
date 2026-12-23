@@ -40,6 +40,8 @@ export const skillCatalog = [
   { id: 'sk_triage', name: 'Triage', description: 'Sort incoming requests' },
   { id: 'sk_refunds', name: 'Refunds', description: 'Refund policy and steps' },
   { id: 'sk_escalate', name: 'Escalation' },
+  // Named by its own id, as skills created from a slug are.
+  { id: 'release-notes', name: 'release-notes' },
 ];
 
 const builtinGroups = [

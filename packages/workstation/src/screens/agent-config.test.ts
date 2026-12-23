@@ -86,7 +86,8 @@ describe('Agent configuration', () => {
     expect(frame(app)).toMatch(/Instructions\s+│/);
     expect(frame(app)).toContain('3 blocks');
     await see(app, () => expect(frame(app)).toContain('2 attached · 1 unavailable'));
-    expect(frame(app)).toContain('2 attached · 1 gone');
+    // A skill named by its own id is still a stored skill, not a gone one.
+    await see(app, () => expect(frame(app)).toContain('3 attached · 1 gone'));
     expect(frame(app)).toContain('Esc back to chat');
     expect(frame(app)).not.toContain('Tab threads · Ctrl+N new thread');
 

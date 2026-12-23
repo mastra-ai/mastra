@@ -3,9 +3,35 @@ import type { PlatformThreadChunk } from '@mastra/platform';
 
 export function safeText(value: string): string {
   const withoutOsc = value.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
-  return [...stripVTControlCharacters(withoutOsc)]
+  const kept = [...stripVTControlCharacters(withoutOsc)]
     .filter(char => char === '\n' || char === '\t' || (char >= ' ' && (char < '\x7f' || char > '\x9f')))
     .join('');
+  return kept.includes('\t') ? expandTabs(kept) : kept;
+}
+
+/**
+ * Tabs as spaces, at the terminal's 8-column stops from each line's start. A terminal moves a tab to
+ * its next stop, wider than the width math counts it, so a tab left in a line overflows its pane.
+ */
+function expandTabs(text: string): string {
+  return text
+    .split('\n')
+    .map(line => {
+      let out = '';
+      let column = 0;
+      for (const char of line) {
+        if (char === '\t') {
+          const pad = 8 - (column % 8);
+          out += ' '.repeat(pad);
+          column += pad;
+        } else {
+          out += char;
+          column++;
+        }
+      }
+      return out;
+    })
+    .join('\n');
 }
 
 /** A secret-looking query parameter, such as `?token=…` or an OAuth `&code=…`. */
@@ -94,14 +120,27 @@ export interface ToolCall {
   output?: string;
 }
 
+/** A signal that isn't the user's own message: context the Platform gave the agent, or a note from another agent. */
+export interface SignalView {
+  /** `state` is context (time, pinned knowledge, the agents in the conversation); `notification` is a message to the agent. */
+  kind: 'state' | 'notification' | 'signal';
+  tag: string;
+  /** Who sent a notification: its author's name, or the agent it came from. */
+  from?: string;
+  fromAgentId?: string;
+}
+
 export interface Entry {
   id: string;
-  /** user, assistant, tool or error. */
+  /** user, assistant, tool, signal or error. */
   role: string;
   text: string;
   /** A sent message the server has not stored yet. */
   pending?: boolean;
+  /** Sent from here and not yet echoed by the server: kept when history reloads. */
+  local?: boolean;
   tool?: ToolCall;
+  signal?: SignalView;
 }
 
 export interface Approval {
@@ -113,12 +152,25 @@ export interface Approval {
 export interface Conversation {
   entries: Entry[];
   approvals: Approval[];
+  /** The run the thread is working on, per its history or live output; undefined while idle. */
   activeRunId?: string;
   /** The most recent run seen in this thread, kept after it ends so it can be traced. */
   lastRunId?: string;
+  /** Runs known to have ended, oldest first: their late or replayed output never shows the thread working again. */
+  ended: string[];
   status: string;
   traceId?: string;
   hasMore: boolean;
+}
+
+export interface ChunkContext {
+  /**
+   * The chunk came with the history a subscription opens with. A subscription replays what its
+   * PubSub still holds, which can include a run that has no owner any more (its process stopped
+   * before it said how it ended): its output still fills in tool results, but it doesn't make the
+   * thread look busy. Only the history's own active run is running then.
+   */
+  replayed?: boolean;
 }
 
 const runOutcome: Record<string, string> = {
@@ -129,7 +181,16 @@ const runOutcome: Record<string, string> = {
   interrupted: 'Interrupted',
 };
 
-export const emptyConversation: Conversation = { entries: [], approvals: [], status: 'Connecting', hasMore: false };
+/** Enough ended runs to cover a subscription's retained outcomes. */
+const MAX_ENDED = 100;
+
+export const emptyConversation: Conversation = {
+  entries: [],
+  approvals: [],
+  ended: [],
+  status: 'Connecting',
+  hasMore: false,
+};
 
 /** Tool results are arbitrary values: strings show as-is, anything else as indented JSON. */
 export function toolOutput(value: unknown): string {
@@ -155,11 +216,50 @@ function updateTool(state: Conversation, toolCallId: string, name: string, chang
   return { ...state, entries: upsert(state.entries, { id, role: 'tool', text: '', tool }) };
 }
 
+/** A signal as an entry: the user's own messages as theirs, anything else as a signal. */
+function signalEntry(
+  id: string,
+  category: unknown,
+  tag: unknown,
+  text: string,
+  author: unknown,
+  attributes: unknown,
+): Entry {
+  if (category === 'user' || tag === 'user') return { id, role: 'user', text };
+  const name = isRecord(author) && typeof author.name === 'string' ? safeText(author.name) : undefined;
+  const fromAgentId =
+    isRecord(attributes) && typeof attributes.fromAgentId === 'string' ? attributes.fromAgentId : undefined;
+  return {
+    id,
+    role: 'signal',
+    text,
+    signal: {
+      kind: category === 'state' ? 'state' : category === 'notification' ? 'notification' : 'signal',
+      tag: safeText(typeof tag === 'string' && tag ? tag : String(category ?? 'signal')),
+      ...(name ? { from: name } : {}),
+      ...(fromAgentId ? { fromAgentId } : {}),
+    },
+  };
+}
+
 /** A stored message as entries: an assistant message's text parts and each of its tool calls. */
 function historyEntries(message: { id: string; role: string; type?: string; content: unknown }): Entry[] {
-  // Sends are stored as user-typed signals; show them as the user's own messages.
-  const role = message.role === 'signal' && message.type === 'user' ? 'user' : message.role;
   const content = message.content;
+  if (message.role === 'signal') {
+    const signal = isRecord(content) && isRecord(content.metadata) ? content.metadata.signal : undefined;
+    const meta = isRecord(signal) ? signal : {};
+    return [
+      signalEntry(
+        message.id,
+        meta.type ?? message.type,
+        meta.tagName ?? message.type,
+        messageText(content),
+        meta.author,
+        meta.attributes,
+      ),
+    ];
+  }
+  const role = message.role;
   if (role !== 'assistant' || !isRecord(content) || !Array.isArray(content.parts))
     return [{ id: message.id, role, text: messageText(content) }];
   const entries: Entry[] = [];
@@ -201,7 +301,41 @@ function historyEntries(message: { id: string; role: string; type?: string; cont
   return entries;
 }
 
-export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Conversation {
+/** Whether `runId` is the run this view follows: the active one, or the last one while idle. */
+function follows(state: Conversation, runId: string): boolean {
+  return runId === state.activeRunId || (!state.activeRunId && runId === state.lastRunId);
+}
+
+/** `runId` ended with `status`: the thread is idle again if that was the run it followed. */
+function ended(state: Conversation, runId: string | undefined, status: string): Conversation {
+  if (!runId) return state;
+  const list = state.ended.includes(runId) ? state.ended : [...state.ended, runId].slice(-MAX_ENDED);
+  if (!follows(state, runId)) return { ...state, ended: list };
+  return { ...state, ended: list, activeRunId: undefined, lastRunId: runId, status, approvals: [] };
+}
+
+/**
+ * Output from `runId` arrived: the thread is working on it, unless that run already ended or the
+ * output is replayed from a run the history doesn't call active.
+ */
+function working(state: Conversation, runId: string | undefined, context: ChunkContext): Conversation {
+  if (!runId) return state;
+  if (runId === state.activeRunId)
+    return state.status === 'Running' || state.approvals.length ? state : { ...state, status: 'Running' };
+  if (context.replayed || state.ended.includes(runId)) return state;
+  // A new run: the one before it can't still hold the thread.
+  return { ...state, activeRunId: runId, lastRunId: runId, status: 'Running', approvals: [] };
+}
+
+function runIdOf(chunk: PlatformThreadChunk): string | undefined {
+  return 'runId' in chunk && typeof chunk.runId === 'string' && chunk.runId ? chunk.runId : undefined;
+}
+
+export function accumulate(state: Conversation, chunk: PlatformThreadChunk, context: ChunkContext = {}): Conversation {
+  const runId = runIdOf(chunk);
+  // Output of a run that isn't the active one, replayed on subscribing: tool rows are safe to fill
+  // in (they're keyed by call), but its text may already be stored, so it isn't added twice.
+  const stale = Boolean(context.replayed) && runId !== state.activeRunId;
   if (chunk.type === 'data-user-message' || chunk.type === 'data-user-message-pending') {
     if (!isRecord(chunk.data) || typeof chunk.data.id !== 'string') return state;
     const { id, contents, metadata } = chunk.data;
@@ -225,84 +359,134 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
     const id = chunk.data.id;
     return { ...state, entries: state.entries.filter(item => item.id !== id) };
   }
+  if (chunk.type === 'data-signal') {
+    if (!isRecord(chunk.data) || typeof chunk.data.id !== 'string') return state;
+    const { id, type, tagName, contents, author, attributes } = chunk.data;
+    const entry = signalEntry(id, type, tagName, messageText(contents), author, attributes);
+    return working({ ...state, entries: upsert(state.entries, entry) }, runId, context);
+  }
   if (chunk.type === 'thread-history') {
+    const entries = chunk.payload.messages.reduce<Entry[]>(
+      (list, message) => historyEntries(message).reduce(upsert, list),
+      [],
+    );
+    // Messages sent from here that the server hasn't stored yet stay at the end.
+    const stored = new Set(
+      chunk.payload.messages.flatMap(message => {
+        const metadata = isRecord(message.content) ? message.content.metadata : undefined;
+        return [
+          message.id,
+          ...(isRecord(metadata) && typeof metadata.clientMessageId === 'string' ? [metadata.clientMessageId] : []),
+        ];
+      }),
+    );
+    const unsent = state.entries.filter(entry => entry.local && !stored.has(entry.id));
+    const activeRunId = chunk.payload.activeRunId ?? undefined;
     return {
-      ...emptyConversation,
-      entries: chunk.payload.messages.reduce<Entry[]>(
-        (entries, message) => historyEntries(message).reduce(upsert, entries),
-        [],
-      ),
-      activeRunId: chunk.payload.activeRunId ?? undefined,
-      lastRunId: chunk.payload.activeRunId ?? undefined,
-      status: chunk.payload.activeRunId ? 'Running' : 'Ready',
+      ...state,
+      entries: [...entries, ...unsent],
+      // A run that ended keeps nothing pending; the active one's approvals are recovered again.
+      approvals: activeRunId ? state.approvals : [],
+      activeRunId,
+      lastRunId: activeRunId ?? state.lastRunId,
+      status: activeRunId ? (state.approvals.length ? 'Approval required' : 'Running') : 'Ready',
       hasMore: chunk.payload.hasMore,
     };
   }
   if (chunk.type === 'thread-run-status') {
-    const label = runOutcome[chunk.payload.status] ?? chunk.payload.status;
-    if (state.activeRunId && state.activeRunId !== chunk.runId) return state;
-    return {
-      ...state,
-      activeRunId: undefined,
-      status: label,
-      approvals: chunk.payload.status === 'suspended' ? state.approvals : [],
-    };
+    if (chunk.payload.status !== 'suspended')
+      return ended(state, chunk.runId, runOutcome[chunk.payload.status] ?? chunk.payload.status);
+    // A suspended run still holds the thread and resumes under the same id.
+    return follows(state, chunk.runId) ? { ...state, status: runOutcome.suspended! } : state;
   }
-  if (chunk.type === 'start')
-    return { ...state, activeRunId: chunk.runId, lastRunId: chunk.runId, traceId: chunk.traceId, status: 'Running' };
+  if (chunk.type === 'start') {
+    const next = working(state, runId, context);
+    return next.activeRunId === runId && chunk.traceId ? { ...next, traceId: chunk.traceId } : next;
+  }
   if (chunk.type === 'text-delta') {
+    if (stale) return state;
     const id = `${chunk.runId}:${chunk.payload.id}`;
     const entry = state.entries.find(item => item.id === id);
     const text = safeText(chunk.payload.text);
-    return {
-      ...state,
-      activeRunId: chunk.runId,
-      status: 'Running',
-      entries: entry
-        ? state.entries.map(item => (item.id === id ? { ...item, text: item.text + text } : item))
-        : [...state.entries, { id, role: 'assistant', text }],
-    };
+    return working(
+      {
+        ...state,
+        entries: entry
+          ? state.entries.map(item => (item.id === id ? { ...item, text: item.text + text } : item))
+          : [...state.entries, { id, role: 'assistant', text }],
+      },
+      runId,
+      context,
+    );
   }
-  if (chunk.type === 'tool-call-approval')
+  if (chunk.type === 'tool-call-approval') {
+    const next = updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args });
+    if (stale || (runId && state.ended.includes(runId))) return next;
     return {
-      ...updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args }),
+      ...next,
+      ...(runId ? { activeRunId: runId, lastRunId: runId } : {}),
       status: 'Approval required',
       approvals: [
         ...state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
         { id: chunk.payload.toolCallId, name: chunk.payload.toolName, args: chunk.payload.args },
       ],
     };
-  if (chunk.type === 'tool-call-resumed')
-    return {
-      ...state,
-      approvals: state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
-      status: 'Running',
-    };
+  }
+  if (chunk.type === 'tool-call-resumed') {
+    const approvals = state.approvals.filter(item => item.id !== chunk.payload.toolCallId);
+    const next = { ...state, approvals };
+    // Resuming the last approval sets the run going again.
+    return working(
+      approvals.length || next.status !== 'Approval required' ? next : { ...next, status: 'Running' },
+      runId,
+      context,
+    );
+  }
   if (chunk.type === 'tool-call')
-    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args });
+    return working(
+      updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args }),
+      runId,
+      context,
+    );
   if (chunk.type === 'tool-result')
-    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
-      state: chunk.payload.isError ? 'error' : 'done',
-      output: toolOutput(chunk.payload.result),
-    });
+    return working(
+      updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
+        state: chunk.payload.isError ? 'error' : 'done',
+        output: toolOutput(chunk.payload.result),
+      }),
+      runId,
+      context,
+    );
   if (chunk.type === 'tool-error')
-    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
-      state: 'error',
-      output: describeError(chunk.payload.error),
-    });
+    return working(
+      updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
+        state: 'error',
+        output: describeError(chunk.payload.error),
+      }),
+      runId,
+      context,
+    );
   if (chunk.type === 'tool-output-denied')
     return {
       ...updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { state: 'error', output: 'Declined' }),
       approvals: state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
     };
+  // The stream's end: the run's outcome follows, but a server that doesn't send outcomes still ends here.
+  // A run waiting on an approval finishes its stream too, and isn't over.
+  if (chunk.type === 'finish') return state.approvals.length ? state : ended(state, runId, 'Ready');
+  if (chunk.type === 'abort') return ended(state, runId, 'Stopped');
   if (chunk.type === 'error') {
+    if (stale) return ended(state, runId, 'Run failed');
     const message = describeError(chunk.payload.error);
-    return {
-      ...state,
-      status: 'Run failed',
-      activeRunId: undefined,
-      entries: [...state.entries, { id: `error:${chunk.runId}:${state.entries.length}`, role: 'error', text: message }],
-    };
+    return ended(
+      {
+        ...state,
+        entries: [...state.entries, { id: `error:${runId}:${state.entries.length}`, role: 'error', text: message }],
+      },
+      runId ?? state.activeRunId,
+      'Run failed',
+    );
   }
-  return state;
+  // Steps, reasoning and the run's other output still say it's working.
+  return working(state, runId, context);
 }

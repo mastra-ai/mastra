@@ -1,9 +1,13 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
+import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
 import { MastraServer } from '@mastra/hono';
 import { Memory } from '@mastra/memory';
 import { MastraPlatform } from '@mastra/platform';
@@ -20,6 +24,16 @@ import type { ObservabilityRow } from './test-observability.js';
 import { mountSandboxes } from './test-sandboxes.js';
 
 export const reply = 'The managed agent is connected.';
+/** The file Support's workspace starts with: an add that subtracts. */
+export const addSource = [
+  'export function add(a: number, b: number) {',
+  '  return a - b;',
+  '}',
+  '',
+  'export const answer = add(40, 2);',
+  '',
+].join('\n');
+
 /** Support replies in markdown after a lookup, so the transcript shows rendered emphasis and code. */
 export const lookupReply = 'Refunds take **five days**. See `refund-policy`.';
 export const resourceId = 'local-user';
@@ -129,7 +143,7 @@ const storedAgents: Record<string, StoredAgent> = {
       { type: 'snippet', snippetId: 'sn_signoff' },
     ],
     model: { provider: 'mastra', name: 'openai/gpt-5-mini' },
-    skillIds: ['sk_triage', 'sk_gone'],
+    skillIds: ['sk_triage', 'sk_gone', 'release-notes'],
     metadata: { connectConnectionIds: ['conn-linear', 'conn-retired'], codeMode: true },
   },
   publisher: {
@@ -152,6 +166,9 @@ export async function startTestPlatform({
   const waiting = new Promise<void>(resolve => {
     release = resolve;
   });
+  // Support works in a real workspace, so its file tools answer exactly as they do on Platform.
+  const workspaceDir = await mkdtemp(join(tmpdir(), 'workstation-support-'));
+  await writeFile(join(workspaceDir, 'add.ts'), addSource);
   const model = (needsApproval: boolean) =>
     new MockLanguageModelV2({
       doStream: async ({ prompt }) => {
@@ -159,6 +176,36 @@ export async function startTestPlatform({
         const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
         const last = prompt.at(-1);
         const asked = last?.role === 'user' ? JSON.stringify(last.content) : '';
+        // "fix the add bug" reads add.ts, then edits it, then replies.
+        const fixing = [...prompt].reverse().find(message => message.role === 'user');
+        if (!needsApproval && JSON.stringify(fixing?.content ?? '').includes('fix the add bug')) {
+          const done = JSON.stringify(prompt);
+          const step = done.includes('fix-edit') ? undefined : done.includes('fix-read') ? 'edit' : 'read';
+          if (step)
+            return {
+              stream: convertArrayToReadableStream([
+                { type: 'stream-start', warnings: [] },
+                step === 'read'
+                  ? {
+                      type: 'tool-call',
+                      toolCallId: 'fix-read',
+                      toolName: 'mastra_workspace_read_file',
+                      input: JSON.stringify({ path: 'add.ts' }),
+                    }
+                  : {
+                      type: 'tool-call',
+                      toolCallId: 'fix-edit',
+                      toolName: 'mastra_workspace_edit_file',
+                      input: JSON.stringify({
+                        path: 'add.ts',
+                        old_string: '  return a - b;',
+                        new_string: '  // Adds, as the name says.\n  return a + b;',
+                      }),
+                    },
+                { type: 'finish', finishReason: 'tool-calls', usage },
+              ]),
+            };
+        }
         // "look up" makes Support call its lookup tool; "broken" makes that tool fail.
         if (!needsApproval && asked.includes('look up'))
           return {
@@ -204,6 +251,7 @@ export async function startTestPlatform({
       model: model(false),
       // Support observes its conversations, so the workspace can read its observational memory.
       memory: new Memory({ storage, options: { observationalMemory: { model: model(false) as never } } }),
+      workspace: new Workspace({ filesystem: new LocalFilesystem({ basePath: workspaceDir }) }),
       tools: {
         lookup: createTool({
           id: 'lookup',
@@ -404,6 +452,10 @@ export async function startTestPlatform({
   const infrastructure = mountInfrastructure(app, resourceRows, 'local-demo');
   const sandboxes = mountSandboxes(app, 'local-demo');
   app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
+  // The second project has one agent of its own, listed but not served.
+  app.get(`/v1/server/projects/${secondProjectId}/agents`, c =>
+    c.json({ scout: { id: 'scout', name: 'Scout', description: 'Finds new leads.', tools: {}, agents: {} } }),
+  );
   const prefix = `/v1/server/projects/${projectId}`;
   // The project's agents keep their conversations in the `agents` Memory instance.
   app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready', memoryInstanceId: 'mem-agents' }));
@@ -444,13 +496,15 @@ export async function startTestPlatform({
     agentReadBackFailure = false;
     return c.json({ error: 'Agent not found' }, 404);
   });
-  /** Agent-list reads, and a hold they wait on until released. */
+  /** Agent-list reads, a hold they wait on until released, and a failure they answer with. */
   let agentListReads = 0;
   let agentListHold: Promise<void> | undefined;
+  let agentListFailure: number | undefined;
   app.use(`${prefix}/agents`, async (c, next) => {
     if (c.req.method !== 'GET' || new URL(c.req.url).pathname !== `${prefix}/agents`) return next();
     agentListReads++;
     await agentListHold;
+    if (agentListFailure) return c.json({ error: 'Agents unavailable' }, agentListFailure as 503);
     return next();
   });
   /** Message reads per thread. */
@@ -551,6 +605,33 @@ export async function startTestPlatform({
     (agents as Record<string, Agent>)[id] = agent;
     return c.json({ id, name: body.name }, 201);
   });
+  // What a thread's PubSub still holds for a late subscriber, scripted: the next subscription to the
+  // thread gets these chunks right after its history, as the Platform replays them.
+  const replays = new Map<string, unknown[]>();
+  app.use(`${prefix}/agents/:agentId/threads/subscribe`, async (c, next) => {
+    const body = (await c.req.raw.clone().json()) as { threadId?: string };
+    await next();
+    const chunks = body.threadId ? replays.get(body.threadId) : undefined;
+    if (!chunks || !c.res.body) return;
+    replays.delete(body.threadId!);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let seen = '';
+    let sent = false;
+    const splice = new TransformStream<Uint8Array, Uint8Array>({
+      transform(part, controller) {
+        controller.enqueue(part);
+        if (sent) return;
+        seen += decoder.decode(part, { stream: true });
+        const end = seen.indexOf('\n\n', seen.indexOf('"thread-history"'));
+        if (seen.includes('"thread-history"') && end >= 0) {
+          sent = true;
+          for (const chunk of chunks) controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+        }
+      },
+    });
+    c.res = new Response(c.res.body.pipeThrough(splice), c.res);
+  });
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
     const body = (await c.req.raw.clone().json()) as { threadId?: string; resourceId?: string };
     // The Platform binds a managed agent's new thread to it with `metadata.agentId`.
@@ -563,34 +644,16 @@ export async function startTestPlatform({
   // The Mastra Gateway's chat completions, scripted: the user's words choose the tool the "model"
   // calls, and the follow-up turn answers from the tool result. Requests are logged for assertions.
   const gatewayCalls: Array<{ authorization: string | undefined; model: string; wire: string }> = [];
-  // The Platform's Gateway key management, scripted: the Workstation creates a key for itself here
-  // when none is configured, and the chat route then accepts the created key.
-  const gatewayKeys = {
-    created: [] as Array<{ projectId: string; body: Record<string, unknown> }>,
-    accepted: new Set(['gateway-key']),
-    failNextCreate: undefined as number | undefined,
-  };
-  app.post('/v1/gateway/projects/:projectId/v2/keys', async c => {
-    if (gatewayKeys.failNextCreate) {
-      const status = gatewayKeys.failNextCreate;
-      gatewayKeys.failNextCreate = undefined;
-      return c.json({ error: 'Gateway keys are managed by your organization.' }, status as 403);
-    }
-    const body = (await c.req.json()) as Record<string, unknown>;
-    gatewayKeys.created.push({ projectId: c.req.param('projectId'), body });
-    const apiKey = `created-gateway-key-${gatewayKeys.created.length}`;
-    gatewayKeys.accepted.add(apiKey);
-    return c.json({ keyId: `wk-${gatewayKeys.created.length}`, apiKey });
-  });
+  const gatewayKey = 'gateway-key';
   // Mastra Code reads the Gateway's model catalog before its first turn.
   app.get('/gateway/v1/models', c => {
     const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
-    if (!gatewayKeys.accepted.has(bearer)) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
+    if (bearer !== gatewayKey) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
     return c.json({ data: [{ id: 'openai/gpt-5-mini', endpoints: ['chat'] }] });
   });
   app.post('/gateway/v1/chat/completions', async c => {
     const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
-    if (!gatewayKeys.accepted.has(bearer)) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
+    if (bearer !== gatewayKey) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
     const body = (await c.req.json()) as {
       model: string;
       messages: Array<{ role: string; content: unknown }>;
@@ -764,15 +827,15 @@ export async function startTestPlatform({
     apiUrl,
     observabilityEndpoints,
     /** How Mastra Code reaches this server's scripted Gateway. */
-    gateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: 'gateway-key' },
+    gateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: gatewayKey },
     /** Every chat-completions request the scripted Gateway received. */
     gatewayCalls,
-    /** The Gateway key stand-in: keys the Workstation created for itself, and failure injection. */
-    gatewayKeys,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
     /** Sandboxes: real directories and `sh`, and SSH leases for the editor. */
     sandboxes,
+    /** The directory Support's file tools work in; starts with `add.ts`. */
+    workspaceDir,
     /** The Memory explorer and observational-memory reads: their log, failures and holds. */
     memory,
     /** The Knowledge service stand-in: its log, failures and holds. */
@@ -842,6 +905,10 @@ export async function startTestPlatform({
         })),
       });
     },
+    /** Replays `chunks` after the history of the next subscription to `threadId`, as its PubSub would. */
+    replayOnSubscribe: (threadId: string, chunks: unknown[]) => {
+      replays.set(threadId, chunks);
+    },
     /** Fails every thread list for `agentId` with `status` until called with `undefined`. */
     failThreadLists: (agentId: string, status: number | undefined) => {
       if (status) threadListFailures.set(agentId, status);
@@ -888,6 +955,10 @@ export async function startTestPlatform({
     messageReads: (threadId: string) => messageReads.get(threadId) ?? 0,
     /** How many times the agent list has been read. */
     agentListReads: () => agentListReads,
+    /** Fails every read of the agent list with `status` until called again with undefined. */
+    failAgentLists: (status: number | undefined) => {
+      agentListFailure = status;
+    },
     /** Delays agent-list reads until the returned function is called. */
     holdAgentLists: () => {
       let release = () => {};
@@ -1087,6 +1158,7 @@ export async function startTestPlatform({
       infrastructure.close();
       memory.close();
       knowledge.close();
+      await rm(workspaceDir, { recursive: true, force: true });
       for (const hold of holds.values()) hold.resume();
       traceHold = undefined;
       resumeTraces();

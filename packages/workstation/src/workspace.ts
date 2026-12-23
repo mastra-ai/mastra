@@ -7,19 +7,39 @@ import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { block, columns, fitLine, paint } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
+import { askPrompt } from './editor/editor-session.js';
+import type { SandboxExec } from './editor/exec.js';
+import { threadSandboxWorkspace } from './editor/sandbox.js';
+import { readChanges } from './follow/disk.js';
+import type { FollowState } from './follow/view.js';
 import type { MemoryLink, TraceLink } from './navigation.js';
 import { AgentConfig } from './screens/agent-config.js';
+import type { EditorSource, EditorView } from './screens/editor.js';
 import { Schedules } from './screens/schedules.js';
 import type { SchedulesHandlers } from './screens/schedules.js';
 import { Thread } from './thread.js';
 
 type Threads = Awaited<ReturnType<PlatformAgent['listThreads']>>['threads'];
 
+/** The thread list starts under the "Threads" heading, the agent's name and a blank line. */
+const THREAD_ROWS_TOP = 3;
+
 export interface WorkspaceHandlers {
   onBack: () => void;
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
   onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
   openDialog: SchedulesHandlers['openDialog'];
+  /** The name of another of the project's agents, for notes it sends this one. */
+  agentName?: (agentId: string) => string | undefined;
+  /**
+   * Neovim over the source `build` returns, for the sandbox the agent works in for a thread; `build`
+   * gets the sandbox commands Neovim runs with. Without it Ctrl+O says so.
+   */
+  editor?: (
+    build: (reach: Pick<EditorSource, 'exec'>) => Omit<EditorSource, 'exec' | 'connect' | 'nvim'>,
+  ) => EditorView;
+  /** Runs a command in a sandbox, for following what an agent changes in its thread's sandbox. */
+  exec?: (sandboxId: string) => SandboxExec;
 }
 
 /**
@@ -44,6 +64,12 @@ export class Workspace extends Screen {
   #configOpen: boolean;
   /** The agent's schedules in place of the conversation; read again each time they are opened. */
   #schedules?: Schedules;
+  /** Neovim in each thread's sandbox once opened, kept so unsaved buffers survive going back to the chat. */
+  #editors = new Map<string, EditorView>();
+  /** The open thread's editor, rather than the conversation, has the content area. */
+  #editing = false;
+  /** Where the last render put the thread list, so clicks can land on a thread. */
+  #listLayout?: { start: number; count: number; sideWidth: number };
 
   constructor(
     env: Env,
@@ -91,8 +117,12 @@ export class Workspace extends Screen {
         .listThreads({ resourceId: this.resourceId, perPage: this.#perPage })
         .then(result => {
           if (disposed) return;
+          // The list is newest first, so a reload can reorder it: the cursor stays on its thread.
+          const at = this.#choices()[this.#cursor]?.id;
           this.#threads = result.threads;
           this.#hasMore = result.hasMore;
+          const index = at === undefined ? -1 : this.#choices().findIndex(choice => choice.id === at);
+          if (index >= 0) this.#cursor = index;
           this.#error = '';
           this.changed();
         })
@@ -120,10 +150,36 @@ export class Workspace extends Screen {
         onTrace: this.handlers.onTrace,
         onMemory: this.handlers.onMemory,
         onConfig: () => this.#openConfig(),
+        agentName: this.handlers.agentName,
+        ...(this.handlers.exec ? { changes: this.#changes(agent, threadId, this.handlers.exec) } : {}),
       });
       this.#thread = thread;
       return () => thread.dispose();
     });
+  }
+
+  /** The open agent's name, once it has loaded. */
+  get agentName(): string | undefined {
+    return this.#agent?.name;
+  }
+
+  /**
+   * Reads what the agent has changed on its sandbox's disk in one thread. The sandbox is looked up until
+   * the agent has one, then kept; a read that fails looks it up again, since the sandbox may be gone.
+   */
+  #changes(agent: PlatformAgent, threadId: string, exec: (sandboxId: string) => SandboxExec) {
+    const find = threadSandboxWorkspace({ agent, exec, resourceId: this.resourceId, threadId });
+    let found: { sandboxId: string; cwd: string } | undefined;
+    return async (): Promise<FollowState> => {
+      found ??= await find();
+      if (!found) return { status: 'no-sandbox' };
+      try {
+        return await readChanges(exec(found.sandboxId), found.cwd);
+      } catch (error) {
+        found = undefined;
+        throw error;
+      }
+    };
   }
 
   /** Whether the configuration editor, rather than the conversation, has the content area. */
@@ -131,7 +187,56 @@ export class Workspace extends Screen {
     return this.#configOpen;
   }
 
-  /** Whether the agent's schedules, rather than the conversation, have the content area. */
+  /** The open thread's editor while it, rather than the conversation, has the content area. */
+  get editor(): EditorView | undefined {
+    return this.#editing ? this.#editors.get(this.#threadId) : undefined;
+  }
+
+  /** Back from the thread's editor to its conversation; Neovim keeps running. */
+  closeEditor() {
+    this.#editing = false;
+    this.changed();
+  }
+
+  /** See `EditorView.settleUnsaved`, for every thread's editor. */
+  settleUnsaved(): Promise<void> | undefined {
+    const settling = [...this.#editors.values()].flatMap(editor => editor.settleUnsaved() ?? []);
+    return settling.length ? Promise.all(settling).then(() => undefined) : undefined;
+  }
+
+  /** Opens Neovim in the sandbox the agent works in for the open thread. */
+  #openEditor(agent: PlatformAgent) {
+    const thread = this.#thread;
+    if (!thread) return;
+    const create = this.handlers.editor;
+    if (!create) return thread.notify('The editor is not available here.');
+    const threadId = this.#threadId;
+    let editor = this.#editors.get(threadId);
+    if (!editor) {
+      editor = create(({ exec }) => ({
+        workspace: threadSandboxWorkspace({
+          agent,
+          exec,
+          resourceId: this.resourceId,
+          threadId,
+        }),
+        label: `${agent.name}'s sandbox`,
+        missing: `${agent.name} hasn't run a command in this thread yet, so it has no sandbox to open. Enter looks again.`,
+        dirtyKey: `editor:${agent.id}:${threadId}`,
+        ask: ask => {
+          const { prompt, notice } = askPrompt(ask, 'your sandbox');
+          this.#editing = false;
+          if (this.#threadId === threadId) this.#thread?.prefill(prompt, notice);
+          this.changed();
+        },
+      }));
+      this.#editors.set(threadId, editor);
+    }
+    this.#editing = true;
+    editor.open();
+    this.changed();
+  }
+
   get scheduling(): boolean {
     return Boolean(this.#schedules);
   }
@@ -181,6 +286,7 @@ export class Workspace extends Screen {
 
   #open(threadId: string) {
     this.#threadId = threadId;
+    this.#editing = false;
     this.#sidebar = false;
     this.changed();
   }
@@ -201,6 +307,8 @@ export class Workspace extends Screen {
       this.changed();
       return true;
     }
+    if (this.editor) return this.editor.handleKey(data);
+    if (isKey(data, 'ctrl+o')) return (this.#openEditor(this.#agent), true);
     if (isKey(data, 'ctrl+e')) return (this.#openConfig(), true);
     if (isKey(data, 'ctrl+t')) return (this.#openSchedules(this.#agent), true);
     if (isKey(data, 'ctrl+n')) {
@@ -227,12 +335,44 @@ export class Workspace extends Screen {
     return true;
   }
 
+  /** A click on a thread opens it; a click on the conversation hands it the keys. */
+  click(row: number, col: number): boolean {
+    const layout = this.#listLayout;
+    if (!layout || this.#schedules || this.#configOpen || this.editor) return false;
+    if (col >= layout.sideWidth) {
+      this.#sidebar = false;
+      this.#thread?.click(row, col - layout.sideWidth);
+      this.changed();
+      return true;
+    }
+    const index = layout.start + row - THREAD_ROWS_TOP;
+    const choice = row >= THREAD_ROWS_TOP && row - THREAD_ROWS_TOP < layout.count ? this.#choices()[index] : undefined;
+    if (!choice) return false;
+    this.#cursor = index;
+    this.#open(choice.id || randomUUID());
+    return true;
+  }
+
+  /** The wheel over the threads moves the selection through them; over the conversation it scrolls it. */
+  wheel(direction: 1 | -1, _row: number, col: number): boolean {
+    const layout = this.#listLayout;
+    if (!layout || this.#schedules || this.#configOpen || this.editor) return false;
+    if (col >= layout.sideWidth) return this.#thread?.wheel(direction) ?? false;
+    const last = this.#choices().length - 1;
+    this.#cursor = Math.max(0, Math.min(last, Math.min(this.#cursor, last) + direction));
+    this.#sidebar = true;
+    this.changed();
+    return true;
+  }
+
   render(width: number, height: number, focused: boolean): string[] {
     const { theme } = this.env;
+    this.#listLayout = undefined;
     const agent = this.#agent;
     if (!agent || !this.#thread) return stateView(theme, width, this.#state);
     if (this.#schedules) return this.#schedules.render(width, height, focused);
     if (this.#configOpen) return this.#configScreen(agent).render(width, height, focused);
+    if (this.editor) return this.editor.render(width, height, focused);
     const choices = this.#choices();
     const selected = Math.min(this.#cursor, choices.length - 1);
     const count = Math.max(1, height - 5);
@@ -262,6 +402,7 @@ export class Workspace extends Screen {
       ),
     ];
     const border = paint('│', { color: sideActive ? theme.accent : theme.borderMuted });
+    this.#listLayout = { start, count, sideWidth };
     const sideLines = block(side, height).map(line => `${fitLine(line, inner, true)} ${border}`);
     const threadLines = this.#thread.render(width - sideWidth, height, focused && !this.#sidebar);
     return columns(
@@ -277,6 +418,8 @@ export class Workspace extends Screen {
     if (this.#agent) this.env.dirty.set(`drafts:${this.#agent.id}`, undefined);
     if (this.#agent) this.env.dirty.set(`config:${this.#agent.id}`, undefined);
     this.#config?.dispose();
+    for (const editor of this.#editors.values()) editor.dispose();
+    this.#editors.clear();
     this.#closeSchedules();
     super.dispose();
   }

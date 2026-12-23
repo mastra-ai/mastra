@@ -609,7 +609,13 @@ export class AgentConfig extends Screen {
       }
       case 'skillIds': {
         const ids = this.#value('skillIds') ?? [];
-        const gone = config.skills.filter(skill => ids.includes(skill.id) && skill.label === skill.id).length;
+        // Only the whole catalog can tell a gone skill from one on another page.
+        const skills = this.#skills;
+        const known =
+          skills.items && skills.page === 0 && !skills.hasMore
+            ? new Set(skills.items.map(skill => skill.id))
+            : undefined;
+        const gone = known ? ids.filter(id => !known.has(id)).length : 0;
         return `${ids.length} attached${gone ? ` · ${gone} gone` : ''}`;
       }
       case 'builtinTools':

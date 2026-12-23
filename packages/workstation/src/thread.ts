@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { visibleWidth } from '@earendil-works/pi-tui';
 import type { PlatformAgent, PlatformThreadSubscription } from '@mastra/platform';
+import chalk from 'chalk';
 import wrapAnsi from 'wrap-ansi';
 import { isKey } from './components/keys.js';
 import { Screen } from './components/screen.js';
@@ -8,6 +10,8 @@ import { block, fitLine } from './components/style.js';
 import { TextArea } from './components/text-area.js';
 import { accumulate, describeError, emptyConversation, safeText, statusOf } from './conversation.js';
 import type { Conversation, Entry } from './conversation.js';
+import { FollowView } from './follow/view.js';
+import type { FollowState } from './follow/view.js';
 import {
   approvalPrompt,
   assistantMessage,
@@ -16,15 +20,43 @@ import {
   PROMPT_ROWS,
   promptPanel,
   statusLine,
+  notificationCard,
+  otherSignal,
+  stateSignal,
   toolExecution,
   userMessage,
   workingRow,
 } from './mastracode/messages.js';
-import { CHAT_INDENT_STR, getThemeGeneration, theme } from './mastracode/theme.js';
+import { CHAT_INDENT_STR, getThemeGeneration, surfaceShade, theme } from './mastracode/theme.js';
 import type { MemoryLink, TraceLink } from './navigation.js';
 
-const help =
-  '/help · /info · /config · /trace · /memory · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
+/** Chunks closer together than this after a subscription's history are its replay, not live output. */
+const REPLAY_GAP_MS = 250;
+
+/** How often the open follow view reads the sandbox's disk again. */
+export const FOLLOW_POLL_MS = 3000;
+
+const help = [
+  'Buttons above the prompt:',
+  '  Files (Ctrl+F): what the agent changed on its sandbox',
+  '  Trace: the latest run',
+  "  Memory: the thread's messages",
+  '  Config (Ctrl+E): name, instructions, model and the rest',
+  '  Info: what the agent is made of',
+  '  Stop, Approve (y), Decline (n), Reconnect: when they apply',
+  'Typed:',
+  '  /rename Name',
+  '  /instructions Text',
+  '  /model provider/model',
+  '  /delete agentId',
+].join('\n');
+
+/** A button above the prompt, and the command a click on it runs. */
+interface ThreadButton {
+  label: string;
+  key?: string;
+  command: string;
+}
 
 export interface ThreadHandlers {
   onDraft: (draft: string) => void;
@@ -33,6 +65,10 @@ export interface ThreadHandlers {
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
   onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
   onConfig?: () => void;
+  /** The name of another of the project's agents, for notes it sends this one. */
+  agentName?: (agentId: string) => string | undefined;
+  /** What the agent has changed on its sandbox's disk in this thread, for the follow view. */
+  changes?: () => Promise<FollowState>;
 }
 
 /**
@@ -51,8 +87,16 @@ export class Thread extends Screen {
   /** Last viewport size, so paging moves one screen. */
   #viewport = 1;
   #maxScroll = 0;
+  /** Transcript length at the last render: while scrolled up, new lines below don't move what's on screen. */
+  #lineCount = 0;
   /** When the current run was first seen running here, for the Working row's elapsed time. */
   #runStartedAt?: number;
+  /** The agent's changes on its sandbox's disk, shown instead of the conversation while open. */
+  #follow?: FollowView;
+  /** Bumped to read the sandbox again while the follow view is open. */
+  #followTick = 0;
+  /** Where the last render put the buttons: their row, and each one's columns. */
+  #buttons: { row: number; spans: Array<{ from: number; to: number; command: string }> } = { row: -1, spans: [] };
   readonly #field: TextArea;
 
   constructor(
@@ -113,18 +157,26 @@ export class Thread extends Screen {
           stream.unsubscribe();
           return;
         }
+        // Chunks that follow the opening history in one burst are replayed from the thread's PubSub
+        // rather than live; see ChunkContext. A pause ends the burst.
+        let replaying = false;
+        let lastChunkAt = 0;
         await stream.processDataStream({
           reconnect: { maxRetries: 5, delayMs: 1500 },
           idleTimeoutMs: 60_000,
           onChunk: chunk => {
             if (disposed) return;
+            const now = Date.now();
+            if (now - lastChunkAt > REPLAY_GAP_MS) replaying = false;
+            lastChunkAt = now;
             if (chunk.type === 'thread-history') {
               this.#connected = true;
+              replaying = true;
               if (chunk.payload.messages.length) void recoverApprovals();
             }
             if (chunk.type === 'tool-call-resumed' || chunk.type === 'tool-call-approval' || chunk.type === 'start')
               approvalEpoch++;
-            this.#conversation = accumulate(this.#conversation, chunk);
+            this.#conversation = accumulate(this.#conversation, chunk, { replayed: replaying });
             this.changed();
           },
         });
@@ -156,13 +208,64 @@ export class Thread extends Screen {
       const timer = setInterval(() => this.env.invalidate(), 1000);
       return () => clearInterval(timer);
     });
+    // While the follow view is open it reads the sandbox's disk: at once when a tool finishes, since
+    // that is when files change, and every few seconds for whatever changed them some other way.
+    const follow = this.#follow;
+    const finished = this.#conversation.entries.filter(entry => entry.tool && entry.tool.state !== 'running').length;
+    this.effect('follow', [follow, this.#followTick, finished], () => {
+      if (!follow) return;
+      const read = this.handlers.changes;
+      if (!read) {
+        follow.update({ status: 'unavailable', message: "An agent's files can't be followed here." });
+        this.env.invalidate();
+        return;
+      }
+      let disposed = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      void read()
+        .then(
+          state => ({ state }),
+          (error: unknown) => ({ state: { status: 'unavailable', message: describeError(error) } as const }),
+        )
+        .then(({ state }) => {
+          // A newer read took over; this one's answer may be older than it.
+          if (disposed) return;
+          follow.update(state);
+          this.env.invalidate();
+          timer = setTimeout(() => {
+            this.#followTick++;
+            this.changed();
+          }, FOLLOW_POLL_MS);
+        });
+      return () => {
+        disposed = true;
+        clearTimeout(timer);
+      };
+    });
   }
 
   get draft(): string {
     return this.#field.value;
   }
 
+  /** Whether the file follow view, rather than the conversation, has the pane. */
+  get following(): boolean {
+    return Boolean(this.#follow);
+  }
+
+  #toggleFollow() {
+    this.#follow = this.#follow ? undefined : new FollowView();
+    this.changed();
+  }
+
   handleKey(data: string): boolean {
+    if (isKey(data, 'ctrl+f')) return (this.#toggleFollow(), true);
+    if (this.#follow) {
+      if (isKey(data, 'escape')) return (this.#toggleFollow(), true);
+      const consumed = this.#follow.handleKey(data);
+      if (consumed) this.env.invalidate();
+      return consumed;
+    }
     if (isKey(data, 'pageUp')) {
       this.#scroll = Math.min(this.#maxScroll, Math.min(this.#scroll, this.#maxScroll) + this.#viewport);
       this.env.invalidate();
@@ -196,7 +299,30 @@ export class Thread extends Screen {
     this.handlers.onDraft(value);
   }
 
-  async #submit(value: string) {
+  /** Says `message` under the conversation. */
+  notify(message: string) {
+    this.#notice = message;
+    this.changed();
+  }
+
+  /** Puts `text` in the prompt for the user to finish, saying so in `notice`; the conversation shows. */
+  prefill(text: string, notice: string) {
+    this.#follow = undefined;
+    this.#setDraft(text);
+    this.#notice = notice;
+    this.changed();
+  }
+
+  /** A click on a button runs its command; the draft in the prompt stays. */
+  click(row: number, col: number): boolean {
+    if (this.#follow || row !== this.#buttons.row) return false;
+    const button = this.#buttons.spans.find(span => col >= span.from && col < span.to);
+    if (!button) return false;
+    void this.#submit(button.command, { keepDraft: true });
+    return true;
+  }
+
+  async #submit(value: string, options: { keepDraft?: boolean } = {}) {
     const text = value.trim();
     if (!text || this.#sending) return;
     const { agent, resourceId, threadId, handlers } = this;
@@ -209,15 +335,17 @@ export class Thread extends Screen {
     this.#busy = true;
     this.#notice = '';
     this.#detail = '';
-    this.#setDraft('');
+    if (!options.keepDraft) this.#setDraft('');
     this.#scroll = 0;
     this.changed();
     let optimisticId: string | undefined;
     const conversation = this.#conversation;
     try {
       if (text === '/help') {
-        this.#detail = help.split(' · ').join('\n');
+        this.#detail = help;
         this.#scroll = Number.MAX_SAFE_INTEGER;
+      } else if (text === '/files') {
+        this.#follow = new FollowView();
       } else if (text === '/trace') {
         if (!conversation.traceId && !conversation.lastRunId && !conversation.entries.length)
           this.#notice = 'This thread has no runs to trace yet.';
@@ -278,13 +406,13 @@ export class Thread extends Screen {
         if (!this.disposed) handlers.onDeleted();
       } else if (text.startsWith('/delete'))
         this.#notice = `Deletes this agent and its workspace. Confirm by typing /delete ${agent.id}`;
-      else if (text.startsWith('/')) this.#notice = help;
+      else if (text.startsWith('/')) this.#notice = `${text.split(' ')[0]} isn't a command; /help lists them.`;
       else {
         const id = randomUUID();
         optimisticId = id;
         this.#conversation = {
           ...this.#conversation,
-          entries: [...this.#conversation.entries, { id, role: 'user', text: safeText(text) }],
+          entries: [...this.#conversation.entries, { id, role: 'user', text: safeText(text), local: true }],
         };
         this.changed();
         const response = await agent.conversation.sendMessage({
@@ -294,14 +422,21 @@ export class Thread extends Screen {
         });
         if (!response.accepted) throw new Error('Message was not accepted.');
         if (!this.disposed) {
-          this.#conversation = { ...this.#conversation, lastRunId: response.runId };
+          const runId = response.runId;
+          const known = runId && this.#conversation.ended.includes(runId);
+          this.#conversation = {
+            ...this.#conversation,
+            lastRunId: runId,
+            // The run is under way now, even before its first output arrives.
+            ...(runId && !known ? { activeRunId: runId, status: 'Running' } : {}),
+          };
           handlers.onSent();
         }
       }
     } catch (error) {
       if (!this.disposed) {
         this.#notice = describeError(error);
-        this.#setDraft(value);
+        if (!options.keepDraft) this.#setDraft(value);
         if (optimisticId)
           this.#conversation = {
             ...this.#conversation,
@@ -315,17 +450,30 @@ export class Thread extends Screen {
     }
   }
 
+  /** The mouse wheel scrolls the conversation three lines a notch, as terminals do. */
+  wheel(direction: 1 | -1): boolean {
+    if (this.#follow) return false;
+    this.#scroll = Math.max(0, Math.min(this.#maxScroll, Math.min(this.#scroll, this.#maxScroll) - direction * 3));
+    this.env.invalidate();
+    return true;
+  }
+
   render(width: number, height: number, focused: boolean): string[] {
     const conversation = this.#conversation;
     const inner = width - 1;
+    if (this.#follow) return this.#renderFollow(this.#follow, inner, height);
     const lines = this.#detail
       ? wrap(this.#detail, inner - CHAT_INDENT_STR.length).map(text => CHAT_INDENT_STR + theme.fg('text', text))
-      : transcript(conversation, inner);
+      : transcript(conversation, inner, this.handlers.agentName);
     const field = this.#busy
       ? [theme.fg('muted', 'Sending…')]
       : this.#field.render(inner - 4, PROMPT_ROWS, focused, this.env.theme);
-    const viewport = Math.max(1, height - 5 - field.length);
+    const viewport = Math.max(1, height - 6 - field.length);
     const maxScroll = Math.max(0, lines.length - viewport);
+    // The offset counts from the bottom, so lines arriving below would push what's being read upward.
+    if (this.#scroll > 0 && lines.length > this.#lineCount)
+      this.#scroll = Math.min(maxScroll, this.#scroll + lines.length - this.#lineCount);
+    this.#lineCount = lines.length;
     this.#viewport = viewport;
     this.#maxScroll = maxScroll;
     const offset = Math.min(this.#scroll, maxScroll);
@@ -347,25 +495,90 @@ export class Thread extends Screen {
       'PgUp/PgDn' +
       (conversation.hasMore ? ' · latest 100 messages' : '') +
       (this.#detail ? ' · Esc closes details' : '');
-    const status = statusLine(
-      [
-        theme.bold(theme.fg('accent', safeText(this.agent.name))),
-        theme.fg(statusColor, `● ${safeText(conversation.status)}`),
-        theme.fg('muted', safeText(this.threadId)),
-        ...(conversation.traceId ? [theme.fg('muted', `trace ${safeText(conversation.traceId)}`)] : []),
-      ],
-      theme.fg('muted', hint),
-      inner,
-    );
+    const right = theme.fg('muted', hint);
+    const parts = [
+      theme.bold(theme.fg('accent', safeText(this.agent.name))),
+      theme.fg(statusColor, `● ${safeText(conversation.status)}`),
+      theme.fg('muted', safeText(this.threadId)),
+      ...(conversation.traceId ? [theme.fg('muted', `trace ${safeText(conversation.traceId)}`)] : []),
+    ];
+    // The hints say where the view is; ids give way to them when the line is short.
+    while (parts.length > 2 && visibleWidth(parts.join(' · ')) + visibleWidth(right) + 4 > inner) parts.pop();
+    const status = statusLine(parts, right, inner);
     const now = Date.now();
+    const prompt = promptPanel(field, this.#field.value, inner, focused);
     const content = [
       ...block(lines.slice(Math.max(0, end - viewport), end), viewport),
       this.#notice ? ` ${theme.fg('warning', safeText(this.#notice))}` : '',
       this.#runStartedAt !== undefined ? workingRow(now - this.#runStartedAt, now, '/stop') : '',
-      ...promptPanel(field, this.#field.value, inner, focused),
+      this.#buttonRow(inner),
+      ...prompt,
       status,
     ];
+    this.#buttons.row = content.length - 2 - prompt.length;
     return content.map(line => ` ${fitLine(line, inner)}`);
+  }
+
+  /** What can be done to the thread now, most pressing first. */
+  #buttonList(): ThreadButton[] {
+    const conversation = this.#conversation;
+    const { handlers } = this;
+    const approval = conversation.approvals[0];
+    return [
+      ...(approval
+        ? [
+            { label: 'Approve', key: 'y', command: `/approve ${approval.id}` },
+            { label: 'Decline', key: 'n', command: `/decline ${approval.id}` },
+          ]
+        : []),
+      ...(conversation.activeRunId ? [{ label: 'Stop', command: '/stop' }] : []),
+      ...(this.#connected ? [] : [{ label: 'Reconnect', command: '/reconnect' }]),
+      ...(handlers.changes ? [{ label: 'Files', command: '/files' }] : []),
+      ...(handlers.onTrace ? [{ label: 'Trace', command: '/trace' }] : []),
+      ...(handlers.onMemory ? [{ label: 'Memory', command: '/memory' }] : []),
+      ...(handlers.onConfig ? [{ label: 'Config', command: '/config' }] : []),
+      { label: 'Info', command: '/info' },
+    ];
+  }
+
+  /**
+   * The buttons that fit in `width`, after one column of indent. Their recorded columns are the
+   * pane's, which adds a column of its own in front of every line.
+   */
+  #buttonRow(width: number): string {
+    const spans: Array<{ from: number; to: number; command: string }> = [];
+    const parts: string[] = [];
+    let at = 0;
+    // Shaded chips, as Mastra Code shades its tool badges.
+    const chip = chalk.bgHex(surfaceShade(1));
+    for (const button of this.#buttonList()) {
+      const text = ` ${button.label}${button.key ? ` ${button.key}` : ''} `;
+      if (1 + at + text.length > width) break;
+      const label = theme.fg(this.#busy ? 'dim' : 'text', button.label);
+      const key = button.key ? ` ${theme.fg('muted', button.key)}` : '';
+      parts.push(chip(` ${label}${key} `));
+      spans.push({ from: 2 + at, to: 2 + at + text.length, command: button.command });
+      at += text.length + 1;
+    }
+    this.#buttons.spans = spans;
+    return ` ${parts.join(' ')}`;
+  }
+
+  #renderFollow(follow: FollowView, inner: number, height: number): string[] {
+    const conversation = this.#conversation;
+    const name = safeText(this.agent.name);
+    const status = statusLine(
+      [
+        theme.bold(theme.fg('accent', name)),
+        theme.fg(conversation.status === 'Running' ? 'accent' : 'muted', `● ${safeText(conversation.status)}`),
+        theme.fg('muted', 'files'),
+      ],
+      theme.fg('muted', `←→ file · ↑↓ scroll · End ${follow.live ? 'stays live' : 'goes live'} · Esc chat`),
+      inner,
+    );
+    return [...follow.render(inner, Math.max(1, height - 1), this.env.theme, name), status].map(
+      line => ` ${fitLine(line, inner)}`,
+    );
   }
 }
 
@@ -395,8 +608,15 @@ function cleanArgs(value: unknown, depth = 0): unknown {
 
 const rendered = new WeakMap<Entry, { key: string; lines: string[] }>();
 
-function entryLines(entry: Entry, width: number): string[] {
-  const key = `${width}:${getThemeGeneration()}`;
+function entryLines(
+  entry: Entry,
+  width: number,
+  idle: boolean,
+  agentName?: (id: string) => string | undefined,
+): string[] {
+  // A call still running when no run is: its run ended without a result for it.
+  const stopped = idle && entry.tool?.state === 'running';
+  const key = `${width}:${getThemeGeneration()}:${stopped}`;
   const cached = rendered.get(entry);
   if (cached?.key === key) return cached.lines;
   let lines: string[];
@@ -407,11 +627,25 @@ function entryLines(entry: Entry, width: number): string[] {
       {
         name: safeText(entry.tool.name),
         args: cleanArgs(entry.tool.args),
-        state: entry.tool.state,
+        state: stopped ? 'stopped' : entry.tool.state,
         output: entry.tool.output === undefined ? undefined : bound(entry.tool.output),
       },
       width,
     );
+  else if (entry.role === 'signal' && entry.signal)
+    lines =
+      entry.signal.kind === 'state'
+        ? stateSignal(entry.signal.tag, bound(entry.text), width)
+        : entry.signal.kind === 'notification'
+          ? notificationCard(
+              entry.signal.from ??
+                (entry.signal.fromAgentId
+                  ? safeText(agentName?.(entry.signal.fromAgentId) ?? '') || undefined
+                  : undefined),
+              bound(entry.text),
+              width,
+            )
+          : otherSignal(entry.signal.tag, bound(entry.text), width);
   else if (entry.role === 'error') lines = errorCard(bound(entry.text), width);
   else lines = assistantMessage(bound(entry.text), width);
   rendered.set(entry, { key, lines });
@@ -419,7 +653,11 @@ function entryLines(entry: Entry, width: number): string[] {
 }
 
 /** The conversation as Mastra Code lays out its chat: one blank row between messages and tool calls. */
-function transcript(conversation: Conversation, width: number): string[] {
+function transcript(
+  conversation: Conversation,
+  width: number,
+  agentName?: (id: string) => string | undefined,
+): string[] {
   if (!conversation.entries.length && !conversation.approvals.length)
     return wrap(
       'Send a message to start the thread. Runs keep going when you switch sections, threads or quit.',
@@ -427,15 +665,19 @@ function transcript(conversation: Conversation, width: number): string[] {
     ).map(text => CHAT_INDENT_STR + theme.fg('muted', text));
   const waiting = new Set(conversation.approvals.map(call => `tool:${call.id}`));
   const lines: string[] = [];
-  const add = (block: string[]) => {
+  const idle = !conversation.activeRunId;
+  let quiet = false;
+  // Context lines sit together, like Mastra Code's system rows: no blank row between them.
+  const add = (block: string[], context = false) => {
     if (!block.length) return;
-    if (lines.length) lines.push('');
+    if (lines.length && !(context && quiet)) lines.push('');
     lines.push(...block);
+    quiet = context;
   };
   for (const entry of conversation.entries) {
-    const block = entryLines(entry, width);
+    const block = entryLines(entry, width, idle, agentName);
     // The approval card sits directly under the call it asks about.
-    add(waiting.has(entry.id) ? [...block, ...approvalPrompt(width)] : block);
+    add(waiting.has(entry.id) ? [...block, ...approvalPrompt(width)] : block, entry.signal?.kind === 'state');
   }
   // Approvals recovered for calls the loaded history doesn't show.
   for (const call of conversation.approvals) {

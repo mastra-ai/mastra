@@ -67,7 +67,8 @@ export function assistantMessage(text: string, width: number): string[] {
 export interface ToolView {
   name: string;
   args: unknown;
-  state: 'running' | 'done' | 'error';
+  /** `stopped`: still running when its run ended, so no result will come. */
+  state: 'running' | 'done' | 'error' | 'stopped';
   output?: string;
 }
 
@@ -197,7 +198,13 @@ export function toolExecution(tool: ToolView, width: number): string[] {
   const badge = summary
     ? chalk.bgHex(argsBg)(isError ? theme.fg('text', summary) : chalk.hex(accent)(summary)) + chalk.hex(argsBg)('▌')
     : '';
-  const status = isError ? theme.fg('error', ' ✗') : '';
+  const status = isError
+    ? theme.fg('error', ' ✗')
+    : tool.state === 'running'
+      ? theme.fg('muted', ' ⋯')
+      : tool.state === 'stopped'
+        ? theme.fg('dim', ' · no result')
+        : '';
   const maxLineWidth = width - BOX_INDENT * 2 - 2;
 
   const text = preview(tool, summary);
@@ -221,6 +228,52 @@ export function approvalPrompt(width: number): string[] {
   const line = `${label}   ${options.join(sep)}`;
   if (visibleWidth(line) <= room) return card(warning, [line]);
   return card(warning, [label, options.join(sep)]).map(l => truncateToWidth(l, width));
+}
+
+/** Readable names for the context the Platform hands an agent each turn. */
+const STATE_LABELS: Record<string, string> = {
+  'current-time': 'time',
+  'current-time-update': 'time',
+  'pinned-knowledge': 'pinned knowledge',
+  'knowledge-scopes': 'knowledge scopes',
+  'agent-team': 'agents in this conversation',
+};
+
+/**
+ * Context given to the agent (Mastra Code's state signal): one dim line naming it, with the start
+ * of what it said. It's what the agent was told, not something it said, so it stays quiet.
+ */
+export function stateSignal(tag: string, text: string, width: number): string[] {
+  const label = STATE_LABELS[tag] ?? tag.replace(/-/g, ' ');
+  const head = `${chalk.hex(mastra.blue)('◇')} ${theme.fg('muted', label)}`;
+  // The text often opens with its own heading ("Agents in this conversation:"), already the label.
+  let preview = text.replace(/\s+/g, ' ').trim();
+  if (preview.toLowerCase().startsWith(`${label.toLowerCase()}:`)) preview = preview.slice(label.length + 1).trim();
+  const line = preview ? `${head} ${theme.fg('dim', preview)}` : head;
+  return [truncateToWidth(BOX_INDENT_STR + line, width)];
+}
+
+/** A note to the agent (Mastra Code's notification card): who it's from, then the start of the message. */
+export function notificationCard(from: string | undefined, text: string, width: number): string[] {
+  const room = Math.max(20, Math.min(100, width - BOX_INDENT - 4));
+  const title = chalk.hex(mastra.blue).bold(from ? `notification from ${from}` : 'notification');
+  const lines = wrapTextWithAnsi(text.trim(), room);
+  const shown = lines.slice(0, 4).map(line => theme.fg('thinkingText', line));
+  if (lines.length > shown.length) shown.push(theme.fg('dim', `… ${lines.length - shown.length} more lines`));
+  return card(mastra.blue, [title, ...shown]).map(line => BOX_INDENT_STR + line);
+}
+
+/** Another kind of signal (Mastra Code's reactive signal): its tag in orange, then what it said. */
+export function otherSignal(tag: string, text: string, width: number): string[] {
+  const lines = [BOX_INDENT_STR + chalk.hex(mastra.orange).bold(`Signal: ${tag}`)];
+  const body = text.trim();
+  if (body)
+    lines.push(
+      ...wrapTextWithAnsi(theme.fg('dim', body), Math.max(10, width - BOX_INDENT - 2))
+        .slice(0, 3)
+        .map(line => `${BOX_INDENT_STR}  ${line}`),
+    );
+  return lines;
 }
 
 /** Left-bar card in the error color: the error type, then the message. */

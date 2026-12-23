@@ -41,7 +41,8 @@ export function composer(theme: Theme, width: number, focused: boolean, field: s
 
 export type ViewState =
   | { kind: 'loading'; message: string }
-  | { kind: 'empty'; message: string }
+  /** `good` marks an empty result that is good news, such as no errors. */
+  | { kind: 'empty'; message: string; good?: boolean }
   | { kind: 'denied'; message: string }
   /** The credential was refused as missing or expired (401), not as lacking permission. */
   | { kind: 'signed-out'; message: string }
@@ -92,7 +93,15 @@ export function stateView(theme: Theme, width: number, state: ViewState): string
         : theme.muted;
   // An empty result's message says what's missing; a label above it would only repeat it.
   if (state.kind === 'empty')
-    return ['', ...wrap(paint(`○ ${safeText(state.message)}`, { color: theme.secondary }), width)];
+    return [
+      '',
+      ...wrap(
+        state.good
+          ? paint(`✦ ${safeText(state.message)}`, { color: theme.success })
+          : paint(`○ ${safeText(state.message)}`, { color: theme.secondary }),
+        width,
+      ),
+    ];
   const mark = state.kind === 'loading' ? '◌ ' : '● ';
   return [
     '',

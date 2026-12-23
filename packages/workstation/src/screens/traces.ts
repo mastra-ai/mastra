@@ -2,9 +2,12 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import type {
   ListPlatformTracesInput,
   MastraProject,
+  PlatformEnvironment,
+  PlatformLogLevel,
   PlatformLogRecord,
   PlatformObservability,
   PlatformObservabilityPage,
+  PlatformScoreRecord,
   PlatformSpanDetail,
   PlatformSpanSummary,
   PlatformTraceStatus,
@@ -12,22 +15,46 @@ import type {
   PlatformTraceTimeline,
 } from '@mastra/platform';
 import { PlatformObservabilitySetupError } from '@mastra/platform';
+import { colorFor, hbar, meter, waterfall as waterfallCells } from '../components/charts.js';
 import { errorState, stateView } from '../components/chrome.js';
 import type { ViewState } from '../components/chrome.js';
+import { chipAt, environmentChips } from '../components/environment-chips.js';
+import type { EnvironmentChip } from '../components/environment-chips.js';
 import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
-import { block, columns, fitLine, paint, rule } from '../components/style.js';
+import { block, columns, fitLine, paint, rule, withBackground } from '../components/style.js';
 import { TextField } from '../components/text-field.js';
 import { describeError, redactText, safeText } from '../conversation.js';
 import { fit, formatDuration, formatTime, payloadText, wrapLines } from '../format.js';
-import type { TraceLink, WorkspaceScope } from '../navigation.js';
+import type { ObservabilityView, TraceLink, WorkspaceScope } from '../navigation.js';
 import type { Theme } from '../theme.js';
+import {
+  durationBar,
+  kindLegend,
+  levelColor,
+  logPanel,
+  scorePanel,
+  spanColor,
+  spanPlacement,
+  timeAxis,
+  timeSplit,
+  traceBounds,
+  tracePulse,
+  traceRibbon,
+  unitScale,
+} from './observability-charts.js';
+import type { TraceBounds } from './observability-charts.js';
 
 type Filters = Omit<ListPlatformTracesInput, 'page' | 'perPage' | 'signal' | 'allEnvironments'>;
-type Mode = 'list' | 'trace' | 'logs';
+type Mode = 'list' | 'trace' | 'logs' | 'scores';
 
 const perPage = 25;
+/** The levels `v` steps through after all levels, most useful first. */
+/** Levels whose absence is good news. */
+const troubling = new Set<string>(['warn', 'error', 'fatal']);
+
+const levelCycle: PlatformLogLevel[] = ['error', 'warn', 'info', 'debug', 'fatal'];
 const tabs = ['Overview', 'Input', 'Output', 'Attributes'] as const;
 const filterHelp = 'status:error agent:ID run:ID thread:ID resource:ID trace:ID since:DATE until:DATE';
 
@@ -96,7 +123,7 @@ function setupState(error: unknown): ViewState {
   if (error.problem === 'missing_endpoint' || error.problem === 'invalid_endpoint')
     return {
       kind: 'setup',
-      message: `${message}. Set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS to a JSON map of region to query URL, such as {"us":"https://…","eu":"https://…"}, then restart or Ctrl+R. Nothing was sent to another region.`,
+      message: `${message}. This Platform API has no default; set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS to a JSON map of region to query URL, such as {"us":"https://…","eu":"https://…"}, then restart or Ctrl+R. Nothing was sent to another region.`,
     };
   return { kind: 'setup', message: `${message}. Nothing was queried.` };
 }
@@ -143,15 +170,22 @@ function mark(status: PlatformTraceStatus, theme: Theme): { text: string; color:
   return { text: '●', color: theme.success };
 }
 
-/** Trace list, span tree with payload tabs, and logs for the project's observability region. */
 /** A failed trace the person asked Operator to diagnose. */
 export interface DiagnoseTrace {
   traceId: string;
 }
 
+/**
+ * Traces with their span trees and payload tabs, logs and scores, for the project's observability
+ * region. The rail opens it on one of the three lists; logs and scores open the trace they belong to.
+ */
 export class Traces extends Screen {
   /** Ctrl+R reloads only while this section is on screen. */
   visible = false;
+  /** The list the rail opened; Esc from it goes back to navigation. */
+  #root: ObservabilityView = 'traces';
+  /** The list an open trace was reached from, which Esc returns to. */
+  #traceFrom: Mode = 'list';
   #scope: WorkspaceScope;
   #link?: TraceLink;
 
@@ -191,14 +225,32 @@ export class Traces extends Screen {
   #logInfo?: PlatformObservabilityPage<PlatformLogRecord>;
   #logState?: ViewState;
   #logCursor = 0;
+
+  #scoresTrace?: string;
+  #scorePage = 0;
+  #scores: PlatformScoreRecord[] = [];
+  #scoreInfo?: PlatformObservabilityPage<PlatformScoreRecord>;
+  #scoreState?: ViewState;
+  #scoreCursor = 0;
+  /** Charts over the lists; `g` hides them for more rows. */
+  #graphs = true;
+  /** The span tree as a full-width waterfall, without the detail pane; `w` toggles it. */
+  #waterfall = false;
+  /** The one log level shown, or every level; `v` steps through them. */
+  #logLevel?: PlatformLogLevel;
   /** Where the last render drew `f diagnose`, so a click on it diagnoses too. */
   #diagnoseAt?: { row: number; start: number; end: number };
+  #environments: PlatformEnvironment[] = [];
+  /** Where the last render put the environment chips on the status line. */
+  #chips: EnvironmentChip[] = [];
 
   constructor(
     env: Env,
     private readonly project: MastraProject,
     scope: WorkspaceScope,
     private readonly onDiagnose?: (trace: DiagnoseTrace) => void,
+    /** Changes the workspace's environment, as the environment chips do. */
+    private readonly onScope?: (scope: WorkspaceScope) => void,
   ) {
     super(env);
     this.#scope = scope;
@@ -207,7 +259,53 @@ export class Traces extends Screen {
   }
 
   set scope(scope: WorkspaceScope) {
+    // Another environment's lists start over: the page and row reached here may not exist there.
+    if (scope.environmentId !== this.#scope.environmentId) {
+      this.#page = this.#logPage = this.#scorePage = 0;
+      this.#cursor = this.#logCursor = this.#scoreCursor = 0;
+    }
     this.#scope = scope;
+    this.changed();
+  }
+
+  /** The project's environments, offered as chips over the project-wide lists. */
+  set environments(environments: PlatformEnvironment[]) {
+    this.#environments = environments;
+    this.env.invalidate();
+  }
+
+  /** `e` moves to the next environment, then back to all, so filtering never needs Ctrl+K. */
+  #nextEnvironment() {
+    const environments = this.#environments;
+    if (!environments.length || !this.onScope) return;
+    const index = environments.findIndex(item => item.id === this.#scope.environmentId);
+    const next = environments[index + 1];
+    this.onScope(next ? { environmentId: next.id, environmentName: next.name } : {});
+  }
+
+  /** Whether the list on screen is filtered by the workspace environment, so the chips apply to it. */
+  #chipsApply(): boolean {
+    if (this.#linked || !this.#environments.length || !this.onScope) return false;
+    return (
+      this.#mode === 'list' ||
+      (this.#mode === 'logs' && !this.#logsTrace) ||
+      (this.#mode === 'scores' && !this.#scoresTrace)
+    );
+  }
+
+  /** The list the rail highlights. */
+  get view(): ObservabilityView {
+    return this.#root;
+  }
+
+  /** Opens the traces, logs or scores list, unless it is already the one open. */
+  show(view: ObservabilityView) {
+    if (view === this.#root) return;
+    this.#root = view;
+    this.#editing = false;
+    if (view === 'logs') this.#openLogs();
+    else if (view === 'scores') this.#openScores();
+    else this.#mode = 'list';
     this.changed();
   }
 
@@ -261,10 +359,11 @@ export class Traces extends Screen {
       const link = this.#link;
       if (!link) return;
       this.#linked = link;
+      this.#root = 'traces';
       this.#page = 0;
       this.#cursor = 0;
       this.#editing = false;
-      if (link.traceId) this.#openTrace(link.traceId);
+      if (link.traceId) this.#openTrace(link.traceId, 'list');
       else this.#mode = 'list';
     });
 
@@ -296,12 +395,15 @@ export class Traces extends Screen {
             };
           } else if (linked && result.items.length === 1 && page === 0 && !result.hasMore) {
             this.#listState = undefined;
-            this.#openTrace(result.items[0]!.traceId);
+            this.#openTrace(result.items[0]!.traceId, 'list');
           } else if (result.items.length === 0) {
             this.#listState = {
               kind: 'empty',
+              good: filters.status === 'error',
               message: describeFilters(filters)
-                ? 'No traces match these filters.'
+                ? filters.status === 'error'
+                  ? 'No failed traces match these filters. Nothing is on fire.'
+                  : 'No traces match these filters.'
                 : observability.environment
                   ? `No traces recorded in ${observability.environment.name}.`
                   : 'No traces recorded in this project.',
@@ -371,39 +473,87 @@ export class Traces extends Screen {
       return () => controller.abort();
     });
 
-    this.effect('logs', [observability, this.#mode, this.#logsTrace, this.#logPage, this.#reload], () => {
-      if (!observability || this.#mode !== 'logs') return;
+    this.effect(
+      'logs',
+      [observability, this.#mode, this.#logsTrace, this.#logPage, this.#logLevel, this.#reload],
+      () => {
+        if (!observability || this.#mode !== 'logs') return;
+        const controller = new AbortController();
+        const logsTrace = this.#logsTrace;
+        this.#logState = { kind: 'loading', message: 'Loading logs…' };
+        // A trace's logs are exact by trace ID, like the trace itself; scope logs keep the environment filter.
+        observability
+          .listLogs({
+            ...(logsTrace ? { traceId: logsTrace, allEnvironments: true } : {}),
+            ...(this.#logLevel ? { level: this.#logLevel } : {}),
+            page: this.#logPage,
+            perPage,
+            signal: controller.signal,
+          })
+          .then(result => {
+            if (controller.signal.aborted) return;
+            this.#logs = result.items;
+            this.#logInfo = result;
+            this.#logCursor = Math.min(this.#logCursor, Math.max(0, result.items.length - 1));
+            this.#logState = result.items.length
+              ? undefined
+              : {
+                  kind: 'empty',
+                  message: this.#logLevel
+                    ? `No ${this.#logLevel} logs recorded for this selection${troubling.has(this.#logLevel) ? ', all quiet' : ''}; v shows another level.`
+                    : 'No logs recorded for this selection.',
+                  good: Boolean(this.#logLevel && troubling.has(this.#logLevel)),
+                };
+            this.changed();
+          })
+          .catch(error => {
+            if (controller.signal.aborted) return;
+            this.#logState = errorState(error);
+            this.changed();
+          });
+        return () => controller.abort();
+      },
+    );
+
+    this.effect('scores', [observability, this.#mode, this.#scoresTrace, this.#scorePage, this.#reload], () => {
+      if (!observability || this.#mode !== 'scores') return;
       const controller = new AbortController();
-      const logsTrace = this.#logsTrace;
-      this.#logState = { kind: 'loading', message: 'Loading logs…' };
-      // A trace's logs are exact by trace ID, like the trace itself; scope logs keep the environment filter.
+      const scoresTrace = this.#scoresTrace;
+      this.#scoreState = { kind: 'loading', message: 'Loading scores…' };
+      // Like logs: a trace's scores are exact by trace ID; project scores keep the environment filter.
       observability
-        .listLogs({
-          ...(logsTrace ? { traceId: logsTrace, allEnvironments: true } : {}),
-          page: this.#logPage,
+        .listScores({
+          ...(scoresTrace ? { traceId: scoresTrace, allEnvironments: true } : {}),
+          page: this.#scorePage,
           perPage,
           signal: controller.signal,
         })
         .then(result => {
           if (controller.signal.aborted) return;
-          this.#logs = result.items;
-          this.#logInfo = result;
-          this.#logCursor = Math.min(this.#logCursor, Math.max(0, result.items.length - 1));
-          this.#logState = result.items.length
+          this.#scores = result.items;
+          this.#scoreInfo = result;
+          this.#scoreCursor = Math.min(this.#scoreCursor, Math.max(0, result.items.length - 1));
+          this.#scoreState = result.items.length
             ? undefined
-            : { kind: 'empty', message: 'No logs recorded for this selection.' };
+            : {
+                kind: 'empty',
+                message: scoresTrace
+                  ? 'No scores recorded for this trace.'
+                  : 'No scores recorded yet. Scorers attached to agents and workflows record them as runs finish.',
+              };
           this.changed();
         })
         .catch(error => {
           if (controller.signal.aborted) return;
-          this.#logState = errorState(error);
+          this.#scoreState = errorState(error);
           this.changed();
         });
       return () => controller.abort();
     });
   }
 
-  #openTrace(id: string) {
+  #openTrace(id: string, from: Mode) {
+    this.#traceFrom = from;
     this.#traceId = id;
     this.#spanCursor = 0;
     this.#tab = 0;
@@ -417,6 +567,31 @@ export class Traces extends Screen {
     this.#logCursor = 0;
     this.#logs = [];
     this.#mode = 'logs';
+  }
+
+  #openScores(trace?: string) {
+    this.#scoresTrace = trace;
+    this.#scorePage = 0;
+    this.#scoreCursor = 0;
+    this.#scores = [];
+    this.#mode = 'scores';
+  }
+
+  /** Esc from a log or score list: a trace's list returns to the trace, the rail's list to navigation. */
+  #leaveList(trace: string | undefined, view: ObservabilityView): boolean {
+    if (trace) this.#mode = 'trace';
+    else if (this.#root === view) return false;
+    else this.#mode = 'list';
+    return true;
+  }
+
+  /** Esc from a trace returns to the list it was opened from, at that list's own scope. */
+  #leaveTrace() {
+    const from = this.#traceFrom;
+    if (from === 'logs') this.#logsTrace = undefined;
+    if (from === 'scores') this.#scoresTrace = undefined;
+    this.#mode = from === 'trace' ? 'list' : from;
+    if (this.#linked?.traceId) this.#linked = undefined;
   }
 
   #applyFilters(text: string) {
@@ -457,6 +632,14 @@ export class Traces extends Screen {
   /** A click selects the trace or span under it; a second click on the selected trace opens it. */
   click(row: number, col: number): boolean {
     if (this.#editing) return false;
+    if (row === 0 && this.#chips.length) {
+      const chip = chipAt(this.#chips, col);
+      if (!chip || !this.onScope) return false;
+      const environment = chip.environment;
+      if (environment?.id === this.#scope.environmentId) return true;
+      this.onScope(environment ? { environmentId: environment.id, environmentName: environment.name } : {});
+      return true;
+    }
     const diagnose = this.#diagnoseAt;
     if (diagnose && row === diagnose.row && col >= diagnose.start && col < diagnose.end) {
       return this.handleKey('f');
@@ -490,17 +673,30 @@ export class Traces extends Screen {
       if (this.#editing) {
         this.#editing = false;
         this.#filterError = '';
-      } else if (this.#mode === 'logs') this.#mode = this.#logsTrace ? 'trace' : 'list';
-      else if (this.#mode === 'trace') {
-        this.#mode = 'list';
-        if (this.#linked?.traceId) this.#linked = undefined;
-      } else if (this.#linked) this.#linked = undefined;
+      } else if (this.#mode === 'logs') return this.#leaveList(this.#logsTrace, 'logs');
+      else if (this.#mode === 'scores') return this.#leaveList(this.#scoresTrace, 'scores');
+      else if (this.#mode === 'trace') this.#leaveTrace();
+      else if (this.#linked) this.#linked = undefined;
       else return false;
       return true;
     }
     if (this.#editing) return this.#filterField.handleKey(data);
     if (data === 'r') return (this.#retry(), true);
-    if (data === 'f' && this.#mode !== 'logs') {
+    if (data === 'e' && this.#chipsApply()) return (this.#nextEnvironment(), true);
+    if (data === 'g' && this.#mode !== 'trace') return ((this.#graphs = !this.#graphs), true);
+    if (data === 'w' && this.#mode === 'trace') {
+      this.#waterfall = !this.#waterfall;
+      this.#detailScroll = 0;
+      return true;
+    }
+    if (data === 'v' && this.#mode === 'logs') {
+      const cycle = [undefined, ...levelCycle];
+      this.#logLevel = cycle[(cycle.indexOf(this.#logLevel) + 1) % cycle.length];
+      this.#logPage = 0;
+      this.#logCursor = 0;
+      return true;
+    }
+    if (data === 'f' && (this.#mode === 'list' || this.#mode === 'trace')) {
       const failed = this.#failed();
       if (failed) this.onDiagnose!(failed);
       else
@@ -516,7 +712,7 @@ export class Traces extends Screen {
       else if (isKey(data, 'down')) this.#cursor = Math.max(0, Math.min(items.length - 1, this.#cursor + 1));
       else if (isKey(data, 'enter')) {
         const item = items[this.#cursor];
-        if (item) this.#openTrace(item.traceId);
+        if (item) this.#openTrace(item.traceId, 'list');
       } else if (data === '/') {
         this.#filterField.value = describeFilters(this.#filters);
         this.#filterError = '';
@@ -536,6 +732,7 @@ export class Traces extends Screen {
         this.#linked = undefined;
         this.#page = 0;
       } else if (data === 'l') this.#openLogs();
+      else if (data === 's') this.#openScores();
       else return false;
       return true;
     }
@@ -555,17 +752,39 @@ export class Traces extends Screen {
       else if (isKey(data, 'pageUp')) this.#detailScroll = Math.max(0, this.#detailScroll - step);
       else if (data === 'l') {
         if (this.#traceId) this.#openLogs(this.#traceId);
+      } else if (data === 's') {
+        if (this.#traceId) this.#openScores(this.#traceId);
+      } else return false;
+      return true;
+    }
+    if (this.#mode === 'scores') {
+      if (isKey(data, 'up')) this.#scoreCursor = Math.max(0, this.#scoreCursor - 1);
+      else if (isKey(data, 'down'))
+        this.#scoreCursor = Math.max(0, Math.min(this.#scores.length - 1, this.#scoreCursor + 1));
+      else if (isKey(data, 'enter')) this.#openRowTrace(this.#scores[this.#scoreCursor]?.traceId, this.#scoresTrace);
+      else if (nextPage) {
+        if (this.#scoreInfo?.hasMore) this.#scorePage++;
+      } else if (previousPage) {
+        if (this.#scorePage > 0) this.#scorePage--;
       } else return false;
       return true;
     }
     if (isKey(data, 'up')) this.#logCursor = Math.max(0, this.#logCursor - 1);
     else if (isKey(data, 'down')) this.#logCursor = Math.max(0, Math.min(this.#logs.length - 1, this.#logCursor + 1));
+    else if (isKey(data, 'enter')) this.#openRowTrace(this.#logs[this.#logCursor]?.traceId, this.#logsTrace);
     else if (nextPage) {
       if (this.#logInfo?.hasMore) this.#logPage++;
     } else if (previousPage) {
       if (this.#logPage > 0) this.#logPage--;
     } else return false;
     return true;
+  }
+
+  /** Enter on a log or score opens its trace; inside a trace's own list it returns to that trace. */
+  #openRowTrace(traceId: string | null | undefined, listTrace: string | undefined) {
+    if (listTrace) this.#mode = 'trace';
+    else if (traceId) this.#openTrace(traceId, this.#mode);
+    else this.#notice = 'This row has no trace.';
   }
 
   render(width: number, height: number, focused: boolean): string[] {
@@ -591,7 +810,11 @@ export class Traces extends Screen {
       : observability.environment
         ? `environment ${observability.environment.name}`
         : 'all environments';
-    const bodyHeight = Math.max(1, height - 3);
+    const chips = this.#chipsApply();
+    // The chips get their own row above the status line, which then needn't name the environment.
+    const scope = chips ? '' : ` · ${scopeText}`;
+    const top = chips ? 1 : 0;
+    const bodyHeight = Math.max(1, height - 3 - top);
     let body: string[];
     let status: string;
     let hints: string;
@@ -601,41 +824,96 @@ export class Traces extends Screen {
       const total = this.#timeline?.spans.length ?? 0;
       const orphans = tree.some(item => item.orphan) ? ' · ? parent span not indexed' : '';
       status = `trace ${this.#traceId ?? ''} · ${total} span${total === 1 ? '' : 's'}${orphans}${linked?.traceId ? ' · from this thread' : ''}`;
-      hints = '↑↓ span · ←→ overview/input/output/attributes · PgUp/PgDn scroll · l logs · Esc traces';
+      const back = this.#traceFrom === 'logs' ? 'logs' : this.#traceFrom === 'scores' ? 'scores' : 'traces';
+      hints = this.#waterfall
+        ? `↑↓ span · w details · l logs · s scores · Esc ${back}`
+        : `↑↓ span · ←→ overview/input/output/attributes · w waterfall · PgUp/PgDn scroll · l logs · s scores · Esc ${back}`;
       const selected = this.#selected(tree);
+      const spans = this.#timeline?.spans ?? [];
+      const bounds = traceBounds(spans);
+      const ribbon = spans.length ? [traceRibbon(spans, bounds, width, theme)] : [];
+      const geometry = traceGeometry(width, this.#waterfall);
       if (this.#timeline && tree.length) {
         // Mirrors traceView's geometry so a click lands on the span drawn under it.
-        const visibleRows = Math.max(1, bodyHeight - (this.#traceState ? 2 : 0));
+        const above = (this.#traceState ? 1 : 0) + (geometry.axis ? 1 : 0);
+        const visibleRows = Math.max(1, bodyHeight - ribbon.length - above);
         const start = Math.max(0, Math.min(this.#spanCursor - Math.floor(visibleRows / 2), tree.length - visibleRows));
         this.#listLayout = {
           kind: 'spans',
-          top: 1 + (this.#traceState ? 2 : 0),
+          top: top + 1 + ribbon.length + above,
           start,
           count: Math.max(0, Math.min(visibleRows, tree.length - start)),
-          listWidth: Math.max(24, Math.min(48, Math.floor(width * 0.4))),
+          listWidth: geometry.treeWidth,
         };
       }
       body =
         this.#traceState && !this.#timeline
           ? stateView(theme, width, this.#traceState)
-          : traceView({
-              rows: tree,
-              cursor: Math.min(this.#spanCursor, Math.max(0, tree.length - 1)),
-              detail: this.#detail?.spanId === selected?.span.spanId ? this.#detail : undefined,
-              detailState: this.#detailState,
-              traceState: this.#traceState,
-              tab: this.#tab,
-              scroll: this.#detailScroll,
-              height: bodyHeight,
-              width,
-              theme,
-            });
+          : [
+              ...ribbon,
+              ...traceView({
+                rows: tree,
+                bounds,
+                geometry,
+                cursor: Math.min(this.#spanCursor, Math.max(0, tree.length - 1)),
+                detail: this.#detail?.spanId === selected?.span.spanId ? this.#detail : undefined,
+                detailState: this.#detailState,
+                traceState: this.#traceState,
+                tab: this.#tab,
+                scroll: this.#detailScroll,
+                height: bodyHeight - ribbon.length,
+                width,
+                theme,
+              }),
+            ];
     } else if (this.#mode === 'logs') {
       const info = this.#logInfo;
       const pages = info?.total != null ? Math.max(1, Math.ceil(info.total / perPage)) : undefined;
-      status = `${this.#logsTrace ? `logs for trace ${this.#logsTrace}` : `logs · ${scopeText}`} · page ${this.#logPage + 1}${pages ? ` of ${pages}` : ''}${info?.total != null ? ` · ${info.total} logs` : ''}`;
-      hints = `↑↓ select${info?.hasMore ? ' · n next page' : ''}${this.#logPage > 0 ? ' · p previous page' : ''} · Esc back`;
-      body = logList(this.#logs, this.#logState, this.#logCursor, bodyHeight, width, theme);
+      const level = this.#logLevel ? ` · level:${this.#logLevel}` : '';
+      status = `${this.#logsTrace ? `logs for trace ${this.#logsTrace}` : `logs${scope}`}${level} · page ${this.#logPage + 1}${pages ? ` of ${pages}` : ''}${info?.total != null ? ` · ${info.total} logs` : ''}`;
+      const open = this.#logsTrace
+        ? ' · Enter back to trace'
+        : this.#logs[this.#logCursor]?.traceId
+          ? ' · Enter open trace'
+          : '';
+      hints = `↑↓ select${open}${info?.hasMore ? ' · n next page' : ''}${this.#logPage > 0 ? ' · p previous page' : ''} · v level · g graphs · Esc ${this.#logsTrace ? 'trace' : this.#root === 'logs' ? 'navigation' : 'traces'}`;
+      const panel = this.#graphs && bodyHeight >= 16 ? logPanel(this.#logs, width, theme, Boolean(this.#logLevel)) : [];
+      body = [
+        ...panel,
+        ...(panel.length ? [''] : []),
+        ...logList(
+          this.#logs,
+          this.#logState,
+          this.#logCursor,
+          bodyHeight - panel.length - (panel.length ? 1 : 0),
+          width,
+          theme,
+        ),
+      ];
+    } else if (this.#mode === 'scores') {
+      const info = this.#scoreInfo;
+      const pages = info?.total != null ? Math.max(1, Math.ceil(info.total / perPage)) : undefined;
+      status = `${this.#scoresTrace ? `scores for trace ${this.#scoresTrace}` : `scores${scope}`} · page ${this.#scorePage + 1}${pages ? ` of ${pages}` : ''}${info?.total != null ? ` · ${info.total} scores` : ''}`;
+      const open = this.#scoresTrace
+        ? ' · Enter back to trace'
+        : this.#scores[this.#scoreCursor]?.traceId
+          ? ' · Enter open trace'
+          : '';
+      hints = `↑↓ select${open}${info?.hasMore ? ' · n next page' : ''}${this.#scorePage > 0 ? ' · p previous page' : ''} · g graphs · Esc ${this.#scoresTrace ? 'trace' : this.#root === 'scores' ? 'navigation' : 'traces'}`;
+      const panel =
+        this.#graphs && bodyHeight >= 16 ? scorePanel(this.#scores, width, theme, Math.min(4, bodyHeight - 14)) : [];
+      body = [
+        ...panel,
+        ...(panel.length ? [''] : []),
+        ...scoreList(
+          this.#scores,
+          this.#scoreState,
+          this.#scoreCursor,
+          bodyHeight - panel.length - (panel.length ? 1 : 0),
+          width,
+          theme,
+        ),
+      ];
     } else {
       const traces = this.#traces;
       const described = linked
@@ -644,8 +922,8 @@ export class Traces extends Screen {
           : `thread:${linked.threadId}`
         : describeFilters(this.#filters);
       const pages = traces?.total != null ? Math.max(1, Math.ceil(traces.total / perPage)) : undefined;
-      status = `${observability.region} region · ${scopeText} · ${described || 'no filters'} · page ${this.#page + 1}${pages ? ` of ${pages}` : ''}${traces?.total != null ? ` · ${traces.total} traces` : ''}`;
-      hints = `↑↓ select · Enter open · / filter${traces?.hasMore ? ' · n next page' : ''}${this.#page > 0 ? ' · p previous page' : ''} · l logs · c clear · Esc ${linked ? 'all traces' : 'navigation'}`;
+      status = `${observability.region} region${scope} · ${described || 'no filters'} · page ${this.#page + 1}${pages ? ` of ${pages}` : ''}${traces?.total != null ? ` · ${traces.total} traces` : ''}`;
+      hints = `↑↓ select · Enter open · / filter${traces?.hasMore ? ' · n next page' : ''}${this.#page > 0 ? ' · p previous page' : ''} · l logs · s scores · g graphs · c clear · Esc ${linked ? 'all traces' : 'navigation'}`;
       const editor = this.#editing
         ? [
             rule(width, theme.accent),
@@ -659,19 +937,18 @@ export class Traces extends Screen {
             ),
           ]
         : [];
-      body = [
-        ...editor,
-        ...traceList(traces?.items ?? [], this.#listState, this.#cursor, bodyHeight - editor.length, width, theme),
-      ];
       const items = traces?.items ?? [];
+      const pulse = this.#graphs && bodyHeight - editor.length >= 20 ? tracePulse(items, width, theme) : [];
+      const above = [...editor, ...pulse, ...(pulse.length ? [''] : [])];
+      body = [...above, ...traceList(items, this.#listState, this.#cursor, bodyHeight - above.length, width, theme)];
       if (items.length) {
         // Mirrors traceList's geometry: an optional stale line, then the header, then the rows.
         const stale = this.#listState && this.#listState.kind !== 'loading' ? 1 : 0;
-        const visibleRows = Math.max(1, bodyHeight - editor.length - 1 - (stale ? 2 : 0));
+        const visibleRows = Math.max(1, bodyHeight - above.length - 1 - (stale ? 2 : 0));
         const start = Math.max(0, Math.min(this.#cursor - Math.floor(visibleRows / 2), items.length - visibleRows));
         this.#listLayout = {
           kind: 'traces',
-          top: 1 + editor.length + stale + 1,
+          top: top + 1 + above.length + stale + 1,
           start,
           count: Math.max(0, Math.min(visibleRows, items.length - start)),
           listWidth: width,
@@ -682,9 +959,14 @@ export class Traces extends Screen {
     const diagnose = this.#failed() ? 'f diagnose' : '';
     const notice = this.#notice ? `${this.#notice} · ` : '';
     this.#diagnoseAt = diagnose
-      ? { row: 1 + bodyHeight, start: visibleWidth(notice), end: visibleWidth(notice) + diagnose.length }
+      ? { row: top + 1 + bodyHeight, start: visibleWidth(notice), end: visibleWidth(notice) + diagnose.length }
       : undefined;
+    const chipLine = chips
+      ? environmentChips(theme, width, this.#environments, this.#scope.environmentId, { all: true })
+      : undefined;
+    this.#chips = chipLine?.chips ?? [];
     return [
+      ...(chipLine ? [chipLine.line] : []),
       fitLine(paint(safeText(status), { color: theme.muted }), width),
       ...block(body, bodyHeight).map(line => fitLine(line, width)),
       fitLine(
@@ -712,7 +994,9 @@ function traceList(
   const rows = Math.max(1, height - 1 - (stale ? 2 : 0));
   const start = Math.max(0, Math.min(cursor - Math.floor(rows / 2), traces.length - rows));
   const wide = width >= 90;
-  const fixed = 2 + 17 + 8 + (wide ? 20 + 13 : 0);
+  const barWidth = wide ? 8 : 0;
+  const fixed = 2 + 17 + 8 + (barWidth ? barWidth + 1 : 0) + (wide ? 20 + 13 : 0);
+  const slowest = Math.max(0, ...traces.map(trace => trace.durationMs ?? 0));
   const nameWidth = Math.max(10, width - fixed - 2);
   const lines: string[] = [];
   if (stale)
@@ -725,7 +1009,7 @@ function traceList(
   lines.push(
     fitLine(
       paint(
-        `  ${fit('Name', nameWidth)} ${fit('Entity', 16)} ${fit('Time', 7)}${wide ? ` ${fit('Started (UTC)', 19)} ${fit('Environment', 12)}` : ''}`,
+        `  ${fit('Name', nameWidth)} ${fit('Entity', 16)} ${fit('Time', 7)}${barWidth ? ` ${fit('', barWidth)}` : ''}${wide ? ` ${fit('Started (UTC)', 19)} ${fit('Environment', 12)}` : ''}`,
         { color: theme.muted },
       ),
       width,
@@ -735,6 +1019,7 @@ function traceList(
     const isCursor = start + index === cursor;
     const status = mark(trace.status, theme);
     const background = isCursor ? theme.selectedBackground : undefined;
+    const entity = trace.entityName ?? trace.entityId ?? undefined;
     const line =
       paint(`${status.text} `, { color: status.color, background }) +
       paint(fit(safeText(trace.name || trace.traceId), nameWidth), {
@@ -742,10 +1027,19 @@ function traceList(
         bold: isCursor,
         background,
       }) +
-      paint(
-        ` ${fit(safeText(trace.entityName ?? trace.entityId ?? '—'), 16)} ${fit(formatDuration(trace.durationMs), 7)}${wide ? ` ${fit(formatTime(trace.startedAt), 19)} ${fit(safeText(trace.environment ?? '—'), 12)}` : ''}`,
-        { color: theme.secondary, background },
-      );
+      paint(' ', { background }) +
+      paint(fit(safeText(entity ?? '—'), 16), {
+        color: entity ? colorFor(entity, theme.palette) : theme.muted,
+        background,
+      }) +
+      paint(` ${fit(formatDuration(trace.durationMs), 7)}`, { color: theme.secondary, background }) +
+      (barWidth
+        ? paint(' ', { background }) + durationBar(trace.durationMs, slowest, trace.status, barWidth, theme, background)
+        : '') +
+      paint(wide ? ` ${fit(formatTime(trace.startedAt), 19)} ${fit(safeText(trace.environment ?? '—'), 12)}` : '', {
+        color: theme.secondary,
+        background,
+      });
     lines.push(fitLine(line, width));
   });
   if (state?.kind === 'loading') lines.push(paint(`◌ ${state.message}`, { color: theme.muted }));
@@ -763,8 +1057,11 @@ function errorSummary(error: unknown): string {
 const labelWidth = 13;
 const label = (name: string) => name.padEnd(labelWidth);
 
-function overview(row: TreeRow, detail: PlatformSpanDetail | undefined): string[] {
+function overview(row: TreeRow, detail: PlatformSpanDetail | undefined, bounds?: TraceBounds): string[] {
   const span = row.span;
+  const total = bounds ? bounds.end - bounds.start : 0;
+  const placement = bounds ? spanPlacement(span, bounds) : undefined;
+  const share = placement ? Math.max(0, placement.end - placement.start) : 0;
   const lines = [
     `${label('Name')}${span.name || span.spanId}`,
     `${label('Type')}${span.spanType || '—'}${span.isEvent ? ' (event)' : ''}`,
@@ -773,6 +1070,11 @@ function overview(row: TreeRow, detail: PlatformSpanDetail | undefined): string[
     `${label('Started')}${formatTime(span.startedAt)}`,
     `${label('Ended')}${span.endedAt ? formatTime(span.endedAt) : span.status === 'running' ? 'still running' : '—'}`,
     `${label('Duration')}${span.durationMs === null ? (span.status === 'running' ? 'in progress' : 'unknown') : formatDuration(span.durationMs)}`,
+    ...(placement && total > 0
+      ? [
+          `${label('Timeline')}${hbar(share, 10).padEnd(10)} ${Math.round(share * 100)}% · from +${formatDuration(Math.max(0, placement.offset))}`,
+        ]
+      : []),
     `${label('Entity')}${[span.entityType, span.entityName ?? span.entityId].filter(Boolean).join(' ') || '—'}`,
     `${label('Span')}${span.spanId}`,
     `${label('Parent')}${span.parentSpanId ? (row.orphan ? `${span.parentSpanId} (not in this trace)` : span.parentSpanId) : 'none (root)'}`,
@@ -796,8 +1098,53 @@ function field(line: string, width: number): string[] {
   return [line.slice(0, labelWidth) + first, ...rest.map(part => ' '.repeat(labelWidth) + part)];
 }
 
+interface TraceGeometry {
+  /** Width of the span tree; the whole width in waterfall mode. */
+  treeWidth: number;
+  /** Columns of each tree row given to its timeline bar; 0 for none. */
+  gutter: number;
+  /** Waterfall mode: no detail pane, and a time axis over the spans. */
+  axis: boolean;
+}
+
+/** How the trace view splits the width: wide terminals get a timeline bar beside every span. */
+function traceGeometry(width: number, waterfall: boolean): TraceGeometry {
+  if (waterfall) {
+    const names = Math.max(20, Math.min(48, Math.floor(width * 0.38)));
+    return { treeWidth: width, gutter: Math.max(10, width - names - 2), axis: true };
+  }
+  if (width >= 110) {
+    const treeWidth = Math.max(56, Math.min(80, Math.floor(width * 0.5)));
+    return { treeWidth, gutter: Math.min(26, treeWidth - 2 - 32), axis: false };
+  }
+  return { treeWidth: Math.max(24, Math.min(48, Math.floor(width * 0.4))), gutter: 0, axis: false };
+}
+
+/** A span's bar on the trace timeline, with faint quarter guides behind it. */
+function timelineCell(span: PlatformSpanSummary, bounds: TraceBounds | undefined, width: number, theme: Theme): string {
+  if (!bounds || width <= 0) return ' '.repeat(Math.max(0, width));
+  const placement = spanPlacement(span, bounds);
+  const cells = waterfallCells(placement.start, placement.end, width);
+  const guides = new Set([0.25, 0.5, 0.75].map(at => Math.round(at * width)));
+  let out = '';
+  let run = '';
+  const flush = () => {
+    if (run) out += paint(run, { color: spanColor(span, theme) });
+    run = '';
+  };
+  [...cells].forEach((char, index) => {
+    if (char !== ' ') return void (run += char);
+    flush();
+    out += guides.has(index) ? paint('┊', { color: theme.borderMuted }) : ' ';
+  });
+  flush();
+  return out;
+}
+
 function traceView({
   rows,
+  bounds,
+  geometry,
   cursor,
   detail,
   detailState,
@@ -809,6 +1156,8 @@ function traceView({
   theme,
 }: {
   rows: TreeRow[];
+  bounds: TraceBounds | undefined;
+  geometry: TraceGeometry;
   cursor: number;
   detail: PlatformSpanDetail | undefined;
   detailState: ViewState | undefined;
@@ -819,16 +1168,29 @@ function traceView({
   width: number;
   theme: Theme;
 }): string[] {
-  const treeWidth = Math.max(24, Math.min(48, Math.floor(width * 0.4)));
+  const { treeWidth, gutter, axis } = geometry;
   const detailWidth = Math.max(10, width - treeWidth - 3);
-  const visibleRows = Math.max(1, height - (traceState ? 2 : 0));
+  const paneHeight = traceState ? height - 1 : height;
+  const visibleRows = Math.max(1, paneHeight - (axis ? 1 : 0));
   const start = Math.max(0, Math.min(cursor - Math.floor(visibleRows / 2), rows.length - visibleRows));
   const row = rows[cursor];
   let lines: string[] = [];
   let note: string | undefined;
-  if (row) {
-    if (tab === 0) lines = overview(row, detail).flatMap(line => field(line, detailWidth - 1));
-    else if (detail) {
+  if (row && !axis) {
+    if (tab === 0) {
+      lines = overview(row, detail, bounds).flatMap(line => field(line, detailWidth - 1));
+      const split = timeSplit(
+        row.span,
+        rows.filter(other => other.span.parentSpanId === row.span.spanId).map(other => other.span),
+        detailWidth - 1,
+        theme,
+      );
+      // The split goes under the timing fields, before who ran it.
+      if (split.length) {
+        const at = lines.findIndex(line => line.startsWith('Entity'));
+        lines.splice(at < 0 ? lines.length : at, 0, '', ...split, '');
+      }
+    } else if (detail) {
       const value =
         tab === 1
           ? detail.input
@@ -841,17 +1203,17 @@ function traceView({
       lines = text ? wrapLines(text, detailWidth - 1) : ['(nothing recorded)'];
     }
   }
-  const paneHeight = traceState ? height - 1 : height;
   const payloadRows = Math.max(1, height - 2 - (note ? 1 : 0));
   const offset = Math.min(scroll, Math.max(0, lines.length - payloadRows));
 
-  const treeInner = treeWidth - 2;
+  const treeInner = axis ? treeWidth : treeWidth - 2;
+  const nameWidth = gutter ? treeInner - gutter - 1 : treeInner;
   const border = paint('│', { color: theme.borderMuted });
   const treeLines = rows.slice(start, start + visibleRows).map((item, index) => {
     const isCursor = start + index === cursor;
     const status = mark(item.span.status, theme);
     const background = isCursor ? theme.selectedBackground : undefined;
-    const text =
+    const name =
       paint('  '.repeat(Math.min(item.depth, 8)), { color: theme.muted, background }) +
       (item.orphan ? paint('? ', { color: theme.warning, background }) : '') +
       paint(`${status.text} `, { color: status.color, background }) +
@@ -861,8 +1223,31 @@ function traceView({
         background,
       }) +
       paint(` ${formatDuration(item.span.durationMs)}`, { color: theme.muted, background });
-    return fitLine(text, treeInner);
+    const text = gutter
+      ? `${fitLine(name, nameWidth, true)} ${timelineCell(item.span, bounds, gutter, theme)}`
+      : fitLine(name, treeInner);
+    return isCursor ? withBackground(text, theme.selectedBackground, treeInner) : text;
   });
+  const axisLine = axis
+    ? [
+        fitLine(kindLegend(theme), nameWidth, true) +
+          ' ' +
+          paint(timeAxis(bounds ? bounds.end - bounds.start : 0, 0, gutter, gutter), { color: theme.muted }),
+      ]
+    : [];
+  if (axis) {
+    const out = traceState
+      ? [
+          fitLine(
+            paint(`${traceState.kind === 'loading' ? '◌ ' : 'Refresh failed: '}${safeText(traceState.message)}`, {
+              color: traceState.kind === 'loading' ? theme.muted : theme.error,
+            }),
+            width,
+          ),
+        ]
+      : [];
+    return [...out, ...axisLine, ...block(treeLines, visibleRows)];
+  }
   const treePane = block(treeLines, paneHeight).map(line => `${fitLine(line, treeInner, true)} ${border}`);
 
   const detailInner = detailWidth - 1;
@@ -911,9 +1296,6 @@ function traceView({
   return out;
 }
 
-const levelColor = (level: string, theme: Theme) =>
-  level === 'error' || level === 'fatal' ? theme.error : level === 'warn' ? theme.warning : theme.secondary;
-
 function logList(
   logs: PlatformLogRecord[],
   state: ViewState | undefined,
@@ -942,8 +1324,15 @@ function logList(
     const background = isCursor ? theme.selectedBackground : undefined;
     lines.push(
       fitLine(
-        paint(`${formatTime(log.timestamp)} `, { color: theme.muted, background }) +
-          paint(`${fit(log.level.toUpperCase(), 5)} `, { color: levelColor(log.level, theme), background }) +
+        paint('▎', { color: levelColor(log.level, theme), background }) +
+          paint(`${formatTime(log.timestamp)} `, { color: theme.muted, background }) +
+          paint(fit(log.level.toUpperCase(), 5), {
+            color: levelColor(log.level, theme),
+            bold: log.level === 'error' || log.level === 'fatal',
+            inverse: log.level === 'error' || log.level === 'fatal',
+            background,
+          }) +
+          paint(' ', { background }) +
           paint(redactText(safeText(log.message.replace(/\s+/g, ' '))), {
             color: isCursor ? theme.accent : theme.text,
             background,
@@ -956,10 +1345,97 @@ function logList(
     lines.push(
       '',
       fitLine(
+        paint('▎', { color: levelColor(selected.level, theme) }) +
+          paint(
+            safeText(
+              [
+                selected.entityName,
+                selected.environment ?? 'no environment',
+                selected.traceId && `trace ${selected.traceId}`,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            ),
+            { color: theme.muted },
+          ),
+        width,
+      ),
+      ...message.map(line => fitLine(paint(line, { color: theme.secondary }), width)),
+    );
+  }
+  return lines;
+}
+
+/** A score as the scorer reported it; scales are the scorer's own, so it is never turned into a percentage. */
+const scoreText = (score: number | null) =>
+  score === null ? '—' : Number.isInteger(score) ? String(score) : score.toFixed(3).replace(/0+$/, '');
+
+function scoreList(
+  scores: PlatformScoreRecord[],
+  state: ViewState | undefined,
+  cursor: number,
+  height: number,
+  width: number,
+  theme: Theme,
+): string[] {
+  if (!scores.length) return state ? stateView(theme, width, state) : [];
+  const selected = scores[cursor];
+  const reason = selected?.reason ? wrapLines(redactText(safeText(selected.reason)), width - 2).slice(0, 4) : [];
+  const rows = Math.max(1, height - reason.length - 3 - (state ? 1 : 0));
+  const start = Math.max(0, Math.min(cursor - Math.floor(rows / 2), scores.length - rows));
+  const unit = unitScale(scores);
+  const meterWidth = width >= 90 ? 10 : 0;
+  const scorerWidth = Math.max(10, Math.min(28, width - 19 - 8 - 20 - (meterWidth ? meterWidth + 1 : 0)));
+  const lines: string[] = [];
+  if (state)
+    lines.push(
+      fitLine(
+        paint(state.kind === 'loading' ? `◌ ${state.message}` : `Refresh failed: ${safeText(state.message)}`, {
+          color: state.kind === 'loading' ? theme.muted : theme.error,
+        }),
+        width,
+      ),
+    );
+  lines.push(
+    fitLine(
+      paint(
+        `${fit('Time (UTC)', 19)} ${fit('Score', 7)} ${meterWidth ? `${fit('', meterWidth)} ` : ''}${fit('Scorer', scorerWidth)} Entity`,
+        { color: theme.muted },
+      ),
+      width,
+    ),
+  );
+  scores.slice(start, start + rows).forEach((score, index) => {
+    const isCursor = start + index === cursor;
+    const background = isCursor ? theme.selectedBackground : undefined;
+    lines.push(
+      fitLine(
+        paint(`${fit(formatTime(score.timestamp), 19)} `, { color: theme.muted, background }) +
+          paint(`${fit(scoreText(score.score), 7)} `, { color: theme.text, bold: true, background }) +
+          (meterWidth
+            ? (unit.has(score.scorerId) && score.score !== null
+                ? meter(score.score, meterWidth, colorFor(score.scorerId, theme.palette), theme.borderMuted)
+                : ' '.repeat(meterWidth)) + paint(' ', { background })
+            : '') +
+          paint('● ', { color: colorFor(score.scorerId, theme.palette), background }) +
+          paint(`${fit(safeText(score.scorerName ?? score.scorerId), scorerWidth - 2)} `, {
+            color: isCursor ? theme.accent : theme.text,
+            background,
+          }) +
+          paint(safeText(score.entityName ?? '—'), { color: theme.secondary, background }),
+        width,
+      ),
+    );
+  });
+  if (selected) {
+    lines.push(
+      '',
+      fitLine(
         paint(
           safeText(
             [
-              selected.entityName,
+              `scorer ${selected.scorerId}`,
+              selected.entityType && selected.entityName && `${selected.entityType} ${selected.entityName}`,
               selected.environment ?? 'no environment',
               selected.traceId && `trace ${selected.traceId}`,
             ]
@@ -970,7 +1446,7 @@ function logList(
         ),
         width,
       ),
-      ...message.map(line => fitLine(paint(line, { color: theme.secondary }), width)),
+      ...reason.map(line => fitLine(paint(line, { color: theme.secondary }), width)),
     );
   }
   return lines;

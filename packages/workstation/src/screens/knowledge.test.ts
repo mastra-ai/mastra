@@ -43,14 +43,15 @@ async function press(app: TestApp, input: string, expected: string | RegExp) {
 
 /** Moves the list cursor onto the row whose name matches `name` (a regex fragment). */
 async function select(app: TestApp, name: string) {
-  const row = new RegExp(`(▸|\\s)● ${name}`);
+  // Anchored to the list's edge, so the map's legend naming the same page never matches.
+  const row = new RegExp(`│ (▸| )● [\\s▾▸·│├└]*${name}`);
   await see(app, () => expect(frame(app)).toMatch(row));
   const lines = frame(app).split('\n');
   const target = lines.findIndex(line => row.test(line));
   const cursor = lines.findIndex(line => /▸●/.test(line));
   const step = target > cursor ? keys.down : keys.up;
   for (let i = 0; i < Math.abs(target - cursor); i++) app.stdin.write(step);
-  await see(app, () => expect(frame(app)).toMatch(new RegExp(`▸● ${name}`)));
+  await see(app, () => expect(frame(app)).toMatch(new RegExp(`▸● [\\s▾▸·│├└]*${name}`)));
 }
 
 async function openKnowledge() {
@@ -77,23 +78,81 @@ describe('Knowledge', () => {
     await select(app, 'kn-docs');
     await press(app, '\r', 'Knowledge › kn-docs');
     await press(app, '\r', 'kn-docs › pages');
-    await see(app, () => expect(frame(app)).toMatch(/▸● Acme\s+scope/));
-    await press(app, keys.right, 'pages › Acme');
-    await see(app, () => expect(frame(app)).toContain('Handbook'));
+    // Scopes start open, so the pages under them show straight away, as in Platform, drawn as a
+    // file explorer draws folders: ▸ closed, ▾ open, · a page with none, joined by guides.
+    await see(app, () => expect(frame(app)).toMatch(/▸● ▾ Acme\s+5/));
+    expect(frame(app)).toMatch(/● ├ · Refund policy /);
+    expect(frame(app)).toMatch(/● └ ▸ Handbook\s+30/);
+    expect(frame(app)).not.toContain('Section 01');
+    // A map over the tree sizes each source, says when its pages were written, and by whom.
+    expect(frame(app)).toMatch(/── map ─+ 6 pages shown/);
+    expect(frame(app)).toMatch(/sources █+ {2}● Handbook 31 {2}● Refund policy 1/);
+    expect(frame(app)).toContain('all within a minute, just now');
+    expect(frame(app)).toMatch(/by {6}█+ {2}● host 5 {2}● agents 1/);
+    // Pages with children carry a bar sized against the biggest.
+    expect(frame(app)).toMatch(/▸ Handbook\s+30\s+█{8}/);
+
+    // Beside the tree, the selected page previews as a file would: where it sits, then its text.
     await select(app, 'Handbook');
-    await press(app, keys.right, 'Acme › Handbook · 25+ pages · page 1, more');
-    expect(frame(app)).toContain('Section 25');
+    await see(app, () => expect(frame(app)).toContain('│ ◆ Handbook'));
+    expect(frame(app)).toContain('│ Acme › Handbook');
+    expect(frame(app)).toContain('│ page · 30 pages below · v1');
+    await see(app, () => expect(frame(app)).toContain('│ The support handbook.'));
+
+    // Enter opens a closed page in place, as deep as the source nests; on a leaf it reads.
+    await press(app, '\r', /▸● └ ▾ Handbook/);
+    await select(app, 'Section 01');
+    expect(frame(app)).toMatch(/▸● {3}├ ▸ Section 01\s+1/);
+    await press(app, '\r', /▸● {3}├ ▾ Section 01\s+1/);
+    await select(app, 'Escalations');
+    await press(app, '\r', /▸● {3}│ └ ▾ Escalations\s+1/);
+    await see(app, () => expect(frame(app)).toMatch(/● {3}│ {3}└ · Chargebacks/));
+    await select(app, 'Chargebacks');
+    await see(app, () => expect(frame(app)).toMatch(/│ Acme › Handbook › Section 01 ›\s/));
+    expect(frame(app)).toMatch(/│ Escalations › Chargebacks\s/);
+    await see(app, () => expect(frame(app)).toContain('│ A chargeback always goes to a person.'));
+    await press(app, '\r', 'Chargebacks · updated');
+    expect(frame(app)).toContain('Path         Acme › Handbook › Section 01 › Escalations › Chargebacks');
+    // Back in the tree, the open pages stay open. ← on a page moves up to the one it's under,
+    // and ← on an open page closes it.
+    await press(app, keys.escape, /▸● {3}│ {3}└ · Chargebacks/);
+    await press(app, keys.left, /▸● {3}│ └ ▾ Escalations/);
+    await press(app, keys.left, /▸● {3}│ └ ▸ Escalations/);
+    expect(frame(app)).not.toContain('Chargebacks');
+    await press(app, keys.left, /▸● {3}├ ▾ Section 01/);
+    await press(app, keys.left, /▸● {3}├ ▸ Section 01/);
+    await press(app, keys.left, /▸● └ ▾ Handbook/);
+    await press(app, keys.left, /▸● └ ▸ Handbook/);
+    expect(frame(app)).not.toContain('Section 01');
+    expect(frame(app)).toContain('pages · 6 pages');
+
+    // → opens a page's children under it; past the first ones, a row lists the rest.
+    await press(app, keys.right, /▸● └ ▾ Handbook/);
+    // Past the 25 sections listed under it, the last row lists the rest.
+    app.stdin.write(keys.down.repeat(26));
+    await see(app, () => expect(frame(app)).toMatch(/▸. {3}└ … 5 more/));
+    await press(app, '\r', 'pages › Handbook · 25+ pages · page 1, more');
+    expect(frame(app)).toContain('── map');
+    // g hides the map for more rows.
+    await press(app, 'g', 'Section 25');
+    expect(frame(app)).not.toContain('── map');
     expect(frame(app)).not.toContain('Section 26');
     await press(app, 'n', /page 2/);
     await see(app, () => expect(frame(app)).toContain('Section 30'));
     expect(frame(app)).not.toContain('Section 25');
     await press(app, 'p', 'page 1, more');
-    await press(app, keys.escape, 'pages › Acme ·');
+    await press(app, keys.escape, 'kn-docs › pages ·');
+    await see(app, () => expect(frame(app)).toMatch(/▸. {3}└ … 5 more/));
+    await press(app, keys.left, /▸● └ ▾ Handbook/);
+    await press(app, keys.left, /▸● └ ▸ Handbook/);
 
     await select(app, 'Refund policy');
     expect(flat(app)).toContain('agent:support·threadthread-refunds');
     await press(app, '\r', 'Refund policy · updated');
     expect(frame(app)).toContain('Path         Acme › Refund policy');
+    // A small graph shows where the page sits and what it touches.
+    expect(frame(app)).toMatch(/◇ Acme\s*│?\n.*└─ ◆ Refund policy/);
+    expect(frame(app)).toMatch(/└── notes ─+ █+ 1 · 1 by agents/);
     expect(frame(app)).toContain('Refunds go back to the original card within five days.');
     expect(frame(app)).toContain('token=[redacted]');
     expect(frame(app)).toContain('• Refunds to a closed card take ten days.');
@@ -139,6 +198,11 @@ describe('Knowledge', () => {
     await press(app, 'i', 'linear pages · 25+ pages · page 1, more');
     await press(app, keys.escape, 'Importers · 2 importers');
     await press(app, '\r', 'Importers › linear · 3 runs');
+    // The runs at a glance: outcomes oldest first, how often they succeed, and what they changed.
+    await see(app, () => expect(frame(app)).toContain('── runs'));
+    expect(frame(app)).toMatch(/outcomes ● ◌ ✕\s+50% succeeded/);
+    expect(frame(app)).toMatch(/pages\s+█+\s+\+25 created  ~5 updated  −1 removed/);
+    expect(frame(app)).toMatch(/took\s+typically 1m · longest 1m/);
     await select(app, 'run-1');
     expect(flat(app)).toContain('24created·5updated·1removed');
     await press(app, '\r', 'linear › run-1 · 25+ changes · page 1, more');
@@ -217,6 +281,51 @@ describe('Knowledge', () => {
     expect(frame(app)).toContain('SUP-');
   });
 
+  it('reads with a Platform API key entered in place, since Knowledge refuses the sign-in, and keeps it', async () => {
+    server = await startTestPlatform();
+    const saved = new Map<string, string | undefined>();
+    const apiKeyStore = {
+      load: async (organizationId: string) => saved.get(organizationId),
+      save: async (organizationId: string, key: string | undefined) => void saved.set(organizationId, key),
+    };
+    const open = async () => {
+      const app = renderApp({ platform: server!.platform, resourceId, apiKeyStore }, { columns: 140, rows: 40 });
+      apps.push(app);
+      await press(app, '', "doesn't say how to start Mastra Code");
+      await press(app, '\x01', 'Managed agents');
+      await press(app, keys.escape, '↑↓ move');
+      await press(app, '4', 'Knowledge instances are project-wide.');
+      await press(app, '\r', 'kn-docs');
+      await press(app, '\r', 'Knowledge › kn-docs');
+      return app;
+    };
+    const { knowledge } = server;
+    knowledge.requireApiKey('sk_org_knowledge_key');
+    const app = await open();
+    // Not "Signed out": signing in again can't help, a key can.
+    await press(app, '\r', 'Setup required');
+    expect(flat(app)).toContain('KnowledgereadsneedaPlatformAPIkey');
+    expect(frame(app)).not.toContain('Signed out');
+
+    await press(app, 'k', 'API key ›');
+    app.stdin.write('sk_org_wrong');
+    await see(app, () => expect(frame(app)).toContain('••••••••••••'));
+    expect(frame(app)).not.toContain('sk_org_wrong');
+    await press(app, '\r', 'The Platform API key was refused; k replaces it.');
+
+    await press(app, 'k', 'API key ›');
+    app.stdin.write('sk_org_knowledge_key');
+    await press(app, '\r', /▸● ▾ Acme/);
+    expect(knowledge.credentials().at(-1)).toBe('sk_org_knowledge_key');
+    expect(frame(app)).not.toContain('sk_org_knowledge_key');
+    expect([...saved.values()]).toEqual(['sk_org_knowledge_key']);
+
+    // A later start reads with the kept key, without asking.
+    app.unmount();
+    const again = await open();
+    await press(again, '\r', /▸● ▾ Acme/);
+  });
+
   it('tells denied, failed and stale reads apart, and retries', async () => {
     const { app, knowledge } = await openKnowledge();
     await press(app, '\r', 'Knowledge › kn-docs');
@@ -224,7 +333,7 @@ describe('Knowledge', () => {
     await press(app, '\r', 'Access denied');
     expect(frame(app)).toContain('You do not have access to this instance');
     knowledge.fail('tree', undefined);
-    await press(app, 'r', /▸● Acme/);
+    await press(app, 'r', /▸● ▾ Acme/);
     knowledge.fail('tree', 503);
     await press(app, 'r', 'Stale: refresh failed');
     expect(frame(app)).toContain('Acme');

@@ -1,12 +1,12 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { getCurrentOrgId, getToken, loadCredentials, setCurrentOrgId } from '../auth/credentials.js';
+import { getCurrentOrgId, getToken, loadCredentials, openBrowser, setCurrentOrgId } from '../auth/credentials.js';
 import { workstationSession } from './workstation-session.js';
 
 const KEYS_DIR = join(homedir(), '.mastra');
-const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
 const SANDBOXES_FILE = join(KEYS_DIR, 'workstation-coding-sandboxes.json');
+const API_KEYS_FILE = join(KEYS_DIR, 'workstation-api-keys.json');
 // The editor's SSH key and the sandbox host keys it has seen.
 const SSH_DIR = join(KEYS_DIR, 'workstation-ssh');
 
@@ -18,23 +18,13 @@ async function readEntries<T>(file: string): Promise<Record<string, T>> {
   }
 }
 
-async function writeEntry<T>(file: string, projectId: string, value: T): Promise<void> {
+async function writeEntry<T>(file: string, projectId: string, value: T | undefined): Promise<void> {
   const entries = await readEntries<T>(file);
-  entries[projectId] = value;
+  if (value === undefined) delete entries[projectId];
+  else entries[projectId] = value;
   await mkdir(KEYS_DIR, { recursive: true, mode: 0o700 });
   await writeFile(file, JSON.stringify(entries, null, 2), { mode: 0o600 });
 }
-
-/**
- * Where the Workstation keeps the Gateway keys it creates for itself, one per project, beside the
- * saved login. A key is only shown once at creation, so losing this file means creating a new one.
- */
-export const workstationGatewayKeyStore = {
-  async load(projectId: string): Promise<string | undefined> {
-    return (await readEntries<{ keyId: string; apiKey: string }>(KEYS_FILE))[projectId]?.apiKey;
-  },
-  save: (projectId: string, key: { keyId: string; apiKey: string }) => writeEntry(KEYS_FILE, projectId, key),
-};
 
 /**
  * Each project's sandbox for Neovim, by id, so a later session reconnects to it (and the files left
@@ -45,6 +35,17 @@ export const workstationSandboxStore = {
     return (await readEntries<string>(SANDBOXES_FILE))[projectId];
   },
   save: (projectId: string, sandboxId: string) => writeEntry(SANDBOXES_FILE, projectId, sandboxId),
+};
+
+/**
+ * The Platform API key entered in the Workstation for each organization, readable only by this user,
+ * for the services that take an API key but not the CLI sign-in (Knowledge).
+ */
+export const workstationApiKeyStore = {
+  async load(organizationId: string): Promise<string | undefined> {
+    return (await readEntries<string>(API_KEYS_FILE))[organizationId];
+  },
+  save: (organizationId: string, apiKey: string | undefined) => writeEntry(API_KEYS_FILE, organizationId, apiKey),
 };
 
 export async function workstationAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
@@ -81,14 +82,13 @@ export async function workstationAction(options: { project?: string; resourceId?
     platform,
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
-    mastraCode: {
-      launch: { command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)] },
-      keyStore: workstationGatewayKeyStore,
-    },
+    mastraCode: { launch: { command: process.execPath, args: [...process.execArgv, ...process.argv.slice(1)] } },
     editor: { sandboxStore: workstationSandboxStore, sshDir: SSH_DIR },
     // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
     // in-app switch is kept for the session only in that case.
     onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),
     auth: session?.auth,
+    apiKeyStore: workstationApiKeyStore,
+    openUrl: openBrowser,
   });
 }

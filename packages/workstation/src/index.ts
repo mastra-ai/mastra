@@ -15,6 +15,7 @@ import { parseSgrMouse } from './mastracode/sgr.js';
 import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
+import type { PlatformKeyStore } from './platform-key.js';
 import { ProjectWorkspace } from './project-workspace.js';
 import type { WorkspaceEditorOptions } from './project-workspace.js';
 import type { MastraCodeOptions } from './screens/mastra-code.js';
@@ -67,10 +68,7 @@ export interface WorkstationOptions {
   projectId?: string;
   /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
-  /**
-   * How the Mastra Code section starts Mastra Code and reaches Gateway inference; without a key it
-   * creates one for itself the first time Mastra Code starts (kept in `keyStore` when given).
-   */
+  /** How the Mastra Code section starts Mastra Code. */
   mastraCode?: MastraCodeOptions;
   /** Neovim in the project's sandbox (Ctrl+E from the rail on Mastra Code). */
   editor?: WorkspaceEditorOptions;
@@ -81,6 +79,23 @@ export interface WorkstationOptions {
   onOrganizationChange?: (organizationId: string) => void | Promise<void>;
   /** Lets Ctrl+K › Sign in replace a refused session; without it, that explains how to restart. */
   auth?: WorkstationAuth;
+  /**
+   * Keeps the Platform API key entered under Knowledge, one per organization, for later starts.
+   * Without it the key lasts for the session.
+   */
+  apiKeyStore?: WorkstationApiKeyStore;
+  /**
+   * Opens a web address in the user's browser, such as a Connect sign-in. Without it, links are
+   * only shown for the user to open.
+   */
+  openUrl?: (url: string) => void;
+}
+
+/** Where entered Platform API keys are kept, by organization. */
+export interface WorkstationApiKeyStore {
+  load(organizationId: string): Promise<string | undefined>;
+  /** `undefined` forgets the organization's key. */
+  save(organizationId: string, apiKey: string | undefined): Promise<void>;
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */
@@ -110,6 +125,8 @@ export class Workstation implements Component {
   #organization?: { id: string; name: string };
   /** Change only when someone else signs in. */
   #resourceId: string;
+  /** Platform API keys entered or loaded this session, by organization. */
+  #apiKeys = new Map<string, string | undefined>();
   /** Ends the sign-in in progress, closing its callback server. */
   #signInAbort?: AbortController;
   #dialog?: Dialog;
@@ -488,11 +505,33 @@ export class Workstation implements Component {
         onSignIn: this.#signIn,
         openDialog: this.#openDialog,
       },
-      { mastraCode: this.options.mastraCode, editor: this.options.editor },
+      {
+        mastraCode: this.options.mastraCode,
+        editor: this.options.editor,
+        platformKeys: this.#platformKeys(),
+        openUrl: this.options.openUrl,
+      },
     );
     const slot = { workspace, refreshListeners };
     this.#slots.set(projectId, slot);
     return slot;
+  }
+
+  /** The open organization's Platform API key, kept for the session and in the launcher's store when given. */
+  #platformKeys(): PlatformKeyStore {
+    const organizationId = this.#platform.organizationId ?? '';
+    return {
+      load: async () => {
+        if (this.#apiKeys.has(organizationId)) return this.#apiKeys.get(organizationId);
+        const key = organizationId ? await this.options.apiKeyStore?.load(organizationId) : undefined;
+        this.#apiKeys.set(organizationId, key);
+        return key;
+      },
+      save: async key => {
+        this.#apiKeys.set(organizationId, key);
+        if (organizationId) await this.options.apiKeyStore?.save(organizationId, key);
+      },
+    };
   }
 
   #syncNotice() {

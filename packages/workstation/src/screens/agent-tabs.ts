@@ -1,7 +1,11 @@
+import { visibleWidth } from '@earendil-works/pi-tui';
 import { isKey } from '../components/keys.js';
 import type { Env, View } from '../components/screen.js';
 import { fitLine, paint } from '../components/style.js';
+import { safeText } from '../conversation.js';
+import type { Choice } from '../picker.js';
 import type { Agents } from '../projects.js';
+import type { Theme } from '../theme.js';
 import type { FleetView } from './fleet.js';
 
 export type AgentTab = 'list' | 'fleet';
@@ -94,4 +98,47 @@ export class AgentTabs implements View {
     this.list.dispose();
     this.#fleet?.dispose();
   }
+}
+
+/** What a click on the open agent's tab row does: back to a tab, or over to another agent. */
+export type AgentStripTarget = { kind: 'tab'; tab: AgentTab } | { kind: 'agent'; id: string };
+
+/**
+ * The tab row above an open agent: the list and Fleet tabs, then every agent, the open one
+ * highlighted, so another agent is one click away. Returns the line and where each label sits.
+ */
+export function agentStrip(
+  theme: Theme,
+  width: number,
+  agents: readonly Choice[],
+  open: { id: string; name?: string },
+): { line: string; targets: { start: number; end: number; target: AgentStripTarget }[] } {
+  const listed = agents.some(agent => agent.id === open.id)
+    ? agents
+    : [...agents, { id: open.id, name: open.name ?? 'This agent' }];
+  const items: { label: string; target: AgentStripTarget; current: boolean }[] = [
+    ...TABS.map(tab => ({ label: ` ${tab.label} `, target: { kind: 'tab', tab: tab.id } as const, current: false })),
+    ...listed.map(agent => ({
+      label: ` ${safeText(agent.name || agent.id)} `,
+      target: { kind: 'agent', id: agent.id } as const,
+      current: agent.id === open.id,
+    })),
+  ];
+  const separator = paint('│', { color: theme.borderMuted });
+  const targets: { start: number; end: number; target: AgentStripTarget }[] = [];
+  let line = '';
+  let position = 0;
+  items.forEach((item, index) => {
+    if (index === TABS.length) {
+      line += separator;
+      position += 1;
+    }
+    const size = visibleWidth(item.label);
+    if (position + size <= width) targets.push({ start: position, end: position + size, target: item.target });
+    line += item.current
+      ? paint(item.label, { color: theme.accent, background: theme.selectedBackground, bold: true })
+      : paint(item.label, { color: theme.secondary });
+    position += size;
+  });
+  return { line: fitLine(line, width), targets };
 }

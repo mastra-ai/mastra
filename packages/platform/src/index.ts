@@ -68,6 +68,7 @@ export type {
   PlatformAgentRecord,
   PlatformAgentRunOptions,
   PlatformAgentConfig,
+  PlatformThreadSandbox,
 } from './agents/platform-agent';
 export {
   isKnownInstructionBlock,

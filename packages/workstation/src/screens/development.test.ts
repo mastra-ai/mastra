@@ -81,6 +81,58 @@ const datasetRequests = (started: Awaited<ReturnType<typeof startTestPlatform>>)
   started.infrastructure.requests().filter(request => request.includes('/datasets'));
 
 describe('Development', () => {
+  it('charts pass rates across experiments and how long results took, with each run against the one before', async () => {
+    const { app } = await openDevelopment(async started => {
+      // A second, cleaner run of the fixture's dataset, so there is a change to show.
+      const datasets = started.platform.getProject(projectId).datasets;
+      const { datasets: listed } = await datasets.list();
+      const dataset = await datasets.get({ id: listed.find(item => item.name === 'Refund questions')!.id });
+      const listedItems = await dataset.listItems();
+      const items = Array.isArray(listedItems) ? listedItems : listedItems.items;
+      const { experimentId } = await dataset.createExperiment({ name: 'candidate' });
+      for (const item of items) {
+        const startedAt = new Date('2026-12-13T10:00:00.000Z');
+        await dataset.submitExperimentResult({
+          experimentId,
+          itemId: item.id,
+          output: 'fine',
+          startedAt,
+          completedAt: new Date(startedAt.getTime() + 1500),
+        });
+      }
+      await dataset.finalizeExperiment({ experimentId });
+    });
+    await select(app, 'Refund questions');
+    await press(app, '\r', '── pass rate');
+    // Oldest first: the baseline then the candidate, as columns up to 100%, best and latest beside them.
+    expect(frame(app)).toMatch(/100% ┤.*best\s+100%\s+candidate/);
+    expect(frame(app)).toMatch(/latest\s+100%\s+candidate\s+▲ 33 pts vs the run before/);
+    expect(frame(app)).toMatch(/overall .* 5 of 6 items passed/);
+    // Each experiment's items as a bar in the list.
+    expect(frame(app)).toMatch(/baseline\s+completed\s+2✓ 1✗\s+█+/);
+
+    await select(app, 'candidate');
+    expect(frame(app)).toMatch(/█+\s+100% passed/);
+    expect(frame(app)).toContain('✓ 3  ✕ 0  of 3');
+    expect(frame(app)).toContain('▲ 33 pts vs baseline (67%)');
+    expect(frame(app)).toContain('✦ clean sweep — every item passed');
+    // The candidate's detail names the baseline too, so the row is picked by its status column.
+    await select(app, 'baseline         completed');
+    expect(frame(app)).toMatch(/█+▋?─+  67% passed/);
+    expect(frame(app)).not.toContain('clean sweep');
+
+    await press(app, '\r', '── results');
+    expect(frame(app)).toMatch(/outcome\s+█+\s+✓ 2\s+✕ 1/);
+    expect(frame(app)).toMatch(/took\s+p50 \S+ · p95 \S+ · max \S+/);
+    expect(frame(app)).toContain('✕ 1 failed on this page');
+    await select(app, 'error');
+    expect(frame(app)).toContain('✕ failed');
+
+    await press(app, 'g', 'g graphs');
+    expect(frame(app)).not.toContain('── results');
+    await press(app, 'g', '── results');
+  });
+
   it('drills from datasets to experiments to results, and shows result data only when asked', async () => {
     const { app, server: started } = await openDevelopment();
     const opened = datasetRequests(started).length;

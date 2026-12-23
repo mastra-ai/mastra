@@ -33,3 +33,14 @@ export function takeMastraCodeLaunch(env: NodeJS.ProcessEnv = process.env): Mast
     ...(organizationId ? { organizationId } : {}),
   };
 }
+
+/**
+ * Files Mastra Code's threads, and the memory it keeps per resource, under the Workstation's project
+ * instead of the directory, so each project has its own: Mastra Code reads its resource id from
+ * `MASTRA_RESOURCE_ID` before anything else.
+ */
+export function useProjectThreads(projectId: string, env: NodeJS.ProcessEnv = process.env): string {
+  const resourceId = `workstation-${projectId}`;
+  env.MASTRA_RESOURCE_ID = resourceId;
+  return resourceId;
+}

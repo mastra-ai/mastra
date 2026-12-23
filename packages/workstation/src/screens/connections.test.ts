@@ -3,15 +3,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
+import { BrowseScreen } from './browse.js';
 
 const keys = { escape: '\x1b', up: '\x1b[A', down: '\x1b[B', backspace: '\x7f' };
 
 const apps: TestApp[] = [];
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
+const defaultPoll = BrowseScreen.pollInterval;
 afterEach(async () => {
   for (const app of apps.splice(0)) app.unmount();
   await server?.close();
   server = undefined;
+  BrowseScreen.pollInterval = defaultPoll;
 });
 
 const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
@@ -53,10 +56,10 @@ async function select(app: TestApp, name: string) {
   await see(app, () => expect(frame(app)).toMatch(new RegExp(`▸● ${name}`)));
 }
 
-async function openConnections(platform?: 'project-token') {
+async function openConnections(platform?: 'project-token', openUrl?: (url: string) => void) {
   server = await startTestPlatform();
   const app = renderApp(
-    { platform: platform ? server.projectTokenPlatform() : server.platform, resourceId },
+    { platform: platform ? server.projectTokenPlatform() : server.platform, resourceId, openUrl },
     { columns: 120, rows: 40 },
   );
   apps.push(app);
@@ -86,6 +89,9 @@ describe('Connections', () => {
     const project = list(app).join('\n');
     expect(project).toMatch(/Acme Linear\s+linear\s+active/);
     expect(project).toMatch(/Acme Slack\s+slack\s+reauthorize/);
+    // The panel over the list says how many accounts work and how many need a sign-in.
+    expect(frame(app)).toMatch(/status\s+█+\s+● 1 working\s+● 1 to reauthorize/);
+    expect(frame(app)).toContain('! 1 account needs you: c reconnects');
     // Not linked to the project, another user's, or another owner's: none of them belong here.
     for (const hidden of ['acme-org', 'me@acme.test', 'support-bot', 'publisher-bot', 'other@acme.test'])
       expect(project).not.toContain(hidden);
@@ -156,6 +162,28 @@ describe('Connections', () => {
     expect(list(app).join('\n')).not.toContain('support-linear');
   });
 
+  it('keeps checking a new agent connection the Platform does not list yet, instead of failing', async () => {
+    BrowseScreen.pollInterval = 40;
+    const { app, connections } = await openConnections();
+    connections.hidePending();
+    await openScope(app, 'Agent · Support', /Agent · Support · 1 account/);
+    await select(app, '\\+ Connect account');
+    await press(app, '\r', /Connect account · \d+ providers/);
+    await select(app, 'Linear');
+    await press(app, '\r', 'The connection is not listed yet');
+    expect(frame(app)).not.toContain('Failed');
+    const id = [...connections.rows.values()].find(
+      row => row.resourceId === 'agent:support' && row.integrationId === 'linear',
+    )!.id;
+    expect(connections.requests()).toContain(
+      `GET /v1/server/projects/${projectId}/connect/connections/${id}/status?agent=support`,
+    );
+
+    connections.complete(id, 'support-linear');
+    // Followed without a key press: the screen keeps polling while the connection is unlisted.
+    await see(app, () => expect(frame(app)).toContain('Connected. Esc goes back to the accounts.'));
+  });
+
   it('reconnects a project account that needs reauthorization and shows its outcome', async () => {
     const { app, connections } = await openConnections();
     await openScope(app, 'Project', /Project · 2 accounts/);
@@ -170,6 +198,7 @@ describe('Connections', () => {
     await press(app, 'r', 'Connected.');
     await press(app, keys.escape, /Project · 2 accounts/);
     expect(list(app).join('\n')).toMatch(/Acme Slack\s+slack\s+active/);
+    await see(app, () => expect(frame(app)).toContain('✦ every account is working'));
   });
 
   it('disconnects only after the account ID is typed, defaulting to cancel', async () => {
@@ -196,7 +225,7 @@ describe('Connections', () => {
       expect(connections.rows.has(other)).toBe(true);
   });
 
-  it('warns that a project disconnect affects the whole project, and links an organization connection by ID', async () => {
+  it('warns that a project disconnect affects the whole project', async () => {
     const { app, connections } = await openConnections();
     await openScope(app, 'Project', /Project · 2 accounts/);
     await select(app, 'Acme Linear');
@@ -204,18 +233,96 @@ describe('Connections', () => {
     expect(frame(app)).toContain('Removes this shared account for every agent and deployment in the project');
     app.stdin.write(keys.escape);
     await see(app, () => expect(frame(app)).not.toContain('to disconnect'));
+    expect(connections.requests().filter(request => !request.startsWith('GET'))).toEqual([]);
+    expect(connections.rows.has('conn-linear')).toBe(true);
+  });
 
-    await select(app, '\\+ Link connection');
-    await press(app, '\r', 'organization connection ID to link');
-    await press(app, '\r', 'Not linked: no connection ID was typed.');
-    await press(app, '\r', 'organization connection ID to link');
-    await press(app, 'conn-github-org\r', 'Linked conn-github-org; it is now a project connection.');
+  it('searches providers, then links an account the organization already has instead of signing in again', async () => {
+    const opened: string[] = [];
+    const { app, connections } = await openConnections(undefined, url => opened.push(url));
+    await openScope(app, 'Project', /Project · 2 accounts/);
+    await select(app, '\\+ Connect account');
+    await press(app, '\r', /Connect account · 4 providers/);
+    // GitHub's organization account is not linked to the project yet; Linear's already is.
+    expect(list(app).join('\n')).toMatch(/GitHub\s+oauth2\s+1 to link/);
+    expect(list(app).join('\n')).not.toMatch(/Linear\s+oauth2\s+\d+ to link/);
+
+    // Typing filters the list as you go; no prompt to open first.
+    expect(frame(app)).toContain('search › type to filter providers');
+    await press(app, 'zzz', 'No providers match “zzz”');
+    await press(app, keys.escape, /Connect account · 4 providers/);
+    await press(app, 'g', /Connect account · 2 of 4 providers/);
+    expect(list(app).join('\n')).toMatch(/GitHub/);
+    expect(list(app).join('\n')).toMatch(/Gmail/);
+    await press(app, 'it', /Connect account · 1 of 4 providers/);
+    expect(frame(app)).toContain('search › git');
+    expect(list(app).join('\n')).not.toMatch(/Gmail|Linear/);
+    await press(app, keys.backspace, /search › gi\b/);
+    await press(app, 't', /1 of 4 providers/);
+
+    // The only match is selected, so Enter opens it.
+    await press(app, '\r', 'The organization already has this account');
+    expect(list(app).join('\n')).toMatch(/acme-org\s+active/);
+    expect(list(app).join('\n')).toContain('+ New GitHub account');
+    await select(app, 'acme-org');
+    // An old sign-in is refused for changes; the screen says how to get a recent one.
+    connections.requireRecentSignIn(true);
+    await press(app, '\r', 'The Platform wants a recent sign-in before connections change: Ctrl+K › Sign in');
+    connections.requireRecentSignIn(false);
+    expect(connections.requests()).toContain('GET /v2/connections');
+    connections.clearRequests();
+    await press(app, '\r', 'Linked acme-org (github); it is now a project connection.');
     await see(app, () => expect(frame(app)).toMatch(/Project · 3 accounts/));
     expect(list(app).join('\n')).toMatch(/acme-org\s+github\s+active/);
     expect(connections.requests().filter(request => !request.startsWith('GET'))).toEqual([
       `POST /v2/projects/${projectId}/connections/conn-github-org`,
     ]);
-    expect(connections.rows.has('conn-linear')).toBe(true);
+    // Linking signs nobody in, so nothing was opened.
+    expect(opened).toEqual([]);
+  });
+
+  it('signs in to a new project account in the browser, offering the link again if it did not open', async () => {
+    const opened: string[] = [];
+    let fail = false;
+    const { app, connections } = await openConnections(undefined, url => {
+      if (fail) throw new Error('no browser');
+      opened.push(url);
+    });
+    await openScope(app, 'Project', /Project · 2 accounts/);
+    await select(app, '\\+ Connect account');
+    await press(app, '\r', /Connect account · 4 providers/);
+
+    // GitHub has an account to link, so its new sign-in is one step further in.
+    await select(app, 'GitHub');
+    await press(app, '\r', 'The organization already has this account');
+    await select(app, '\\+ New GitHub account');
+    await press(app, '\r', 'Opened in your browser; finish signing in there.');
+    const id = [...connections.rows.values()].find(
+      row => row.integrationId === 'github' && row.status === 'pending',
+    )!.id;
+    expect(opened).toEqual([`https://connect.example.test/oauth?session_token=tok_${id}`]);
+    // The link stays on screen for a browser that did not come up.
+    expect(flat(app)).toContain(`https://connect.example.test/oauth?session_token=tok_${id}`);
+
+    fail = true;
+    await press(app, 'o', 'Could not open a browser (no browser). Open this link and sign in:');
+    fail = false;
+    await press(app, 'o', 'Opened in your browser');
+    expect(opened).toHaveLength(2);
+
+    connections.complete(id, 'acme-github');
+    await press(app, 'r', 'Connected.');
+    expect(connections.requests().filter(request => request.startsWith('POST'))).toEqual([
+      `POST /v2/projects/${projectId}/integrations/github/connect-sessions`,
+    ]);
+
+    // A provider with nothing to link signs in straight away.
+    await press(app, keys.escape, 'The organization already has this account');
+    await press(app, keys.escape, /Connect account · 4 providers/);
+    await select(app, 'Gmail');
+    await press(app, '\r', 'Connect gmail for Project');
+    expect(opened).toHaveLength(3);
+    expect(opened[2]).toMatch(/^https:\/\/connect\.example\.test\/oauth\?session_token=tok_conn-gmail-/);
   });
 
   it('a project token cannot act as a user or an agent, and still reads project connections', async () => {

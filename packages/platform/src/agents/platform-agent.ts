@@ -69,6 +69,14 @@ export interface PlatformAgentToolInfo {
   requireApproval?: boolean;
 }
 
+/** The live sandbox a managed agent runs commands in for one thread. */
+export interface PlatformThreadSandbox {
+  id: string;
+  environmentId: string;
+  status: string;
+  createdAt: string;
+}
+
 /** What a `PlatformAgent` knows about its managed agent before it runs. */
 export interface PlatformAgentConfig {
   id: string;
@@ -406,6 +414,24 @@ export class PlatformAgent extends Agent<string> {
     if (params.perPage !== undefined) query.set('perPage', String(params.perPage));
     if (params.orderBy) query.set('orderBy', JSON.stringify(params.orderBy));
     return this.#client.request(`/memory/threads/${threadId}/messages?${query}`, { signal: options.signal });
+  }
+
+  /**
+   * The live sandbox the agent runs commands in for one of the end user's threads, or `null` until
+   * the agent has run one there. Only looks it up, so it never starts a sandbox. Only the thread's
+   * owner can read it. Pass `sandbox.id` to `project.sandboxes.exec()` to work in it.
+   */
+  async getThreadSandbox(
+    threadId: string,
+    params: { resourceId: string },
+    options: { signal?: AbortSignal } = {},
+  ): Promise<PlatformThreadSandbox | null> {
+    const query = new URLSearchParams({ resourceId: params.resourceId });
+    const { sandbox } = await this.#client.request<{ sandbox: PlatformThreadSandbox | null }>(
+      `${this.#path}/threads/${encodeURIComponent(threadId)}/sandbox?${query}`,
+      { signal: options.signal },
+    );
+    return sandbox;
   }
 
   /** Every message in one of the end user's threads with this agent, oldest first. */

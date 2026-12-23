@@ -1,5 +1,5 @@
 import { safeText } from '../conversation.js';
-import type { DomainId, InfrastructureCategory, RailEntry } from '../navigation.js';
+import type { DomainId, InfrastructureCategory, ObservabilityView, RailEntry } from '../navigation.js';
 import { railEntries } from '../navigation.js';
 import type { Theme } from '../theme.js';
 import type { ViewState } from './chrome.js';
@@ -28,6 +28,8 @@ export interface RailOptions {
   domain: DomainId;
   /** Highlights the entry matching this infrastructure category when the domain is infrastructure. */
   category?: InfrastructureCategory;
+  /** Highlights the entry matching this view when the domain is Traces. */
+  view?: ObservabilityView;
   /** Index into `railEntries` highlighted while the sections part has focus. */
   sectionCursor: number;
   /** Whether the sections have keyboard focus. */
@@ -39,10 +41,17 @@ export interface RailOptions {
 /** What sits on one rail row, so clicks can land on it. */
 export type RailTarget = { kind: 'project' } | { kind: 'section'; index: number } | { kind: 'organization' };
 
-/** The entry the rail highlights as current: the open section, by category for Infrastructure. */
-export function currentEntryIndex(domain: DomainId, category?: InfrastructureCategory): number {
+/** The entry the rail highlights as current: the open section, by category for Infrastructure and view for Traces. */
+export function currentEntryIndex(
+  domain: DomainId,
+  category?: InfrastructureCategory,
+  view?: ObservabilityView,
+): number {
   const exact = railEntries.findIndex(
-    entry => entry.domain === domain && (entry.domain !== 'infrastructure' || entry.category === category),
+    entry =>
+      entry.domain === domain &&
+      (entry.domain !== 'infrastructure' || entry.category === category) &&
+      (entry.domain !== 'traces' || entry.view === view),
   );
   return exact >= 0 ? exact : railEntries.findIndex(entry => entry.domain === domain);
 }
@@ -59,8 +68,18 @@ function initials(entry: RailEntry): string {
  * lines and, per line, what a click on it should do.
  */
 export function rail(theme: Theme, options: RailOptions): { lines: string[]; targets: (RailTarget | undefined)[] } {
-  const { projects, organization, currentProjectName, domain, category, sectionCursor, focus, collapsed, height } =
-    options;
+  const {
+    projects,
+    organization,
+    currentProjectName,
+    domain,
+    category,
+    view,
+    sectionCursor,
+    focus,
+    collapsed,
+    height,
+  } = options;
   const width = collapsed ? 5 : EXPANDED_WIDTH;
   const inner = width - 3;
   const border = paint('│', { color: focus ? theme.accent : theme.borderMuted });
@@ -72,7 +91,7 @@ export function rail(theme: Theme, options: RailOptions): { lines: string[]; tar
     });
   const heading = (label: string) => paint(fitLine(label, inner), { color: theme.muted });
 
-  const current = currentEntryIndex(domain, category);
+  const current = currentEntryIndex(domain, category, view);
   const rows: { text: string; target?: RailTarget }[] = [];
   const sections: typeof rows = [];
   railEntries.forEach((entry, index) => {

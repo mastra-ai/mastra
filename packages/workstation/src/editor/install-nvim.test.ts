@@ -1,11 +1,11 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { INSTALL_NVIM, installNvim } from './editor-session.js';
-import type { NvimRelease } from './editor-session.js';
+import type { NvimArchive, NvimRelease, SandboxPipe } from './editor-session.js';
 import { localExec } from './exec.js';
 import type { SandboxExec } from './exec.js';
 
@@ -62,16 +62,35 @@ cp "$file" "$out"
   );
   for (const [name, script] of Object.entries(tools)) writeFileSync(join(bin, name), script, { mode: 0o755 });
 
-  /** Serves an archive holding `bin/nvim` that prints `version`, as `version`'s release; returns its SHA-256. */
-  function release(version: string): string {
+  /** Builds an archive holding `bin/nvim` that prints `version`, without serving it. */
+  function archive(version: string): string {
     const dir = mkdtempSync(join(tmpdir(), 'nvim-release-'));
     mkdirSync(join(dir, 'nvim-linux', 'bin'), { recursive: true });
     writeFileSync(join(dir, 'nvim-linux', 'bin', 'nvim'), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
     const archive = join(dir, 'nvim.tar.gz');
     execFileSync('tar', ['-czf', archive, '-C', dir, 'nvim-linux']);
-    for (const arch of ['x86_64', 'arm64']) downloads[url(version, arch)] = archive;
-    return createHash('sha256').update(readFileSync(archive)).digest('hex');
+    return archive;
   }
+
+  /** Serves an archive holding `bin/nvim` that prints `version`, as `version`'s release; returns its SHA-256. */
+  function release(version: string): string {
+    const file = archive(version);
+    for (const arch of ['x86_64', 'arm64']) downloads[url(version, arch)] = file;
+    return createHash('sha256').update(readFileSync(file)).digest('hex');
+  }
+
+  /** Runs a command in the sandbox with data on stdin, as the editor's SSH run does. */
+  const pipe: SandboxPipe = (command, stdin) =>
+    new Promise((resolve, reject) => {
+      const child = spawn('sh', ['-c', command], { env: { HOME: home, PATH: bin }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', chunk => (stdout += chunk));
+      child.stderr.on('data', chunk => (stderr += chunk));
+      child.stdin.end(stdin);
+      child.on('error', reject);
+      child.on('close', exitCode => resolve({ exitCode, stdout, stderr }));
+    });
 
   const exec: SandboxExec = (command, options = {}) =>
     localExec({
@@ -83,7 +102,7 @@ cp "$file" "$out"
     })(command, options);
   const downloaded = () =>
     existsSync(join(home, 'curl.log')) ? readFileSync(join(home, 'curl.log'), 'utf8').trim().split('\n') : [];
-  return { home, exec, release, downloaded };
+  return { home, exec, pipe, archive, release, downloaded };
 }
 
 const pin = (version: string, digest: string): NvimRelease => ({ version, sha256: { x86_64: digest, arm64: digest } });
@@ -153,5 +172,50 @@ describe('installNvim', { timeout: 30_000 }, () => {
 
     await expect(installNvim(box.exec, 'sbx-1', pin('v9.9.9', digest))).rejects.toThrow('not the pinned');
     expect(existsSync(join(box.home, '.mastra-workstation/nvim-v9.9.9'))).toBe(false);
+  });
+
+  it("carries the release in from this machine when the sandbox can't download it", async () => {
+    // An agent sandbox: GitHub is out of reach, so the sandbox's curl serves nothing.
+    const box = sandbox();
+    const file = box.archive('v9.9.9');
+    const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
+    const fetched: string[] = [];
+    const archive: NvimArchive = async (release, arch) => {
+      fetched.push(`${release.version}/${arch}`);
+      return readFileSync(file);
+    };
+
+    const nvim = await installNvim(box.exec, 'sbx-1', pin('v9.9.9', digest), { pipe: box.pipe, archive });
+    expect(nvim).toBe(join(box.home, '.mastra-workstation/nvim-v9.9.9/bin/nvim'));
+    expect(execFileSync(nvim, { encoding: 'utf8' }).trim()).toBe('v9.9.9');
+    expect(box.downloaded()).toEqual([expect.stringContaining('/v9.9.9/')]);
+    expect(fetched).toEqual([`v9.9.9/${process.arch === 'arm64' ? 'arm64' : 'x86_64'}`]);
+
+    // Installed once, so a second open neither downloads nor carries anything.
+    await installNvim(box.exec, 'sbx-1', pin('v9.9.9', digest), { pipe: box.pipe, archive });
+    expect(fetched).toHaveLength(1);
+  });
+
+  it("sends nothing to the sandbox when the archive fetched here doesn't match its pin", async () => {
+    const box = sandbox();
+    const file = box.archive('v9.9.9');
+    const actual = createHash('sha256').update(readFileSync(file)).digest('hex');
+    const piped: string[] = [];
+
+    await expect(
+      installNvim(box.exec, 'sbx-1', pin('v9.9.9', 'f'.repeat(64)), {
+        pipe: (command, stdin) => (piped.push(command), box.pipe(command, stdin)),
+        archive: async () => readFileSync(file),
+      }),
+    ).rejects.toThrow(`has SHA-256 ${actual}, not the pinned ${'f'.repeat(64)}`);
+    expect(piped).toEqual([]);
+    expect(existsSync(join(box.home, '.mastra-workstation/nvim-v9.9.9'))).toBe(false);
+  });
+
+  it('reports the failed download when there is no way to carry the release in', async () => {
+    const box = sandbox();
+    box.archive('v9.9.9');
+
+    await expect(installNvim(box.exec, 'sbx-1', pin('v9.9.9', 'f'.repeat(64)))).rejects.toThrow("Couldn't download");
   });
 });
