@@ -306,6 +306,13 @@ processInput?(args: ProcessInputArgs): Promise<ProcessInputResult> | ProcessInpu
       isOptional: false,
     },
     {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
+    },
+    {
       name: 'abort',
       type: '(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never',
       description:
@@ -471,6 +478,13 @@ processInputStep?<TTripwireMetadata = unknown>(
       type: 'StructuredOutputOptions',
       description: 'Structured output configuration (schema, output mode). Return in result to modify.',
       isOptional: true,
+    },
+    {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
     },
     {
       name: 'abort',
@@ -640,6 +654,13 @@ Return a state signal to store it, or `undefined` or `void` when nothing changed
       isOptional: false,
     },
     {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
+    },
+    {
       name: 'resourceId',
       type: 'string',
       description: 'Memory resource ID for the active thread.',
@@ -786,6 +807,13 @@ processLLMRequest?(
       isOptional: false,
     },
     {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
+    },
+    {
       name: 'abort',
       type: '(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never',
       description:
@@ -889,6 +917,13 @@ processLLMResponse?(
       type: 'Record<string, unknown>',
       description:
         'Per-processor state shared with `processLLMRequest` for the same step. Use this to pass data between the two hooks (e.g. a cache key).',
+      isOptional: false,
+    },
+    {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
       isOptional: false,
     },
     {
@@ -1024,6 +1059,13 @@ processAPIError?(args: ProcessAPIErrorArgs): Promise<ProcessAPIErrorResult | voi
       isOptional: false,
     },
     {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
+    },
+    {
       name: 'retryCount',
       type: 'number',
       description: 'The current retry count for error handlers. Use this to limit retry attempts.',
@@ -1140,6 +1182,13 @@ processOutputStream?(args: ProcessOutputStreamArgs): Promise<ChunkType | null | 
       isOptional: false,
     },
     {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. Read-only for a tool call's chunks, so writing to it then throws. JSON values only. See [State lifecycle](#state-lifecycle).",
+      isOptional: false,
+    },
+    {
       name: 'abort',
       type: '(reason?: string, options?: { retry?: boolean; metadata?: unknown }) => never',
       description:
@@ -1245,6 +1294,13 @@ processOutputResult?(args: ProcessOutputResultArgs): ProcessorMessageResult;
       type: 'Record<string, unknown>',
       description:
         'Per-processor state that persists across all method calls within this request. Shared with processOutputStream and other methods.',
+      isOptional: false,
+    },
+    {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
       isOptional: false,
     },
     {
@@ -1370,6 +1426,13 @@ processOutputStep?(args: ProcessOutputStepArgs): ProcessorMessageResult;
       type: 'Record<string, unknown>',
       description:
         'Per-processor state that persists across all method calls within this request. Shared with processOutputStream and processOutputResult.',
+      isOptional: false,
+    },
+    {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run. A durable run saves them after each step and restores them in whichever process runs the next step. JSON values only. See [State lifecycle](#state-lifecycle).",
       isOptional: false,
     },
     {
@@ -1530,6 +1593,13 @@ processToolResult?(
       type: 'Record<string, unknown>',
       description:
         'Per-processor state that persists across all method calls within this request. Shared with other processor methods on the same processor.',
+      isOptional: false,
+    },
+    {
+      name: 'durableState',
+      type: 'Record<string, unknown>',
+      description:
+        "This processor's values for the whole run, as the model step that made the call left them. Read-only here: tool calls run side by side, possibly in different processes, so writing to it throws. See [State lifecycle](#state-lifecycle).",
       isOptional: false,
     },
     {
@@ -1821,6 +1891,7 @@ Every processor receives a `state` object in `processLLMRequest`, `processLLMRes
 
 - **Per-processor**: Each processor gets its own `state` object, keyed by the processor's `id`. Processors with different ids can't read or overwrite each other's state.
 - **Per-request**: A fresh state object is created at the start of every `agent.generate()` or `agent.stream()` call. State doesn't leak between requests or between users.
+- **Per process**: On a [durable agent](/docs/harness/durable-agents), a run can continue in another process, and `state` starts empty there. A resumed run also starts with an empty `state`.
 - **Shared across methods**: Within one request, the same `state` object is passed to `processLLMRequest` (before the provider call), `processLLMResponse` (after the step completes), `processOutputStream` (for every chunk), `processOutputStep` (after every LLM step), `processOutputResult` (once at the end), and `processAPIError` (when an LLM call fails). For example, `processLLMRequest` can stash a cache key and `processLLMResponse` can read it back to write the response.
 
 A processor registered in two lanes keeps one `state` object. When the same instance is in both `outputProcessors` and `errorProcessors` (see [`processAPIError`](#processapierror)), state written by an output hook is available to `processAPIError` later in the same request, and state written by `processAPIError` is available to output hooks. The state stays scoped to that request and to the processor's `id`. It doesn't persist across requests or durable process restarts.
@@ -1878,6 +1949,33 @@ export class WordCounter implements Processor {
       state.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length
     }
     return part
+  }
+}
+```
+
+### `durableState`
+
+Every processor method also receives `durableState`, which holds the processor's values for the whole run. Use it for values a later step relies on, such as counters and flags:
+
+- **Whole run**: A durable run saves `durableState` after the input processors and after each model step, and restores it in whichever process runs the next model step, tool call, or `processOutputResult`. A resumed run, including a plain agent's run approved after it suspended, gets it back too.
+- **JSON only**: It holds plain objects, arrays, strings, finite numbers, booleans, and `null`. A run fails when a processor puts anything else in it, with or without a durable agent. Keys set to `undefined` are dropped.
+- **Stored**: Durable runs save it in the run's workflow storage, so keep secrets and personal data out of it.
+- **Read-only during tool calls**: `processToolResult`, and `processOutputStream` for a tool call's chunks, receive a copy they can't change. Tool calls run side by side, possibly in different processes, so writing to it throws.
+- **Shared by id**: Processors that share an `id` share one `durableState`.
+- **Call-time output processors**: On a durable agent, output processors passed to `stream()` or `generate()` run in the process that called the agent, and their `durableState` stays in that process. So does the `durableState` of an agent's own processor that shares an id with one of them.
+
+Keep caches and live objects, such as clients, timers, and open streams, in `state`, and look them up or rebuild them when `state` is empty.
+
+```typescript
+import type { Processor } from '@mastra/core/processors'
+
+export class AnswerLimit implements Processor {
+  id = 'answer-limit'
+
+  async processOutputStep({ messageList, durableState, abort }) {
+    durableState.steps = ((durableState.steps as number) ?? 0) + 1
+    if (durableState.steps > 5) abort('Answered in too many steps.')
+    return messageList
   }
 }
 ```

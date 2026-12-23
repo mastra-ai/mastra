@@ -1,5 +1,31 @@
 # @mastra/ai-sdk
 
+## 1.12.5-alpha.3
+
+### Patch Changes
+
+- Fixed `chatRoute({ resumable: true })` leaving `useChat()` stuck in a loading state after a refresh while a tool call waits for approval. The reconnect route now returns `204` for a suspended run, and a reconnected stream ends when the run suspends. ([#34328](https://github.com/mastra-ai/mastra/pull/34328))
+
+- Fixed the types and tool lists of nested agent parts (`data-tool-agent` and `data-tool-agent-step`). ([#34316](https://github.com/mastra-ai/mastra/pull/34316))
+
+  - `AgentDataPart` and `AgentStepDataPart` now match the data clients receive. Tool calls and results are flat, and `steps`, `status` and `pendingToolCalls` are typed.
+  - `staticToolCalls`, `dynamicToolCalls`, `staticToolResults` and `dynamicToolResults` were always empty on finished steps. They now list the step's tools.
+
+  The shape of the data sent to clients is unchanged. Code that followed the old types was reading `undefined` and will now get a type error:
+
+  ```ts
+  // Before: compiled, but `payload` was undefined at runtime
+  part.data.toolCalls[0].payload.toolName;
+
+  // After
+  part.data.toolCalls[0].toolName;
+  ```
+
+  Fixes [#32326](https://github.com/mastra-ai/mastra/issues/32326).
+
+- Updated dependencies [[`139a054`](https://github.com/mastra-ai/mastra/commit/139a054f7ac69f111dbaee7762e2afe02014137b), [`109cb54`](https://github.com/mastra-ai/mastra/commit/109cb546d0f0497a01825b71ccaef32c1cbca962), [`db7f3b6`](https://github.com/mastra-ai/mastra/commit/db7f3b6f5360a946eb14b6115152f9b05f2ba682), [`7af6312`](https://github.com/mastra-ai/mastra/commit/7af631256de9701aff6e750602d33b8b5e84c0ed), [`4e4d38b`](https://github.com/mastra-ai/mastra/commit/4e4d38bad2079b75517500cf548cc267846a9201), [`aab099d`](https://github.com/mastra-ai/mastra/commit/aab099dcfe735ac9f6ed65a6cab40d72c2ec6975), [`b280ffd`](https://github.com/mastra-ai/mastra/commit/b280ffd647c4e70502da9323d2ba77db56602144), [`3db9969`](https://github.com/mastra-ai/mastra/commit/3db996910215ed17b5a033e7d07ea64d14d32d78), [`47f290f`](https://github.com/mastra-ai/mastra/commit/47f290f9cacecf5c29977091d0acf4dd1651a5dd), [`f830521`](https://github.com/mastra-ai/mastra/commit/f830521db0275d51a1b3b25d311fe33af2bbdb0b), [`5474cf0`](https://github.com/mastra-ai/mastra/commit/5474cf06693d9afe7c8fa7011b78bd5d52cd6df5)]:
+  - @mastra/core@1.92.0-alpha.13
+
 ## 1.12.5-alpha.2
 
 ### Patch Changes
