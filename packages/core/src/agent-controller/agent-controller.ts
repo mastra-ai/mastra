@@ -2927,7 +2927,8 @@ export class AgentController<TState = {}> {
 
   /**
    * Stream options for a turn that core starts from an earlier run's request context. They follow
-   * that run's thread, which the session may have left since, in the mode the thread has now.
+   * that run's thread, which the session may have left since, in the mode the thread has now
+   * unless that mode has a different agent.
    */
   private async buildWakeStreamOptions(
     session: Session<TState>,
@@ -2957,13 +2958,24 @@ export class AgentController<TState = {}> {
       run: binding,
       fixRunModelOnRead: () => handedOut,
     });
-    const { modeId } = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session;
+    const threadModeId = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session.modeId;
+    const agentForMode = (id: string) => {
+      const mode = this.config.modes.find(candidate => candidate.id === id);
+      return mode && this.getAgentForMode(mode);
+    };
+    // The turn runs on the earlier run's agent, so it can't take a mode that belongs to another one.
+    const modeId = agentForMode(threadModeId)?.id === agentId ? threadModeId : identity.modeId;
     binding.modeId = modeId;
     requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, modeId);
     const modeInstructions = this.config.agent && this.resolveCurrentModeInstructions(session, modeId);
     const instructions =
       modeInstructions &&
-      [this.instructionsToString(await this.config.agent!.getInstructions({ requestContext })), modeInstructions]
+      [
+        this.instructionsToString(
+          await (agentForMode(modeId) ?? this.config.agent!).getInstructions({ requestContext }),
+        ),
+        modeInstructions,
+      ]
         .filter(Boolean)
         .join('\n');
     const activeTools = this.resolveModeActiveTools(session, modeId, requestContext);

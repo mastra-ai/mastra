@@ -10,10 +10,11 @@ import type { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentController } from '../agent-controller';
 import { createMockWorkspace } from '../test-utils';
+import { CONTROLLER_RUN_BINDING_KEY } from '../worker-run-binding';
 
 const getMock = useLoopScenarioAimock();
 
-async function setup(engine: 'default' | 'evented') {
+async function setup(engine: 'default' | 'evented', startMode?: string) {
   const llm = getMock();
   llm.on({ endpoint: 'chat' }, { content: 'Done.' });
   const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
@@ -23,21 +24,26 @@ async function setup(engine: 'default' | 'evented') {
   const memory = new MockMemory({ storage });
   let firstRunRequestContext: RequestContext | undefined;
   const modelIds: string[] = [];
-  const lead = new Agent({
-    id: 'lead',
-    name: 'Lead',
-    instructions: 'Delegate.',
+  const bindings: Array<{ agentId: string; modeId: string }> = [];
+  const inputProcessors = [
+    {
+      id: 'capture',
+      processInputStep: async ({ requestContext }: { requestContext?: RequestContext }) => {
+        firstRunRequestContext ??= requestContext;
+        modelIds.push((requestContext!.get('controller') as any).session.modelId);
+        const { agentId, modeId } = requestContext!.getRaw(CONTROLLER_RUN_BINDING_KEY) as any;
+        bindings.push({ agentId, modeId });
+      },
+    },
+  ];
+  const lead = new Agent({ id: 'lead', name: 'Lead', instructions: 'Delegate.', model, memory, inputProcessors });
+  const reviewer = new Agent({
+    id: 'reviewer',
+    name: 'Reviewer',
+    instructions: 'Review the diff.',
     model,
     memory,
-    inputProcessors: [
-      {
-        id: 'capture',
-        processInputStep: async ({ requestContext }) => {
-          firstRunRequestContext ??= requestContext;
-          modelIds.push((requestContext!.get('controller') as any).session.modelId);
-        },
-      },
-    ],
+    inputProcessors,
   });
   const other = new Agent({ id: 'other', name: 'Other', instructions: 'Research.', model, memory });
   const agent = (engine === 'evented' ? createEventedAgent({ agent: lead }) : lead) as Agent;
@@ -54,6 +60,7 @@ async function setup(engine: 'default' | 'evented') {
         instructions: 'Plan mode rules.',
         availableTools: ['ask_user'],
       },
+      { id: 'review', name: 'Review', defaultModelId: 'm', instructions: 'Review mode rules.', agent: reviewer },
     ],
     subagents: [{ id: 'researcher', name: 'Researcher', description: 'Research.', instructions: 'Research.' }],
   } as any);
@@ -68,6 +75,7 @@ async function setup(engine: 'default' | 'evented') {
       model: (req.body as any).model,
       body: JSON.stringify(req.body),
     }));
+  if (startMode) await session.mode.switch({ modeId: startMode });
   await session.sendMessage({ content: 'Start.' });
   const notify = (target: Agent, thread = threadId) =>
     target.__notifyBackgroundTaskFinished({
@@ -79,7 +87,7 @@ async function setup(engine: 'default' | 'evented') {
       status: 'completed',
       requestContext: firstRunRequestContext,
     });
-  return { agent, other, session, mastra, storage, threadId, modelIds, requests, notify };
+  return { agent, reviewer, bindings, other, session, mastra, storage, threadId, modelIds, requests, notify };
 }
 
 describe('the turn a finished background task wakes on a controller thread (#32997)', () => {
@@ -160,6 +168,35 @@ describe('the turn a finished background task wakes on a controller thread (#329
     },
     30_000,
   );
+
+  it("keeps the run's mode when the thread switched to a mode with another agent", async () => {
+    const { agent, session, mastra, bindings, requests, notify } = await setup('default');
+    try {
+      await session.mode.switch({ modeId: 'review' });
+      await notify(agent);
+      await vi.waitFor(() => expect(requests()).toHaveLength(2), { timeout: 10_000 });
+      // Restoring the run on another worker rejects a mode that belongs to a different agent.
+      expect(bindings[1]).toEqual({ agentId: 'lead', modeId: 'lead' });
+      expect(requests()[1]!.body).toContain('Lead mode rules.');
+      expect(requests()[1]!.body).not.toContain('Review mode rules.');
+    } finally {
+      await mastra.shutdown();
+    }
+  }, 30_000);
+
+  it("has the instructions of the mode's own agent", async () => {
+    const { reviewer, mastra, bindings, requests, notify } = await setup('default', 'review');
+    try {
+      await notify(reviewer as Agent);
+      await vi.waitFor(() => expect(requests()).toHaveLength(2), { timeout: 10_000 });
+      expect(bindings[1]).toEqual({ agentId: 'reviewer', modeId: 'review' });
+      expect(requests()[1]!.body).toContain('Review the diff.');
+      expect(requests()[1]!.body).toContain('Review mode rules.');
+      expect(requests()[1]!.body).not.toContain('Delegate.');
+    } finally {
+      await mastra.shutdown();
+    }
+  }, 30_000);
 
   it('still delivers the notice when the controller options cannot be built', async () => {
     const { agent, session, mastra, requests, notify } = await setup('default');
