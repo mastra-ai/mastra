@@ -25210,6 +25210,7 @@ export type GetAgentControllerControllerIdSessionsSessionIdStream_PathParams =
 export type GetAgentControllerControllerIdSessionsSessionIdStream_QueryParams = {
   sessionScope?: never | undefined;
   displayState?: boolean | undefined;
+  withRunStatus?: boolean | undefined;
 };
 
 export type GetAgentControllerControllerIdSessionsSessionIdStream_Request = Simplify<

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal, resolveDeliveryAttributes } from '../agent/signals';
@@ -593,7 +593,7 @@ export interface SessionMachinery {
     resourceId: string;
     threadId: string;
     requestContext?: RequestContext;
-  }): Promise<AgentThreadSubscription<any, true>>;
+  }): Promise<AgentThreadSubscription<any, true, true>>;
   /** Build the per-call stream options (instructions, memory, toolsets, abort signal, tracing). */
   buildStreamOptions(input: {
     requestContext?: RequestContext;
@@ -2359,7 +2359,7 @@ export class SessionThread {
  */
 export class SessionStream {
   /** The live subscription to the active thread, or null when none is open. */
-  #subscription: AgentThreadSubscription<any, true> | null = null;
+  #subscription: AgentThreadSubscription<any, true, true> | null = null;
   /** Agent that created the live subscription, or null when none is open. */
   #agent: Agent | null = null;
   /** Dedup key (`agentId:resourceId:threadId`) for the open subscription, or null. */
@@ -2389,7 +2389,7 @@ export class SessionStream {
    * subscription has replaced it, consumer-failure waiters receive the error, so
    * callers awaiting a run on this stream don't wait on a loop that is gone.
    */
-  trackConsumer(subscription: AgentThreadSubscription<any, true>, consumer: Promise<void>): void {
+  trackConsumer(subscription: AgentThreadSubscription<any, true, true>, consumer: Promise<void>): void {
     consumer.catch((error: unknown) => {
       if (this.#subscription !== null && this.#subscription !== subscription) return;
       this.#consumerFailure = { error };
@@ -2452,7 +2452,7 @@ export class SessionStream {
     resourceId,
     threadId,
   }: {
-    subscription: AgentThreadSubscription<any, true>;
+    subscription: AgentThreadSubscription<any, true, true>;
     agent?: Agent;
     key: string;
     resourceId: string;
@@ -2471,14 +2471,14 @@ export class SessionStream {
     subscription,
     runId,
   }: {
-    subscription: AgentThreadSubscription<any, true>;
+    subscription: AgentThreadSubscription<any, true, true>;
     runId: string | null;
   }): void {
     if (this.#subscription === subscription) this.#abortedRunId = runId;
   }
 
   /** The run id `subscription` is dropping chunks for, or null. */
-  abortedRunId({ subscription }: { subscription: AgentThreadSubscription<any, true> }): string | null {
+  abortedRunId({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): string | null {
     return this.#subscription === subscription ? this.#abortedRunId : null;
   }
 
@@ -2498,12 +2498,12 @@ export class SessionStream {
   }
 
   /** Agent that owns `subscription`, when it is the live subscription. */
-  getAgent({ subscription }: { subscription: AgentThreadSubscription<any, true> }): Agent | null {
+  getAgent({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): Agent | null {
     return this.#subscription === subscription ? this.#agent : null;
   }
 
   /** Durable binding owned by `subscription`, when it is the live subscription. */
-  getBinding({ subscription }: { subscription: AgentThreadSubscription<any, true> }): {
+  getBinding({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): {
     resourceId: string;
     threadId: string;
   } | null {
@@ -2516,7 +2516,7 @@ export class SessionStream {
   }
 
   /** Whether `subscription` is the one currently adopted (identity check). */
-  isCurrent({ subscription }: { subscription: AgentThreadSubscription<any, true> }): boolean {
+  isCurrent({ subscription }: { subscription: AgentThreadSubscription<any, true, true> }): boolean {
     return this.#subscription === subscription;
   }
 
@@ -5189,6 +5189,31 @@ export class SessionBus {
   }
 }
 
+export type SessionMessageInput = {
+  content: string;
+  files?: Array<{ data: string; mediaType: string; filename?: string }>;
+  tracingContext?: TracingContext;
+  tracingOptions?: TracingOptions;
+  requestContext?: RequestContext;
+  /**
+   * @internal The request context the session's FGA check authorizes this message with,
+   * when it differs from the context the run gets. Defaults to `requestContext`.
+   */
+  authorizationRequestContext?: RequestContext;
+  untilIdle?: boolean | { maxIdleMs?: number };
+  author?: MessageAuthor;
+  scopes?: string[];
+  /** ID for a new run. Ignored when the message joins an active run. */
+  runId?: string;
+};
+
+type MessageAcceptance = Awaited<ReturnType<Session['sendSignal']>['accepted']>;
+
+export type SessionMessageResult = Promise<void> & {
+  accepted: Promise<MessageAcceptance>;
+  persisted: Promise<void>;
+};
+
 /**
  * A process-local host for `{ id, resourceId, tags, active threadId }`.
  * It is not the durable conversation record: mode, model, persisted state,
@@ -5433,10 +5458,14 @@ export class Session<TState = unknown> {
   /**
    * Subscribe to this session's events. Returns an unsubscribe function.
    * Listeners are scoped to this session: a session never delivers its events
-   * to another session's subscribers.
+   * to another session's subscribers. Set `withRunStatus` to receive `run_status`
+   * events, including retained outcomes emitted when attaching to a thread.
    */
-  subscribe(listener: AgentControllerEventListener): () => void {
-    return this.#bus.subscribe(listener);
+  subscribe(listener: AgentControllerEventListener, options?: { withRunStatus?: boolean }): () => void {
+    if (options?.withRunStatus) return this.#bus.subscribe(listener);
+    return this.#bus.subscribe(event => {
+      if (event.type !== 'run_status') return listener(event);
+    });
   }
 
   /**
@@ -5639,7 +5668,7 @@ export class Session<TState = unknown> {
    * Drive the run loop for a subscribed thread stream: process each run's chunks
    * and finalize it. Delegates to the per-session run engine.
    */
-  processSubscribedThreadStream(subscription: AgentThreadSubscription<any, true>): Promise<void> {
+  processSubscribedThreadStream(subscription: AgentThreadSubscription<any, true, true>): Promise<void> {
     return this.runEngine.processSubscribedThreadStream(subscription);
   }
 
@@ -6297,6 +6326,7 @@ export class Session<TState = unknown> {
     input:
       | AgentSignalInput
       | {
+          id?: string;
           content: AgentSignalContents;
           ifActive?: { behavior?: AgentSignalActiveBehavior; attributes?: AgentSignalAttributes };
           ifIdle?: { behavior?: AgentSignalIdleBehavior; attributes?: AgentSignalAttributes };
@@ -6339,6 +6369,8 @@ export class Session<TState = unknown> {
        * treated as sent.
        */
       requireDelivery?: boolean;
+      /** @internal Only used when this signal starts a run. */
+      idleRunId?: string;
     },
   ): {
     id: string;
@@ -6399,6 +6431,7 @@ export class Session<TState = unknown> {
     const submitted = createSignal(
       'content' in input
         ? {
+            id: input.id,
             type: 'user',
             tagName: 'user',
             contents: input.content,
@@ -6584,7 +6617,10 @@ export class Session<TState = unknown> {
         resourceId: this.identity.getResourceId(),
         threadId,
         ifActive,
-        ifIdle: { ...ifIdle, streamOptions: streamOptions as any },
+        ifIdle: {
+          ...ifIdle,
+          streamOptions: options?.idleRunId ? { ...streamOptions, runId: options.idleRunId } : (streamOptions as any),
+        },
         ...(scopes ? { scopes } : {}),
       });
       void result.accepted.then(
@@ -6712,31 +6748,41 @@ export class Session<TState = unknown> {
    * differ waits for that run to end and then starts its own run on the same thread.
    * Messages carrying scopes start in the order they were sent.
    */
-  async sendMessage({
-    content,
-    files,
-    tracingContext,
-    tracingOptions,
-    requestContext: requestContextInput,
-    authorizationRequestContext,
-    untilIdle,
-    author,
-    scopes,
-  }: {
-    content: string;
-    files?: Array<{ data: string; mediaType: string; filename?: string }>;
-    tracingContext?: TracingContext;
-    tracingOptions?: TracingOptions;
-    requestContext?: RequestContext;
-    /**
-     * @internal The request context the session's FGA check authorizes this message with,
-     * when it differs from the context the run gets. Defaults to `requestContext`.
-     */
-    authorizationRequestContext?: RequestContext;
-    untilIdle?: boolean | { maxIdleMs?: number };
-    author?: MessageAuthor;
-    scopes?: string[];
-  }): Promise<void> {
+  sendMessage(input: SessionMessageInput, options: { returnResult: true }): SessionMessageResult;
+  sendMessage(input: SessionMessageInput): Promise<void>;
+  sendMessage(input: SessionMessageInput, options?: { returnResult: true }): Promise<void> | SessionMessageResult {
+    if (!options?.returnResult) return this.#sendMessage(input);
+    let admit!: (value: MessageAcceptance) => void;
+    let rejectAdmission!: (reason: unknown) => void;
+    const accepted = new Promise<MessageAcceptance>((resolve, reject) => {
+      admit = resolve;
+      rejectAdmission = reject;
+    });
+    const signalId = randomUUID();
+    const finished = this.#sendMessage(input, admit, signalId);
+    const persisted = agentThreadStreamRuntime.waitForSignalPersistence(signalId, finished, this.machinery.getAgent());
+    // A cancelled or blocked send can finish without ever being admitted.
+    void finished.then(() => rejectAdmission(new Error('Message was not admitted')), rejectAdmission);
+    void accepted.catch(() => {});
+    return Object.assign(finished, { accepted, persisted });
+  }
+
+  async #sendMessage(
+    {
+      content,
+      files,
+      tracingContext,
+      tracingOptions,
+      requestContext: requestContextInput,
+      authorizationRequestContext,
+      untilIdle,
+      author,
+      scopes,
+      runId,
+    }: SessionMessageInput,
+    accept?: (value: MessageAcceptance) => void,
+    signalId?: string,
+  ): Promise<void> {
     let admitted = () => {};
     if (scopes) {
       const previous = this.#scopedSendTail;
@@ -6748,6 +6794,7 @@ export class Session<TState = unknown> {
     try {
       await this.#sendMessageUntilAdmitted(
         {
+          signalId,
           content,
           files,
           tracingContext,
@@ -6757,8 +6804,12 @@ export class Session<TState = unknown> {
           untilIdle,
           author,
           scopes,
+          runId,
         },
-        () => admitted(),
+        settled => {
+          admitted();
+          accept?.(settled);
+        },
       );
     } finally {
       admitted();
@@ -6767,6 +6818,7 @@ export class Session<TState = unknown> {
 
   async #sendMessageUntilAdmitted(
     input: {
+      signalId?: string;
       content: string;
       files?: Array<{ data: string; mediaType: string; filename?: string }>;
       tracingContext?: TracingContext;
@@ -6776,8 +6828,9 @@ export class Session<TState = unknown> {
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
+      runId?: string;
     },
-    onAdmitted: () => void,
+    onAdmitted: (value: MessageAcceptance) => void,
   ): Promise<void> {
     const { content, files, scopes } = input;
     let lastBlockingRunId: string | undefined;
@@ -6785,6 +6838,7 @@ export class Session<TState = unknown> {
       const wasActive = this.stream.isActive();
       const signal = this.sendSignal(
         {
+          id: input.signalId,
           content: this.createMessageInput({ content, files }),
           tracingContext: input.tracingContext,
           tracingOptions: input.tracingOptions,
@@ -6793,7 +6847,11 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
+        {
+          requireDelivery: true,
+          idleRunId: input.runId,
+          authorizationRequestContext: input.authorizationRequestContext,
+        },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
@@ -6802,7 +6860,7 @@ export class Session<TState = unknown> {
       let blocked: { reason: 'thread-blocked' | 'scope-mismatch'; runId: string } | undefined;
       const accepted = signal.accepted.then(settled => {
         if (settled.action !== 'blocked') {
-          onAdmitted();
+          onAdmitted(settled);
           return settled;
         }
         blocked = { reason: settled.reason ?? 'thread-blocked', runId: settled.runId! };

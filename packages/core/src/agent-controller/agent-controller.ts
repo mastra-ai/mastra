@@ -635,6 +635,7 @@ export class AgentController<TState = {}> {
           resourceId,
           threadId,
           withInitialHistory: true,
+          withRunStatus: true,
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),

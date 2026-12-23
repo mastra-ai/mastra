@@ -3,6 +3,34 @@ import { describe, expect, it } from 'vitest';
 import { createSignal } from './signals';
 import { createStoredRunSignals } from './stored-run-signals';
 
+it('rejects only the shutting-down owner’s persistence waiters, then clears outstanding confirmations', async () => {
+  const signals = createStoredRunSignals();
+  const owner = {};
+  const running = new Promise<void>(() => {});
+  const first = signals.waitForSignalPersistence('first', owner, running);
+  const second = signals.waitForSignalPersistence('second', {}, running);
+  const third = signals.waitForSignalPersistence('third', {}, running);
+  signals.rejectPendingPersistence(owner);
+  await expect(first).rejects.toThrow('persistence could not be confirmed');
+  expect(await isSettled(second)).toBe(false);
+  signals.confirmSignalPersistence('second');
+  signals.clear();
+  await expect(second).resolves.toBeUndefined();
+  await expect(third).rejects.toThrow('persistence could not be confirmed');
+});
+
+it('allows a remote write confirmation after send completion but bounds the wait', async () => {
+  const signals = createStoredRunSignals();
+  const confirmed = signals.waitForSignalPersistence('confirmed', {}, Promise.resolve());
+  const missing = signals.waitForSignalPersistence('missing', {}, Promise.resolve());
+  signals.expectRemotePersistence('confirmed', 5000);
+  signals.expectRemotePersistence('missing', 1);
+  expect(await isSettled(confirmed)).toBe(false);
+  signals.confirmSignalPersistence('confirmed');
+  await expect(confirmed).resolves.toBeUndefined();
+  await expect(missing).rejects.toThrow('persistence could not be confirmed');
+});
+
 const key = 'resource\u0000thread';
 const message = (id: string) => createSignal({ id, type: 'user', contents: id });
 
