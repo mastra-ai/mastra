@@ -5,6 +5,7 @@ import type { RequestContext } from '../request-context';
 import { getRequestContextInputValues } from '../request-context/input-source';
 import type { StandardSchemaWithJSON } from '../schema';
 import { pickStateKeys } from '../storage/domains/workflows/journal';
+import { unwrapForeachIterationOutput } from '../storage/workflow-snapshot';
 import { removeUndefinedValues } from '../utils';
 import { waitMs } from '../utils/test-waits';
 import { MAX_DRAIN_TIMEOUT_MS as MAX_TIMER_DELAY_MS } from '../worker/drain-timeout';
@@ -962,8 +963,10 @@ export function cleanStepResult(stepResult: unknown): unknown {
 
   // If output is an array (forEach results), clean each iteration result
   // Iteration results can have __state (for suspended) or metadata.nestedRunId (for nested workflows)
+  // A running or suspended evented foreach keeps completed-null markers in its stored slots.
   if (Array.isArray(cleaned.output)) {
-    cleaned.output = cleaned.output.map((item: unknown) => {
+    cleaned.output = cleaned.output.map((slot: unknown) => {
+      const item = unwrapForeachIterationOutput(slot);
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         return cleanSingleResult(item as Record<string, unknown>);
       }

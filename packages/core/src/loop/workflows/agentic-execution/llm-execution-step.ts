@@ -13,7 +13,7 @@ import { createSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../../../agent/utils';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
-import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
+import { providerErrorLogArgs, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getErrorFromUnknown } from '../../../error/utils.js';
 import type { MastraModelSettings } from '../../../llm/model/model-settings';
 import { validateModelTimeoutSettings } from '../../../llm/model/model-settings';
@@ -1321,13 +1321,13 @@ function executeStreamWithFallbackModels<T>(
           if (nextModel) {
             const nextModelId = modelLogLabel(nextModel.model);
             logger?.warn(
-              providerErrorLogLine(
+              ...providerErrorLogArgs(
                 `Model ${modelId} failed; falling back to ${nextModelId} (attempt ${attempt + 1}/${order.length})`,
                 err,
               ),
             );
           } else {
-            logger?.error(providerErrorLogLine(`Error executing model ${modelId}`, err));
+            logger?.error(...providerErrorLogArgs(`Error executing model ${modelId}`, err));
           }
           logger?.debug('Upstream LLM API error details', { error: err });
         } else if (nextModel) {
@@ -2958,7 +2958,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             const providerInfo = activeProvider ? ` from ${singleLineLogText(activeProvider, 100)}` : '';
             const requestedModelId = providerModelId(error) ?? currentStep.model.modelId;
             const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
-            logger?.error(providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
+            logger?.error(...providerErrorLogArgs(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
             logger?.debug('Upstream LLM API error details', { error, runId });
           } else if (isTerminalAttempt) {
             logger?.error('Error in LLM execution', {
