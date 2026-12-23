@@ -451,7 +451,7 @@ export class WordCounter implements Processor {
 }
 ```
 
-Values in `durableState` keys must be JSON-serializable. Processors inside a [workflow used as a processor](#use-workflows-as-processors) don't carry their `durableState`.
+Values in `durableState` keys must be JSON-serializable. The run saves them in its workflow storage, so don't keep secrets or personal data in these keys. Only the values a model step leaves carry forward: changes made while processing a tool call stay with that call. Output processors passed to `stream()` or `generate()` keep their `state` in the process that called the agent, and processors inside a [workflow used as a processor](#use-workflows-as-processors) don't carry their `durableState`.
 
 ## Built-in utility processors
 
