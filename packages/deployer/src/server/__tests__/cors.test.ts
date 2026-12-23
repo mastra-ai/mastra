@@ -1,5 +1,5 @@
 import { Mastra } from '@mastra/core/mastra';
-import { registerApiRoute } from '@mastra/core/server';
+import { SimpleAuth, registerApiRoute } from '@mastra/core/server';
 import { createRoute } from '@mastra/server/server-adapter';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
@@ -267,5 +267,73 @@ describe('server CORS', () => {
 
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+  });
+
+  it('serves the MCP Server Card with the CORS the extension requires, regardless of server.cors', async () => {
+    const mastra = new Mastra({
+      logger: false,
+      server: {
+        auth: new SimpleAuth({ tokens: { secret: { id: 'user-1' } } }),
+        cors: { origin: ['https://app.example'], credentials: true },
+        mcp: { path: '/assistant/mcp' },
+      },
+    });
+    const app = await createHonoServer(mastra, { tools: {} });
+    const path = '/api/assistant/mcp/server-card';
+
+    const response = await app.request(`http://localhost${path}`, { headers: { Origin: 'https://other.example' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    expect(response.headers.get('Access-Control-Expose-Headers')).toBe('ETag');
+
+    const cardPreflight = await app.request(`http://localhost${path}`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://other.example',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'if-none-match',
+      },
+    });
+    expect(cardPreflight.status).toBe(204);
+    expect(cardPreflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(cardPreflight.headers.get('Access-Control-Allow-Methods')).toBe('GET');
+    expect(cardPreflight.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type,If-None-Match');
+
+    // The MCP endpoint itself keeps the configured CORS.
+    const endpoint = await app.request(preflight('/api/assistant/mcp', 'https://other.example'));
+    expect(endpoint.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it.each([
+    ['the card is off', { card: false as const }],
+    ['the MCP endpoint is off', { enabled: false as const }],
+  ])('keeps the configured CORS on the card path when %s', async (_case, mcp) => {
+    const mastra = new Mastra({
+      logger: false,
+      server: {
+        auth: new SimpleAuth({ tokens: { secret: { id: 'user-1' } } }),
+        cors: { origin: ['https://app.example'], credentials: true },
+        mcp,
+      },
+    });
+    const app = await createHonoServer(mastra, { tools: {} });
+    const path = '/api/mcp/server-card';
+
+    const cardPreflight = await app.request(`http://localhost${path}`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://other.example',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'if-none-match',
+      },
+    });
+    expect(cardPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(cardPreflight.headers.get('Access-Control-Allow-Headers')).not.toBe('Content-Type,If-None-Match');
+
+    const allowed = await app.request(`http://localhost${path}`, { headers: { Origin: 'https://app.example' } });
+    expect(allowed.status).toBe(404);
+    expect(allowed.headers.get('Access-Control-Allow-Origin')).toBe('https://app.example');
+    expect(allowed.headers.get('Access-Control-Allow-Credentials')).toBe('true');
   });
 });

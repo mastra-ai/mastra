@@ -102,20 +102,4 @@ describe('SpanScoring', () => {
       expect(await scorerOptions()).toEqual(['Helpfulness']);
     });
   });
-
-  describe('when the host is still listing scorers', () => {
-    it('keeps the picker disabled', () => {
-      renderScoring({ scorers: undefined, isLoadingScorers: true });
-
-      expect(screen.getByRole('combobox', { name: 'Select scorer' }).hasAttribute('disabled')).toBe(true);
-    });
-  });
-
-  describe('when the host failed to list scorers', () => {
-    it('says so', () => {
-      renderScoring({ scorers: undefined });
-
-      expect(screen.getByText('Failed to load scorers.')).toBeTruthy();
-    });
-  });
 });

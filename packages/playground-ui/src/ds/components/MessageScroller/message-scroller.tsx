@@ -3,9 +3,9 @@ import * as React from 'react';
 import './message-scroller-button.css';
 import {
   AUTO_SCROLL_ATTACH_THRESHOLD,
-  DEFAULT_REACH_START_THRESHOLD,
-  DEFAULT_SCROLL_EDGE_THRESHOLD,
-  DEFAULT_SCROLL_MARGIN,
+  REACH_START_THRESHOLD,
+  SCROLL_EDGE_THRESHOLD,
+  SCROLL_MARGIN,
   DEFAULT_SCROLL_PREVIOUS_ITEM_PEEK,
   DEFAULT_SCROLLABLE,
   DEFAULT_VISIBILITY,
@@ -88,9 +88,6 @@ export interface MessageScrollerProviderProps {
   onReachStart?: () => void;
   /** Hold the reading position when older items are added above the current ones. */
   preserveScrollOnPrepend?: boolean;
-  reachStartThreshold?: number;
-  scrollEdgeThreshold?: number;
-  scrollMargin?: number;
   scrollPreviousItemPeek?: number;
 }
 
@@ -100,9 +97,6 @@ export function MessageScrollerProvider({
   defaultScrollPosition = 'end',
   onReachStart,
   preserveScrollOnPrepend = false,
-  reachStartThreshold = DEFAULT_REACH_START_THRESHOLD,
-  scrollEdgeThreshold = DEFAULT_SCROLL_EDGE_THRESHOLD,
-  scrollMargin = DEFAULT_SCROLL_MARGIN,
   scrollPreviousItemPeek = DEFAULT_SCROLL_PREVIOUS_ITEM_PEEK,
 }: MessageScrollerProviderProps) {
   const itemsRef = React.useRef<Map<string, MessageScrollerItemRecord> | null>(null);
@@ -195,10 +189,16 @@ export function MessageScrollerProvider({
       if (!item || !viewportElement) return undefined;
       return Math.max(
         0,
-        getScrollTarget({ align: 'start', contentElement, element: item.element, scrollMargin, viewportElement }),
+        getScrollTarget({
+          align: 'start',
+          contentElement,
+          element: item.element,
+          scrollMargin: SCROLL_MARGIN,
+          viewportElement,
+        }),
       );
     },
-    [contentElement, itemsRegistry, scrollMargin, viewportElement],
+    [contentElement, itemsRegistry, viewportElement],
   );
 
   // The motion's destination, never the decision's: the room under a fresh turn is
@@ -240,13 +240,13 @@ export function MessageScrollerProvider({
       }
 
       publishScrollable({
-        start: scrollTop > scrollEdgeThreshold,
-        end: remainingScroll > scrollEdgeThreshold && !(autoScroll && followingRef.current),
+        start: scrollTop > SCROLL_EDGE_THRESHOLD,
+        end: remainingScroll > SCROLL_EDGE_THRESHOLD && !(autoScroll && followingRef.current),
       });
 
       return wentBack;
     },
-    [autoScroll, followTarget, publishScrollable, scrollEdgeThreshold, viewportElement],
+    [autoScroll, followTarget, publishScrollable, viewportElement],
   );
 
   const getLastAnchorId = React.useCallback(
@@ -278,7 +278,7 @@ export function MessageScrollerProvider({
     const visibleMessageIds = new Set<string>();
 
     if (typeof IntersectionObserver === 'undefined') {
-      const visibilityTop = viewportRect.top + scrollMargin + scrollPreviousItemPeek;
+      const visibilityTop = viewportRect.top + SCROLL_MARGIN + scrollPreviousItemPeek;
       items.forEach(([messageId, item]) => {
         const rect = item.element.getBoundingClientRect();
         if (rect.bottom > visibilityTop && rect.top < viewportRect.bottom) visibleMessageIds.add(messageId);
@@ -295,7 +295,7 @@ export function MessageScrollerProvider({
       currentAnchorId: getCurrentAnchorId({
         fallbackAnchorId,
         items,
-        scrollMargin,
+        scrollMargin: SCROLL_MARGIN,
         scrollPreviousItemPeek,
         visibleMessageIds,
         viewportElement,
@@ -308,7 +308,6 @@ export function MessageScrollerProvider({
     getOrderedItems,
     intersectingMessageIds,
     publishVisibility,
-    scrollMargin,
     scrollPreviousItemPeek,
     viewportElement,
   ]);
@@ -328,7 +327,7 @@ export function MessageScrollerProvider({
 
     if (!reachStartArmedRef.current) return;
     if (!wasScrollable) return;
-    if (viewportElement.scrollTop > reachStartThreshold) {
+    if (viewportElement.scrollTop > REACH_START_THRESHOLD) {
       reachStartFiredRef.current = false;
       return;
     }
@@ -344,22 +343,15 @@ export function MessageScrollerProvider({
       };
     }
     onReachStartRef.current();
-  }, [preserveScrollOnPrepend, reachStartThreshold, updateScrollable, updateVisibility, viewportElement]);
+  }, [preserveScrollOnPrepend, updateScrollable, updateVisibility, viewportElement]);
 
   const scrollToElement = React.useCallback(
-    (
-      element: HTMLElement,
-      {
-        align = 'start',
-        behavior = 'auto',
-        scrollMargin: optionScrollMargin = scrollMargin,
-      }: MessageScrollerScrollOptions = {},
-    ) => {
+    (element: HTMLElement, { align = 'start', behavior = 'auto' }: MessageScrollerScrollOptions = {}) => {
       if (!viewportElement || !contentElement?.contains(element)) return false;
 
       const nextScrollTop = Math.max(
         0,
-        getScrollTarget({ align, contentElement, element, scrollMargin: optionScrollMargin, viewportElement }),
+        getScrollTarget({ align, contentElement, element, scrollMargin: SCROLL_MARGIN, viewportElement }),
       );
 
       if (Math.abs(viewportElement.scrollTop - nextScrollTop) <= VISIBILITY_EPSILON) {
@@ -372,7 +364,7 @@ export function MessageScrollerProvider({
       scheduleScrollSync(syncAfterScroll);
       return true;
     },
-    [contentElement, scrollMargin, syncAfterScroll, viewportElement],
+    [contentElement, syncAfterScroll, viewportElement],
   );
 
   const scrollToStart = React.useCallback(
@@ -401,6 +393,21 @@ export function MessageScrollerProvider({
     },
     [cancelTripAnimation, followTarget, syncAfterScroll, viewportElement],
   );
+
+  // Content the reader grows themselves, such as a plan they expand, is something to
+  // read from where it starts: following it would carry them past it to its end.
+  // Scrolling back to the end, or a new turn opening, picks following up again.
+  const stopFollowing = React.useCallback(() => {
+    // A smooth trip to the end is the browser's own scroll: it keeps going unless a new
+    // scroll from where it has got to replaces it.
+    if (tripRef.current === 'end' && viewportElement) {
+      scrollViewportTo(viewportElement, viewportElement.scrollTop, 'auto');
+    }
+    cancelTripAnimation();
+    tripRef.current = null;
+    followingRef.current = false;
+    syncAfterScroll();
+  }, [cancelTripAnimation, syncAfterScroll, viewportElement]);
 
   const scrollToMessage = React.useCallback(
     (messageId: string, options?: MessageScrollerScrollOptions) => {
@@ -476,7 +483,7 @@ export function MessageScrollerProvider({
       },
       {
         root: viewportElement,
-        rootMargin: `${-(scrollMargin + scrollPreviousItemPeek)}px 0px 0px 0px`,
+        rootMargin: `${-(SCROLL_MARGIN + scrollPreviousItemPeek)}px 0px 0px 0px`,
         threshold: [0, 0.01, 0.5, 1],
       },
     );
@@ -490,7 +497,6 @@ export function MessageScrollerProvider({
     intersectingMessageIds,
     itemsRegistry,
     itemsVersion,
-    scrollMargin,
     scrollPreviousItemPeek,
     updateVisibility,
     viewportElement,
@@ -697,9 +703,19 @@ export function MessageScrollerProvider({
       setContentElement,
       setRootElement,
       setViewportElement,
+      stopFollowing,
       syncAfterScroll,
     }),
-    [notifyContentResize, notifyScroll, registerItem, scrollToEnd, scrollToMessage, scrollToStart, syncAfterScroll],
+    [
+      notifyContentResize,
+      notifyScroll,
+      registerItem,
+      scrollToEnd,
+      scrollToMessage,
+      scrollToStart,
+      stopFollowing,
+      syncAfterScroll,
+    ],
   );
 
   const scrollableContextValue = React.useMemo<MessageScrollerScrollable>(
@@ -753,7 +769,9 @@ export const MessageScrollerViewport = React.forwardRef<HTMLDivElement, MessageS
         data-slot="message-scroller-viewport"
         className={cn(
           // Size container so consumers can size the room under a live turn in cqh.
-          '[container-type:size] size-full min-h-0 min-w-0 overflow-y-auto overscroll-y-contain',
+          // Never scrolls sideways: wide content scrolls in its own box, and the items' focus-ring bleed
+          // (`-m-1 p-1`) must not open a horizontal scrollbar.
+          '[container-type:size] size-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain',
           'data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent',
           className,
         )}
@@ -770,10 +788,24 @@ MessageScrollerViewport.displayName = 'MessageScrollerViewport';
 
 export type MessageScrollerContentProps = React.HTMLAttributes<HTMLDivElement> & {
   spacerClassName?: string;
+  /** No gap between the items, for items that space themselves (turns with their own dividers). By default
+   * items sit 24px apart. */
+  flush?: boolean;
 };
 
 export const MessageScrollerContent = React.forwardRef<HTMLDivElement, MessageScrollerContentProps>(
-  ({ children, className, spacerClassName, role, 'aria-relevant': ariaRelevant = 'additions', ...props }, ref) => {
+  (
+    {
+      children,
+      className,
+      spacerClassName,
+      flush = false,
+      role,
+      'aria-relevant': ariaRelevant = 'additions',
+      ...props
+    },
+    ref,
+  ) => {
     const { setContentElement, notifyContentResize, syncAfterScroll } =
       useRequiredMessageScrollerActionsContext('MessageScrollerContent');
     const [contentElement, setLocalContentElement] = React.useState<HTMLDivElement | null>(null);
@@ -807,7 +839,7 @@ export const MessageScrollerContent = React.forwardRef<HTMLDivElement, MessageSc
         role={role ?? 'log'}
         aria-relevant={ariaRelevant}
         data-slot="message-scroller-content"
-        className={cn('flex h-max min-h-full flex-col gap-6', className)}
+        className={cn('flex h-max min-h-full flex-col', flush ? 'gap-0' : 'gap-6', className)}
         {...props}
       >
         {children}
@@ -821,10 +853,14 @@ MessageScrollerContent.displayName = 'MessageScrollerContent';
 export type MessageScrollerItemProps = React.HTMLAttributes<HTMLDivElement> & {
   messageId?: string;
   scrollAnchor?: boolean;
+  /** Keeps the item rendered while it is off screen, so it has its real height: a transcript that keeps the
+   * reading position when older turns are prepended, or a row that measures its own columns. By default an
+   * off-screen item skips its rendering (`content-visibility: auto`) and stands in at an estimated height. */
+  renderOffscreen?: boolean;
 };
 
 export const MessageScrollerItem = React.forwardRef<HTMLDivElement, MessageScrollerItemProps>(
-  ({ className, messageId, scrollAnchor = false, ...props }, ref) => {
+  ({ className, messageId, scrollAnchor = false, renderOffscreen = false, ...props }, ref) => {
     // Optional, unlike the other slots: the same row renderer is reused outside a
     // scroller (draft pages, previews), where there is simply nothing to register.
     const registerItem = React.useContext(MessageScrollerActionsContext)?.registerItem;
@@ -850,7 +886,8 @@ export const MessageScrollerItem = React.forwardRef<HTMLDivElement, MessageScrol
         // content-visibility contains painting. Reserve room for a 2px outline + 2px offset,
         // and compensate with negative margins so message alignment and spacing stay unchanged.
         className={cn(
-          '-m-1 min-w-0 shrink-0 p-1 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]',
+          '-m-1 min-w-0 shrink-0 p-1 [contain-intrinsic-size:auto_10rem]',
+          renderOffscreen ? '[content-visibility:visible]' : '[content-visibility:auto]',
           className,
         )}
         {...props}

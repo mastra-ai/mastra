@@ -149,6 +149,7 @@ export class MessageMerger {
               ...existingCallPart.toolInvocation,
               step: part.toolInvocation.step,
               state: 'result',
+              approval: part.toolInvocation.approval ?? existingCallPart.toolInvocation.approval,
               result: part.toolInvocation.result,
               args: {
                 ...existingCallPart.toolInvocation.args,

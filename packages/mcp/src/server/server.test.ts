@@ -141,7 +141,15 @@ describe('MCPServer', () => {
         id: 'ask_helper',
         name: 'ask_helper',
         toolType: 'agent',
-        inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            message: { type: 'string' },
+            threadId: { type: 'string' },
+            resourceId: { type: 'string' },
+          },
+          required: ['message'],
+        },
       });
 
       const requestContext = new RequestContext();

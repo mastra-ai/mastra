@@ -890,7 +890,7 @@ export function createVariableResolutionWorkflows(ctx: WorkflowCreatorContext) {
         await setState({ phase: 'analyzing' });
         return { tone: 'cheerful' };
       },
-      inputSchema: z.object({}),
+      inputSchema: z.object({ city: z.string() }),
       outputSchema: z.object({ tone: z.string() }),
     });
     const workflow = createWorkflow({
@@ -921,7 +921,7 @@ export function createVariableResolutionWorkflows(ctx: WorkflowCreatorContext) {
     const middleStep = createStep({
       id: 'middle-step',
       execute: async () => ({ unrelated: true }),
-      inputSchema: z.object({}),
+      inputSchema: z.object({ value: z.object({ nested: z.string() }) }),
       outputSchema: z.object({ unrelated: z.boolean() }),
     });
     const workflow = createWorkflow({

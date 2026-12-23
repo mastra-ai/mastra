@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe } from 'vitest';
-import { PostgresStore } from '../..';
 import { describeNestedRestartCases } from '../../../../../../packages/core/src/workflows/test-utils/nested-restart-cases';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 // Postgres stores snapshots as JSON: an `undefined` value doesn't survive it.

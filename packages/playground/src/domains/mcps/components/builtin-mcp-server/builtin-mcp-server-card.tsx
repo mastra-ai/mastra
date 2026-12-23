@@ -54,11 +54,14 @@ export function BuiltinMcpServerCard({ descriptor }: { descriptor: Descriptor })
 function BuiltinMcpServerFrame({ status, children }: { status?: ReactNode; children: ReactNode }) {
   return (
     <Card role="region" aria-label="Mastra (built-in) MCP server">
-      <CardHeader className="flex-row flex-wrap items-center gap-3 space-y-0 border-b border-border">
-        <CardTitle className="shrink-0">Mastra (built-in)</CardTitle>
-        {status}
+      <CardHeader variant="bar">
+        {/* On a narrow card the status drops under the title. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <CardTitle className="shrink-0">Mastra (built-in)</CardTitle>
+          {status}
+        </div>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">{children}</CardContent>
+      <CardContent>{children}</CardContent>
     </Card>
   );
 }
@@ -135,7 +138,7 @@ function EnabledContent({ descriptor }: { descriptor: EnabledDescriptor }) {
           Endpoint
         </Txt>
         <div className="flex items-center justify-between gap-3 rounded-lg bg-muted py-2 pr-2 pl-3">
-          <Txt as="span" font="mono" className="min-w-0 break-all">
+          <Txt as="span" font="mono" wrap="anywhere" className="min-w-0">
             {url}
           </Txt>
           <CopyButton tooltip="Copy MCP endpoint URL" content={url} />

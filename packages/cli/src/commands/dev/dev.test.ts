@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { posix, win32 } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const devBundlerConstructorSpy = vi.hoisted(() => vi.fn());
@@ -343,7 +344,27 @@ describe('dev command - inspect flag behavior', () => {
   });
 
   describe('inspect flag with custom host:port', () => {
-    it('should pass --inspect=0.0.0.0:9229 when inspect is "0.0.0.0:9229"', async () => {
+    it.each([
+      [
+        'should pass --inspect=0.0.0.0:9229 when inspect is "0.0.0.0:9229"',
+        '0.0.0.0:9229',
+        false,
+        '--inspect=0.0.0.0:9229',
+      ],
+      ['should pass --inspect=9230 when inspect is "9230"', '9230', false, '--inspect=9230'],
+      [
+        'should pass --inspect=localhost:9230 when inspect is "localhost:9230"',
+        'localhost:9230',
+        false,
+        '--inspect=localhost:9230',
+      ],
+      [
+        'should pass --inspect-brk=0.0.0.0:9229 when inspectBrk is "0.0.0.0:9229"',
+        false,
+        '0.0.0.0:9229',
+        '--inspect-brk=0.0.0.0:9229',
+      ],
+    ] as const)('%s', async (_title, inspect, inspectBrk, expected) => {
       const { dev } = await import('./dev');
 
       await dev({
@@ -351,8 +372,8 @@ describe('dev command - inspect flag behavior', () => {
         root: process.cwd(),
         tools: undefined,
         env: undefined,
-        inspect: '0.0.0.0:9229',
-        inspectBrk: false,
+        inspect,
+        inspectBrk,
         customArgs: undefined,
         https: false,
         debug: false,
@@ -362,73 +383,7 @@ describe('dev command - inspect flag behavior', () => {
       const callArgs = execaMock.mock.calls[0];
       const commands = callArgs[1] as string[];
 
-      expect(commands).toContain('--inspect=0.0.0.0:9229');
-    });
-
-    it('should pass --inspect=9230 when inspect is "9230"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: '9230',
-        inspectBrk: false,
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect=9230');
-    });
-
-    it('should pass --inspect=localhost:9230 when inspect is "localhost:9230"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: 'localhost:9230',
-        inspectBrk: false,
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect=localhost:9230');
-    });
-
-    it('should pass --inspect-brk=0.0.0.0:9229 when inspectBrk is "0.0.0.0:9229"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: false,
-        inspectBrk: '0.0.0.0:9229',
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect-brk=0.0.0.0:9229');
+      expect(commands).toContain(expected);
     });
   });
 
@@ -823,4 +778,116 @@ describe('dev command - Ctrl-C shutdown', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
+});
+
+describe('dev command - platform-specific --dir resolution', () => {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  type PathImplementation = Pick<typeof import('node:path'), 'join' | 'resolve' | 'isAbsolute'>;
+
+  let cwdSpy: { mockRestore: () => void } | undefined;
+  let priorListeners: Map<string, Function[]>;
+
+  const loadDev = (implementation: PathImplementation) => {
+    vi.doMock('node:path', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:path')>();
+      return {
+        ...actual,
+        join: implementation.join,
+        resolve: implementation.resolve,
+        isAbsolute: implementation.isAbsolute,
+      };
+    });
+    vi.doMock('node:fs/promises', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        mkdir: vi.fn().mockResolvedValue(undefined),
+        writeFile: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+    return import('./dev');
+  };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    priorListeners = new Map(signals.map(signal => [signal, process.listeners(signal)]));
+  });
+
+  afterEach(() => {
+    for (const signal of signals) {
+      for (const listener of process.listeners(signal)) {
+        if (!priorListeners.get(signal)!.includes(listener)) {
+          process.removeListener(signal, listener);
+        }
+      }
+    }
+    priorListeners.clear();
+    cwdSpy?.mockRestore();
+    cwdSpy = undefined;
+    devBundlerConstructorSpy.mockReset();
+    vi.doUnmock('node:path');
+    vi.doUnmock('node:fs/promises');
+    vi.resetModules();
+  });
+
+  const pathCases = [
+    {
+      name: 'POSIX paths',
+      implementation: posix,
+      base: '/workspace/project',
+      root: '/different/root',
+      cases: [
+        ['src/mastra', '/workspace/project/src/mastra'],
+        ['/opt/mastra', '/opt/mastra'],
+      ],
+    },
+    {
+      name: 'Windows paths',
+      implementation: win32,
+      base: 'C:\\project',
+      root: 'D:\\root',
+      cases: [
+        ['src\\mastra', 'C:\\project\\src\\mastra'],
+        ['C:\\project\\src\\mastra', 'C:\\project\\src\\mastra'],
+        ['D:\\other\\mastra', 'D:\\other\\mastra'],
+        ['\\\\server\\share\\mastra', '\\\\server\\share\\mastra'],
+      ],
+    },
+  ];
+
+  for (const { name, implementation, base, root, cases } of pathCases) {
+    describe(name, () => {
+      for (const [dir, expected] of cases) {
+        it(`resolves ${dir} without rebasing it on --root`, async () => {
+          const stopAfterToolDiscovery = new Error('stop after tool discovery');
+          const getAllToolPaths = vi.fn((_mastraDir: string) => {
+            throw stopAfterToolDiscovery;
+          });
+          devBundlerConstructorSpy.mockImplementation(function (this: { getAllToolPaths: unknown }) {
+            this.getAllToolPaths = getAllToolPaths;
+          });
+          cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(base);
+
+          const { dev } = await loadDev(implementation);
+          await expect(
+            dev({
+              dir,
+              root,
+              tools: [],
+              env: undefined,
+              inspect: false,
+              inspectBrk: false,
+              customArgs: undefined,
+              https: false,
+              debug: false,
+            }),
+          ).rejects.toThrow(stopAfterToolDiscovery);
+
+          expect(getAllToolPaths).toHaveBeenCalledOnce();
+          expect(getAllToolPaths.mock.calls[0]?.[0]).toBe(expected);
+        });
+      }
+    });
+  }
 });

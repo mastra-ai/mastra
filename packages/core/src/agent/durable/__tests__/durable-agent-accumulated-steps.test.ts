@@ -6,7 +6,8 @@
  * snapshot holds one copy (in `value`) instead of one per step payload. Runs
  * persisted before that change keep them in step payloads and must finish that
  * way. A run stored in one workflow storage version finishes in it after the
- * agent starts storing new runs in the other.
+ * agent starts storing new runs in the other. The run's constants (system
+ * messages, tool metadata, AGENT_RUN span) moved to workflow state the same way.
  */
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
@@ -238,6 +239,39 @@ describe('DurableAgent step records', () => {
     for (const snapshot of writes) {
       expect(snapshot.value).not.toHaveProperty('accumulatedSteps');
     }
+  });
+
+  it('finishes a run started before its constants moved to workflow state', async () => {
+    const model = createModel();
+    const { workflows, load, resumeToFinish } = await suspendAtApproval({ model, storageVersion: 1 });
+    // Differs from the agent's instructions, so the next request shows which one the step restored.
+    const baseline = [{ role: 'system', content: 'The system message the run started with.' }];
+
+    // Rewrite the suspended run into the shape persisted before the move: the iteration state
+    // carries the run's constants, workflow state has none of them.
+    for (const workflowName of [DurableStepIds.AGENTIC_LOOP, DurableStepIds.AGENTIC_EXECUTION]) {
+      const run = await load(workflowName);
+      const snapshot = structuredClone(run.snapshot as WorkflowRunState);
+      const { toolsMetadata } = snapshot.value;
+      expect(toolsMetadata).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'approvalTool' })]));
+      // The loop run parked on the nested run also stores the state that run started from.
+      const startState = (snapshot.context as any)[DurableStepIds.AGENTIC_EXECUTION]?.suspendPayload?.__workflow_meta
+        ?.startState;
+      for (const state of [snapshot.value, startState ?? {}]) {
+        delete state.initialUntaggedSystemMessages;
+        delete state.toolsMetadata;
+      }
+      if (workflowName === DurableStepIds.AGENTIC_EXECUTION) {
+        snapshot.context.input = { ...snapshot.context.input, initialUntaggedSystemMessages: baseline, toolsMetadata };
+      }
+      await workflows.persistWorkflowSnapshot({ workflowName, runId: run.runId, snapshot });
+    }
+
+    const finish = await resumeToFinish();
+    expect(finish.text).toBe('done');
+    const lastPrompt = model.doStreamCalls.at(-1)!.prompt;
+    expect(lastPrompt).toContainEqual(baseline[0]);
+    expect(lastPrompt).not.toContainEqual({ role: 'system', content: 'Use the tools.' });
   });
 
   it.each([

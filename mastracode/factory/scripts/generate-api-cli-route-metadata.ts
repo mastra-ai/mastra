@@ -73,12 +73,14 @@ export function inferFactoryResponseShape(responseSchema: JsonSchema | undefined
 
   const properties = schemaRecord(resolved?.properties) ?? {};
   const propertyNames = Object.keys(properties);
+  const required = Array.isArray(resolved?.required) ? resolved.required : [];
   const paginationProperty = 'page' in properties ? 'page' : 'pagination' in properties ? 'pagination' : undefined;
   const listProperty = Object.entries(properties).find(
     ([, property]) => schemaType(schemaRecord(property), responseSchema) === 'array',
   )?.[0];
 
-  if (listProperty && (paginationProperty || propertyNames.length <= 2)) {
+  // Optional properties do not count: a list response stays a list when it gains one.
+  if (listProperty && (paginationProperty || required.length <= 2)) {
     return { kind: 'object-property', listProperty, ...(paginationProperty ? { paginationProperty } : {}) };
   }
   if (resolved?.additionalProperties && propertyNames.length === 0) return { kind: 'record' };

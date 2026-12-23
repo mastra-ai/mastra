@@ -1,5 +1,5 @@
-import { analytics } from '../..';
 import type { CLI_ORIGIN } from '../../analytics';
+import { analytics } from '../../index';
 import { init } from '../init/init';
 import type { Editor } from '../init/mcp-docs-server-install';
 import { checkAndInstallCoreDeps, checkForPkgJson, interactivePrompt } from '../init/utils';

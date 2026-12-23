@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
+import { UniqueViolationError } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { IntegrationStorage } from '../../storage/domains/integrations/base.js';
+import { createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
 import {
   listMergeRequestSubscriptions,
   listMergeRequestSubscriptionsForThread,
@@ -14,6 +18,8 @@ import {
   unsubscribeFromMergeRequest,
 } from './subscriptions.js';
 import type { GitLabSubscriptionStorage, SubscribeToMergeRequestInput } from './subscriptions.js';
+
+const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 
 describe('GitLab merge-request subscription store', () => {
   let backend: LibSQLFactoryStorage;
@@ -163,5 +169,77 @@ describe('GitLab merge-request subscription store', () => {
     const rows = await storage.subscriptions.listByTarget(mergeRequestTargetKey(baseInput));
     expect(rows.map(row => row.status)).toEqual(['merged', 'merged']);
     expect(await listMergeRequestSubscriptions({ ...baseInput, changeRequestId: '18' }, storage)).toHaveLength(1);
+  });
+});
+
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitLab merge request subscribe on %s', backend => {
+  /**
+   * A GitLab subscription handle on real storage, closed when the test ends. On Postgres each call
+   * gets its own schema, dropped when the test ends, so parallel test files never race to create
+   * the same table on a fresh database.
+   */
+  async function openStorage(): Promise<GitLabSubscriptionStorage> {
+    const factoryStorage =
+      backend === 'postgres'
+        ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+        : new LibSQLFactoryStorage({ id: 'gitlab-subscriptions-test', url: ':memory:' });
+    const integrations = factoryStorage.registerDomain(new IntegrationStorage());
+    await factoryStorage.init();
+    onTestFinished(() => factoryStorage.close());
+    return integrations.forIntegration('gitlab');
+  }
+
+  /** A subscribe input for a merge request and session no other test uses. */
+  function freshInput(): SubscribeToMergeRequestInput {
+    const sessionId = `session-${randomUUID()}`;
+    return {
+      orgId: `org-${randomUUID()}`,
+      host: 'gitlab.example.com',
+      projectId: randomUUID(),
+      projectPath: 'acme/app',
+      projectRepositoryId: 'project-a',
+      installationExternalId: 'direct',
+      changeRequestId: '17',
+      sessionId,
+      ownerId: 'user-a',
+      resourceId: 'resource-a',
+      threadId: sessionId,
+      source: 'auto-create-change-request',
+    };
+  }
+
+  it('keeps one row when the same session subscribes twice at once', async () => {
+    const storage = await openStorage();
+    const input = freshInput();
+
+    const [first, second] = await Promise.all([
+      subscribeToMergeRequest(input, storage),
+      subscribeToMergeRequest(input, storage),
+    ]);
+
+    expect(second.id).toBe(first.id);
+    expect(await storage.subscriptions.listByTarget(mergeRequestTargetKey(input))).toHaveLength(1);
+  });
+
+  it("reopens and unsubscribes the session's row recorded under another resource, out of another organization's reach", async () => {
+    const storage = await openStorage();
+    const input = freshInput();
+    const moved = { ...input, resourceId: 'resource-b' };
+    const otherOrg = { ...input, orgId: `org-${randomUUID()}` };
+    const first = await subscribeToMergeRequest(input, storage);
+    await retireMergeRequestSubscription(first.id, 'merged', storage);
+
+    const again = await subscribeToMergeRequest(moved, storage);
+    await expect(subscribeToMergeRequest(otherOrg, storage)).rejects.toBeInstanceOf(UniqueViolationError);
+    await unsubscribeFromMergeRequest(otherOrg, storage);
+
+    expect([again.id, again.status]).toEqual([first.id, 'open']);
+    const rows = await storage.subscriptions.listByTarget(mergeRequestTargetKey(input));
+    expect(rows.map(row => [row.id, row.orgId, row.resourceId, row.status])).toEqual([
+      [first.id, input.orgId, input.resourceId, 'open'],
+    ]);
+
+    await unsubscribeFromMergeRequest(moved, storage);
+    expect(await storage.subscriptions.listByTarget(mergeRequestTargetKey(input))).toEqual([]);
   });
 });

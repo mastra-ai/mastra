@@ -156,7 +156,7 @@ export class QdrantFilterTranslator extends BaseFilterTranslator<QdrantVectorFil
       return node;
     }
 
-    if (this.isPrimitive(node)) {
+    if (this.isPrimitive(node) || node instanceof Date) {
       if (node === null) {
         return { is_null: { key: fieldKey } };
       }
@@ -211,6 +211,21 @@ export class QdrantFilterTranslator extends BaseFilterTranslator<QdrantVectorFil
     // Let handleFieldConditions handle it via the _specialNot path
     if (firstKey === '$not' && fieldKey) {
       return null;
+    }
+
+    // Mixed logical and field keys at the same level must be combined with AND.
+    // Without this, a logical key in any position drops or corrupts its siblings.
+    if (entries.length > 1) {
+      const isLogicalEntry = ([key]: [string, any]) =>
+        this.isLogicalOperator(key) && !this.isCustomOperator(key) && !(key === '$not' && fieldKey);
+      const hasLogical = entries.some(isLogicalEntry);
+      const hasField = entries.some(([key]) => !this.isLogicalOperator(key));
+
+      if (hasLogical && hasField) {
+        return {
+          must: entries.map(([key, value]) => this.translateNode({ [key]: value } as QdrantVectorFilter, true)),
+        };
+      }
     }
 
     if (firstKey && this.isLogicalOperator(firstKey) && !this.isCustomOperator(firstKey)) {
@@ -447,4 +462,14 @@ export class QdrantFilterTranslator extends BaseFilterTranslator<QdrantVectorFil
     }
     return range;
   }
+}
+
+/** Whether a translated filter has no effective conditions, so Qdrant would apply it to every point. */
+export function matchesEveryPoint(filter: any): boolean {
+  return Object.entries(filter ?? {}).every(([clause, conditions]) => {
+    if (!Array.isArray(conditions)) return false;
+    if (clause === 'must') return conditions.every(matchesEveryPoint);
+    if (clause === 'should') return conditions.length === 0 || conditions.some(matchesEveryPoint);
+    return clause === 'must_not' && conditions.length === 0;
+  });
 }

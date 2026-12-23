@@ -12,7 +12,6 @@
  * record simply makes the run unknown, so callers are refused.
  */
 import type { MastraServerCache } from '../../cache/base';
-import { RUN_LOG_TTL_MS } from '../../events/topics';
 
 /**
  * - `running`: a process is executing the run and listens for abort requests.
@@ -46,10 +45,20 @@ export interface AgentRunRecordTarget {
   agentId: string;
   resourceId?: string;
   threadId?: string;
+  /** Other records of the run that authorize replay, deleted with this one. */
+  replayKeys?: string[];
 }
 
-/** Lifetime of a record. Matches the stream log so ownership never outlives the history it guards by more than one write. */
-export const AGENT_RUN_RECORD_TTL_MS = RUN_LOG_TTL_MS;
+/**
+ * Lifetime of a running or suspended run's record. Deliberately much longer
+ * than the stream log's retention: the record is a single small key, and it is
+ * what lets any replica authorize `observe()`/abort/resume on a run parked
+ * overnight on a tool approval — long after its replay log expired (the log
+ * is recreated with later indices and observers resync; see
+ * `MastraServerCache.listPushIndexed`). A finished run's record is deleted by
+ * run cleanup; this lifetime bounds it when cleanup never runs.
+ */
+export const AGENT_RUN_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const agentRunRecordKey = (agentId: string, runId: string): string => `agent.run.${agentId}.${runId}`;
 
@@ -99,15 +108,30 @@ export interface DurableReplayOwner {
 export const durableReplayOwnerKey = (agentId: string, runId: string): string =>
   `agent.durable.replay-owner.${agentId}.${runId}`;
 
+/**
+ * Replay owner written by a process that produces a run's output, next to the frames it caches. A process that runs
+ * a durable run's steps keeps those frames in its own cache, which the starting process's record never reaches when
+ * caches are per process. Kept apart from the owner record so it never stands in for its status or publisher.
+ */
+export const durableReplayProducerKey = (agentId: string, runId: string): string =>
+  `agent.durable.replay-producer.${agentId}.${runId}`;
+
+export async function writeDurableReplayProducer(cache: MastraServerCache, owner: DurableReplayOwner): Promise<void> {
+  await cache.set(durableReplayProducerKey(owner.agentId, owner.runId), owner, AGENT_RUN_RECORD_TTL_MS);
+}
+
 /** Legacy records grant replay access only, never execution status, abort, or cleanup authority. */
 export async function readDurableReplayOwner(
   cache: MastraServerCache,
   agentId: string,
   runId: string,
 ): Promise<DurableReplayOwner | undefined> {
-  const value = await cache.get(durableReplayOwnerKey(agentId, runId));
-  if (!value || typeof value !== 'object') return undefined;
-  const owner = value as Partial<DurableReplayOwner>;
-  if (owner.agentId !== agentId || owner.runId !== runId) return undefined;
-  return { agentId, runId, resourceId: owner.resourceId, threadId: owner.threadId };
+  for (const key of [durableReplayOwnerKey(agentId, runId), durableReplayProducerKey(agentId, runId)]) {
+    const value = await cache.get(key);
+    if (!value || typeof value !== 'object') continue;
+    const owner = value as Partial<DurableReplayOwner>;
+    if (owner.agentId !== agentId || owner.runId !== runId) continue;
+    return { agentId, runId, resourceId: owner.resourceId, threadId: owner.threadId };
+  }
+  return undefined;
 }

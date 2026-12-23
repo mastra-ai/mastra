@@ -59,10 +59,15 @@ describe('buildComparisonRows', () => {
       const [baseline, contender] = rows()[0].sides;
 
       expect(baseline.scores).toEqual([
-        { scorerId: 'accuracy', value: 0.5, reason: 'Missing the country' },
-        { scorerId: 'relevancy', value: 0.9, reason: null },
+        { scorerId: 'accuracy', scorerName: 'accuracy', value: 0.5, reason: 'Missing the country' },
+        { scorerId: 'relevancy', scorerName: 'relevancy', value: 0.9, reason: null },
       ]);
-      expect(contender.scores[0]).toEqual({ scorerId: 'accuracy', value: 0.9, reason: 'Complete answer' });
+      expect(contender.scores[0]).toEqual({
+        scorerId: 'accuracy',
+        scorerName: 'accuracy',
+        value: 0.9,
+        reason: 'Complete answer',
+      });
     });
 
     it('computes the baseline to contender delta per scorer on the contender side', () => {
@@ -113,7 +118,12 @@ describe('buildComparisonRows', () => {
       const [, , challenger] = threeWayRows()[0].sides;
 
       expect(challenger.comment).toBe('Challenger matches the baseline');
-      expect(challenger.scores[0]).toEqual({ scorerId: 'accuracy', value: 0.6, reason: 'Close enough' });
+      expect(challenger.scores[0]).toEqual({
+        scorerId: 'accuracy',
+        scorerName: 'accuracy',
+        value: 0.6,
+        reason: 'Close enough',
+      });
     });
   });
 

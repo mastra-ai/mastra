@@ -91,6 +91,41 @@ export interface MCPServerRequest<TSuspend = unknown, TResume = unknown> {
   suspendPayload?: TSuspend;
 }
 
+/** The argument being completed and the values of arguments the client has already resolved. */
+export interface MCPServerCompletionRequest {
+  /** The argument (prompt argument or URI template variable) being completed. */
+  argument: { name: string; value: string };
+  /** Earlier arguments of the same prompt or template, by name. */
+  context?: { arguments?: Record<string, string> };
+  extra: MCPRequestHandlerExtra;
+  requestContext: RequestContext;
+}
+
+/**
+ * Suggestions for an argument, ranked by relevance. At most 100 values are sent; extra
+ * values are dropped and `hasMore` is set.
+ */
+export interface MCPServerCompletion {
+  values: string[];
+  /** Total number of matches, which may exceed the values returned. */
+  total?: number;
+  /** Whether more matches exist beyond the values returned. Implied when `total` exceeds the values sent. */
+  hasMore?: boolean;
+}
+
+/** Completes an argument of a listed prompt (`ref/prompt`). */
+export type MCPServerPromptCompleteCallback = (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>;
+
+/**
+ * Completes a variable of a listed resource template (`ref/resource`). `uri` is the template's `uriTemplate`,
+ * even when the client referenced the template by a concrete URI that matches it.
+ */
+export type MCPServerResourceCompleteCallback = (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>;
+
 /** Content for an MCP resource, either text or binary (base64-encoded). */
 export type MCPServerResourceContent = { text?: string } | { blob?: string };
 
@@ -107,6 +142,12 @@ export type MCPServerResources = {
     requestContext: RequestContext;
   }) => Promise<ResourceTemplateType[]>;
   /**
+   * Suggests values for a variable of one of the caller's `resourceTemplates`
+   * (`completion/complete` with a `ref/resource`). Setting it, or `prompts.complete`,
+   * declares the `completions` capability.
+   */
+  complete?: MCPServerResourceCompleteCallback;
+  /**
    * Shape of the answer a suspended `getResourceContent` expects. Required for
    * `suspend` to be usable; it must describe a flat object of primitives because it
    * becomes the form the client fills in.
@@ -122,6 +163,12 @@ export type MCPServerPromptMessagesCallback = (
 export type MCPServerPrompts = {
   listPrompts: (params: { extra: MCPRequestHandlerExtra; requestContext: RequestContext }) => Promise<Prompt[]>;
   getPromptMessages?: MCPServerPromptMessagesCallback;
+  /**
+   * Suggests values for an argument of one of the caller's listed prompts
+   * (`completion/complete` with a `ref/prompt`). Setting it, or `resources.complete`,
+   * declares the `completions` capability.
+   */
+  complete?: MCPServerPromptCompleteCallback;
   /** Shape of the answer a suspended `getPromptMessages` expects; see `MCPServerResources.resumeSchema`. */
   resumeSchema?: StandardSchemaWithJSON;
 };

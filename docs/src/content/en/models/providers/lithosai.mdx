@@ -7,7 +7,7 @@ description: "Browse LithosAI model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/lithosai.svg" alt="LithosAI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />LithosAI
 
-Access 3 LithosAI models through Mastra's model router. Authentication is handled automatically using the `LITHOSAI_API_KEY` environment variable.
+Access 6 LithosAI models through Mastra's model router. Authentication is handled automatically using the `LITHOSAI_API_KEY` environment variable.
 
 Learn more in the [LithosAI documentation](https://docs.lithosai.com).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -53,7 +53,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 1.2
   },
@@ -65,7 +65,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.25,
     "outputCost": 2
   },
@@ -77,9 +77,45 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.35,
     "outputCost": 2.8
+  },
+  {
+    "model": "lithosai/zai-org/GLM-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.05,
+    "outputCost": 4.4
+  },
+  {
+    "model": "lithosai/zai-org/GLM-5.3-Flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "lithosai/zai-org/GLM-5.3-Flash-ultra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.3,
+    "outputCost": 1
   }
 ]}
 />
@@ -96,6 +132,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.lithosai.cloud/v1",
     id: "lithosai/deepseek-ai/DeepSeek-V4.1-Flash",
@@ -115,10 +152,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "lithosai/deepseek-ai/DeepSeek-V4.1-Flash-ultra"
+      ? "lithosai/zai-org/GLM-5.3-Flash-ultra"
       : "lithosai/deepseek-ai/DeepSeek-V4.1-Flash";
   }
 });

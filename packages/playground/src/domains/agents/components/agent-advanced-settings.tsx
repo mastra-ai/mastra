@@ -214,7 +214,7 @@ export const AgentAdvancedSettingsBody = ({ canEdit = true }: AgentAdvancedSetti
           </Field>
         </div>
 
-        <Field invalid={Boolean(error)} className="gap-1">
+        <Field invalid={Boolean(error)}>
           <div className="flex items-center justify-between">
             <FieldLabel>Provider Options</FieldLabel>
 

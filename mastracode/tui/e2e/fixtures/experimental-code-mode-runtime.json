@@ -1,0 +1,34 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the real Code Mode program.",
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_real_code_mode",
+            "name": "execute",
+            "arguments": {
+              "code": "const out = await tools['execute_command']({ description: 'Print the marker', command: 'echo code-mode-e2e-marker' });\nconsole.log('shell finished');\nreturn { printed: String(out).includes('code-mode-e2e-marker') };"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true,
+        "toolCallId": "call_real_code_mode"
+      },
+      "response": {
+        "content": "Real Code Mode program finished."
+      }
+    }
+  ]
+}

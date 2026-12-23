@@ -1,9 +1,7 @@
 /**
  * Session-scoped markers for the `/onboarding` page (`EmptyFactoryState`).
  * The draft and open section survive full-page OAuth redirects
- * (GitHub/Linear) so the flow can resume where it left off. The
- * create-Factory wizard uses separate keys (`useCreateFactoryFlow`) so
- * the two flows never collide.
+ * (GitHub/Linear) so the flow can resume where it left off.
  *
  * Every write also stamps `updated-at`: resumability is time-bound so a stale
  * tab (or markers written by an older version of the flow) can never trap the
@@ -54,8 +52,11 @@ const connectionSchema = z.object({ providerId: z.string(), method: z.enum(['api
 const modelChoiceSchema = connectionSchema.extend({ modelId: z.string().min(1) });
 // An empty model id keeps a connected provider before a model is explicitly picked.
 const draftModelSchema = connectionSchema.extend({ modelId: z.string() });
-const draftSchema = z.object({
-  repository: repositorySchema.optional(),
+const draftFields = z.object({
+  /** The repositories picked in Codebase, in pick order. Every one is linked to the new Factory. */
+  repositories: z.array(repositorySchema).optional(),
+  /** Optional custom name for the new Factory; defaults from the selected repositories when omitted or blank. */
+  name: z.string().max(200).optional(),
   /** Set once the user leaves Work by Continue or Skip. */
   workConfirmed: z.boolean().optional(),
   /**
@@ -67,13 +68,22 @@ const draftSchema = z.object({
   model: draftModelSchema.optional(),
   personal: draftModelSchema.optional().catch(undefined),
 });
+// A draft stored before multi-repository setup held a single `repository`; read it as a one-item list.
+const draftSchema = z.preprocess(value => {
+  if (!value || typeof value !== 'object' || !('repository' in value)) return value;
+  const { repository, ...rest } = value as { repository?: unknown; repositories?: unknown };
+  if (rest.repositories !== undefined || repository === undefined) return rest;
+  return { ...rest, repositories: [repository] };
+}, draftFields);
+
+const repositoriesSchema = z.array(repositorySchema).min(1);
 
 /** Only the active preset's choices are submitted; cached choices from other presets are stripped. */
 export const completeOnboardingSchema = z.discriminatedUnion('modelScope', [
-  z.object({ repository: repositorySchema, modelScope: z.literal('factory'), model: modelChoiceSchema }),
-  z.object({ repository: repositorySchema, modelScope: z.literal('user'), personal: modelChoiceSchema }),
+  z.object({ repositories: repositoriesSchema, modelScope: z.literal('factory'), model: modelChoiceSchema }),
+  z.object({ repositories: repositoriesSchema, modelScope: z.literal('user'), personal: modelChoiceSchema }),
   z.object({
-    repository: repositorySchema,
+    repositories: repositoriesSchema,
     modelScope: z.literal('hybrid'),
     model: modelChoiceSchema,
     personal: modelChoiceSchema,
@@ -82,11 +92,11 @@ export const completeOnboardingSchema = z.discriminatedUnion('modelScope', [
 
 export type CompleteOnboardingSetup = z.infer<typeof completeOnboardingSchema>;
 
-/** A draft field Create still needs: the repository, the company model, or the personal model. */
-export type OnboardingMissingField = 'repository' | 'model' | 'personal';
+/** A draft field Create still needs: the repositories, the company model, or the personal model. */
+export type OnboardingMissingField = 'repositories' | 'model' | 'personal';
 
 function isMissingField(key: unknown): key is OnboardingMissingField {
-  return key === 'repository' || key === 'model' || key === 'personal';
+  return key === 'repositories' || key === 'model' || key === 'personal';
 }
 
 /** Whether Create can run and, if not, which fields block it, read from the schema that gates it. */
@@ -130,7 +140,18 @@ export function onboardingModelPlan(setup: CompleteOnboardingSetup): {
   };
 }
 
-export type OnboardingDraft = z.infer<typeof draftSchema>;
+export type OnboardingDraft = z.infer<typeof draftFields>;
+
+/**
+ * The Factory name suggested for a selection: the repository's name for one, the shared owner when
+ * several belong to one account, otherwise the first pick's name.
+ */
+export function defaultFactoryName(repositories: readonly SourceControlRepository[]): string | undefined {
+  const [first] = repositories;
+  if (!first) return undefined;
+  if (repositories.length === 1) return first.name;
+  return repositories.every(repository => repository.owner === first.owner) ? first.owner : first.name;
+}
 export type OnboardingModelScope = NonNullable<OnboardingDraft['modelScope']>;
 export type OnboardingDraftModel = NonNullable<OnboardingDraft['model']>;
 

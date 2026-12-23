@@ -100,7 +100,9 @@ describe('Knowledge tools with tampered or forged run scopes', () => {
 
     const result = await agent.generate('go', { maxSteps: 3, memory: { thread: 'm-1', resource: 'member' } });
 
-    expect(toolErrors(result)).toEqual(['Knowledge page "org:self" not found.']);
+    expect(toolErrors(result)).toEqual([
+      'Knowledge page "org:self" not found or not readable. Check the reference and your held scopes and access. Use knowledge_read without a page to list your held scopes and access.',
+    ]);
     expect(await allPages(knowledge)).toEqual([]);
   });
 

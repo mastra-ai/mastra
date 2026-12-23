@@ -9,15 +9,30 @@ import { logPlatformError } from './logging.js';
  */
 export type PlatformConnectOption = ConnectClient | ConnectClientConfig;
 
+/** A failed platform call, as the failure logger sees it. */
+export interface PlatformRequestFailure {
+  method: string;
+  path: string;
+  status: number;
+}
+
+export interface PlatformConnectClientOptions {
+  /** Failures that are expected answers rather than errors, so they are not logged. They still throw. */
+  isExpectedFailure?: (failure: PlatformRequestFailure) => boolean;
+}
+
 /**
  * Builds the Connect client a Platform integration talks to the platform
  * through. A client passed in is used as-is; otherwise failed platform calls
  * are logged to stderr, as Factory has always done.
  */
-export function createPlatformConnectClient(option?: PlatformConnectOption): ConnectClient {
+export function createPlatformConnectClient(
+  option?: PlatformConnectOption,
+  options: PlatformConnectClientOptions = {},
+): ConnectClient {
   if (option instanceof ConnectClient) return option;
   const fetchImpl = option?.fetch ?? ((input, init) => globalThis.fetch(input, init));
-  return new ConnectClient({ ...option, fetch: withFailureLogging(fetchImpl) });
+  return new ConnectClient({ ...option, fetch: withFailureLogging(fetchImpl, options.isExpectedFailure) });
 }
 
 /**
@@ -49,26 +64,6 @@ export function connectProxyFetch(connect: ConnectClient): typeof globalThis.fet
   };
 }
 
-/**
- * Calls a platform route that answers with a redirect and returns its
- * `Location`. Any other answer throws a {@link MastraConnectError}.
- */
-export async function platformRedirectLocation(
-  connect: ConnectClient,
-  method: ConnectRequestMethod,
-  path: string,
-): Promise<string> {
-  const response = await connect.fetchRaw(method, path);
-  const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-  if (location) return location;
-  const detail = (await response.text().catch(() => '')).trim() || undefined;
-  throw new MastraConnectError(
-    'platform_error',
-    `Platform request failed (${response.status}) while calling ${method} ${path.split('?', 1)[0]}: expected a redirect.`,
-    { status: response.status, source: 'platform', ...(detail ? { detail } : {}) },
-  );
-}
-
 /** The HTTP status of a failed platform or proxied provider call. */
 export function platformErrorStatus(error: unknown): number | undefined {
   return error instanceof MastraConnectError ? error.status : undefined;
@@ -88,7 +83,10 @@ export function platformRetryDelayMs(error: unknown, fallbackMs: number): number
   return fallbackMs;
 }
 
-function withFailureLogging(fetchImpl: typeof globalThis.fetch): typeof globalThis.fetch {
+function withFailureLogging(
+  fetchImpl: typeof globalThis.fetch,
+  isExpectedFailure?: PlatformConnectClientOptions['isExpectedFailure'],
+): typeof globalThis.fetch {
   return async (input, init) => {
     const method = init?.method ?? 'GET';
     const path = requestPath(input);
@@ -107,7 +105,11 @@ function withFailureLogging(fetchImpl: typeof globalThis.fetch): typeof globalTh
       throw error;
     }
     // Redirects are answers here: legacy GitHub install and authorize routes reply with one.
-    if (!response.ok && (response.status < 300 || response.status >= 400)) {
+    if (
+      !response.ok &&
+      (response.status < 300 || response.status >= 400) &&
+      !isExpectedFailure?.({ method, path, status: response.status })
+    ) {
       logPlatformError('Platform API request failed', {
         method,
         path,

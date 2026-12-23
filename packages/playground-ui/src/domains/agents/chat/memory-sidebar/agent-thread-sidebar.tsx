@@ -6,13 +6,12 @@ import { useMemoryFeatureFlags } from './use-memory-feature-flags';
 import { useMemorySidebarTab } from './use-memory-sidebar-tab';
 import { useEntityRequestContext } from '@/domains/request-context/hooks/use-entity-request-context';
 import { Button } from '@/ds/components/Button';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronTopMedium } from '@/ds/icons/central/IconChevronTopMedium';
 import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -68,7 +67,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
           >
             <Icon className="size-3 shrink-0" />
             {value !== undefined && (
-              <Txt as="span" variant="meta" className="tabular-nums">
+              <Txt as="span" variant="meta" numeric>
                 {value}
               </Txt>
             )}
@@ -82,7 +81,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
 
 function MemorySidebarSkeleton() {
   return (
-    <div data-testid="memory-sidebar-skeleton" className="flex size-full min-h-0 flex-col gap-2.5 p-3">
+    <div data-testid="memory-sidebar-skeleton" className="flex size-full min-h-0 flex-col gap-3 p-3">
       <Skeleton className="h-3 w-28" />
       <Skeleton className="h-3 w-20" />
       <Skeleton className="h-3 w-24" />
@@ -185,11 +184,7 @@ export function AgentThreadSidebar({
           </Txt>
         </span>
         {canExpand ? (
-          showMemory ? (
-            <IconChevronDownMedium className="size-icon-md shrink-0 text-muted-foreground" />
-          ) : (
-            <IconChevronTopMedium className="size-icon-md shrink-0 text-muted-foreground" />
-          )
+          <DisclosureChevron direction="up" open={showMemory} tone="muted" className="size-icon-md" />
         ) : undefined}
       </span>
 
@@ -247,7 +242,7 @@ export function AgentThreadSidebar({
       ) : undefined}
     </>
   );
-  const summaryClassName = 'w-full shrink-0 bg-transparent px-3 py-2.5 text-left';
+  const summaryClassName = 'w-full shrink-0 bg-transparent p-3 text-left';
 
   return (
     <div className="flex size-full min-h-0 flex-col overflow-hidden">

@@ -2,8 +2,8 @@
   --notice-subtle: var(--card);
   --notice-edge: transparent;
   --notice-ink: var(--foreground);
-  --notice-tint: 35%;
-  --notice-fill: color-mix(in oklab, var(--notice-subtle) var(--notice-tint), var(--card));
+  /* The tone's subtle token is already the soft tint over a card, so the fill takes it as is. */
+  --notice-fill: var(--notice-subtle);
   --notice-semantic-rim: inset 0 0 0 0 transparent;
   --notice-shadow: var(--notice-semantic-rim), inset 0 0 0 1px var(--surface-rim), var(--elevation-raised);
 }
@@ -34,9 +34,4 @@
 
 html.light :where([data-slot='notice'], .mastra-toaster [data-sonner-toast]) {
   --notice-semantic-rim: inset 0 0 0 1px color-mix(in srgb, var(--notice-edge) 12%, transparent);
-}
-
-html:not(.light)
-  :where([data-slot='notice'][data-tone='success'], .mastra-toaster [data-sonner-toast][data-type='success']) {
-  --notice-tint: 30%;
 }

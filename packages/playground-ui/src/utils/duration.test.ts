@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, formatDurationPrecise, formatElapsed } from './duration';
+import { formatDuration, formatDurationPrecise, formatElapsed, formatTimecode } from './duration';
 
 describe('formatDuration', () => {
   describe('when the duration is valid', () => {
@@ -53,5 +53,20 @@ describe('formatElapsed', () => {
     expect(formatElapsed(0)).toBe('0.0s');
     expect(formatElapsed(3240)).toBe('3.2s');
     expect(formatElapsed(65_000)).toBe('65.0s');
+  });
+});
+
+describe('formatTimecode', () => {
+  it('reads minutes and seconds under an hour', () => {
+    expect(formatTimecode(0)).toBe('0:00');
+    expect(formatTimecode(65_900)).toBe('1:05');
+  });
+
+  it('adds hours from an hour up', () => {
+    expect(formatTimecode(3_725_000)).toBe('1:02:05');
+  });
+
+  it('clamps a negative position to zero', () => {
+    expect(formatTimecode(-500)).toBe('0:00');
   });
 });

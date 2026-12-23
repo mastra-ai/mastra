@@ -2,6 +2,7 @@ import type { ChatCompletionRequest, LLMock } from '@copilotkit/aimock';
 import { createOpenAI } from '@ai-sdk/openai-v5';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
+import type { Processor } from '../../../../processors';
 import { createSharedAgent, describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
 import { SCENARIO_MODEL_ID } from '../types';
 
@@ -126,6 +127,45 @@ describeForAllEngines('AIMock loop scenario: structuring model error strategy an
     expect(chunks?.filter(c => c.type === 'error')).toEqual([]);
     expect(structuringRequests(llm).length).toBeGreaterThan(0);
   });
+
+  // Plain forwards structured-output chunks past the output processors, with or without a
+  // structuring model. The durable engines publish them marked processed, so no reader runs the
+  // processors over them either (COR-1547).
+  it.each([{ structuring: false }, { structuring: true }])(
+    'keeps object chunks away from output processors (structuring model: $structuring)',
+    async ({ structuring }) => {
+      const llm = getMock();
+      const seen: string[] = [];
+      const countObjectChunks: Processor = {
+        id: 'count-object-chunks',
+        processOutputStream: async ({ part }) => {
+          if (part.type === 'object' || part.type === 'object-result') seen.push(part.type);
+          return part;
+        },
+      };
+
+      const { output, chunks } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'Come up with an innovative solution for reducing food waste in restaurants.',
+        collectChunks: true,
+        agentOutputProcessors: [countObjectChunks],
+        structuredOutput: structuring ? { schema: ideaSchema, model: structuringModel(llm) } : { schema: ideaSchema },
+        fixtures: m => {
+          if (structuring) {
+            m.on({ endpoint: 'chat', predicate: req => !isStructuring(req) }, { content: IDEA_PROSE });
+            m.on({ endpoint: 'chat', predicate: isStructuring }, { content: JSON.stringify(IDEA) });
+          } else {
+            m.on({ endpoint: 'chat' }, { content: JSON.stringify(IDEA) });
+          }
+        },
+      });
+
+      expect(await output.object).toEqual(IDEA);
+      expect(chunks.filter(chunk => chunk.type === 'object-result')).toHaveLength(1);
+      expect(seen).toEqual([]);
+    },
+  );
 
   it.each([
     { jsonPromptInjection: true, responseFormat: undefined, injected: true },

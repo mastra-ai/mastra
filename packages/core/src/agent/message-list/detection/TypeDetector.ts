@@ -1,12 +1,20 @@
 import type { Message as AIV4Message, UIMessage as UIMessageV4 } from '@internal/ai-sdk-v4';
 
 import type { MastraDBMessage, MastraMessageV1 } from '../state/types';
-import type { AIV5Type, AIV6Type, AIV7Type, AIV7ForwardCompatibleUIMessage, CoreMessageV4 } from '../types';
+import type {
+  AIV5Type,
+  AIV6Type,
+  AIV7Type,
+  AIV7ForwardCompatibleUIMessage,
+  CoreMessageV4,
+  SimpleChatMessage,
+} from '../types';
 
 /**
  * Type representing all possible message input formats
  */
 export type MessageInput =
+  | SimpleChatMessage
   | AIV7Type.UIMessage
   | AIV7ForwardCompatibleUIMessage
   | AIV7Type.ModelMessage
@@ -232,7 +240,13 @@ export class TypeDetector {
    * Check if a message has AIV6-only core characteristics.
    */
   static hasAIV6CoreMessageCharacteristics(
-    msg: CoreMessageV4 | AIV5Type.ModelMessage | AIV6Type.ModelMessage | AIV7Type.ModelMessage | AIV4Message,
+    msg:
+      | SimpleChatMessage
+      | CoreMessageV4
+      | AIV5Type.ModelMessage
+      | AIV6Type.ModelMessage
+      | AIV7Type.ModelMessage
+      | AIV4Message,
   ): msg is AIV6Type.ModelMessage {
     if ('parts' in msg || !Array.isArray(msg.content)) return false;
 
@@ -253,6 +267,7 @@ export class TypeDetector {
    */
   static hasAIV5CoreMessageCharacteristics(
     msg:
+      | SimpleChatMessage
       | CoreMessageV4
       | AIV6Type.ModelMessage
       | AIV5Type.ModelMessage

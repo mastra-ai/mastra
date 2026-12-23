@@ -1,6 +1,18 @@
-import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeIndexRecord,
+} from '@internal/core/knowledge-compat';
+import {
+  checkIndexRequest,
+  matchesIndexVersions,
+  INDEX_MANIFEST,
+  createKnowledgePagesCoreLoader,
+  KNOWLEDGE_PAGES_SCHEMA_VERSION,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeStorage } from '@mastra/core/storage';
+import { KnowledgeStorage, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
 import type { KnowledgePageStore } from '@mastra/core/storage';
 
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
@@ -12,10 +24,11 @@ const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () =
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeMongoDB extends KnowledgeStorage {
-  static readonly MANAGED_COLLECTIONS = Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS);
+  static readonly MANAGED_COLLECTIONS = [...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS), INDEX_MANIFEST];
 
   readonly #connector: MongoDBConnector;
   readonly #pages: MongoKnowledgePages;
+  #supportsExpectedParent = false;
 
   constructor(config: MongoDBDomainConfig) {
     super();
@@ -32,6 +45,68 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     });
   }
 
+  async #manifest() {
+    if (!this.#supportsExpectedParent)
+      throw new KnowledgeUnsupportedCapabilityError(
+        'index records',
+        'Knowledge index records require MongoDB transactions.',
+      );
+    const collection = await this.#connector.getCollection(INDEX_MANIFEST);
+    return collection.db.collection<KnowledgeIndexRecord & { _id: string }>(collection.collectionName);
+  }
+  override async readIndexRecords(input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
+    checkIndexRequest(input);
+    const collection = await this.#manifest();
+    const rows = await collection
+      .find({ _id: { $in: input.keys.map(key => `${input.namespace}/${key}`) } }, { projection: { _id: 0 } })
+      .toArray();
+    const byKey = new Map(rows.map(row => [row.key, row]));
+    return input.keys.flatMap(key => byKey.get(key) ?? []);
+  }
+  override async listIndexRecords(input: KnowledgeIndexList): Promise<KnowledgeIndexRecord[]> {
+    checkIndexRequest(input);
+    const collection = await this.#manifest();
+    const start = `${input.namespace}/${input.prefix}`;
+    return collection
+      .find(
+        { _id: { $gte: start, $lt: start + '~', $gt: `${input.namespace}/${input.after ?? ''}` } },
+        { projection: { _id: 0 } },
+      )
+      .sort({ _id: 1 })
+      .limit(input.limit)
+      .toArray();
+  }
+  override async commitIndexRecords(input: KnowledgeIndexCommit) {
+    checkIndexRequest(input);
+    const collection = await this.#manifest();
+    return this.#connector.withTransaction(async session => {
+      if (!session) throw new KnowledgeUnsupportedCapabilityError('index records');
+      const prefix = `${input.namespace}/`;
+      // Serialize absent-key checks as well as updates. The lock row is outside the key range.
+      await collection.updateOne(
+        { _id: prefix },
+        { $set: { version: crypto.randomUUID(), key: '', value: '' } },
+        { upsert: true, session },
+      );
+      const rows = await collection
+        .find({ _id: { $in: input.changes.map(c => prefix + c.key) } }, { session })
+        .toArray();
+      if (!matchesIndexVersions(input, rows)) return false;
+      if (!input.changes.length) return true;
+      await collection.bulkWrite(
+        input.changes.map(({ key, value }) => {
+          const filter = { _id: prefix + key };
+          return value === null
+            ? { deleteOne: { filter } }
+            : {
+                updateOne: { filter, update: { $set: { key, value, version: crypto.randomUUID() } }, upsert: true },
+              };
+        }),
+        { session },
+      );
+      return true;
+    });
+  }
   override getCapabilities() {
     return {
       ...super.getCapabilities(),
@@ -39,11 +114,16 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsIndexRecords: this.#supportsExpectedParent,
+      supportsExpectedParent: this.#supportsExpectedParent,
     } as const;
   }
 
   async init(): Promise<void> {
+    this.#supportsExpectedParent = false;
     await this.#pages.init();
+    this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
   override async inspectSchema() {
@@ -56,6 +136,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   async dangerouslyClearAll(): Promise<void> {
     await this.#pages.clearAll();
+    if (this.#supportsExpectedParent) await (await this.#manifest()).deleteMany({});
   }
 
   override materializeScope(
@@ -173,6 +254,11 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
   }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
+  }
 
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],
@@ -190,6 +276,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pages.countChildPages(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(

@@ -31,13 +31,13 @@ new MastraPlatformExporter(config?: MastraPlatformExporterConfig)
 
 <PropertiesTable
   props={[
-  {
-    name: 'config',
-    type: 'MastraPlatformExporterConfig',
-    description: 'Configuration options',
-    required: false,
-  },
-]}
+    {
+      name: 'config',
+      type: 'MastraPlatformExporterConfig',
+      description: 'Configuration options',
+      required: false,
+    },
+  ]}
 />
 
 ## `MastraPlatformExporterConfig`
@@ -60,8 +60,13 @@ interface MastraPlatformExporterConfig extends BaseExporterConfig {
   /** Maximum retry attempts for collector batches. Default: 3 */
   maxRetries?: number
 
-  /** Mastra Observability access token (from env or config) */
-  accessToken?: string
+  /**
+   * Mastra Observability access token.
+   * A string is captured at construction. A function is called before every
+   * request and is not cached by the exporter, so a long-lived host can rotate
+   * a short-lived token.
+   */
+  accessToken?: string | (() => string | Promise<string>)
 
   /** Project ID for project-scoped collector routes (letters, numbers, hyphens, underscores) */
   projectId?: string
@@ -132,13 +137,13 @@ Only `SPAN_ENDED` tracing events are exported. `SPAN_STARTED` and `SPAN_UPDATED`
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'TracingEvent',
-    description: 'The tracing event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'TracingEvent',
+      description: 'The tracing event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the tracing event has been accepted for buffering or ignored.
@@ -155,13 +160,13 @@ Every `LogEvent` passed to this handler is buffered and exported to the logs end
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'LogEvent',
-    description: 'The log event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'LogEvent',
+      description: 'The log event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the log event has been accepted for buffering.
@@ -178,13 +183,13 @@ Every `MetricEvent` passed to this handler is buffered and exported to the metri
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'MetricEvent',
-    description: 'The metric event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'MetricEvent',
+      description: 'The metric event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` after the metric event has been accepted for buffering.
@@ -199,13 +204,13 @@ Schedules a score for export using the [feedback and score delivery](#feedback-a
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'ScoreEvent',
-    description: 'The score event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'ScoreEvent',
+      description: 'The score event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` when the event has been scheduled or ignored. Call `flush()` to wait for pending deliveries, because this return value doesn't confirm delivery.
@@ -220,13 +225,13 @@ Schedules feedback for export using the [feedback and score delivery](#feedback-
 
 <PropertiesTable
   props={[
-  {
-    name: 'event',
-    type: 'FeedbackEvent',
-    description: 'The feedback event to export',
-    required: true,
-  },
-]}
+    {
+      name: 'event',
+      type: 'FeedbackEvent',
+      description: 'The feedback event to export',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>` when the event has been scheduled or ignored. Call `flush()` to wait for pending deliveries, because this return value doesn't confirm delivery.

@@ -20,6 +20,8 @@ describe('createSkill', () => {
     expect(skill.scripts).toEqual([]);
     expect(skill.assets).toEqual([]);
     expect(skill.__referenceContents).toEqual({});
+    expect(skill.__scriptContents).toEqual({});
+    expect(skill.__assetContents).toEqual({});
   });
 
   it('includes reference keys and contents', () => {
@@ -57,34 +59,59 @@ describe('createSkill', () => {
     expect(skill.metadata).toEqual({ category: 'testing', priority: 'high' });
   });
 
-  it('throws on invalid skill name', () => {
+  it.each([
+    ['throws on invalid skill name', 'INVALID_NAME', 'Bad name.', 'Invalid skill "INVALID_NAME"'],
+    ['throws on empty description', 'test-skill', '', 'Invalid skill "test-skill"'],
+    ['throws on name with consecutive hyphens', 'bad--name', 'A test skill.', 'Invalid skill "bad--name"'],
+  ] as const)('%s', (_title, name, description, expected) => {
     expect(() =>
       createSkill({
-        name: 'INVALID_NAME',
-        description: 'Bad name.',
+        name,
+        description,
         instructions: 'Instructions.',
       }),
-    ).toThrow('Invalid skill "INVALID_NAME"');
+    ).toThrow(expected);
   });
 
-  it('throws on empty description', () => {
-    expect(() =>
-      createSkill({
-        name: 'test-skill',
-        description: '',
-        instructions: 'Instructions.',
-      }),
-    ).toThrow('Invalid skill "test-skill"');
+  it('lists bundled scripts and assets', () => {
+    const skill = createSkill({
+      name: 'release',
+      description: 'Publishes a release.',
+      instructions: 'Publish.',
+      scripts: { 'publish.sh': 'pnpm publish' },
+      assets: { 'brand/logo.png': new Uint8Array([1, 2, 3]) },
+    });
+
+    expect(skill.scripts).toEqual(['publish.sh']);
+    expect(skill.assets).toEqual(['brand/logo.png']);
   });
 
-  it('throws on name with consecutive hyphens', () => {
-    expect(() =>
-      createSkill({
-        name: 'bad--name',
-        description: 'A test skill.',
-        instructions: 'Instructions.',
-      }),
-    ).toThrow('Invalid skill "bad--name"');
+  it.each([
+    ['an absolute path', { references: { '/etc/passwd': 'x' } }, 'references: "/etc/passwd"'],
+    ['a parent-directory segment', { scripts: { '../escape.sh': 'x' } }, 'scripts: "../escape.sh"'],
+    ['an empty segment', { assets: { 'a//b.png': 'x' } }, 'assets: "a//b.png"'],
+    ['a trailing slash', { references: { 'dir/': 'x' } }, 'references: "dir/"'],
+    ['a backslash parent segment', { scripts: { '..\\escape.sh': 'x' } }, 'scripts: "..\\escape.sh"'],
+    [
+      'a drive-letter absolute path',
+      { assets: { 'C:/logo.png': 'x' } },
+      'assets: "C:/logo.png" must be a relative file path',
+    ],
+    ['a backslash separator', { references: { 'guides\\setup.md': 'x' } }, 'must use / to separate directories'],
+    [
+      'a path that is both a file and a directory',
+      { references: { guides: 'x', 'guides/setup.md': 'y' } },
+      'references: "guides" is both a file and a directory',
+    ],
+    [
+      'a directory listed before the file of the same name',
+      { assets: { 'brand/logo.png': 'y', brand: 'x' } },
+      'assets: "brand" is both a file and a directory',
+    ],
+  ] as const)('rejects a bundled file key with %s', (_title, files, expected) => {
+    expect(() => createSkill({ name: 'bad-files', description: 'Bad files.', instructions: 'x', ...files })).toThrow(
+      expected,
+    );
   });
 });
 

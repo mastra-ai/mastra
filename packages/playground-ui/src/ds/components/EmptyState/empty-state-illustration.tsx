@@ -60,13 +60,13 @@ export function EmptyStateIllustration({ name }: { name: EmptyStateIllustrationN
   const Art = artByName[name];
 
   return (
-    <div className="mb-5 w-30 max-w-full text-foreground group-data-[tone=error]/empty-state:text-destructive-indicator">
+    <div className="mb-4 w-30 max-w-full text-foreground group-data-[tone=error]/empty-state:text-destructive-indicator">
       <svg
         viewBox="0 0 120 120"
         fill="none"
         aria-hidden="true"
         data-illustration={name}
-        className="block aspect-square h-auto w-full"
+        className="line-art block aspect-square h-auto w-full"
       >
         <mask id={`${id}-frame`} maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="120">
           <circle cx="60" cy="60" r="60" fill="white" />

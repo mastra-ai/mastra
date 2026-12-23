@@ -78,7 +78,7 @@ describe('Validation Error Hook', () => {
       expect(response.status).toBe(422);
       const data = await response.json();
       expect(data).toEqual({ ok: false, source: 'custom' });
-      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'body');
+      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'body', expect.anything());
     });
 
     it('should use custom hook response for query validation errors', async () => {
@@ -105,7 +105,7 @@ describe('Validation Error Hook', () => {
       expect(response.status).toBe(422);
       const data = await response.json();
       expect(data).toEqual({ ok: false, type: 'query_error' });
-      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'query');
+      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'query', undefined);
     });
 
     it('should use custom hook response for path validation errors', async () => {
@@ -132,7 +132,7 @@ describe('Validation Error Hook', () => {
       expect(response.status).toBe(422);
       const data = await response.json();
       expect(data).toEqual({ ok: false, type: 'path_error' });
-      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'path');
+      expect(hook).toHaveBeenCalledWith(expect.any(z.ZodError), 'path', undefined);
     });
 
     it('should fall back to default when hook returns undefined', async () => {
@@ -191,7 +191,7 @@ describe('Validation Error Hook', () => {
       expect(response.status).toBe(418);
       const data = await response.json();
       expect(data).toEqual({ source: 'route' });
-      expect(routeHook).toHaveBeenCalledWith(expect.any(z.ZodError), 'body');
+      expect(routeHook).toHaveBeenCalledWith(expect.any(z.ZodError), 'body', expect.anything());
       expect(serverHook).not.toHaveBeenCalled();
     });
 

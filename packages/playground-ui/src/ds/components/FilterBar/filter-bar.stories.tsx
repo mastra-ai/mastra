@@ -74,7 +74,7 @@ const FIELDS: FilterBarField[] = [
 ];
 
 const meta: Meta = {
-  title: 'Composite/FilterBar',
+  title: 'Design System/Composite/FilterBar',
   parameters: {
     layout: 'padded',
     docs: {
@@ -246,13 +246,7 @@ export const CustomLayout: Story = {
     ]);
     return (
       <div className="grid gap-2">
-        <FilterBar
-          fields={FIELDS}
-          operators={DEFAULT_FILTER_OPERATORS}
-          value={items}
-          onValueChange={setItems}
-          className="rounded-lg"
-        >
+        <FilterBar fields={FIELDS} operators={DEFAULT_FILTER_OPERATORS} value={items} onValueChange={setItems}>
           <FilterBar.Input placeholder="Add a filter" />
         </FilterBar>
         <div className="flex flex-wrap items-center gap-1">

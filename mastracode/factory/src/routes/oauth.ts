@@ -10,10 +10,15 @@
  * can start a flow with `{ scope: 'org' }` to share the credential with the
  * whole org. Local mode writes to the file-backed `AuthStorage`.
  *
+ * A provider can hold several subscriptions (two Claude Max plans, say):
+ * `{ addAccount: true }` signs in one more, `{ accountId }` signs in again to
+ * that one, and a start without either behaves as it did before.
+ *
  * Tokens never leave the server; responses only carry flow metadata (URLs,
  * user codes, poll delays).
  */
 
+import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import { nextPollDelayMs } from '@mastra/code-sdk/auth/device-code';
 import { completeAnthropicLogin, startAnthropicLogin } from '@mastra/code-sdk/auth/providers/anthropic';
 import {
@@ -26,18 +31,27 @@ import { pollCodexDeviceLogin, startCodexDeviceLogin } from '@mastra/code-sdk/au
 import type { CodexDeviceLoginPending } from '@mastra/code-sdk/auth/providers/openai-codex';
 import { pollXAIDeviceLogin, startXAIDeviceLogin } from '@mastra/code-sdk/auth/providers/xai';
 import type { XAIDeviceLoginPending } from '@mastra/code-sdk/auth/providers/xai';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import type { OAuthCredentials } from '@mastra/code-sdk/auth/types';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
-import { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
-import type { LoginCredentialScope, LoginSessionKind, LoginSessionRow } from '../storage/domains/credentials/base.js';
+import { providerDisplayName } from '../provider-display-name.js';
+import { ModelCredentialsStorage, OAuthAccountLimitError } from '../storage/domains/credentials/base.js';
+import type {
+  AddAccountOptions,
+  AlreadyHeldAccount,
+  LoginAccountTarget,
+  LoginCredentialScope,
+  LoginSessionKind,
+  LoginSessionRow,
+} from '../storage/domains/credentials/base.js';
 import { getAuthProviderId, resolveCredentialContext } from './provider-credentials.js';
 import type { CredentialContext } from './provider-credentials.js';
 import { loose, Route } from './route.js';
-import type { RouteDependencies } from './route.js';
+import type { RouteAuth, RouteDependencies } from './route.js';
 
 /** Lifetime of a paste-code session (Anthropic gives no explicit expiry). */
 const PASTE_CODE_TTL_MS = 10 * 60 * 1000;
@@ -196,34 +210,91 @@ async function loadOwnedSession({
   return session;
 }
 
-/** Persist completed OAuth credentials — user-scoped unless the flow was started org-wide. */
+function readAccountTarget(body: Record<string, unknown>): LoginAccountTarget | undefined {
+  if (body.addAccount === true) return { add: true };
+  if (typeof body.accountId === 'string') return { accountId: body.accountId };
+  return undefined;
+}
+
+/** Who the subscription belongs to, when the provider can tell. Only a label, so a lookup failure never fails the sign-in. */
+async function accountLabel(authProviderId: string, credentials: OAuthCredentials): Promise<string | undefined> {
+  return getOAuthProvider(authProviderId)
+    ?.getAccountLabel?.(credentials)
+    .catch(() => undefined);
+}
+
+/** The sign-in dialogs show this message as it is. */
+function accountLimitReached(provider: string) {
+  return {
+    error: 'account_limit_reached',
+    message: `${providerDisplayName(provider)} already holds ${MAX_OAUTH_ACCOUNTS_PER_PROVIDER} accounts. Remove one to add another.`,
+  };
+}
+
+/**
+ * Persist completed OAuth credentials — user-scoped unless the flow was
+ * started org-wide — onto the subscription the flow was started for.
+ * Stores nothing and says so when it would be one subscription too many.
+ */
 async function persistOAuthCredential({
   ctx,
   provider,
-  scope,
+  session,
   credentials,
   authStorage,
   onCredentialsChanged,
 }: {
   ctx: CredentialContext;
   provider: string;
-  scope: LoginCredentialScope | undefined;
+  session: Pick<LoginSessionRow, 'credentialScope' | 'accountTarget'>;
   credentials: OAuthCredentials;
   authStorage: AuthStorage | undefined;
   onCredentialsChanged: (tenant: { orgId: string; userId?: string }) => void;
-}): Promise<void> {
+}): Promise<{ alreadySignedIn?: { label?: string } } | 'account_limit_reached'> {
   const authProviderId = getAuthProviderId(provider);
+  const target = session.accountTarget;
   if (ctx.mode === 'tenant') {
+    const scope = session.credentialScope ?? 'user';
     const tenant = { orgId: ctx.orgId, ...(scope === 'org' ? {} : { userId: ctx.userId }) };
-    await ctx.storage.setCredential(tenant, authProviderId, {
-      type: 'oauth',
-      ...credentials,
-    });
+    // A start that names no subscription comes from a client that knows one per provider.
+    const replace: AddAccountOptions['replace'] = !target ? 'first' : 'accountId' in target ? target : undefined;
+    const label = await accountLabel(authProviderId, credentials);
+    let held: AlreadyHeldAccount | undefined;
+    try {
+      held = await ctx.storage.addAccount(
+        tenant,
+        authProviderId,
+        { type: 'oauth', ...credentials },
+        { ...(label ? { label } : {}), ...(replace ? { replace } : {}) },
+      );
+    } catch (error) {
+      if (error instanceof OAuthAccountLimitError) return 'account_limit_reached';
+      throw error;
+    }
     onCredentialsChanged(tenant);
-    return;
+    return held ? { alreadySignedIn: held.label ? { label: held.label } : {} } : {};
   }
   if (!authStorage) throw new Error('Credential storage is not available');
-  await authStorage.addAccount(authProviderId, credentials);
+  if (!target) {
+    await authStorage.addAccount(authProviderId, credentials);
+    return {};
+  }
+  authStorage.reload();
+  const heldIds = new Set(authStorage.listAccounts(authProviderId).map(account => account.id));
+  const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
+  // As in tenant mode, a subscription already held under another account renews that one, and one
+  // whose aimed account was removed while the flow ran becomes a new one. The store decides both
+  // from the read it writes, so another instance's write can't make this overwrite the aimed account.
+  const stored = await authStorage.addAccount(authProviderId, credentials, {
+    activate: false,
+    ...(replaceAccountId ? { replaceAccountId, renewHeld: true } : {}),
+  });
+  if (stored.id === replaceAccountId) return {};
+  // Leaving the aimed account in place means the store renewed the one holding this subscription,
+  // even if another instance added that one after this route listed the accounts.
+  const aimedKept = authStorage.listAccounts(authProviderId).some(account => account.id === replaceAccountId);
+  if (!aimedKept && !heldIds.has(stored.id)) return {};
+  return { alreadySignedIn: stored.label ? { label: stored.label } : {} };
 }
 
 async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
@@ -233,6 +304,24 @@ async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
   } catch {
     return {};
   }
+}
+
+const ACCOUNT_LABEL_MAX = 80;
+
+/** The tenant a request about one subscription targets: `?scope=org` reaches a shared org subscription (admin-only). */
+async function accountTenant(
+  c: Context,
+  auth: RouteAuth,
+  ctx: { orgId: string; userId: string },
+  action: 'remove' | 'rename',
+): Promise<{ orgId: string; userId?: string } | { response: Response }> {
+  if (c.req.query('scope') !== 'org') return { orgId: ctx.orgId, userId: ctx.userId };
+  if (!(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
+    return {
+      response: c.json({ error: 'forbidden', message: `Only org admins can ${action} an org-wide sign-in` }, 403),
+    };
+  }
+  return { orgId: ctx.orgId };
 }
 
 export interface OAuthRoutesDeps extends RouteDependencies {
@@ -251,6 +340,8 @@ export interface OAuthRoutesDeps extends RouteDependencies {
  *   - `POST   /web/config/providers/:provider/oauth/poll`               — one device-code poll
  *   - `DELETE /web/config/providers/:provider/oauth/session/:sessionId` — cancel a flow
  *   - `DELETE /web/config/providers/:provider/oauth`                    — sign out (caller only)
+ *   - `DELETE /web/config/providers/:provider/oauth/accounts/:accountId` — remove one subscription
+ *   - `PATCH  /web/config/providers/:provider/oauth/accounts/:accountId` — name one subscription
  */
 export class OAuthRoutes extends Route<OAuthRoutesDeps> {
   routes(): ApiRoute[] {
@@ -284,6 +375,14 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ error: 'forbidden', message: 'Only org admins can sign in for the whole org' }, 403);
           }
 
+          // An `accountId` that names nothing would otherwise read as a plain sign-in and replace the first subscription.
+          if ('accountId' in body && (typeof body.accountId !== 'string' || !body.accountId)) {
+            return c.json({ error: 'invalid_account_id', message: 'accountId must be a non-empty string' }, 400);
+          }
+          if (body.addAccount === true && 'accountId' in body) {
+            return c.json({ error: 'invalid_account_target', message: 'Send addAccount or accountId, not both' }, 400);
+          }
+
           let started: OAuthFlowStart;
           try {
             started = await flow.start();
@@ -291,6 +390,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
           }
 
+          const accountTarget = readAccountTarget(body);
           const sessionId = globalThis.crypto.randomUUID();
           const tenant = sessionTenant(ctx);
           await (
@@ -302,6 +402,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             provider,
             kind: flow.kind,
             ...(scope === 'org' && ctx.mode === 'tenant' ? { credentialScope: scope } : {}),
+            ...(accountTarget ? { accountTarget } : {}),
             pending: started.pending,
             expiresAt: new Date(started.expiresAt),
             nextPollAt: started.nextPollMs != null ? new Date(Date.now() + started.nextPollMs) : null,
@@ -366,16 +467,17 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
           }
 
-          await persistOAuthCredential({
+          const outcome = await persistOAuthCredential({
             ctx,
             provider,
-            scope: session.credentialScope,
+            session: claimed,
             credentials,
             authStorage,
             onCredentialsChanged,
           });
           await (await sessionStore(ctx)).deleteLoginSession(sessionId);
-          return c.json({ status: 'complete', ok: true });
+          if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
+          return c.json({ status: 'complete', ok: true, ...outcome });
         },
       }),
 
@@ -438,16 +540,17 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           }
 
           if (result.status === 'complete') {
-            await persistOAuthCredential({
+            const outcome = await persistOAuthCredential({
               ctx,
               provider,
-              scope: session.credentialScope,
+              session: claimed,
               credentials: result.credentials,
               authStorage,
               onCredentialsChanged,
             });
             await (await sessionStore(ctx)).deleteLoginSession(sessionId);
-            return c.json({ status: 'complete', ok: true });
+            if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
+            return c.json({ status: 'complete', ok: true, ...outcome });
           }
 
           if (result.status === 'failed') {
@@ -508,6 +611,74 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
+        },
+      }),
+
+      registerApiRoute('/web/config/providers/:provider/oauth/accounts/:accountId', {
+        method: 'DELETE',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: modelCredentials });
+          if ('response' in ctx) return ctx.response;
+
+          const authProviderId = getAuthProviderId(c.req.param('provider'));
+          const accountId = c.req.param('accountId');
+          if (ctx.mode === 'tenant') {
+            const tenant = await accountTenant(loose(c), auth, ctx, 'remove');
+            if ('response' in tenant) return tenant.response;
+            if (!(await ctx.storage.removeAccount(tenant, authProviderId, accountId))) {
+              return c.json({ error: 'account_not_found' }, 404);
+            }
+            onCredentialsChanged(tenant);
+            return c.json({ ok: true });
+          }
+          if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
+          // Read the file the mutation will read, so the answer matches what it finds.
+          authStorage.reload();
+          if (!authStorage.listAccounts(authProviderId).some(account => account.id === accountId)) {
+            return c.json({ error: 'account_not_found' }, 404);
+          }
+          authStorage.removeAccount(authProviderId, accountId);
+          return c.json({ ok: true });
+        },
+      }),
+
+      registerApiRoute('/web/config/providers/:provider/oauth/accounts/:accountId', {
+        method: 'PATCH',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: modelCredentials });
+          if ('response' in ctx) return ctx.response;
+
+          const body = await readJsonBody(c);
+          // Same shape as a session title, whose rename dialog this shares: runs of whitespace
+          // collapse, and the cap counts code points, so an emoji is one character.
+          const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim() : '';
+          if (!label || [...label].length > ACCOUNT_LABEL_MAX) {
+            return c.json(
+              { error: 'invalid_label', message: `label must be 1 to ${ACCOUNT_LABEL_MAX} characters` },
+              400,
+            );
+          }
+          const authProviderId = getAuthProviderId(c.req.param('provider'));
+          const accountId = c.req.param('accountId');
+          if (ctx.mode === 'tenant') {
+            const tenant = await accountTenant(loose(c), auth, ctx, 'rename');
+            if ('response' in tenant) return tenant.response;
+            if (!(await ctx.storage.renameAccount(tenant, authProviderId, accountId, label))) {
+              return c.json({ error: 'account_not_found' }, 404);
+            }
+            onCredentialsChanged(tenant);
+            return c.json({ ok: true });
+          }
+          if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
+          // Read the file the mutation will read, so the answer matches what it finds.
+          authStorage.reload();
+          if (!authStorage.listAccounts(authProviderId).some(account => account.id === accountId)) {
+            return c.json({ error: 'account_not_found' }, 404);
+          }
+          authStorage.renameAccount(authProviderId, accountId, label);
+          return c.json({ ok: true });
         },
       }),
     ];

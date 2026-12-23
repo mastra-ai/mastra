@@ -7,7 +7,7 @@ import { Textarea } from '../Textarea';
 import { Form } from './form';
 
 const meta: Meta<typeof Form> = {
-  title: 'Elements/Form',
+  title: 'Design System/Elements/Form',
   component: Form,
   decorators: [
     Story => (
@@ -47,6 +47,22 @@ export const Default: Story = {
       <Button type="submit" className="self-start">
         Save
       </Button>
+    </Form>
+  ),
+};
+
+/** `variant="prompt"`: the form is the prompt box, and its border takes the focus colour while its textarea is
+ * focused. */
+export const Prompt: Story = {
+  render: () => (
+    <Form variant="prompt" onSubmit={event => event.preventDefault()}>
+      <Textarea
+        variant="prompt"
+        size="lg"
+        name="prompt"
+        aria-label="Describe your agent"
+        placeholder="Describe your agent"
+      />
     </Form>
   ),
 };

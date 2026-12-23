@@ -1,5 +1,5 @@
 import type { IMastraLogger } from '@mastra/core/logger';
-import type { GetPromptResult, Prompt } from '@modelcontextprotocol/client';
+import type { CompleteResult, GetPromptResult, Prompt } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/client';
 import type { InternalMastraMCPClient } from '../client';
 
@@ -96,6 +96,35 @@ export class PromptClientActions {
    */
   public async get({ name, args }: { name: string; args?: Record<string, any> }): Promise<GetPromptResult> {
     return this.client.getPrompt({ name, args });
+  }
+
+  /**
+   * Asks the server to suggest values for one argument of a prompt (`completion/complete`).
+   *
+   * @param params.name - Name of the prompt
+   * @param params.argument - The argument being completed and what has been typed so far
+   * @param params.context - Values of the prompt's other, already-chosen arguments
+   * @returns At most 100 suggestions, with `total` and `hasMore` when the server sets them
+   * @throws {SdkError} With code `CapabilityNotSupported` when the server doesn't support completions
+   *
+   * @example
+   * ```typescript
+   * const { values } = await client.prompts.complete({
+   *   name: 'code-review',
+   *   argument: { name: 'language', value: 'py' },
+   * });
+   * ```
+   */
+  public async complete({
+    name,
+    argument,
+    context,
+  }: {
+    name: string;
+    argument: { name: string; value: string };
+    context?: { arguments?: Record<string, string> };
+  }): Promise<CompleteResult['completion']> {
+    return this.client.complete({ ref: { type: 'ref/prompt', name }, argument, ...(context ? { context } : {}) });
   }
 
   /**

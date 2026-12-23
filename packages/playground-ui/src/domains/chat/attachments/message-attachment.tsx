@@ -3,7 +3,7 @@ import { PdfPreviewDialog, TxtPreviewDialog } from './attachment-preview-dialog'
 import { attachmentInfo, attachmentName, textAttachment } from './message-attachment-info';
 import { MessageImageAttachment } from './message-image-attachment';
 import { AttachmentCard } from '@/ds/components/AttachmentCard';
-import { isBrowserFetchableUrl } from '@/lib/file';
+import { isBrowserFetchableUrl } from '@/lib/file/schemes';
 
 export interface MessageAttachmentProps {
   type: 'image' | 'document' | 'file';

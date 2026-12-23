@@ -5,8 +5,8 @@ import { useItemPanelKeyboardNav } from '@/lib/keyboard/use-item-panel-keyboard-
 
 export type DatasetItemPanelContextValue = {
   datasetId: string;
+  /** The items to step through with previous/next, as the host loaded them. */
   items: DatasetItem[];
-  isLoadingItems: boolean;
   /** Item id from the active `items/:itemId` child route, if any. */
   currentItemId?: string;
   openItem: (itemId: string) => void;
@@ -16,24 +16,18 @@ export type DatasetItemPanelContextValue = {
   goToNextItem?: () => void;
 };
 
-const DatasetItemPanelContext = createContext<DatasetItemPanelContextValue | null>(null);
+const DatasetItemPanelContext = createContext<DatasetItemPanelContextValue | undefined>(undefined);
 
 export type DatasetItemPanelProviderProps = {
   datasetId: string;
+  /** The items to step through with previous/next, as the host loaded them. */
   items: DatasetItem[];
-  isLoadingItems: boolean;
   /** Item id from the app's `items/:itemId` route, if one is open. */
   currentItemId?: string;
   children: React.ReactNode;
 };
 
-export function DatasetItemPanelProvider({
-  datasetId,
-  items,
-  isLoadingItems,
-  currentItemId,
-  children,
-}: DatasetItemPanelProviderProps) {
+export function DatasetItemPanelProvider({ datasetId, items, currentItemId, children }: DatasetItemPanelProviderProps) {
   const { navigate, paths } = useLinkComponent();
 
   const openItem = useCallback(
@@ -76,14 +70,13 @@ export function DatasetItemPanelProvider({
     () => ({
       datasetId,
       items,
-      isLoadingItems,
       currentItemId,
       openItem,
       close,
       goToPreviousItem,
       goToNextItem,
     }),
-    [datasetId, items, isLoadingItems, currentItemId, openItem, close, goToPreviousItem, goToNextItem],
+    [datasetId, items, currentItemId, openItem, close, goToPreviousItem, goToNextItem],
   );
 
   return <DatasetItemPanelContext.Provider value={value}>{children}</DatasetItemPanelContext.Provider>;

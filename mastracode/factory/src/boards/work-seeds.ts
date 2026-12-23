@@ -1,3 +1,5 @@
+import { ICON_HUES } from '@internal/icons';
+import type { IconAppearance } from '@internal/icons';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workBoard } from './work.js';
@@ -7,6 +9,7 @@ const TRIAGE_PHASE: StoredPhaseInput = {
   key: 'triage',
   name: 'Triage',
   kind: 'working',
+  icon: { name: 'burst', hue: ICON_HUES.orange } satisfies IconAppearance,
   runner: { skill: 'factory-triage', context: 'triage' },
   // A confirmed bug goes to Planning; any other open issue waits in Intake for a person.
   nextPhases: ['intake', 'planning', 'done', 'canceled'],

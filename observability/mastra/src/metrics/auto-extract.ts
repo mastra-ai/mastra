@@ -61,12 +61,10 @@ export function emitTokenMetrics(span: AnySpan, metrics: MetricsContext): void {
  */
 export function emitTokenMetricsForUsage(
   usage: UsageStats,
-  provider: string | undefined,
-  model: string | undefined,
-  usageIncomplete: boolean | undefined,
+  attrs: { provider?: string; model?: string; usageIncomplete?: boolean; serviceTier?: string },
   metrics: MetricsContext,
 ): void {
-  emitUsageMetrics({ provider, model, usageIncomplete } as ModelGenerationAttributes, usage, metrics);
+  emitUsageMetrics(attrs, usage, metrics);
 }
 
 /** Emit all auto-extracted metrics for a live span end. */
@@ -95,6 +93,7 @@ function emitUsageMetrics(
           provider,
           model,
           usage,
+          serviceTier: attrs.serviceTier,
         });
 
         if (isNoMatchingModelResult(metricCosts) && attrs.model && attrs.model !== model) {
@@ -102,6 +101,7 @@ function emitUsageMetrics(
             provider,
             model: attrs.model,
             usage,
+            serviceTier: attrs.serviceTier,
           });
 
           if (!isNoMatchingModelResult(configuredModelCosts)) {

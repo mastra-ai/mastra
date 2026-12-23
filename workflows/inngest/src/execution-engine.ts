@@ -65,6 +65,8 @@ const BUILTIN_ERROR_TYPES = [TypeError, RangeError, ReferenceError, SyntaxError,
 export class InngestExecutionEngine extends DefaultExecutionEngine {
   private inngestStep: BaseContext<Inngest>['step'];
   private inngestAttempts: number;
+  /** A suspension in the failed nested run already ended the spans of the durable agent's segment. */
+  segmentEnded = false;
 
   constructor(
     mastra: Mastra,
@@ -658,7 +660,15 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
 
     try {
       if (isResume) {
-        runId = stepResults[resume?.steps?.[0] ?? '']?.suspendPayload?.__workflow_meta?.runId ?? derivedNestedRunId;
+        // A foreach's own suspend payload names only the first suspended item's child run, so each
+        // item reads the run id from its own record.
+        const suspendMeta = stepResults[resume?.steps?.[0] ?? '']?.suspendPayload?.__workflow_meta;
+        const { foreachIndex } = executionContext;
+        const itemMeta =
+          foreachIndex === undefined
+            ? suspendMeta
+            : suspendMeta?.foreachOutput?.[foreachIndex]?.suspendPayload?.__workflow_meta;
+        runId = itemMeta?.runId ?? derivedNestedRunId;
         const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
         const snapshot: any = await workflowsStore?.loadWorkflowSnapshot({
           workflowName: step.id,
@@ -790,7 +800,12 @@ export class InngestExecutionEngine extends DefaultExecutionEngine {
       // Try to extract runId from error cause or generate new one
       if (errorCause && typeof errorCause === 'object' && 'status' in errorCause && errorCause.status === 'failed') {
         nestedErrorOrigin = coreObservability.getSpanErrorOrigin?.(errorCause);
-        const { __mastraSpanErrorOrigin: _transportOrigin, ...publicResult } = errorCause as Record<string, unknown>;
+        const {
+          __mastraSpanErrorOrigin: _transportOrigin,
+          __mastraSegmentEnded: segmentEnded,
+          ...publicResult
+        } = errorCause as Record<string, unknown>;
+        this.segmentEnded ||= !!segmentEnded;
         result = publicResult as Extract<NestedWorkflowResult, { status: 'failed' }>;
         runId =
           'runId' in errorCause && typeof errorCause.runId === 'string'

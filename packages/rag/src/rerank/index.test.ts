@@ -2,7 +2,7 @@ import { cohere } from '@ai-sdk/cohere';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CohereRelevanceScorer } from './relevance';
 
-import { rerank, rerankWithScorer } from '.';
+import { rerank, rerankWithScorer } from './index';
 
 vi.spyOn(CohereRelevanceScorer.prototype, 'getRelevanceScore').mockImplementation(async () => {
   return 1;

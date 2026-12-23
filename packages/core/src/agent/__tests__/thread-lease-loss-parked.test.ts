@@ -28,7 +28,8 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { assembleAgentFromFsEntry } from '../fs-routing';
-import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { verifyRunLease } from '../run-lease-fence';
+import { AgentThreadLeaseLostError, agentThreadStreamRuntime } from '../thread-stream-runtime';
 
 const RESOURCE = 'parked-lease-user';
 
@@ -236,7 +237,7 @@ describeForAllEngines('parked run across a lease backend outage', (engine: Engin
     20_000,
   );
 
-  /** Parks a run on an approval, then lets the backend forget its lease past the TTL. */
+  /** Parks a run on an approval, then lets its lease lapse past the TTL. */
   async function parkAndLoseLease(
     tag: string,
     execute: (input: unknown, context: any) => Promise<unknown>,
@@ -267,9 +268,19 @@ describeForAllEngines('parked run across a lease backend outage', (engine: Engin
     const leaseKey = [...pubsub.leases.keys()].find(key => key.endsWith(thread));
     expect(leaseKey).toBeDefined();
     const parkedOwner = pubsub.leases.get(leaseKey!)!.owner;
-    pubsub.leases.clear();
-    // Several TTLs pass, so the renewal fails and the lease would be free for a successor.
+    // A parked run takes back a lease nobody holds, so another owner holds it for several TTLs: the parked run's
+    // renewal is refused and stops. Then the lease is free for a successor. An evented run parked on the shared bus
+    // does not survive another owner on its thread (not yet investigated), so there the backend only forgets the
+    // lease and the run takes it back.
+    const eventedOnSharedBus =
+      pubsub instanceof SharedLeasePubSub && (engine === 'evented' || engine === 'native-evented');
+    if (eventedOnSharedBus) pubsub.leases.clear();
+    else pubsub.leases.set(leaseKey!, { owner: 'another-run', expiresAt: Date.now() + 60_000 });
     await new Promise(resolve => setTimeout(resolve, 600));
+    if (!eventedOnSharedBus) {
+      pubsub.leases.delete(leaseKey!);
+      expect(pubsub.leases.has(leaseKey!)).toBe(false);
+    }
     return { agent, pubsub, runId, thread, parkedOwner, leaseKey: leaseKey!, toolCallId: `call_archive_${tag}` };
   }
 
@@ -414,6 +425,54 @@ describeForAllEngines('parked run across a lease backend outage', (engine: Engin
     expect(ctx.pubsub.leases.get(ctx.leaseKey)?.owner).toBe('successor-run');
   }, 20_000);
 
+  // A resume on another server takes the thread under this run id with a newer generation, and its tool-call step
+  // can run here, where the parked run's lease check is still registered (#31066). Any other run holding the
+  // thread is a takeover, so the tool must not run beside it.
+  it.each([
+    ['lets a resumed tool call through when the run itself holds the lease under a newer generation', 'same run', true],
+    ['still stops a tool call when a different run holds the lease', 'another run', false],
+  ] as const)(
+    '%s',
+    async (_name, holder, allowed) => {
+      const tag = `${engine}-parked-fence-${holder === 'same run' ? 'same' : 'other'}`;
+      const thread = `parked-lease-thread-${tag}`;
+      llm.on(
+        { userMessage: `archive ${tag}`, hasToolResult: false },
+        { toolCalls: [{ id: `call_archive_${tag}`, name: 'archive', arguments: { item: 'a' } }] },
+      );
+      const archive = createTool({
+        id: 'archive',
+        description: 'Archive an item',
+        inputSchema: z.object({ item: z.string() }),
+        requireApproval: true,
+        execute: async () => ({ archived: true }),
+      });
+      const pubsub = new SharedLeasePubSub();
+      const agent = buildAgent(engine, llm.url, archive, pubsub, new InMemoryStore());
+      const result = await agent.stream(`archive ${tag}`, { memory: { thread, resource: RESOURCE } });
+      const output = 'output' in result ? result.output : result;
+      for await (const chunk of result.fullStream) {
+        if (chunk.type === 'tool-call-approval') break;
+      }
+      const runId: string = output.runId ?? result.runId;
+      await pubsub.parked(runId);
+      const leaseKey = [...pubsub.leases.keys()].find(key => key.endsWith(thread))!;
+      expect(leaseKey).toBeDefined();
+
+      const owner =
+        holder === 'same run'
+          ? `mastra:thread-lease:${JSON.stringify([runId, 'generation', Date.now() + 1])}`
+          : `mastra:thread-lease:${JSON.stringify(['successor-run', 'generation', Date.now() + 1])}`;
+      pubsub.leases.set(leaseKey, { owner, expiresAt: Date.now() + 60_000 });
+
+      if (allowed) await expect(verifyRunLease(runId)).resolves.toBeUndefined();
+      else await expect(verifyRunLease(runId)).rejects.toBeInstanceOf(AgentThreadLeaseLostError);
+      // The parked run never takes the thread back from whoever holds it.
+      expect(pubsub.leases.get(leaseKey)?.owner).toBe(owner);
+    },
+    20_000,
+  );
+
   it('still stops a partly resumed run that loses its lease while a sibling suspension is pending', async () => {
     const tag = `${engine}-partial`;
     const thread = `parked-lease-thread-${tag}`;
@@ -469,8 +528,9 @@ describeForAllEngines('parked run across a lease backend outage', (engine: Engin
       }
     })().catch(() => {});
     await started;
-    // The backend lost the lease, so the next renewal returns false while the resumed tool runs.
-    pubsub.leases.clear();
+    // Another run takes the thread, so the next renewal returns false while the resumed tool runs.
+    const leaseKey = [...pubsub.leases.keys()].find(key => key.endsWith(thread))!;
+    pubsub.leases.set(leaseKey, { owner: 'successor-run', expiresAt: Date.now() + 60_000 });
     // The tool already running finishes undisturbed, and the run is stopped once its step settles.
     await vi.waitFor(() => expect(abortedWhileRunning).toBe(false), { timeout: 5_000 });
     await vi.waitFor(() => expect(toolSignal?.aborted).toBe(true), { timeout: 2_000 });

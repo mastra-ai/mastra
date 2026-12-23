@@ -76,6 +76,13 @@ export interface OAuthProviderInterface {
   getAccountLabel?(credentials: OAuthCredentials): Promise<string | undefined>;
 
   /**
+   * Optional owner of the subscription behind a set of credentials (an email,
+   * or a GitHub login), read from the credentials themselves. Shown beside an
+   * account the user renamed, so a renamed account still says whose it is.
+   */
+  getAccountOwner?(credentials: OAuthCredentials): string | undefined;
+
+  /**
    * Optional stable identity for the *subscription* behind a set of
    * credentials (e.g. a provider account id or an email), read from the
    * credentials themselves — synchronous and local, so it can be used while

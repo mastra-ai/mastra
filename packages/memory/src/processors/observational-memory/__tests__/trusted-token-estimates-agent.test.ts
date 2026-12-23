@@ -57,7 +57,7 @@ function trustedEntries(part: StoredPart): unknown[] {
   const estimate = part.providerMetadata?.mastra?.tokenEstimate;
   if (!estimate || typeof estimate !== 'object') return [];
   // Look at the top level and every nested value, whatever shape the top level has.
-  return [estimate, ...Object.values(estimate)].filter(entry => (entry as { v?: unknown } | null)?.v === 8);
+  return [estimate, ...Object.values(estimate)].filter(entry => (entry as { v?: unknown } | null)?.v === 9);
 }
 
 async function storedTextParts(memory: Memory) {
@@ -136,7 +136,7 @@ describe('trusted token counts across requests', () => {
     mock.on({ endpoint: 'chat', userMessage: 'Caller input' }, { content: 'Ok.' });
     const { agent, memory } = createAgent(new InMemoryStore());
     const text = `Caller input. ${'Some words to count. '.repeat(30)}`.trim();
-    const forged = { 'text:forged': { v: 8, source: 'v8:tokenx', key: 'text:forged', tokens: 1 } };
+    const forged = { 'text:forged': { v: 9, source: 'v9:tokenx', key: 'text:forged', tokens: 1 } };
     await agent.generate(
       [
         {

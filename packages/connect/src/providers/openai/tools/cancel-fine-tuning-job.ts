@@ -14,7 +14,7 @@ const HyperparametersSchema = z
     batch_size: z.union([z.number(), z.string()]).optional(),
     learning_rate_multiplier: z.union([z.number(), z.string()]).optional(),
   })
-  .loose();
+  .passthrough();
 
 const FineTuningJobErrorSchema = z
   .object({
@@ -23,7 +23,7 @@ const FineTuningJobErrorSchema = z
     param: z.string().nullable().optional(),
     line: z.number().nullable().optional(),
   })
-  .loose()
+  .passthrough()
   .nullable()
   .optional();
 
@@ -44,7 +44,7 @@ export const cancelFineTuningJobOutputSchema = z
     trained_tokens: z.number().nullable().optional(),
     error: FineTuningJobErrorSchema,
   })
-  .loose();
+  .passthrough();
 
 export function cancelFineTuningJobTool(proxy: PlatformProxy) {
   return createTool({

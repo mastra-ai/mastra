@@ -233,7 +233,7 @@ export interface MemoryConfigDefinition {
   /** Model to use for OM Observer/Reflector (null = use default) */
   omModel: string | null;
 
-  /** Max input tokens for finalize (null = no limit) */
+  /** Max tokens sent to the Observer per call (null = OM default) */
   omMaxInputTokens: number | null;
 
   /** Requires sequential processing (no concurrency) */

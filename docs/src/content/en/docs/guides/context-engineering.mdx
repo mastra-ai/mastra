@@ -43,7 +43,7 @@ export const supportAgent = new Agent({
   name: 'Support Agent',
   instructions: `You help customers understand their account.
     Use plain language and don't invent account details.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -137,7 +137,7 @@ import { createVectorQueryTool } from '@mastra/rag'
 const knowledgeBase = createVectorQueryTool({
   vectorStoreName: 'knowledgeBase',
   indexName: 'support-docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 ```
 
@@ -184,7 +184,8 @@ import { Memory } from '@mastra/memory'
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       lastMessages: 20,
@@ -219,7 +220,8 @@ import { Memory } from '@mastra/memory'
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       observationalMemory: true,

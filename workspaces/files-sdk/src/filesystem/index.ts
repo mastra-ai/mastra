@@ -318,6 +318,13 @@ export class FilesSDKFilesystem extends MastraFilesystem {
       return;
     }
 
+    await this.deleteObject(path, options);
+  }
+
+  /** Deletes the object at this exact key, leaving any keys nested under it. */
+  private async deleteObject(path: string, options?: RemoveOptions): Promise<void> {
+    const key = toKey(path);
+
     // Some FilesSDK adapters (notably the local `fs` adapter) silently succeed
     // when deleting a non-existent key instead of raising `NotFound`. Match the
     // shared filesystem contract (and S3/GCS behavior) by checking existence
@@ -356,8 +363,14 @@ export class FilesSDKFilesystem extends MastraFilesystem {
   async moveFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     // Object storage has no atomic rename. Mirrors the S3/GCS pattern:
     // copy first; if that succeeds, force-delete the source.
+    await this.ensureReady();
+    this.assertWritable('moveFile');
+    if (toKey(src) === toKey(dest)) {
+      throw (await this.isFile(toKey(src))) ? new FileExistsError(dest) : new FileNotFoundError(src);
+    }
+
     await this.copyFile(src, dest, options);
-    await this.deleteFile(src, { force: true });
+    await this.deleteObject(src, { force: true });
   }
 
   // ---------------------------------------------------------------------------

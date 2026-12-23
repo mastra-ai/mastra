@@ -77,6 +77,69 @@ describe('buildManifest', () => {
     expect(scopes).toContain('assistant:write');
   });
 
+  it('includes the channel-app tool scopes', () => {
+    const manifest = buildManifest(baseOptions);
+    const scopes = manifest.oauth_config?.scopes?.bot ?? [];
+
+    const channelAppToolScopes = [
+      'channels:manage',
+      'channels:join',
+      'groups:write',
+      'mpim:write',
+      'reactions:read',
+      'pins:read',
+      'pins:write',
+      'users:read.email',
+      'users:write',
+      'team:read',
+      'usergroups:read',
+      'emoji:read',
+      'dnd:read',
+    ];
+    for (const scope of channelAppToolScopes) {
+      expect(scopes).toContain(scope);
+    }
+  });
+
+  it('does not request conversations.connect:write, which needs Slack admin approval at install', () => {
+    const scopes = buildManifest(baseOptions).oauth_config?.scopes?.bot ?? [];
+    expect(scopes).not.toContain('conversations.connect:write');
+  });
+
+  it('preserves every pre-existing default scope and event', () => {
+    // Guards the do-not rule: scope expansion is additive only. If any of
+    // these disappears from the defaults, existing installs lose capabilities.
+    const originalScopes = [
+      'chat:write',
+      'chat:write.public',
+      'im:write',
+      'channels:history',
+      'channels:read',
+      'groups:history',
+      'groups:read',
+      'im:history',
+      'im:read',
+      'mpim:history',
+      'mpim:read',
+      'app_mentions:read',
+      'users:read',
+      'reactions:write',
+      'files:read',
+      'files:write',
+      'assistant:write',
+    ];
+    for (const scope of originalScopes) {
+      expect(DEFAULT_BOT_SCOPES).toContain(scope);
+    }
+    expect([...DEFAULT_BOT_EVENTS]).toEqual([
+      'app_mention',
+      'message.channels',
+      'message.groups',
+      'message.im',
+      'message.mpim',
+    ]);
+  });
+
   it('declares assistant_view feature (required by assistant:write scope)', () => {
     const manifest = buildManifest(baseOptions);
     expect(manifest.features?.assistant_view).toBeDefined();

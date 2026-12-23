@@ -8,7 +8,7 @@ import { agentIndicatorStates } from './poses';
 import type { AgentIndicatorState } from './poses';
 
 const meta: Meta<typeof AgentIndicator> = {
-  title: 'Elements/AgentIndicator',
+  title: 'Design System/Elements/AgentIndicator',
   component: AgentIndicator,
   parameters: {
     layout: 'centered',

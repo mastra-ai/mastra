@@ -10,7 +10,7 @@
  * short-lived session token back to the SPA, which drives the provider's
  * OAuth popup headlessly via `@nangohq/frontend`. Gating mirrors the
  * Platform's own rule for these providers: a signed-in organization member
- * (org:write parity with Linear), not an organization admin.
+ * (org:write parity with Linear), unless a provider is admin-only.
  */
 
 import type { ConnectClient } from '@mastra/connect';
@@ -19,13 +19,22 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 
 import type { Context } from 'hono';
+import { z } from 'zod';
 import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { PlatformConnectBinding } from '../foundation/connect-binding.js';
+import { logPlatformWarn } from '../logging.js';
 import { platformErrorMessage, platformErrorStatus } from '../platform-connect.js';
 import { connectToolExclusion, offersSessionTools } from './session-tools.js';
 
 type RouteContext = Context;
+
+/**
+ * Optional connect-session body. `params` are connection settings the form
+ * collected, such as a self-hosted GitLab instance's `hostname`; the platform
+ * requires some of them before it mints the session.
+ */
+const connectSessionBodySchema = z.object({ params: z.record(z.string(), z.string()).optional() });
 
 /**
  * One provider the Factory SPA may connect through these routes. Platform
@@ -47,6 +56,18 @@ export interface PlatformConnectProviderRegistration {
    * submits them unchanged instead of asking for them again.
    */
   reconnectParams?: (connectionId: string) => Promise<Record<string, string>>;
+  /** Runs once a session for a new connection is minted, with the Factory org that started it. */
+  onConnectSession?: (input: { orgId: string; connectionId: string }) => Promise<void>;
+  /**
+   * Only an organization admin may connect or reconnect: one connection serves
+   * the whole org. Absent: any signed-in member may.
+   */
+  organizationAdminOnly?: boolean;
+  /**
+   * Of `connectionIds`, the ones this org may list and reconnect. Absent:
+   * every connection of the project's, which every org on the Factory shares.
+   */
+  orgConnections?: (input: { orgId: string; connectionIds: readonly string[] }) => Promise<ReadonlySet<string>>;
 }
 
 /** An integration that registers providers with the platform connect routes. */
@@ -283,6 +304,33 @@ export function buildConnectToolListRoute(
   });
 }
 
+/** The provider's connections in the project listing that the org may see. */
+async function providerConnections(provider: PlatformConnectProviderRegistration, orgId: string) {
+  const listed = (await provider.binding.listConnections({ fresh: true })).filter(connection =>
+    provider.connectionIntegrationIds.includes(connection.integrationId),
+  );
+  if (!provider.orgConnections) return listed;
+  const own = await provider.orgConnections({ orgId, connectionIds: listed.map(connection => connection.id) });
+  return listed.filter(connection => own.has(connection.id));
+}
+
+/** A 403 when the provider is admin-only and the caller isn't the org's admin. */
+async function refuseNonAdmin(
+  c: ReturnType<typeof loose>,
+  auth: RouteAuth,
+  provider: PlatformConnectProviderRegistration,
+  orgId: string,
+): Promise<Response | undefined> {
+  if (!provider.organizationAdminOnly || (await auth.isOrganizationAdmin(c, orgId))) return undefined;
+  return c.json(
+    {
+      error: 'organization_admin_required',
+      message: 'Organization administrator access is required to connect this account.',
+    },
+    403,
+  );
+}
+
 /**
  * Build the `/web/integrations/platform/*` routes for the registered
  * providers. Callers only mount these when Platform machine credentials are
@@ -303,9 +351,8 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
         try {
-          const listed = await provider.binding.listConnections({ fresh: true });
+          const listed = await providerConnections(provider, resolved.tenant.orgId);
           const connections = listed
-            .filter(connection => provider.connectionIntegrationIds.includes(connection.integrationId))
             .map(connection => ({
               id: connection.id,
               integrationId: connection.integrationId,
@@ -313,8 +360,16 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
               accountLabel: connection.accountLabel,
               ...(connection.connectedAt ? { connectedAt: connection.connectedAt } : {}),
             }));
-          const needsLinking = provider.binding.needsLinking;
-          return c.json({ connections, ...(needsLinking.length > 0 ? { needsLinking } : {}) });
+          // An org-scoped provider reports only the org's own connections, never another org's.
+          const listedIds = new Set(listed.map(connection => connection.id));
+          const visible = (connectionId: string) => !provider.orgConnections || listedIds.has(connectionId);
+          const needsLinking = provider.binding.needsLinking.filter(entry => visible(entry.connectionId));
+          const detached = provider.binding.detached.filter(visible);
+          return c.json({
+            connections,
+            ...(needsLinking.length > 0 ? { needsLinking } : {}),
+            ...(detached.length > 0 ? { detached } : {}),
+          });
         } catch (err) {
           return platformError(c, err);
         }
@@ -329,11 +384,43 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
+        const refused = await refuseNonAdmin(c, auth, provider, resolved.tenant.orgId);
+        if (refused) return refused;
+        // Clients that collect no settings send no body. Anything else must be valid JSON.
+        const raw = await c.req.text();
+        let input: unknown = {};
+        if (raw.trim()) {
+          try {
+            input = JSON.parse(raw);
+          } catch {
+            return c.json({ error: 'invalid_body', message: 'Body must be valid JSON.' }, 400);
+          }
+        }
+        const body = connectSessionBodySchema.safeParse(input);
+        if (!body.success) {
+          return c.json({ error: 'invalid_body', message: 'params must be an object of string values.' }, 400);
+        }
+        const params = body.data.params;
         try {
           // Through the project route, so the new connection is born linked
           // to the Factory project and its events are published to it.
-          const session = await provider.binding.connect.createConnectSession(provider.integrationId);
+          const session = await provider.binding.connect.createConnectSession(provider.integrationId, {
+            ...(params ? { connectionConfig: params } : {}),
+          });
           provider.binding.invalidateConnections();
+          try {
+            await provider.onConnectSession?.({ orgId: resolved.tenant.orgId, connectionId: session.connectionId });
+          } catch (err) {
+            // Never hand out a session the org couldn't record: drop its connection, and a retry starts afresh.
+            await provider.binding.connect.disconnect(session.connectionId).catch(disconnectError =>
+              logPlatformWarn('Could not drop a connection whose session was refused', {
+                connectionId: session.connectionId,
+                error: platformErrorMessage(disconnectError),
+              }),
+            );
+            provider.binding.invalidateConnections();
+            throw err;
+          }
           c.header('Cache-Control', 'no-store');
           return c.json(session, 201);
         } catch (err) {
@@ -350,17 +437,17 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
+        const refused = await refuseNonAdmin(c, auth, provider, resolved.tenant.orgId);
+        if (refused) return refused;
         const connectionId = c.req.param('connectionId');
         if (!connectionId) return c.json({ error: 'connection_required' }, 400);
         try {
-          // Confirm the connection is this project's and belongs to this
-          // provider before minting, so one provider's page cannot reconnect
-          // another provider's (or another project's) connection.
-          const listed = await provider.binding.listConnections({ fresh: true });
-          const connection = listed.find(
-            candidate =>
-              candidate.id === connectionId && provider.connectionIntegrationIds.includes(candidate.integrationId),
-          );
+          // Confirm the connection is this project's, belongs to this
+          // provider and is this org's before minting, so one provider's page
+          // cannot reconnect another provider's, another project's or another
+          // org's connection.
+          const listed = await providerConnections(provider, resolved.tenant.orgId);
+          const connection = listed.find(candidate => candidate.id === connectionId);
           if (!connection) return c.json({ error: 'connection_not_found' }, 404);
           const params = await provider.reconnectParams?.(connectionId);
           const session = await provider.binding.connect.createReconnectSession(connectionId);
@@ -379,6 +466,8 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         const c = loose(rawContext);
         const provider = providerFromParam(c, providers);
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
+        // Providers that link only through their own flow (Linear's migration) never link org connections.
+        if (!provider.binding.linkOrgConnectionsAtBoot) return c.json({ error: 'linking_not_supported' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
         if (!(await auth.isOrganizationAdmin(c, resolved.tenant.orgId))) {
@@ -391,8 +480,11 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
           );
         }
         try {
-          const result = await provider.binding.linkOrgConnections();
-          return c.json(result);
+          // An admin's explicit request also links connections someone detached.
+          const { linked, needsLinking, detached } = await provider.binding.linkOrgConnections({
+            relinkDetached: true,
+          });
+          return c.json({ linked, needsLinking, detached });
         } catch (err) {
           return platformError(c, err);
         }

@@ -140,6 +140,61 @@ describe('thread row contract', () => {
     }
   });
 
+  it('accepts metadata predicates as top-level and clauses when the host opts in', () => {
+    const metadata = { op: 'eq', left: { path: 'metadata.tier' }, right: { literal: 'gold' } };
+    const where = {
+      op: 'and',
+      args: [
+        metadata,
+        { op: 'and', args: [{ op: 'exists', path: 'metadata.region' }] },
+        { op: 'gte', left: { path: 'traceCount' }, right: { literal: 2 } },
+      ],
+    };
+    expect(planThreadRowsQuery({ ...request, where }, { allowMetadataPredicates: true }).where).toMatchObject({
+      type: 'boolean',
+      operator: 'and',
+      args: [
+        { field: 'metadata.tier', value: 'gold' },
+        { type: 'boolean', args: [{ type: 'presence', field: 'metadata.region' }] },
+        { field: 'traceCount', value: 2 },
+      ],
+    });
+    expect(planThreadRowsQuery({ ...request, where: metadata }, { allowMetadataPredicates: true }).where).toMatchObject(
+      { field: 'metadata.tier' },
+    );
+  });
+
+  it.each([
+    [
+      'or',
+      { op: 'or', args: [{ op: 'eq', left: { path: 'metadata.tier' }, right: { literal: 'gold' } }] },
+      ['where', 'args', 0, 'left', 'path'],
+    ],
+    [
+      'not',
+      { op: 'not', arg: { op: 'eq', left: { path: 'metadata.tier' }, right: { literal: 'gold' } } },
+      ['where', 'arg', 'left', 'path'],
+    ],
+    [
+      'and beneath or',
+      { op: 'or', args: [{ op: 'and', args: [{ op: 'exists', path: 'metadata.tier' }] }] },
+      ['where', 'args', 0, 'args', 0, 'path'],
+    ],
+  ])('rejects metadata beneath %s in thread predicates', (_label, where, path) => {
+    expect(() => planThreadRowsQuery({ ...request, where }, { allowMetadataPredicates: true })).toThrowError(
+      expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_request', path })] }),
+    );
+  });
+
+  it('rejects invalid metadata keys in thread predicates like trace queries', () => {
+    expect(() =>
+      planThreadRowsQuery(
+        { ...request, where: { op: 'eq', left: { path: 'metadata.a.b' }, right: { literal: 'x' } } },
+        { allowMetadataPredicates: true },
+      ),
+    ).toThrowError(expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_metadata_key' })] }));
+  });
+
   it('binds cursors to the mode, window, predicates, order and authorization', () => {
     const plan = planThreadRowsQuery(request, { scope, authorizationBinding: 'grant' });
     const after = encodeThreadQueryCursor(plan, { organizationId: 'org', threadId: 'thread', sortValue: range.from });

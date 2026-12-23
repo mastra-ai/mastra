@@ -83,7 +83,7 @@ import { Agent } from '@mastra/core/agent'
 export const refundPolicyAgent = new Agent({
   id: 'refund-policy-agent',
   name: 'Aster Space Reservations',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
     Answer reservation-deposit questions for Aster Space.
     - Customer cancellations are refundable within 14 days of payment,
@@ -210,7 +210,7 @@ export const refundCorrectnessScorer = createScorer({
   description: 'Checks an answer against the test case’s expected outcome.',
   type: 'agent',
   judge: {
-    model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+    model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
     instructions: `
       Evaluate correctness against the supplied ground truth.
       Pass only if every "must" criterion is satisfied and no "mustNot"
@@ -424,7 +424,7 @@ Reuse a [rubric scorer](/reference/evals/rubric) with shared criteria across age
 import { createRubricScorer } from '@mastra/evals/scorers/prebuilt'
 
 const toneOfVoice = createRubricScorer({
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   criteria: 'Use plain, professional language.\nAvoid sales pitches and exaggerated enthusiasm.',
 })
 ```
@@ -432,3 +432,7 @@ const toneOfVoice = createRubricScorer({
 ### Limit response length
 
 Use `checks.matches(/^[\s\S]{1,1000}$/)` to require an answer between 1 and 1,000 characters. Choose a limit appropriate to the task. See [Text checks](/docs/evals/quick-checks#text-checks).
+
+### Test stateful agents
+
+When an agent has memory, context stored during one test case can leak into the next. See [Testing stateful agents](/docs/guides/testing-stateful-agents) to isolate threads and resources, seed known memory, and check what the agent stores.

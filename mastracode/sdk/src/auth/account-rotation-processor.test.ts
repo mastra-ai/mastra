@@ -10,7 +10,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TripWire } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,10 +21,9 @@ vi.hoisted(() => {
 
 import { setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import { createRequestScopedCredentialStore } from '../agents/model.js';
+import { MODEL_FALLBACK_PART_TYPE, MODEL_FALLBACK_STATE_KEY } from '../model-fallback.js';
 import {
   ACCOUNT_SWITCH_PART_TYPE,
-  MODEL_FALLBACK_PART_TYPE,
-  MODEL_FALLBACK_STATE_KEY,
   AccountRotationProcessor,
   AccountStartNoticeProcessor,
   accountSwitchNoticeText,
@@ -247,6 +245,13 @@ describe('classifyRotationError (locked Q7 taxonomy)', () => {
   it('rotates immediately on 429 and 402', () => {
     expect(classifyRotationError(apiError(429))).toEqual({ kind: 'rotate', reason: 'rate-limit' });
     expect(classifyRotationError(apiError(402))).toEqual({ kind: 'rotate', reason: 'quota-exhausted' });
+  });
+
+  it('never rotates accounts on a 404, whether or not the model is gone', () => {
+    expect(
+      classifyRotationError(apiError(404, { message: 'model_not_found: The model `claude-retired` does not exist' })),
+    ).toEqual({ kind: 'never' });
+    expect(classifyRotationError(apiError(404, { message: 'Not Found' }))).toEqual({ kind: 'never' });
   });
 
   it('rotates on provider usage-limit wording co-occurring with 400 or no status', () => {
@@ -903,6 +908,39 @@ describe('AccountStartNoticeProcessor model routes', () => {
     expect(seeded.storage.getActiveAccount(PROVIDER)?.id).toBe(seeded.accountB.id);
     expect(args.writer.custom).not.toHaveBeenCalled();
   });
+
+  it('moves two runs that both started on a rate-limited account to the other one, with no model route', async () => {
+    const seeded = await makeTwoAccountStorage();
+    const startRun = async () => {
+      const requestContext = new RequestContext();
+      requestContext.set('controller', {
+        session: { modelId: 'anthropic/claude-fable-5', modeId: 'build' },
+        getState: () => ({}),
+      });
+      await new AccountStartNoticeProcessor({ credentialStore: seeded.storage }).processInput(
+        makeInputArgs(requestContext) as never,
+      );
+      return requestContext;
+    };
+    const first = await startRun();
+    const second = await startRun();
+    const processor = new AccountRotationProcessor({ credentialStore: seeded.storage, maxProcessorRetries: 22 });
+
+    // Both runs' calls went out on A. The first 429 moves the shared cursor to B before
+    // the second run's 429 arrives.
+    expect(await processor.processAPIError(makeArgs({ error: apiError(429), requestContext: first }) as any)).toEqual({
+      retry: true,
+    });
+    const secondFailure = makeArgs({ error: apiError(429), requestContext: second });
+    expect(await processor.processAPIError(secondFailure as any)).toEqual({ retry: true });
+
+    expect(getRequestAccountSelection(second, PROVIDER)).toBe(seeded.accountB.id);
+    expect(secondFailure.writer.custom.mock.calls[0][0].data).toMatchObject({
+      from: { id: seeded.accountA.id },
+      to: { id: seeded.accountB.id },
+    });
+    expect(seeded.storage.getActiveAccount(PROVIDER)?.id).toBe(seeded.accountB.id);
+  });
 });
 
 describe('model-route fallback parts', () => {
@@ -1117,7 +1155,33 @@ describe('model-route fallback parts', () => {
     expect(args.writer.custom).not.toHaveBeenCalledWith(expect.objectContaining({ type: ACCOUNT_SWITCH_PART_TYPE }));
   });
 
-  it('throws TripWire for a never-rotate error while a route fallback remains', async () => {
+  it('records a hop caused by a missing credential as an auth failure', async () => {
+    const seeded = await makeTwoAccountStorage();
+    const route = makeRouteContext({
+      modelId: 'openai/gpt-5.6-sol',
+      entries: [
+        { id: 'openai', label: 'OpenAI', modelId: 'openai/gpt-5.6-sol' },
+        { id: 'anthropic', label: 'Anthropic', modelId: 'anthropic/claude-fable-5' },
+      ],
+    });
+    const args = makeArgs({
+      error: new ProviderAuthRequiredError('No usable OpenAI credential for this organization.'),
+      requestContext: route.requestContext,
+    });
+    const processor = new AccountRotationProcessor({ credentialStore: seeded.storage, maxProcessorRetries: 22 });
+
+    expect(await processor.processAPIError(args as never)).toEqual({ retry: false });
+    expect(args.writer.custom).toHaveBeenCalledWith({
+      type: MODEL_FALLBACK_PART_TYPE,
+      data: expect.objectContaining({ to: { entryId: 'anthropic', label: 'Anthropic' }, failure: { kind: 'auth' } }),
+    });
+    expect(route.emitEvent).toHaveBeenCalledWith({
+      type: 'info',
+      message: 'OpenAI has missing or invalid credentials, switched to Anthropic',
+    });
+  });
+
+  it('moves to the next model, announced, when the provider rejects the request', async () => {
     const seeded = await makeTwoAccountStorage();
     const route = makeRouteContext({
       modelId: 'anthropic/claude-fable-5',
@@ -1129,11 +1193,17 @@ describe('model-route fallback parts', () => {
     const args = makeArgs({ error: apiError(400), requestContext: route.requestContext });
     const processor = new AccountRotationProcessor({ credentialStore: seeded.storage, maxProcessorRetries: 22 });
 
-    await expect(processor.processAPIError(args as never)).rejects.toBeInstanceOf(TripWire);
-    expect(args.writer.custom).not.toHaveBeenCalledWith(expect.objectContaining({ type: MODEL_FALLBACK_PART_TYPE }));
+    expect(await processor.processAPIError(args as never)).toEqual({ retry: false });
+    expect(args.writer.custom).toHaveBeenCalledWith({
+      type: MODEL_FALLBACK_PART_TYPE,
+      data: expect.objectContaining({
+        from: { entryId: 'anthropic', label: 'Anthropic' },
+        to: { entryId: 'openai', label: 'OpenAI' },
+      }),
+    });
   });
 
-  it('does not hop on a Codex Fast rejection when the route uses the canonical ID', async () => {
+  it('finds the route entry of a Codex Fast model by its canonical ID', async () => {
     const seeded = await makeTwoAccountStorage();
     const route = makeRouteContext({
       modelId: 'openai/gpt-6.2-sol:fast',
@@ -1145,8 +1215,14 @@ describe('model-route fallback parts', () => {
     const args = makeArgs({ error: apiError(400), requestContext: route.requestContext });
     const processor = new AccountRotationProcessor({ credentialStore: seeded.storage, maxProcessorRetries: 22 });
 
-    await expect(processor.processAPIError(args as never)).rejects.toBeInstanceOf(TripWire);
-    expect(args.writer.custom).not.toHaveBeenCalledWith(expect.objectContaining({ type: MODEL_FALLBACK_PART_TYPE }));
+    expect(await processor.processAPIError(args as never)).toEqual({ retry: false });
+    expect(args.writer.custom).toHaveBeenCalledWith({
+      type: MODEL_FALLBACK_PART_TYPE,
+      data: expect.objectContaining({
+        from: { entryId: 'openai', label: 'OpenAI' },
+        to: { entryId: 'anthropic', label: 'Anthropic' },
+      }),
+    });
   });
 
   it('returns retry false when no route fallback remains', async () => {

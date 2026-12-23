@@ -27,14 +27,19 @@ export const VALID_EVENTS: HookEventName[] = [
   'SubagentEnd',
 ];
 
-export function loadHooksConfig(projectDir: string, configDirName = DEFAULT_CONFIG_DIR, homeDir?: string): HooksConfig {
+export function loadHooksConfig(
+  projectDir: string,
+  configDirName = DEFAULT_CONFIG_DIR,
+  homeDir?: string,
+  trustWorkspace = false,
+): HooksConfig {
   const globalPath = getGlobalHooksPath(configDirName, homeDir);
   const projectPath = getProjectHooksPath(projectDir, configDirName);
 
   const globalConfig = loadSingleConfig(globalPath);
   // A session started in the home directory resolves both paths to the same
   // file; loading it twice would register (and run) every hook twice.
-  const projectConfig = isSameFile(globalPath, projectPath) ? {} : loadSingleConfig(projectPath);
+  const projectConfig = !trustWorkspace || isSameFile(globalPath, projectPath) ? {} : loadSingleConfig(projectPath);
 
   return mergeConfigs(globalConfig, projectConfig);
 }

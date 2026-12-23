@@ -1,6 +1,6 @@
 import type { TraceQueryTrace } from '@mastra/core/storage';
 import { displayTraceName } from '../trace-list-columns';
-import type { TracesListViewTrace } from './traces-list-view';
+import type { TracesListViewTrace } from './traces-list/traces-list-types';
 
 export function toTracesListViewTraces(traces: TraceQueryTrace[]): TracesListViewTrace[] {
   return traces.map(trace => ({

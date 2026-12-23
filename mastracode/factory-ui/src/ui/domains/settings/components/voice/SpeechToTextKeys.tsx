@@ -10,7 +10,7 @@ import {
 import { useState } from 'react';
 
 import type { ProviderInfo, VoiceSettingsResponse } from '../../../../../api/types';
-import { useProvidersQuery } from '../../../../../hooks/use-providers';
+import { useProviderCredentialActions, useProvidersQuery } from '../../../../../hooks/use-providers';
 import type { VoiceKeyStatus } from '../../../../../hooks/use-voice-settings';
 import { AddApiKeyDialog } from '../AddApiKeyDialog';
 import { ConnectedProviderRow } from '../models/providers/ConnectedProviderRow';
@@ -39,13 +39,13 @@ function voiceKeyConnection(status: VoiceKeyStatus, provider: ProviderInfo): Pro
 
 export function SpeechToTextKeys({ keys, scope }: { keys: VoiceKeyStatus[]; scope: VoiceSettingsResponse['scope'] }) {
   const providersQuery = useProvidersQuery();
-  const { authEnabled, requestScope, actionsDisabled, memberReason } = useCredentialAccess(
-    scope === 'factory' ? 'org' : 'user',
-  );
+  const access = useCredentialAccess(scope === 'factory' ? 'org' : 'user');
+  const actions = useProviderCredentialActions();
   const [addOpen, setAddOpen] = useState(false);
   const [keyDialogProvider, setKeyDialogProvider] = useState<ProviderInfo>();
 
-  if (providersQuery.isPending) return <SpeechToTextKeysSkeleton />;
+  if (providersQuery.isPending || !access) return <SpeechToTextKeysSkeleton />;
+  const { authEnabled, requestScope, readOnly, memberReason } = access;
 
   const options = keys.map(status => {
     const provider = speechProviderInfo(status, providersQuery.data);
@@ -59,7 +59,7 @@ export function SpeechToTextKeys({ keys, scope }: { keys: VoiceKeyStatus[]; scop
 
   const connected = options.flatMap(({ connection }) => (connection ? [connection] : []));
   const addProvider = (
-    <Button size="sm" icon={<IconPlusMedium />} disabled={actionsDisabled} onClick={() => setAddOpen(true)}>
+    <Button size="sm" icon={<IconPlusMedium />} disabled={readOnly} onClick={() => setAddOpen(true)}>
       Add provider
     </Button>
   );
@@ -80,7 +80,8 @@ export function SpeechToTextKeys({ keys, scope }: { keys: VoiceKeyStatus[]; scop
             variant="settings"
             connection={connection}
             requestScope={requestScope}
-            disabled={actionsDisabled}
+            disabled={readOnly}
+            actions={actions}
             onUpdateKey={() => setKeyDialogProvider(connection.provider)}
           />
         ))}

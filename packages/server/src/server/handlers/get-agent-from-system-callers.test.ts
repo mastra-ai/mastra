@@ -87,7 +87,7 @@ describe('getAgentFromSystem callers', () => {
    */
   it('resolve the agent of every :agentId route through a visibility-checked path', () => {
     const checked =
-      /getAgentFromSystem\(|handleAgentMessageRoute\(|getAgentForModelListMutation\(|handler: \w+\.handler/;
+      /getAgentFromSystem\(|handleAgentMessageRoute\(|getAgentForModelListMutation\(|getObjectiveAgent\(|handler: \w+\.handler/;
     const allowed: Record<string, string> = {
       'a2a.ts /.well-known/:agentId/agent-card.json': 'getAgentCardByIdHandler calls getAgentFromSystem (read)',
       'a2a.ts /a2a/:agentId': 'getAgentExecutionHandler calls getAgentFromSystem (execute)',

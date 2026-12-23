@@ -6,13 +6,20 @@ import type {
 } from '@mastra/react/ui';
 
 import { TripwireNotice } from '../tripwire-notice';
+import { GatewayCreditsRunError } from '@/domains/llm/gateway-credits';
+import { GATEWAY_CREDITS_ERROR } from '@/domains/llm/gateway-credits-context';
 import { Notice } from '@/ds/components/Notice';
 
-export const ErrorStatusRenderer = ({ text }: ErrorRendererProps) => (
-  <Notice variant="destructive" title="Error">
-    <Notice.Message>{text}</Notice.Message>
-  </Notice>
-);
+export const ErrorStatusRenderer = ({ text, message }: ErrorRendererProps) => {
+  if (message.content.metadata?.errorKind === GATEWAY_CREDITS_ERROR) {
+    return <GatewayCreditsRunError />;
+  }
+  return (
+    <Notice variant="destructive" title="Error">
+      <Notice.Message>{text}</Notice.Message>
+    </Notice>
+  );
+};
 
 export const WarningStatusRenderer = ({ text }: WarningRendererProps) => (
   <Notice variant="warning" title="Warning">

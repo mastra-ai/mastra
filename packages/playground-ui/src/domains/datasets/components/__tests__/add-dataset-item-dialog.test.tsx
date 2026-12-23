@@ -10,7 +10,8 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AddDatasetItemDialog } from '../add-dataset-item-dialog';
-import type { AddDatasetItemDialogProps, CreateDatasetDialogRenderProps } from '../add-dataset-item-dialog';
+import type { AddDatasetItemDialogProps } from '../add-dataset-item-dialog';
+import type { CreateDatasetDialogRenderProps } from '../save-as-dataset-item-dialog';
 import {
   addItemAgents,
   createdDatasetItem,
@@ -23,8 +24,11 @@ import {
   weatherAgentDataset,
 } from './fixtures/add-dataset-item';
 import { buildListDatasetsResponse } from './fixtures/datasets';
+import { StudioAddDatasetItemDialog } from './studio-add-dataset-item-dialog';
+import type { StudioAddDatasetItemDialogProps } from './studio-add-dataset-item-dialog';
 import { Toaster, toast } from '@/lib/toast';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 
 const BASE_URL = 'http://localhost:4111';
 
@@ -87,7 +91,7 @@ function setupHandlers({
   return { posted, postedTo, agentsRequested };
 }
 
-type DialogProps = Partial<Omit<AddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
+type DialogProps = Partial<Omit<StudioAddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
 
 function ReopenableDialog(props: DialogProps) {
   const [open, setOpen] = useState(true);
@@ -97,16 +101,18 @@ function ReopenableDialog(props: DialogProps) {
       <button type="button" onClick={() => setOpen(true)}>
         Reopen dialog
       </button>
-      <AddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
+      <StudioAddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
     </>
   );
 }
 
 /** The dataset picker stays disabled until the datasets have loaded. */
 async function pickerReady() {
-  const picker = await screen.findByRole('combobox', { name: 'Dataset' });
-  await waitFor(() => expect(picker.getAttribute('data-disabled')).toBeNull());
-  return picker;
+  // The host shows a skeleton picker until they have, then the picker itself.
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Dataset' }).getAttribute('data-disabled')).toBeNull(),
+  );
+  return screen.getByRole('combobox', { name: 'Dataset' });
 }
 
 function Providers({ children }: { children: ReactNode }) {
@@ -177,6 +183,29 @@ const addItem = async (posted: ReturnType<typeof setupHandlers>['posted']) => {
 };
 
 describe('AddDatasetItemDialog', () => {
+  describe('when the host hands it the target dataset', () => {
+    it('adds the item through the host without a request of its own', async () => {
+      const requests = recordRequests();
+      const onAdd = vi.fn<AddDatasetItemDialogProps['onAdd']>(async () => {});
+      render(
+        <AddDatasetItemDialog
+          open
+          onOpenChange={vi.fn()}
+          target={{ toolNames: [] }}
+          onAdd={onAdd}
+          initialValues={{ initialInput: '{"q":"hi"}' }}
+        />,
+        { wrapper: Providers },
+      );
+
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(onAdd).toHaveBeenCalledWith({ input: { q: 'hi' } }));
+      expect(requests).toEqual([]);
+    });
+  });
+
   describe('when opened', () => {
     it('starts on the first of three steps with the input and ground truth editors', () => {
       setupHandlers();
@@ -347,6 +376,21 @@ describe('AddDatasetItemDialog', () => {
     });
   });
 
+  describe('when a tool mock has no args object', () => {
+    it('explains the contract on the tool mocks step and sends nothing', async () => {
+      const { posted } = setupHandlers();
+      renderDialog();
+
+      goToStep(2);
+      type('Tool mocks JSON', '[{"toolName":"getWeather","args":[],"output":{"temp":18}}]');
+      click('Next');
+
+      expect(await screen.findByText(/an "args" object and an "output"/)).not.toBeNull();
+      expect(currentStep()).toBe('Step 2 of 3');
+      expect(posted).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when tool mocks are filled then cleared', () => {
     it('omits tool mocks from the request', async () => {
       const { posted } = setupHandlers();
@@ -392,7 +436,7 @@ describe('AddDatasetItemDialog', () => {
       server.use(
         http.post(`${BASE_URL}/api/datasets/dataset-1/items`, () =>
           HttpResponse.json(
-            { error: 'Validation failed', field: 'toolMocks', errors: [{ path: '/0/output', message: 'Required' }] },
+            { error: 'Validation failed', field: 'toolMocks', errors: [{ path: '/0/args/city', message: 'Required' }] },
             { status: 400 },
           ),
         ),
@@ -400,11 +444,11 @@ describe('AddDatasetItemDialog', () => {
       renderDialog();
 
       goToStep(2);
-      type('Tool mocks JSON', '[{"toolName":"getWeather","args":{}}]');
+      type('Tool mocks JSON', '[{"toolName":"getWeather","args":{},"output":null}]');
       goToStep(3);
       click('Add item');
 
-      expect(await screen.findByText(/\/0\/output/)).not.toBeNull();
+      expect(await screen.findByText(/\/0\/args\/city/)).not.toBeNull();
       expect(screen.getByText(/Required/)).not.toBeNull();
       expect(currentStep()).toBe('Step 2 of 3');
     });
@@ -458,6 +502,22 @@ describe('AddDatasetItemDialog', () => {
       toggle('Request context');
 
       expect(await addItem(posted)).toMatchObject({ requestContext: { tenant: 'acme' } });
+    });
+  });
+
+  describe('when the request context is not a JSON object', () => {
+    it('says why under its editor and stays on the last step', async () => {
+      const { posted } = setupHandlers();
+      renderDialog();
+
+      goToStep(3);
+      toggle('Request context');
+      type('Request context JSON', '["acme"]');
+      click('Add item');
+
+      expect(await screen.findByText('Request context must be a JSON object')).not.toBeNull();
+      expect(currentStep()).toBe('Step 3 of 3');
+      expect(posted).not.toHaveBeenCalled();
     });
   });
 
@@ -586,6 +646,33 @@ describe('AddDatasetItemDialog', () => {
       expect(screen.getByText(/Required/)).not.toBeNull();
       expect(currentStep()).toBe('Step 1 of 3');
       expect(screen.getByRole('dialog')).not.toBeNull();
+    });
+  });
+
+  describe('when the item changes after the API rejected it', () => {
+    it('drops the errors the API gave, even when an option is switched on', async () => {
+      setupHandlers();
+      server.use(
+        http.post(`${BASE_URL}/api/datasets/dataset-1/items`, () =>
+          HttpResponse.json(
+            { error: 'Validation failed', field: 'input', errors: [{ path: '/prompt', message: 'Required' }] },
+            { status: 400 },
+          ),
+        ),
+      );
+      renderDialog();
+
+      goToStep(3);
+      click('Add item');
+      expect(await screen.findByText(/prompt/)).not.toBeNull();
+
+      goToStep(3);
+      toggle('Expected trajectory');
+      click('Back');
+      click('Back');
+
+      expect(currentStep()).toBe('Step 1 of 3');
+      expect(screen.queryByText(/prompt/)).toBeNull();
     });
   });
 
@@ -719,10 +806,11 @@ describe('AddDatasetItemDialog', () => {
 
       fireEvent.click(await pickerReady());
       const listbox = await screen.findByRole('listbox');
-      const [createOption, firstDataset] = within(listbox).getAllByRole('option');
+      const createOption = within(listbox).getByRole('option', { name: 'Create dataset' });
+      const firstDataset = within(listbox).getByRole('option', { name: 'Weather QA' });
       const separator = createOption.nextElementSibling;
 
-      expect(createOption.textContent).toBe('Create dataset');
+      expect(within(listbox).getAllByRole('option')[0]).toBe(createOption);
       expect(createOption.querySelector('svg')).not.toBeNull();
       expect(separator?.getAttribute('data-slot')).toBe('select-separator');
       expect(separator?.nextElementSibling).toBe(firstDataset);
@@ -743,6 +831,65 @@ describe('AddDatasetItemDialog', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Create dataset' }));
 
       await waitFor(() => expect(picker.textContent).toContain(freshDataset.name));
+      await waitFor(() => expect(isDisabled('Next')).toBe(false));
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(postedTo).toHaveBeenCalledWith(freshDataset.id));
+    });
+  });
+
+  describe('when the datasets to pick from fail to load', () => {
+    /** Fails the datasets list until the test flips `fail`; then lists them, with the one created meanwhile. */
+    const failDatasets = () => {
+      const state = { fail: true, created: false };
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          state.fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(
+                buildListDatasetsResponse(state.created ? [freshDataset, ...pickableDatasets] : pickableDatasets),
+              ),
+        ),
+        http.post(`${BASE_URL}/api/datasets`, () => {
+          state.created = true;
+          return HttpResponse.json(freshDataset);
+        }),
+      );
+      return state;
+    };
+
+    it('says so instead of waiting, and loads them again from "Try again"', async () => {
+      setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({ datasetId: undefined });
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+      expect(screen.queryByText('Loading datasets…')).toBeNull();
+
+      datasets.fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await pickerReady();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('still offers to create a dataset and picks it once created', async () => {
+      const { postedTo } = setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({
+        datasetId: undefined,
+        renderCreateDatasetDialog: props => <StubCreateDatasetDialog {...props} />,
+      });
+
+      const alert = await screen.findByRole('alert');
+      fireEvent.click(within(alert).getByRole('button', { name: 'Create dataset' }));
+      datasets.fail = false;
+      const [, stubCreate] = await screen.findAllByRole('button', { name: 'Create dataset' });
+      if (!stubCreate) throw new Error('Expected the create-dataset dialog');
+      fireEvent.click(stubCreate);
+
       await waitFor(() => expect(isDisabled('Next')).toBe(false));
       goToStep(3);
       click('Add item');

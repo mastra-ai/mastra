@@ -1,8 +1,15 @@
 import type { OMModel } from '@mastra/core/agent-controller';
 import { z } from 'zod';
 import { DEFAULT_CONFIG_DIR, MODEL_ROUTE_MAX_ENTRIES, MODEL_ROUTE_MAX_FIELD_LENGTH } from './constants.js';
+import { pendingModelFallbackSchema } from './model-fallback.js';
+import type { PendingModelFallback } from './model-fallback.js';
 import { THINKING_LEVEL_VALUES } from './thinking.js';
 import type { ThinkingLevelSetting } from './thinking.js';
+
+export type {
+  /** @deprecated Import from `@mastra/code-sdk/model-fallback`. */
+  PendingModelFallback,
+} from './model-fallback.js';
 
 export type PermissionPolicy = 'allow' | 'ask' | 'deny';
 
@@ -17,21 +24,13 @@ export interface ModelRouteEntry {
   id: string;
   label: string;
   modelId: string;
+  thinkingLevel?: ThinkingLevelSetting;
   accountId?: string;
   memoryModelId?: string;
 }
 
 export interface ModelRoute {
   entries: ModelRouteEntry[];
-}
-
-export interface PendingModelFallback {
-  fromEntryId: string;
-  toEntryId: string;
-  toModelId: string;
-  threadId?: string;
-  reason: 'pool-exhausted' | 'persistent-outage';
-  at: string;
 }
 
 export interface MastraCodeState {
@@ -46,6 +45,11 @@ export interface MastraCodeState {
   factoryModelScope?: 'factory' | 'user';
   /** Stable user id of the Factory session owner. */
   factoryOwnerUserId?: string;
+  /**
+   * The built-in model a Factory session started on when nobody had chosen one and no connected
+   * provider could run it. Lets the credential error say that no model is set.
+   */
+  factoryUnchosenModelId?: string;
   /** Authoritative organization id seeded by factory at session construction. */
   factoryOrgId?: string;
   /**
@@ -122,6 +126,8 @@ export interface MastraCodeState {
   }>;
   sandboxAllowedPaths: string[];
   pluginSkillPaths: string[];
+  /** The same skill folders as pluginSkillPaths, with the plugin each belongs to. */
+  pluginSkillRoots: Array<{ pluginId: string; path: string }>;
   pluginCommandPaths: string[];
   pluginInstructions: string[];
   activePlan: {
@@ -188,6 +194,7 @@ export const stateSchema = z
     factoryProjectId: z.string().optional(),
     factoryModelScope: z.enum(['factory', 'user']).optional(),
     factoryOwnerUserId: z.string().optional(),
+    factoryUnchosenModelId: z.string().optional(),
     factoryOrgId: z.string().optional(),
     factoryOrgUnresolved: z.boolean().optional(),
     projectRepositoryId: z.string().optional(),
@@ -256,20 +263,10 @@ export const stateSchema = z
       .default([]),
     // Sandbox allowed paths (per-thread, absolute paths allowed in addition to project root)
     sandboxAllowedPaths: z.array(z.string()).default([]),
-    // Pending route hop written by account rotation. The host consumes it on
-    // `state_changed` to apply thread stickiness, then clears it back to null.
-    mastracodePendingModelFallback: z
-      .object({
-        fromEntryId: z.string(),
-        toEntryId: z.string(),
-        toModelId: z.string(),
-        threadId: z.string().optional(),
-        reason: z.enum(['pool-exhausted', 'persistent-outage']),
-        at: z.string(),
-      })
-      .nullish(),
+    mastracodePendingModelFallback: pendingModelFallbackSchema.nullish(),
     // Asset directories contributed by active plugins.
     pluginSkillPaths: z.array(z.string()).default([]),
+    pluginSkillRoots: z.array(z.object({ pluginId: z.string(), path: z.string() })).default([]),
     pluginCommandPaths: z.array(z.string()).default([]),
     pluginInstructions: z.array(z.string()).default([]),
     // Active plan (set when a plan is approved in Plan mode)

@@ -1,4 +1,6 @@
 import type { MastraDBMessage } from '../../agent';
+import { isCreatedAgentSignal } from '../../agent/signals';
+import type { CreatedAgentSignal } from '../../agent/signals';
 import { SpanType } from '../../observability';
 import type { SpanRecord, TraceRecord } from '../../storage';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '../types';
@@ -35,6 +37,11 @@ function hasMessagesArray(value: unknown): value is SpanInputWithMessages {
     'messages' in value &&
     Array.isArray((value as SpanInputWithMessages).messages)
   );
+}
+
+/** Studio chat sends the user's message as a signal, and the run records the signal as its input. */
+function asUserSignal(value: unknown): CreatedAgentSignal | undefined {
+  return isCreatedAgentSignal(value) && value.type === 'user' ? value : undefined;
 }
 
 function hasTextProperty(value: unknown): value is SpanOutputWithText {
@@ -106,6 +113,16 @@ function normalizeMessageContent(content: string | Array<{ type: string; text: s
   return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
 }
 
+/** All text of a message. A signal with a file has its tag in the first text part. */
+function allText(content: SpanMessage['content']): string {
+  return typeof content === 'string'
+    ? content
+    : content
+        .filter(part => part.type === 'text')
+        .map(part => part.text)
+        .join('\n');
+}
+
 /**
  * Create MastraDBMessage directly from span message data
  */
@@ -157,6 +174,13 @@ function extractInputMessages(agentSpan: SpanRecord): MastraDBMessage[] {
     const messages = input.messages.filter(isSpanMessage);
     return messages.map(msg => createMastraDBMessage(msg, agentSpan.startedAt));
   }
+
+  const signal = asUserSignal(input);
+  if (signal) {
+    return [
+      createMastraDBMessage({ role: 'user', content: signal.contents as SpanMessage['content'] }, agentSpan.startedAt),
+    ];
+  }
   return [];
 }
 
@@ -180,15 +204,26 @@ function extractSystemMessages(llmSpan: SpanRecord): Array<{ role: 'system'; con
  * Extract conversation history (remembered messages) from LLM span
  * Excludes system messages and the current input message
  */
-function extractRememberedMessages(llmSpan: SpanRecord, currentInputContent: string): MastraDBMessage[] {
+function extractRememberedMessages(
+  llmSpan: SpanRecord,
+  currentInputContent: string,
+  inputIsSignal: boolean,
+): MastraDBMessage[] {
   const input = llmSpan.input;
   if (!hasMessagesArray(input)) {
     return [];
   }
-  const filtered = input.messages.filter(isSpanMessage) as unknown as SpanMessage[];
-  const messages = filtered
-    .filter(msg => msg.role !== 'system')
-    .filter(msg => normalizeMessageContent(msg.content) !== currentInputContent);
+  const filtered = (input.messages.filter(isSpanMessage) as unknown as SpanMessage[]).filter(
+    msg => msg.role !== 'system',
+  );
+  // The model gets a signal as a user message that can be wrapped in its tag, such as
+  // <user timeZone="…">question</user>. Drop only that turn, so an earlier same question stays.
+  const signalTurn = inputIsSignal
+    ? filtered.findLastIndex(msg => msg.role === 'user' && allText(msg.content).includes(currentInputContent))
+    : -1;
+  const messages = inputIsSignal
+    ? filtered.filter((_, index) => index !== signalTurn)
+    : filtered.filter(msg => normalizeMessageContent(msg.content) !== currentInputContent);
 
   return messages.map(msg => createMastraDBMessage(msg, llmSpan.startedAt));
 }
@@ -315,7 +350,11 @@ export function transformTraceToScorerInputAndOutput(trace: TraceRecord): {
 
   // Extract remembered messages from LLM span (excluding current input)
   const currentInputContent = inputMessages[0]?.content.content || '';
-  const rememberedMessages = extractRememberedMessages(primaryLLMSpan, currentInputContent);
+  const rememberedMessages = extractRememberedMessages(
+    primaryLLMSpan,
+    currentInputContent,
+    asUserSignal(rootAgentSpan.input) !== undefined,
+  );
 
   const input = {
     inputMessages,

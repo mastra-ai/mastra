@@ -4,7 +4,7 @@ import { TABLE_BACKGROUND_TASKS, TABLE_SCHEMAS } from '@mastra/core/storage';
 import { Miniflare } from 'miniflare';
 import { describe, expect, it, vi } from 'vitest';
 
-import { D1Store } from '../..';
+import { D1Store } from '../../index';
 
 vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
 

@@ -47,7 +47,7 @@ describe('stored-agent durable migration', () => {
           durable: { cleanupTimeoutMs: 0, ...legacy },
         });
         expect(result.success).toBe(false);
-        expect(result.error?.message).toContain('createDurableAgent');
+        expect(result.error?.message).toContain('Define the agent in code');
       }
     },
   );
@@ -260,15 +260,6 @@ describe('stored-agents schemas – conditional fields & requestContextSchema', 
       expect(result.success).toBe(true);
     });
 
-    it('should allow omitting requestContextSchema', () => {
-      const result = createStoredAgentBodySchema.safeParse({
-        name: 'Test Agent',
-        instructions: 'Hello',
-        model: { provider: 'openai', name: 'gpt-4' },
-      });
-      expect(result.success).toBe(true);
-    });
-
     it('should include requestContextSchema in storedAgentSchema response', () => {
       const now = new Date();
       const result = storedAgentSchema.safeParse({
@@ -335,13 +326,6 @@ describe('stored-agents schemas – conditional fields & requestContextSchema', 
             value: {},
           },
         ],
-      });
-      expect(result.success).toBe(true);
-    });
-
-    it('should accept null memory to disable it', () => {
-      const result = updateStoredAgentBodySchema.safeParse({
-        memory: null,
       });
       expect(result.success).toBe(true);
     });

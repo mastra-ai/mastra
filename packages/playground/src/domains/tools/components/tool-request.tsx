@@ -133,11 +133,9 @@ export function ToolRequest({
                 formValues.current = values;
               }}
               onSubmit={onRun}
-              // Each field already pads its bottom, so the form's own gap would double the space between fields and above Run.
-              className="gap-0"
             >
               {!hasInputFields && (
-                <Txt variant="body-sm" tone="muted" className="pb-4">
+                <Txt variant="body-sm" tone="muted" className="mb-4">
                   This tool takes no input. Run it as is.
                 </Txt>
               )}

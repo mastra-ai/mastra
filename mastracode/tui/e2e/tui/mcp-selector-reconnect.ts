@@ -92,7 +92,7 @@ export const mcpSelectorReconnectScenario = {
     );
     await runtime.waitForScreenText(/MCP_SELECTOR_READY=1/i, terminal, 10_000);
     await runtime.waitForScreenText(
-      /• \$ node -e[\s\S]*? \d+(?:ms|\.\ds|m\d+s)\b[\s\S]*MCP_SELECTOR_READY=1/i,
+      /• \$ node -e[\s\S]*? \d+(?:ms|\.\ds|m \d+s)\b[\s\S]*MCP_SELECTOR_READY=1/i,
       terminal,
       10_000,
     );
@@ -100,12 +100,12 @@ export const mcpSelectorReconnectScenario = {
     terminal.write('\x15');
     terminal.submit('/mcp');
     await runtime.waitForScreenText(/Manage MCP servers/i, terminal, 8_000);
-    await runtime.waitForScreenText(/selector_retry \[http\] failed/i, terminal, 8_000);
+    await runtime.waitForScreenText(/selector_retry\s+\S+ failed \[http\]/i, terminal, 8_000);
     // Clicks run the same path as Enter: click the server, then its action.
-    await terminal.clickText?.('selector_retry [http] failed');
+    await terminal.clickText?.('failed [http]');
     await runtime.waitForScreenText(/Reconnect/i, terminal, 8_000);
     await terminal.clickText?.('Reconnect');
-    await runtime.waitForScreenText(/selector_retry \[http\] connected.*1 tools/i, terminal, 15_000);
+    await runtime.waitForScreenText(/selector_retry\s+\S+ connected \[http\].*1 tools/i, terminal, 15_000);
     terminal.write('\x1b');
     await runtime.waitForScreenTextAbsent(/Manage MCP servers/i, terminal, 8_000);
 
@@ -114,15 +114,15 @@ export const mcpSelectorReconnectScenario = {
     );
     await runtime.waitForScreenText(/MCP_SELECTOR_RELOAD_CONFIG=2/i, terminal, 10_000);
     await runtime.waitForScreenText(
-      /• \$ node -e[\s\S]*? \d+(?:ms|\.\ds|m\d+s)\b[\s\S]*MCP_SELECTOR_RELOAD_CONFIG=2/i,
+      /• \$ node -e[\s\S]*? \d+(?:ms|\.\ds|m \d+s)\b[\s\S]*MCP_SELECTOR_RELOAD_CONFIG=2/i,
       terminal,
       10_000,
     );
 
     terminal.submit('/mcp');
-    await runtime.waitForScreenText(/selector_retry \[http\] connected/i, terminal, 8_000);
+    await runtime.waitForScreenText(/selector_retry\s+\S+ connected \[http\]/i, terminal, 8_000);
     terminal.write('r');
-    await runtime.waitForScreenText(/selector_reload \[http\] connected.*1 tools/i, terminal, 15_000);
+    await runtime.waitForScreenText(/selector_reload\s+\S+ connected \[http\].*1 tools/i, terminal, 15_000);
     runtime.printScreen('mcp selector reload after status', terminal);
     terminal.keyCtrlC();
   },

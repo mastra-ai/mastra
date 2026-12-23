@@ -43,6 +43,19 @@ export const emptyTraceAggregateFixture: AggregateTracesResponse = { rows: [], t
 
 export const traceAggregateErrorFixture = { error: 'Trace aggregation failed' };
 
+export const traceAggregateRefusalReason =
+  'Organization-wide span aggregates cover at most 14 days. Narrow the window.';
+
+/** A 422 refusing the query as asked, its reason in the first issue. The SDK types error bodies as `unknown`. */
+export const traceAggregateRefusalFixture = {
+  message: 'The trace query is invalid',
+  code: 'TRACE_QUERY_INVALID',
+  issues: [{ code: 'time_range_too_large', path: ['timeRange'], message: traceAggregateRefusalReason }],
+};
+
+/** A 422 that gives no reason. */
+export const traceAggregateUnexplainedRefusalFixture = { message: 'Unprocessable' };
+
 const HOUR = 60 * 60 * 1000;
 
 const hourBefore = (timeRange: { to: string }, hoursAgo: number) =>

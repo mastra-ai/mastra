@@ -1,12 +1,13 @@
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createGoogleGenerativeAI } from '@ai-sdk/google-v6';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v6';
-import { createOpenAI } from '@ai-sdk/openai-v6';
+import { createOpenAI } from '@ai-sdk/openai-v7';
 import { InMemoryServerCache } from '../../../cache/inmemory.js';
 import { MastraError } from '../../../error/index.js';
 import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { MASTRA_USER_AGENT } from './constants.js';
+import { registryFacts } from './registry-facts.js';
 
 interface NetlifyProviderResponse {
   token_env_var: string;
@@ -32,6 +33,13 @@ interface CachedToken {
 interface TokenData {
   token: string;
   url: string;
+}
+
+/** The registry entry behind a Netlify id: `anthropic/claude-opus-5` is Anthropic's `claude-opus-5`. */
+function describedBy(id: string) {
+  const slash = id.indexOf('/');
+  const provider = id.slice(0, slash);
+  return { provider: provider === 'gemini' ? 'google' : provider, modelId: id.slice(slash + 1) };
 }
 
 export class NetlifyGateway extends MastraModelGateway {
@@ -60,7 +68,7 @@ export class NetlifyGateway extends MastraModelGateway {
       }
     }
     // Return with gateway ID as key - registry generator will detect this and avoid doubling the prefix
-    return { netlify: config };
+    return { netlify: { ...config, ...registryFacts(config.models, describedBy) } };
   }
 
   async buildUrl(routerId: string, envVars?: typeof process.env): Promise<string> {

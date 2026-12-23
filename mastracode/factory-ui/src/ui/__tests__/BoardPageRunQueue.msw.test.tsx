@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
-import type { FactoryDecisionPage, FactoryDecisionSummary } from '../domains/factory/services/decisions';
+import type { FactoryDecisionPage, FactoryDecisionSummary } from '@internal/factory-contract';
 import { createAppRoutes } from '../router';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
 
@@ -37,6 +37,7 @@ type QueueEntry = RunQueueResponse['queued'][number];
 
 function queued(position: number, decisionId: string, workItem: QueueEntry['workItem']): QueueEntry {
   return {
+    id: decisionId,
     decisionId,
     state: 'waiting',
     position,
@@ -75,11 +76,57 @@ function renderBoard() {
 }
 
 describe('Board run queue', () => {
-  it('shows no queue indicator while no run waits for a slot', async () => {
+  it('shows no queue indicator while no run is going or waiting', async () => {
     stubWorkBoard();
     renderBoard();
     await within(await screen.findByTestId('board-column-triage')).findByText('Moved recently');
-    expect(screen.queryByRole('button', { name: /queued/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /queued|running/ })).not.toBeInTheDocument();
+  });
+
+  // A host that runs phase agents on its own runtime (Platform) reports no run slots: the
+  // indicator counted only waiting runs and read "running" from those slots, so a board with
+  // runs going and none waiting showed nothing.
+  it('shows the runs going on a host that reports no run slots, each linking to its card', async () => {
+    stubWorkBoard();
+    const going: RunQueueResponse['claimed'][number] = {
+      id: 'kickoff-a',
+      decisionId: null,
+      state: 'claimed',
+      type: 'invokeSkill',
+      lane: 'automated',
+      role: 'work',
+      skillName: null,
+      queuedSince: '2026-08-05T00:00:00.000Z',
+      workItem: { id: 'other-a', key: 'ACME-1', title: 'Fix login', board: 'work', phase: 'execute' },
+    };
+    server.use(
+      http.get(`${projectUrl}/run-queue`, () =>
+        HttpResponse.json({
+          slots: null,
+          running: 2,
+          claimed: [going],
+          queuedCount: 0,
+          queuedByLane: { automated: 0, interactive: 0 },
+          queued: [],
+        } satisfies RunQueueResponse),
+      ),
+    );
+    const user = userEvent.setup();
+    const router = renderBoard();
+
+    const indicator = await screen.findByRole('button', { name: '2 running' });
+    expect(indicator).toHaveTextContent('2 running');
+    await user.click(indicator);
+
+    const menu = await screen.findByRole('menu');
+    expect(menu.textContent).toMatch(/Running.*Fix login.*And 1 more running/);
+    expect(menu).not.toHaveTextContent('slots');
+    const [row] = await screen.findAllByRole('menuitem');
+    expect(row).toHaveTextContent('ACME-1');
+    expect(row).toHaveTextContent('Prompt run');
+    expect(row).not.toHaveTextContent('#');
+    await user.click(row);
+    expect(router.state.location.search).toBe('?item=other-a');
   });
 
   it('counts the waiting runs and lists them oldest first, each linking to its card', async () => {
@@ -88,7 +135,7 @@ describe('Board run queue', () => {
     const user = userEvent.setup();
     const router = renderBoard();
 
-    const indicator = await screen.findByRole('button', { name: '3 queued, 2 running on this server' });
+    const indicator = await screen.findByRole('button', { name: '2 running, 3 queued' });
     await user.click(indicator);
 
     const rows = await screen.findAllByRole('menuitem');
@@ -134,7 +181,7 @@ describe('Board run queue', () => {
     const user = userEvent.setup();
     renderBoard();
 
-    await user.click(await screen.findByRole('button', { name: '2 queued, 4 running on this server' }));
+    await user.click(await screen.findByRole('button', { name: '2 running, 2 queued' }));
 
     const menu = await screen.findByRole('menu');
     expect(menu.textContent).toMatch(

@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { MastraError } from '@mastra/core/error';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -108,5 +108,110 @@ describe('build', () => {
     expect(logged.error).toEqual([]);
     const manifest = JSON.parse(await readFile(join(rootDir, '.mastra', 'output', 'mastra-packages.json'), 'utf-8'));
     expect(manifest).toEqual([{ name: '@mastra/example-pkg', version: '1.2.3' }]);
+  });
+
+  describe('platform-specific --dir resolution', () => {
+    type PathImplementation = Pick<typeof import('node:path'), 'join' | 'resolve' | 'isAbsolute'>;
+
+    async function loadBuild(implementation: PathImplementation) {
+      vi.resetModules();
+      vi.doMock('node:path', async importOriginal => {
+        const actual = await importOriginal<typeof import('node:path')>();
+        return {
+          ...actual,
+          join: implementation.join,
+          resolve: implementation.resolve,
+          isAbsolute: implementation.isAbsolute,
+        };
+      });
+      vi.doMock('../../utils/mastra-packages', () => ({
+        getMastraPackages: vi.fn().mockResolvedValue([]),
+        writeMastraPackagesManifest: vi.fn(),
+      }));
+      vi.doMock('../../utils/check-peer-deps', () => ({
+        checkMastraPeerDeps: vi.fn().mockResolvedValue(undefined),
+        logPeerDepWarnings: vi.fn(),
+      }));
+      vi.doMock('./guard-live-dev-server', () => ({
+        guardAgainstLiveDevServer: vi.fn(),
+        prepareWithLiveDevGuard: vi.fn(),
+      }));
+      vi.doMock('../../utils/find-mastra-entry', () => ({
+        findMastraEntryFile: vi.fn((dir: string) => implementation.join(dir, 'index.ts')),
+      }));
+      vi.doMock('@mastra/deployer/build', () => ({
+        analyzeEntryProjectType: vi.fn().mockResolvedValue(undefined),
+        prepareFsAgentsEntry: vi.fn().mockImplementation(async (_dir: string, entryFile: string) => ({
+          entryFile,
+          standalone: false,
+          toolPaths: [],
+          agentCount: 0,
+        })),
+        writeFsAgentsEntry: vi.fn(),
+        mirrorFsAgentWorkspaces: vi.fn(),
+      }));
+      return import('./build');
+    }
+
+    afterEach(() => {
+      vi.doUnmock('node:path');
+      vi.doUnmock('../../utils/mastra-packages');
+      vi.doUnmock('../../utils/check-peer-deps');
+      vi.doUnmock('./guard-live-dev-server');
+      vi.doUnmock('../../utils/find-mastra-entry');
+      vi.doUnmock('@mastra/deployer/build');
+      vi.resetModules();
+    });
+
+    const pathCases: Array<{
+      name: string;
+      implementation: PathImplementation;
+      base: string;
+      cases: Array<[string, string]>;
+    }> = [
+      {
+        name: 'POSIX paths',
+        implementation: posix,
+        base: '/workspace/project',
+        cases: [
+          ['src/mastra', '/workspace/project/src/mastra'],
+          ['/opt/mastra', '/opt/mastra'],
+        ],
+      },
+      {
+        name: 'Windows paths',
+        implementation: win32,
+        base: 'C:\\project',
+        cases: [
+          ['src\\mastra', 'C:\\project\\src\\mastra'],
+          ['C:\\project\\src\\mastra', 'C:\\project\\src\\mastra'],
+          ['D:\\other\\mastra', 'D:\\other\\mastra'],
+          ['\\\\server\\share\\mastra', '\\\\server\\share\\mastra'],
+        ],
+      },
+    ];
+
+    for (const { name, implementation, base, cases } of pathCases) {
+      describe(name, () => {
+        for (const [dir, expected] of cases) {
+          it(`passes ${dir} to tool discovery unchanged when required`, async () => {
+            const sentinel = new Error('stop after tool discovery');
+            const getAllToolPaths = vi.fn((_mastraDir: string) => {
+              throw sentinel;
+            });
+            platformDeployer.current = {
+              __setLogger: vi.fn(),
+              getAllToolPaths,
+            };
+
+            const { build } = await loadBuild(implementation);
+            await build({ root: base, dir, debug: false });
+
+            expect(getAllToolPaths).toHaveBeenCalledOnce();
+            expect(getAllToolPaths.mock.calls[0]?.[0]).toBe(expected);
+          });
+        }
+      });
+    }
   });
 });

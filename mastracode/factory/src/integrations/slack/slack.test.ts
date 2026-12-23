@@ -1,16 +1,17 @@
-import { ChannelSessionRejectedError, AgentChannels } from '@mastra/core/channels';
+import type { ExternalWorkItemSource } from '@internal/factory-contract';
+import { AgentChannels, ChannelSessionRejectedError, NEW_CHANNEL_THREAD_KEY } from '@mastra/core/channels';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Message } from 'chat';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
 import { factoryProjectSettingsUserId } from '../../storage/domains/projects/base.js';
-import type { ExternalWorkItemSource } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
-import { NEW_CHANNEL_SESSION_KEY } from './channel-session-link-processor.js';
+import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
 
 // Captures the tenant each prime saw: the stamp can be overwritten later in
 // the gate, so asserting on the final request context alone isn't enough.
@@ -22,10 +23,12 @@ const primeTenant = vi.fn(async (_tenant: unknown) => undefined);
 const providerDefault = vi.fn(
   async (_tenant: unknown, _current: string | undefined): Promise<string | undefined> => undefined,
 );
+const canUseModel = vi.fn(async () => true);
 vi.mock('../../routes/tenant-credentials.js', () => ({
   primeTenantCredentialsForRequestContext: (context: RequestContext) => prime(context),
   primeTenantCredentialsForTenant: (tenant: unknown) => primeTenant(tenant),
   resolveTenantProviderDefaultModel: (tenant: unknown, current: string | undefined) => providerDefault(tenant, current),
+  tenantCanUseModel: () => canUseModel(),
 }));
 
 import {
@@ -34,6 +37,8 @@ import {
   createChannelSessionStartHook,
   createChannelThreadIdResolver,
   createHandlers,
+  REPLAY_MAX_AGE_MS,
+  replayTurnedAwayMention,
   resolveLinkedSender,
   resolveFactoryForLink,
 } from './slack.js';
@@ -173,6 +178,63 @@ describe('resolveLinkedSender', () => {
 
     expect(result).toEqual({ status: 'blocked' });
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  it('links the Connect card to the turned-away message and says it will run once they connect', async () => {
+    process.env.MASTRACODE_CHANNELS_PUBLIC_URL = 'https://mc.example.com';
+    const thread = { ...makeThread(), id: 'slack:C-1:1797.1' };
+    const message = { ...makeMessage('T-1'), id: '1797.2' };
+
+    const result = await resolveLinkedSender({ thread, message, accountLinks: makeStore(null) });
+
+    expect(result).toEqual({ status: 'blocked' });
+    const card = JSON.stringify(thread.post.mock.calls[0][0]);
+    expect(card).toContain("I'll pick up this message once you connect with this button.");
+    expect(card).toContain('https://mc.example.com/connect/slack?thread=slack%3AC-1%3A1797.1&message=1797.2');
+  });
+});
+
+function fetchedMessage(overrides: { userId?: string; teamId?: string; dateSent?: Date } = {}) {
+  return new Message({
+    id: '1797.2',
+    threadId: 'slack:C-1:1797.1',
+    text: '<@bot> review this PR',
+    formatted: { type: 'root', children: [] },
+    raw: { team: overrides.teamId ?? 'T-1' },
+    author: { userId: overrides.userId ?? 'U-sender', userName: 'ryan', fullName: 'Ryan', isBot: false, isMe: false },
+    metadata: { dateSent: overrides.dateSent ?? new Date(), edited: false },
+    attachments: [],
+  });
+}
+
+describe('replayTurnedAwayMention', () => {
+  const replay = { threadId: 'slack:C-1:1797.1', messageId: '1797.2' };
+  const setup = (message: Message | null) => {
+    const adapter = { name: 'slack', fetchMessage: vi.fn().mockResolvedValue(message) };
+    const processMessage = vi.fn().mockResolvedValue(undefined);
+    return { adapter, processMessage, chat: { getAdapter: vi.fn(() => adapter), processMessage } as any };
+  };
+
+  it('re-reads the message from Slack and runs it without deduplication', async () => {
+    const message = fetchedMessage();
+    const { adapter, processMessage, chat } = setup(message);
+
+    expect(await replayTurnedAwayMention({ chat, key: linkKey, replay })).toBe(true);
+
+    expect(adapter.fetchMessage).toHaveBeenCalledWith(replay.threadId, replay.messageId);
+    expect(processMessage).toHaveBeenCalledWith(adapter, replay.threadId, message, { deduplicate: false });
+  });
+
+  it.each([
+    ['another person wrote it', fetchedMessage({ userId: 'U-other' })],
+    ['it came from another workspace', fetchedMessage({ teamId: 'T-other' })],
+    ['it is older than a day', fetchedMessage({ dateSent: new Date(Date.now() - REPLAY_MAX_AGE_MS - 1000) })],
+    ['Slack no longer has it', null],
+  ])('does not run the message when %s', async (_label, message) => {
+    const { processMessage, chat } = setup(message);
+
+    expect(await replayTurnedAwayMention({ chat, key: linkKey, replay })).toBe(false);
+    expect(processMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -376,6 +438,160 @@ describe('handler dispatch gating', () => {
     expect(prime).toHaveBeenCalledExactlyOnceWith(ctx.requestContext);
   });
 
+  it("routes every message in a subscribed alert thread to the alert's project, noting mentions on the card", async () => {
+    const thread = makeSubscribedThread();
+    thread.id = 'slack:C-1:1700.1';
+    // Two projects and no default: an ordinary thread would get the "Pick a default factory" card.
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const handlers = createHandlers({
+      accountLinks,
+      projects: makeProjects([{ id: 'fp-1' }, { id: 'fp-alerts' }]),
+      alertThreads,
+    });
+
+    const patchThread = vi.fn().mockResolvedValue(undefined);
+    const markingMastra = () => ({
+      getStorage: () => ({
+        getStore: vi.fn().mockResolvedValue({
+          listThreads: vi
+            .fn()
+            .mockResolvedValue({ threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1' }] }),
+          patchThread,
+        }),
+      }),
+    });
+    const plainCtx = handlerCtx(markingMastra());
+    const plain = vi.fn();
+    await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), plain, plainCtx);
+    expect(plain).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    expect(plainCtx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe(true);
+    // Marked on the session before it runs, so a later web prompt stays confined.
+    expect(patchThread).toHaveBeenCalledWith({ id: 'thread-1', metadata: { factory_alert_thread: 'true' } });
+
+    // A session that can't be marked doesn't run.
+    patchThread.mockRejectedValueOnce(new Error('db down'));
+    const refused = vi.fn();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), refused, handlerCtx(markingMastra()));
+    expect(refused).not.toHaveBeenCalled();
+
+    const mention = { ...makeMessage('T-1'), isMention: true };
+    const mentioned = vi.fn();
+    await handlers.onSubscribedMessage!(thread, mention, mentioned, handlerCtx(markingMastra()));
+    expect(alertThreads.recordMention).toHaveBeenCalledWith(card, expect.objectContaining({ text: 'hello bot' }));
+    // The session already holds the alert's context; it is not prepended again.
+    expect(mentioned).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
+  });
+
+  it("lands a mention in an alert's thread on the alert card, with the card's context", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const message = makeMessage('T-1');
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+
+    await handlers.onMention!(thread, message, defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(alertThreads.find).toHaveBeenCalledWith({ teamId: 'T-1', threadId: 'slack:C-1:1700.1' });
+    expect(alertThreads.recordMention).toHaveBeenCalledWith(card, expect.objectContaining({ text: 'hello bot' }));
+    expect(defaultHandler).toHaveBeenCalledWith(
+      thread,
+      expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }),
+    );
+  });
+
+  it("routes a mention in an alert's thread to the alert's project, without asking for a default", async () => {
+    vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    // Two projects and no default: an ordinary thread would get the "Pick a default factory" card.
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const defaultHandler = vi.fn();
+    const ctx = handlerCtx(chatOnlyMastra());
+    const handlers = createHandlers({
+      accountLinks,
+      projects: makeProjects([{ id: 'fp-1' }, { id: 'fp-alerts' }]),
+      alertThreads,
+    });
+
+    await handlers.onMention!(thread, makeMessage('T-1'), defaultHandler, ctx);
+
+    expect(thread.post).not.toHaveBeenCalled();
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(ctx.requestContext.get(FACTORY_INTERACTIVE_KEY)).toBe(true);
+    vi.unstubAllEnvs();
+  });
+
+  it('routes a mention as an ordinary thread when the alert lookup fails', async () => {
+    const thread = makeThread();
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const alertThreads = { find: vi.fn().mockRejectedValue(new Error('db down')), recordMention: vi.fn() };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const message = makeMessage('T-1');
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+    const ctx = handlerCtx(chatOnlyMastra());
+
+    await handlers.onMention!(thread, message, defaultHandler, ctx);
+
+    expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    // It might still be an alert's thread, so the run gets no general Slack tools.
+    expect(ctx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe('unknown');
+    warn.mockRestore();
+  });
+
+  it("still dispatches with the card's context when the mention can't be saved on the card", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-1', preamble: 'ALERT CONTEXT' };
+    const alertThreads = {
+      find: vi.fn().mockResolvedValue(card),
+      recordMention: vi.fn().mockRejectedValue(new Error('conflict')),
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+
+    await handlers.onMention!(thread, makeMessage('T-1'), defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(defaultHandler).toHaveBeenCalledWith(
+      thread,
+      expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }),
+    );
+    warn.mockRestore();
+  });
+
+  it("ignores another organization's alert card in the thread", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const alertThreads = {
+      find: vi.fn().mockResolvedValue({ id: 'c', orgId: 'org-2', factoryProjectId: 'x', preamble: 'P' }),
+      recordMention: vi.fn(),
+    };
+    const message = makeMessage('T-1');
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+    await handlers.onMention!(thread, message, vi.fn(), handlerCtx(chatOnlyMastra()));
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    expect(message.text).toBe('hello bot');
+  });
+
   it("primes the linked sender's credentials before a fresh mention dispatches", async () => {
     // A mention after a restart: no Factory session exists yet and nothing has
     // warmed the credential snapshot, so the gate itself must prime it.
@@ -466,7 +682,15 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' } : null,
+          sessionId === 'session-1'
+            ? {
+                orgId: 'org-1',
+                userId: 'owner-1',
+                factoryProjectId: 'fp-1',
+                branch: 'slack/1700-42',
+                visibility: 'org',
+              }
+            : null,
         ),
       },
     } as any;
@@ -496,7 +720,15 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' } : null,
+          sessionId === 'session-1'
+            ? {
+                orgId: 'org-1',
+                userId: 'owner-1',
+                factoryProjectId: 'fp-1',
+                branch: 'slack/1700-42',
+                visibility: 'org',
+              }
+            : null,
         ),
       },
     } as any;
@@ -530,7 +762,18 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { ...{ orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' }, ...overrides } : null,
+          sessionId === 'session-1'
+            ? {
+                ...{
+                  orgId: 'org-1',
+                  userId: 'owner-1',
+                  factoryProjectId: 'fp-1',
+                  branch: 'slack/1700-42',
+                  visibility: 'org',
+                },
+                ...overrides,
+              }
+            : null,
         ),
       },
     } as any;
@@ -1306,7 +1549,11 @@ describe('channel session creation context (resolveSession)', () => {
         }),
       },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({ identity: 'session' }) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({ identity: 'session' }),
+    };
     const requestContext = new RequestContext();
 
     const session = await createChannelSessionResolver({ sourceControl } as any)({
@@ -1340,7 +1587,11 @@ describe('channel session creation context (resolveSession)', () => {
     const sourceControl = {
       sessions: { getBySessionId: vi.fn(async (sessionId: string) => (sessionId === 'session-1' ? row : null)) },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1372,8 +1623,8 @@ describe('channel session creation context (resolveSession)', () => {
 
     expect(controller.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'thread-9', resourceId: 'fp-1', threadId: 'thread-9' }),
-      );
-    });
+    );
+  });
 
   it('resolves a migrated legacy thread passed without metadata through its stored session stamp', async () => {
     const row = {
@@ -1417,7 +1668,11 @@ describe('channel session creation context (resolveSession)', () => {
       sessions: { getBySessionId: vi.fn(async (sessionId: string) => (sessionId === 'session-1' ? dm : null)) },
     };
     const forged = { id: 'thread-atk', resourceId: 'fp-1', metadata: { factorySessionId: 'session-1' } };
-    const controller = { id: 'code', queryThreadById: vi.fn(async () => null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn(async () => null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({ controller, thread: forged } as any);
 
@@ -1461,7 +1716,11 @@ describe('channel session creation context (resolveSession)', () => {
           .mockResolvedValue({ orgId: 'org-1', userId: 'user-1', projectRepositoryId: 'pr-1', factoryProjectId: null }),
       },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1475,7 +1734,11 @@ describe('channel session creation context (resolveSession)', () => {
     const sourceControl = {
       sessions: { getBySessionId: vi.fn() },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1540,7 +1803,7 @@ describe('new session link', () => {
 
     await createHandlers(deps as any).onDirectMessage!(thread, makeMessage('T-1'), defaultHandler, ctx);
 
-    expect(ctx.requestContext.get(NEW_CHANNEL_SESSION_KEY)).toBe(true);
+    expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBe(true);
     expect(defaultHandler).toHaveBeenCalledTimes(1);
     // Nothing of Factory's own: link and reply are one message.
     expect(thread.post).not.toHaveBeenCalled();
@@ -1554,9 +1817,94 @@ describe('new session link', () => {
 
     await createHandlers(deps as any).onMention!(thread, makeMessage('T-1'), defaultHandler, ctx);
 
-    expect(ctx.requestContext.get(NEW_CHANNEL_SESSION_KEY)).toBeUndefined();
+    expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
     expect(defaultHandler).toHaveBeenCalledTimes(1);
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  describe('follow-up on a subscribed thread', () => {
+    const replyDeps = () => ({ ...makeLinkDeps(), adapterOptions: { replyMode: {} } });
+    const sessionMastra = (metadata: Record<string, unknown>) => ({
+      getStorage: () => ({
+        getStore: vi.fn().mockResolvedValue({
+          listThreads: vi.fn().mockResolvedValue({
+            threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1', metadata }],
+          }),
+        }),
+      }),
+    });
+    const mention = () => ({ ...makeMessage('T-1'), isMention: true });
+
+    it('is marked while no reply has claimed the session link, as when the first run failed', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const defaultHandler = vi.fn();
+
+      await createHandlers(replyDeps() as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        defaultHandler,
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBe(true);
+      expect(defaultHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not marked once a reply claimed the link', async () => {
+      const ctx = handlerCtx(sessionMastra({ mastra__channelThreadLinked: 'run-1:call-1' }));
+
+      await createHandlers(replyDeps() as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
+
+    // Chat SDK sends a message in a subscribed DM to the DM handler, not the subscribed one.
+    it('is marked in a subscribed DM while no reply has posted the session link', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const defaultHandler = vi.fn();
+
+      await createHandlers(replyDeps() as any).onDirectMessage!(
+        makeLinkThread({ subscribed: true }),
+        makeMessage('T-1'),
+        defaultHandler,
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBe(true);
+      expect(defaultHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not marked in a subscribed DM once a reply posted the link', async () => {
+      const ctx = handlerCtx(sessionMastra({ mastra__channelThreadLinked: 'run-1:call-1' }));
+
+      await createHandlers(replyDeps() as any).onDirectMessage!(
+        makeLinkThread({ subscribed: true }),
+        makeMessage('T-1'),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
+
+    it('is not marked when reply text is shown, which keeps no record of the link', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const deps = { ...makeLinkDeps(), adapterOptions: { replyMode: {}, textDisplay: 'show' } };
+
+      await createHandlers(deps as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
   });
 });
 
@@ -1762,6 +2110,7 @@ describe('session start (onSessionStart)', () => {
       },
       state: { get: vi.fn(() => ({})), set: vi.fn(async () => {}) },
       subagents: { model: { set: vi.fn(async (_: { modelId: string; agentType?: string }) => {}) } },
+      subscribe: vi.fn(() => () => {}),
       /** The model a restarted process would restore from the thread. */
       restoredModel: () => settings.get('currentModelId') ?? settings.get(`modeModelId_${mode}`) ?? null,
     };
@@ -2205,6 +2554,26 @@ describe('session start (onSessionStart)', () => {
     expect(session.restoredModel()).toBe('openai/gpt-5.5');
   });
 
+  // The channel catches this and still answers on the session's defaults. Nothing is saved to the
+  // thread, so it picks up a provider connected later.
+  it('saves no model to the thread when the SDK mode default has no credential and no provider is connected', async () => {
+    canUseModel.mockResolvedValueOnce(false);
+    const deps = makeStartDeps({ defaultModelId: null });
+    const session = makeSession({ currentModel: 'openai/gpt-5.5' });
+
+    await expect(createChannelSessionStartHook(deps as any)(startArgs(session) as any)).rejects.toMatchObject({
+      code: 'run_model_missing',
+    });
+
+    expect(session.model.switch).not.toHaveBeenCalled();
+    for (const agentType of ['explore', 'plan', 'execute']) {
+      await expect(session.thread.getSetting({ key: `slackSubagentModelId_${agentType}` })).resolves.toBeNull();
+    }
+
+    await createChannelSessionStartHook(deps as any)(startArgs(session) as any);
+    expect(session.restoredModel()).toBe('openai/gpt-5.5');
+  });
+
   it("records a connected provider's default model, for the main model and every subagent, when the mode default has no credential", async () => {
     providerDefault.mockResolvedValueOnce('anthropic/claude-fable-5');
     const deps = makeStartDeps({ defaultModelId: null });
@@ -2562,12 +2931,7 @@ describe('Slack voice clips', () => {
     } as any;
     const message = voiceMessage();
 
-    await createHandlers({ ...f.deps, sourceControl }).onSubscribedMessage!(
-      f.thread,
-      message,
-      f.defaultHandler,
-      f.ctx,
-    );
+    await createHandlers({ ...f.deps, sourceControl }).onSubscribedMessage!(f.thread, message, f.defaultHandler, f.ctx);
 
     expect(message.text).toBe('hello from whisper');
     expect(events).toEqual(['typing', 'openai Bearer sk-org']);
@@ -2620,38 +2984,38 @@ describe('Slack voice clips', () => {
   it.each([
     { mentions: 'the bot', text: '@Mastra Factory(Caleb)', rawText: '<@U-BOT>' },
     { mentions: 'the bot and @here', text: '@Mastra Factory(Caleb) @here', rawText: '<@U-BOT> <!here>' },
-  ])("cards the sender, and starts no session, when a clip sent with only a mention of $mentions can't be transcribed for lack of a key", async ({
-    text,
-    rawText,
-  }) => {
-    const f = await fixture();
-    const project = await f.seed.projects.create({ ...SENDER, input: { name: 'Chat', modelScope: 'user' } });
-    await f.defaultFactory(project.id);
-    f.thread.isSubscribed = vi.fn().mockResolvedValue(false);
-    const message = voiceMessage({ isMention: true, text, rawText });
+  ])(
+    "cards the sender, and starts no session, when a clip sent with only a mention of $mentions can't be transcribed for lack of a key",
+    async ({ text, rawText }) => {
+      const f = await fixture();
+      const project = await f.seed.projects.create({ ...SENDER, input: { name: 'Chat', modelScope: 'user' } });
+      await f.defaultFactory(project.id);
+      f.thread.isSubscribed = vi.fn().mockResolvedValue(false);
+      const message = voiceMessage({ isMention: true, text, rawText });
 
-    await createHandlers(f.deps).onMention!(f.thread, message, f.defaultHandler, f.ctx);
+      await createHandlers(f.deps).onMention!(f.thread, message, f.defaultHandler, f.ctx);
 
-    expect(f.defaultHandler).not.toHaveBeenCalled();
-    expect(events).toEqual(['typing', 'typing cleared']);
-    expect(f.thread.postEphemeral).toHaveBeenCalledTimes(1);
-    const [user, card, options] = f.thread.postEphemeral.mock.calls[0];
-    expect(user).toEqual(message.author);
-    expect(options).toEqual({ fallbackToDM: true });
-    expect(card.title).toBe('Voice clip not transcribed');
-    expect(JSON.stringify(card)).toContain('API key');
-    expect(card.children).toContainEqual(
-      expect.objectContaining({
-        type: 'actions',
-        children: [
-          expect.objectContaining({
-            label: 'Open voice settings',
-            url: `https://mc.example.com/factories/${project.id}/settings/models#voice-input`,
-          }),
-        ],
-      }),
-    );
-  });
+      expect(f.defaultHandler).not.toHaveBeenCalled();
+      expect(events).toEqual(['typing', 'typing cleared']);
+      expect(f.thread.postEphemeral).toHaveBeenCalledTimes(1);
+      const [user, card, options] = f.thread.postEphemeral.mock.calls[0];
+      expect(user).toEqual(message.author);
+      expect(options).toEqual({ fallbackToDM: true });
+      expect(card.title).toBe('Voice clip not transcribed');
+      expect(JSON.stringify(card)).toContain('API key');
+      expect(card.children).toContainEqual(
+        expect.objectContaining({
+          type: 'actions',
+          children: [
+            expect.objectContaining({
+              label: 'Open voice settings',
+              url: `https://mc.example.com/factories/${project.id}/settings/models#voice-input`,
+            }),
+          ],
+        }),
+      );
+    },
+  );
 
   it('answers the clip it could transcribe when another clip of the batch failed', async () => {
     const f = await fixture();

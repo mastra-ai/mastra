@@ -1,6 +1,6 @@
 import { vi, describe, it, expect, beforeAll, afterAll, test } from 'vitest';
 
-import { AstraVector } from './';
+import { AstraVector } from './index';
 
 // Give tests enough time to complete database operations
 vi.setConfig({ testTimeout: 300000, hookTimeout: 300000 });

@@ -15,7 +15,8 @@ interface UseLogsReturn {
   data: LogRecord[] | undefined;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
-  fetchNextPage: () => void;
+  /** Loads the next page; the promise settles when it has loaded or failed. */
+  fetchNextPage: () => Promise<unknown>;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;

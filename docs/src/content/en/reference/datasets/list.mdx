@@ -47,109 +47,109 @@ const byId = await mastra.datasets.list({
 
 <PropertiesTable
   content={[
-  {
-    name: 'page',
-    type: 'number',
-    isOptional: true,
-    description: 'Page number. Defaults to `0`.',
-  },
-  {
-    name: 'perPage',
-    type: 'number | false',
-    isOptional: true,
-    description: 'Number of datasets per page, or `false` to return every match on one page. Defaults to `20`.',
-  },
-  {
-    name: 'filters',
-    type: 'object',
-    isOptional: true,
-    description: 'Optional filters applied at the storage layer.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'organizationId',
-            type: 'string',
-            isOptional: true,
-            description: 'Tenancy filter: restrict to datasets in this organization.',
-          },
-          {
-            name: 'projectId',
-            type: 'string',
-            isOptional: true,
-            description: 'Tenancy filter: restrict to datasets in this project.',
-          },
-          {
-            name: 'candidateKey',
-            type: 'string',
-            isOptional: true,
-            description: 'Restrict to datasets belonging to this candidate key.',
-          },
-          {
-            name: 'candidateId',
-            type: 'string',
-            isOptional: true,
-            description: 'Restrict to datasets belonging to this candidate ID.',
-          },
-          {
-            name: 'targetType',
-            type: "'agent' | 'workflow' | 'scorer' | 'processor'",
-            isOptional: true,
-            description: 'Restrict to datasets targeting this component type.',
-          },
-          {
-            name: 'targetIds',
-            type: 'string[]',
-            isOptional: true,
-            description:
-              'Restrict to datasets whose `targetIds` intersect this list (any-overlap match). Empty array is treated as no filter.',
-          },
-          {
-            name: 'datasetIds',
-            type: 'string[]',
-            isOptional: true,
-            description:
-              'Restrict to datasets with these IDs. Empty array matches no datasets. Pass `perPage: false` to get every match on one page.',
-          },
-          {
-            name: 'name',
-            type: 'string',
-            isOptional: true,
-            description: 'Case-insensitive substring match on dataset `name`. Empty string is treated as no filter.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'page',
+      type: 'number',
+      isOptional: true,
+      description: 'Page number. Defaults to `0`.',
+    },
+    {
+      name: 'perPage',
+      type: 'number | false',
+      isOptional: true,
+      description: 'Number of datasets per page, or `false` to return every match on one page. Defaults to `20`.',
+    },
+    {
+      name: 'filters',
+      type: 'object',
+      isOptional: true,
+      description: 'Optional filters applied at the storage layer.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'organizationId',
+              type: 'string',
+              isOptional: true,
+              description: 'Tenancy filter: restrict to datasets in this organization.',
+            },
+            {
+              name: 'projectId',
+              type: 'string',
+              isOptional: true,
+              description: 'Tenancy filter: restrict to datasets in this project.',
+            },
+            {
+              name: 'candidateKey',
+              type: 'string',
+              isOptional: true,
+              description: 'Restrict to datasets belonging to this candidate key.',
+            },
+            {
+              name: 'candidateId',
+              type: 'string',
+              isOptional: true,
+              description: 'Restrict to datasets belonging to this candidate ID.',
+            },
+            {
+              name: 'targetType',
+              type: "'agent' | 'workflow' | 'scorer' | 'processor'",
+              isOptional: true,
+              description: 'Restrict to datasets targeting this component type.',
+            },
+            {
+              name: 'targetIds',
+              type: 'string[]',
+              isOptional: true,
+              description:
+                'Restrict to datasets whose `targetIds` intersect this list (any-overlap match). Empty array is treated as no filter.',
+            },
+            {
+              name: 'datasetIds',
+              type: 'string[]',
+              isOptional: true,
+              description:
+                'Restrict to datasets with these IDs. Empty array matches no datasets. Pass `perPage: false` to get every match on one page.',
+            },
+            {
+              name: 'name',
+              type: 'string',
+              isOptional: true,
+              description: 'Case-insensitive substring match on dataset `name`. Empty string is treated as no filter.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<object>',
-    description: 'Paginated dataset list.',
-    properties: [
-      {
-        type: 'object',
-        parameters: [
-          {
-            name: 'datasets',
-            type: 'DatasetRecord[]',
-            description: 'Array of dataset records. See dataset.getDetails() for the record shape.',
-          },
-          {
-            name: 'pagination',
-            type: 'PaginationInfo',
-            description: 'Pagination metadata with `total`, `page`, `perPage`, and `hasMore`.',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<object>',
+      description: 'Paginated dataset list.',
+      properties: [
+        {
+          type: 'object',
+          parameters: [
+            {
+              name: 'datasets',
+              type: 'DatasetRecord[]',
+              description: 'Array of dataset records. See dataset.getDetails() for the record shape.',
+            },
+            {
+              name: 'pagination',
+              type: 'PaginationInfo',
+              description: 'Pagination metadata with `total`, `page`, `perPage`, and `hasMore`.',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />

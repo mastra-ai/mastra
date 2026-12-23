@@ -241,6 +241,9 @@ export function rowToLightSpanRecord(row: Record<string, any>): LightSpanRecord 
     resourceId: nullableString(row.resourceId),
     error,
     status: computeTraceStatus({ error, endedAt }),
+    outcome: nullableString(row.outcome),
+    stopReason: nullableString(row.stopReason),
+    stopReasonContext: (parseJson(row.stopReasonContext) as Record<string, unknown> | null) ?? null,
     metadata: (parseJson(row.metadataRaw) as Record<string, unknown> | null) ?? undefined,
     // Stored previews; rows written before they were stored carry the payload columns instead.
     ...resolveStoredPreviews(row),

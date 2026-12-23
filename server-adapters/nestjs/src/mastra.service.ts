@@ -21,7 +21,7 @@ import { ShutdownService } from './services/shutdown.service';
  *   async runAgent() {
  *     const mastra = this.mastraService.getMastra();
  *     const agent = mastra.getAgent('my-agent');
- *     return agent.generate({ messages: [{ role: 'user', content: 'Hello' }] });
+ *     return agent.generate([{ role: 'user', content: 'Hello' }]);
  *   }
  * }
  * ```

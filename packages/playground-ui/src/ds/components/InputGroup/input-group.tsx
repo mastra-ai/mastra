@@ -8,7 +8,7 @@ import { isIconButtonSize } from '@/ds/components/Button/Button';
 import type { ButtonProps } from '@/ds/components/Button/Button';
 import { keepOwnAccessibleName } from '@/ds/components/Field/field-control-aria';
 import { controlIconState } from '@/ds/primitives/control-icon';
-import { ControlSizeContext, controlHeight, controlSpacing } from '@/ds/primitives/control-size';
+import { ControlSizeContext, controlHeight, controlMinHeight, controlSpacing } from '@/ds/primitives/control-size';
 import type { ControlSize } from '@/ds/primitives/control-size';
 import {
   deprecatedErrorAria,
@@ -88,6 +88,7 @@ function InputGroup({ className, size, ...props }: InputGroupProps) {
       className={cn(
         inputGroupClassName,
         controlHeight[resolved],
+        controlMinHeight[resolved],
         controlSpacing[resolved],
         controlIconState,
         'has-[:disabled]:[--control-icon:var(--control-icon-rest)]',
@@ -129,8 +130,9 @@ const inputGroupAddonVariants = cva(
         // Inset like a Button's icon (the group's `--control-px`, less the ink inset of a
         // 24px glyph) and spaced from the text by `--control-gap`, so a leading icon in a field
         // lines up with the icons of the pills beside it.
-        'inline-start': 'order-first pr-(--control-gap) pl-[calc(var(--control-px)-2px)] has-[>button]:pl-[3px]',
-        'inline-end': 'order-last pr-[calc(var(--control-px)-2px)] pl-(--control-gap) has-[>button]:pr-[3px]',
+        // A button sits 4px from the end, as from the top and bottom, so it is concentric with the pill's end.
+        'inline-start': 'order-first pr-(--control-gap) pl-[calc(var(--control-px)-2px)] has-[>button]:pl-1',
+        'inline-end': 'order-last pr-[calc(var(--control-px)-2px)] pl-(--control-gap) has-[>button]:pr-1',
         'block-start': 'order-first w-full justify-start border-b border-border px-3 pt-2 pb-1',
         'block-end': 'order-last w-full justify-start border-t border-border px-3 pt-1 pb-2',
       },
@@ -282,12 +284,22 @@ export type InputGroupButtonProps = Omit<React.ComponentProps<typeof Button>, 's
 };
 
 // An icon button inside a field is a chip inset in it: 8px shorter than the field, so a 3px
-// ring of field (plus the 1px border) shows evenly around it, with the addon's end padding
+// ring of field (plus the 1px rim) shows evenly around it, with the addon's 4px end padding
 // matching that ring.
 const inputGroupIconButtonBySize = cn(
   'group-data-[size=sm]/input-group:size-[calc(var(--spacing-control-sm)-8px)]',
   'group-data-[size=md]/input-group:size-[calc(var(--spacing-control-md)-8px)]',
   'group-data-[size=lg]/input-group:size-[calc(var(--spacing-control-lg)-8px)]',
+);
+
+// A labelled button is the same chip: as tall as the icon one, so a filter that grows a value when it is applied
+// (an icon, then a count or a name) keeps its height, and padded tight, 6px from its sides and 4px between its
+// glyph and its value.
+const inputGroupTextButtonBySize = cn(
+  '[--control-gap:0.25rem] [--control-px:0.375rem]',
+  'group-data-[size=sm]/input-group:h-[calc(var(--spacing-control-sm)-8px)]',
+  'group-data-[size=md]/input-group:h-[calc(var(--spacing-control-md)-8px)]',
+  'group-data-[size=lg]/input-group:h-[calc(var(--spacing-control-lg)-8px)]',
 );
 
 function InputGroupButton({
@@ -302,7 +314,7 @@ function InputGroupButton({
       type={type}
       size={size}
       variant={variant}
-      className={cn(isIconButtonSize(size) && inputGroupIconButtonBySize, className)}
+      className={cn(isIconButtonSize(size) ? inputGroupIconButtonBySize : inputGroupTextButtonBySize, className)}
       {...props}
     />
   );

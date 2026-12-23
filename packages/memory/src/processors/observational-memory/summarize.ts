@@ -3,7 +3,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import type { ObservabilityContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import { OBSERVATIONAL_MEMORY_DEFAULTS } from './constants';
 import { applyExtractorHooks } from './extracted-values';
 import type { ExtractionFailure } from './extracted-values';
@@ -113,6 +113,7 @@ export async function summarizeConversation(opts: SummarizeConversationOptions):
     bufferOnIdle: false,
     observeOnContextOverflow: false,
     observeAttachments: 'auto',
+    observeReasoning: true,
     instruction: opts.instructions,
     threadTitle: false,
     extractors,

@@ -111,24 +111,9 @@ describe.each(['durable', 'evented'])('%s shared publisher across servers (COR-1
           await expect
             .poll(() => processes.some(child => child.stdout.includes('publisher-tool-executed')), { timeout: 10_000 })
             .toBe(true);
-          const resumedCompletion = expect
+          await expect
             .poll(async () => (await request(1, '/state')).result.text, { timeout: 30_000 })
             .toBe('The answer is 42.');
-          if (engine === 'evented') {
-            // COR-1565: the remote approved tool executes, but its reader never finishes.
-            // Pin only that completion assertion; setup and ownership must still pass.
-            await expect(resumedCompletion).rejects.toThrow("expected undefined to be 'The answer is 42.'");
-            const resumed = (await request(1, '/state')).record;
-            expect(resumed).toMatchObject({ status: 'running', publisherId: expect.any(String) });
-            expect(resumed.publisherId).not.toBe(original!.publisherId);
-            await request(0, '/cleanup');
-            expect((await request(1, '/state')).record).toMatchObject({
-              publisherId: resumed.publisherId,
-              status: 'running',
-            });
-            return;
-          }
-          await resumedCompletion;
           await expect
             .poll(async () => (await request(0, '/state')).result.text, { timeout: 30_000 })
             .toBe('The answer is 42.');

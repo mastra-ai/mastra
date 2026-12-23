@@ -443,6 +443,7 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
                       "responseModel": "mock-model-id"
@@ -792,6 +793,61 @@
                       "retryCount": 0
                     },
                     "output": {
+                      "prompt": [
+                        {
+                          "role": "system",
+                          "content": "You can execute workflows using the workflow executor tool"
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Execute the simpleWorkflow with test input"
+                            }
+                          ]
+                        },
+                        {
+                          "role": "assistant",
+                          "content": [
+                            {
+                              "type": "tool-call",
+                              "toolCallId": "call-workflow-1",
+                              "toolName": "workflowExecutor",
+                              "input": {
+                                "workflowId": "simpleWorkflow",
+                                "input": {
+                                  "input": "test input"
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "role": "tool",
+                          "content": [
+                            {
+                              "type": "tool-result",
+                              "toolCallId": "call-workflow-1",
+                              "toolName": "workflowExecutor",
+                              "output": {
+                                "type": "json",
+                                "value": {
+                                  "result": {
+                                    "output": "test input processed"
+                                  }
+                                }
+                              },
+                              "input": {
+                                "workflowId": "simpleWorkflow",
+                                "input": {
+                                  "input": "test input"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ],
                       "shortCircuited": false
                     }
                   }
@@ -842,10 +898,10 @@
                               "toolCallId": "call-workflow-1",
                               "toolName": "workflowExecutor",
                               "input": {
+                                "workflowId": "simpleWorkflow",
                                 "input": {
                                   "input": "test input"
-                                },
-                                "workflowId": "simpleWorkflow"
+                                }
                               }
                             }
                           ]
@@ -963,6 +1019,7 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
                       "responseModel": "mock-model-id"

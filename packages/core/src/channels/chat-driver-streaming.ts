@@ -8,11 +8,18 @@ import { asOmChunk, formatTokens, renderOmTaskUpdate } from './om';
 import type { PendingApprovalRecord } from './stream-helpers';
 import {
   ToolTracker,
+  cleanBufferedText,
   editOrPostMessage,
   postFileAttachment,
   postStreamError,
+  postToolMessage,
   postTripwire,
+  privateEditTarget,
+  privateRecipient,
   renderBuiltInToolEvent,
+  outcomeCardId,
+  retireToolCard,
+  settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn, ToolDisplayResult } from './types';
 
@@ -61,6 +68,8 @@ export interface StreamingDriverArgs {
    * (`tool-result`, `tool-error`) so the stash doesn't leak across runs.
    */
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   /**
    * Shared mutable flag the typing-status wrapper reads. The driver flips
    * `active = true` while a `StreamingPlan` post is in flight so the wrapper
@@ -77,6 +86,8 @@ export interface StreamingDriverArgs {
    * posts the bare string. The native streaming path is always markdown.
    */
   textFormat?: 'markdown' | 'plain';
+  /** Who sent the message that started the run; gets `visibility: 'requester'` tool messages. */
+  requesterId?: string;
 }
 
 interface StreamingSession {
@@ -105,9 +116,11 @@ export async function runStreamingDriver({
   onApprovalPosted,
   getPendingApproval,
   takePendingApproval,
+  beforeCardOutcome,
   typingGate,
   formatError,
   textFormat,
+  requesterId,
 }: StreamingDriverArgs): Promise<void> {
   const platform = adapter.name;
 
@@ -212,7 +225,7 @@ export async function runStreamingDriver({
           if (closed) break;
           await waitForNext();
         }
-        const cleaned = fallback.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+        const cleaned = cleanBufferedText(fallback);
         if (cleaned) {
           try {
             await chatThread.post(textFormat === 'plain' ? cleaned : { markdown: cleaned });
@@ -341,11 +354,13 @@ export async function runStreamingDriver({
     return 'markdown' in message && message.markdown.trim().length === 0;
   };
 
-  const postOutOfBand = async (message: PostableMessage): Promise<string | undefined> => {
+  // Messages shown only to the requester; a private message edits only one of these.
+  const privateIds = new Set<string>();
+
+  const postOutOfBand = async (message: PostableMessage, privateTo?: string): Promise<string | undefined> => {
     await closeSession();
     try {
-      const sent = await chatThread.post(message);
-      return sent?.id;
+      return await postToolMessage(chatThread, message, privateTo, privateIds);
     } catch (e) {
       logger?.debug?.('[CHANNEL] streaming out-of-band post failed', { error: e });
       return undefined;
@@ -376,7 +391,9 @@ export async function runStreamingDriver({
       }
       // kind === 'post'
       const id =
-        result.message != null && !isBlankToolMessage(result.message) ? await postOutOfBand(result.message) : undefined;
+        result.message != null && !isBlankToolMessage(result.message)
+          ? await postOutOfBand(result.message, privateRecipient(result, chatThread, requesterId))
+          : undefined;
       return { posted: true, messageId: id };
     }
     if (rendersToolsInPlan || toolDisplay === 'hidden') {
@@ -393,10 +410,72 @@ export async function runStreamingDriver({
   // a second one. Only used when tools are posted out-of-band (cards/text
   // or fn returning `{ kind: 'post' }`).
   const toolMessageIds = new Map<string, string | undefined>();
+  // Tool calls whose approval card this driver rendered, onto its running card when it had one.
+  const approvalsShown = new Set<string>();
+  const retireCard = (messageId: string | undefined) =>
+    retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
 
-  const editOrPost = async (messageId: string | undefined, message: PostableMessage): Promise<void> => {
-    await closeSession();
-    await editOrPostMessage({ adapter, chatThread, messageId, message, logger });
+  const editOrPost = async (
+    messageId: string | undefined,
+    message: PostableMessage,
+    privateTo?: string,
+    /** The card's approval record, which says whether everyone or only the requester sees it. */
+    card?: PendingApprovalRecord,
+    /** Leave the open session alone, for an edit to a card posted outside it. */
+    keepSession = false,
+  ) => {
+    if (!keepSession) await closeSession();
+    if (card?.private && messageId) privateIds.add(messageId);
+    // A record without an audience came from another instance's click, so whether everyone sees the
+    // card is unknown. Whatever replaces a private or unknown card falls back to the requester alone,
+    // so a failed edit never posts it to the channel.
+    const unknownAudience = card !== undefined && card.private === undefined;
+    const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
+    const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    // The card's audience, not the message's own visibility, keeps the fallback private.
+    const privateOnly = fallbackPrivately;
+    const target = privateEditTarget(messageId, privateTo, privateIds);
+    return editOrPostMessage({
+      adapter,
+      chatThread,
+      messageId: target,
+      message,
+      privateTo: to,
+      privateIds,
+      privateOnly,
+      logger,
+    });
+  };
+
+  // A tool's outcome goes to its answered card. This driver's own running card is retired only once
+  // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead, unless the answered card may be private: then everyone could see it.
+  // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  // In the Plan modes the card sits outside the Plan, so settling it must not close the Plan:
+  // closing would mark rows still running as errors and put the rest in a second Plan.
+  const settleAnsweredCard = async (
+    card: PendingApprovalRecord | undefined,
+    tool: { displayName: string; argsSummary: string },
+    completed: boolean,
+  ) => {
+    const settled = settledApprovalCard(card, { ...tool, completed });
+    if (!settled) return;
+    await beforeCardOutcome?.(settled.messageId);
+    await editOrPost(settled.messageId, settled.message, undefined, card, rendersToolsInPlan);
+  };
+
+  const settleOutcome = async (
+    toolMessageId: string | undefined,
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    card?: PendingApprovalRecord,
+  ) => {
+    if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
+    const landed = await editOrPost(messageId, content, privateTo, card);
+    if (!toolMessageId || toolMessageId === messageId) return;
+    if (landed) await retireCard(toolMessageId);
+    else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
   };
 
   for await (const chunk of stream) {
@@ -490,17 +569,6 @@ export async function runStreamingDriver({
       continue;
     }
 
-    if (chunk.type === 'text-end') {
-      // In `hidden` mode the text body is the only thing rendered, so close
-      // the session here. That way any subsequent typing-status / approval
-      // card lands cleanly after the text instead of getting swallowed into
-      // the streaming post.
-      if (toolDisplay === 'hidden') {
-        await closeSession();
-      }
-      continue;
-    }
-
     if (chunk.type === 'step-finish') {
       // Each step posts as its own StreamingPlan in timeline/hidden so the
       // user sees discrete messages per step. `grouped` keeps the session
@@ -536,7 +604,11 @@ export async function runStreamingDriver({
     }
 
     if (chunk.type === 'tool-call') {
-      if (channelToolNames.has(chunk.payload.toolName)) continue;
+      if (channelToolNames.has(chunk.payload.toolName)) {
+        // Post the reply before the channel tool (e.g. a reaction) acts on it.
+        if (toolDisplay === 'hidden') await closeSession();
+        continue;
+      }
       const enr = tracker.trackStart({
         toolCallId: chunk.payload.toolCallId,
         toolName: chunk.payload.toolName,
@@ -607,10 +679,14 @@ export async function runStreamingDriver({
         isError: chunk.payload.isError,
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
-      if (toolDisplay === 'hidden') continue;
+      if (toolDisplay === 'hidden') {
+        await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
+        continue;
+      }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
@@ -634,7 +710,13 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(messageId, result.message);
+            await settleOutcome(
+              toolMessageId,
+              messageId,
+              result.message,
+              privateRecipient(result, chatThread, requesterId),
+              approvalStash,
+            );
           continue;
         }
         const message = renderBuiltInToolEvent(
@@ -652,11 +734,12 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await editOrPost(messageId, message);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
         continue;
       }
 
       // 'timeline' | 'grouped' — push task_update into Plan widget.
+      await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
       const fallbackTitle = formatTaskTitle(enr.displayName, enr.argsSummary, enr.args);
       const taskTitle = lookupTaskTitle(enr.toolCallId, fallbackTitle);
       await pushToolTask({
@@ -680,10 +763,14 @@ export async function runStreamingDriver({
         error: chunk.payload.error,
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
-      if (toolDisplay === 'hidden') continue;
+      if (toolDisplay === 'hidden') {
+        await settleAnsweredCard(approvalStash, enr, false);
+        continue;
+      }
 
       if (toolDisplayFn || !rendersToolsInPlan) {
-        const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+        const toolMessageId = toolMessageIds.get(enr.toolCallId);
+        const messageId = outcomeCardId(toolMessageId, approvalStash);
         toolMessageIds.delete(enr.toolCallId);
         if (toolDisplayFn) {
           const result = toolDisplayFn(
@@ -706,7 +793,13 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(messageId, result.message);
+            await settleOutcome(
+              toolMessageId,
+              messageId,
+              result.message,
+              privateRecipient(result, chatThread, requesterId),
+              approvalStash,
+            );
           continue;
         }
         const message = renderBuiltInToolEvent(
@@ -723,11 +816,12 @@ export async function runStreamingDriver({
           },
           toolDisplay as 'cards' | 'text',
         );
-        await editOrPost(messageId, message);
+        await settleOutcome(toolMessageId, messageId, message, undefined, approvalStash);
         continue;
       }
 
       // 'timeline' | 'grouped' — push task_update into Plan widget.
+      await settleAnsweredCard(approvalStash, enr, false);
       const fallbackTitle = formatTaskTitle(enr.displayName, enr.argsSummary, enr.args);
       const taskTitle = lookupTaskTitle(enr.toolCallId, fallbackTitle);
       // Mark as `complete` rather than `error` so a single failing tool
@@ -743,7 +837,17 @@ export async function runStreamingDriver({
       continue;
     }
 
+    if (chunk.type === 'tool-output-denied') {
+      const { toolCallId } = chunk.payload;
+      const toolMessageId = toolMessageIds.get(toolCallId);
+      toolMessageIds.delete(toolCallId);
+      // The click settled the approval card. When another process posted it, this running card is left over.
+      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
+      continue;
+    }
+
     if (chunk.type === 'tool-call-approval') {
+      approvalsShown.add(chunk.payload.toolCallId);
       const enr = tracker.enrichApproval({
         toolCallId: chunk.payload.toolCallId,
         toolName: chunk.payload.toolName,
@@ -771,6 +875,7 @@ export async function runStreamingDriver({
       // card so the approval always stays actionable (mirrors the static
       // driver's `renderToolEvent`).
       let approvalMessage: PostableMessage = formatToolApproval(enr.displayName, enr.argsSummary, enr.toolCallId, true);
+      let privateTo: string | undefined;
       if (toolDisplayFn) {
         const approvalEvent: ToolDisplayEvent = {
           kind: 'approval',
@@ -783,6 +888,7 @@ export async function runStreamingDriver({
         const result = toolDisplayFn(approvalEvent, { mode: 'streaming', platform });
         if (result?.kind === 'post' && result.message != null && !isBlankToolMessage(result.message)) {
           approvalMessage = result.message;
+          privateTo = privateRecipient(result, chatThread, requesterId);
         }
       }
       // Prefer editing the running tool-card posted by `tool-call` (cards
@@ -791,17 +897,29 @@ export async function runStreamingDriver({
       // and finally to a fresh post when neither exists.
       const runningCardMessageId = toolMessageIds.get(enr.toolCallId);
       const existing = getPendingApproval(enr.toolCallId);
-      let messageId: string | undefined = runningCardMessageId ?? existing?.messageId;
+      let messageId = privateEditTarget(runningCardMessageId ?? existing?.messageId, privateTo, privateIds);
+      // The card being replaced keeps its audience: a private one's repost goes to the requester alone.
+      const replacesPrivate = !!messageId && privateIds.has(messageId);
       if (messageId) {
         try {
           await adapter.editMessage(chatThread.id, messageId, approvalMessage);
         } catch {
-          const sent = await chatThread.post(approvalMessage);
-          messageId = sent?.id;
+          messageId =
+            replacesPrivate && !privateTo
+              ? await editOrPostMessage({
+                  adapter,
+                  chatThread,
+                  messageId: undefined,
+                  message: approvalMessage,
+                  privateTo: requesterId,
+                  privateIds,
+                  privateOnly: true,
+                  logger,
+                })
+              : await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
         }
       } else {
-        const sent = await chatThread.post(approvalMessage);
-        messageId = sent?.id;
+        messageId = await postToolMessage(chatThread, approvalMessage, privateTo, privateIds);
       }
       // Keep `toolMessageIds` in sync so the eventual `tool-result` edits the
       // same message (whether we edited the existing card or had to repost).
@@ -814,6 +932,8 @@ export async function runStreamingDriver({
         runId: (chunk as { runId?: string }).runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+        private: !!messageId && privateIds.has(messageId),
+        requesterOnly: !!privateTo || replacesPrivate,
       });
       continue;
     }

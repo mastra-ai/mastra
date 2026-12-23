@@ -3,7 +3,6 @@ import type { UISpan } from '../types';
 import type { SpanRowContext } from './span-rows';
 import { SpanRows } from './span-rows';
 import { SpanTreeRow } from './span-tree-row';
-import { TraceSpanTreeSkeleton } from './trace-span-tree-skeleton';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/utils/duration';
 
@@ -11,7 +10,6 @@ export type TraceSpanTreeProps = {
   hierarchicalSpans: UISpan[];
   onSpanClick: (id: string) => void;
   selectedSpanId?: string;
-  isLoading?: boolean;
   fadedTypes?: string[];
   expandedSpanIds?: string[];
   setExpandedSpanIds?: Dispatch<SetStateAction<string[]>>;
@@ -24,10 +22,6 @@ export type TraceSpanTreeProps = {
   renderTrailing?: (ctx: SpanRowContext) => ReactNode;
 };
 
-export function TraceSpanTreeLoading() {
-  return <TraceSpanTreeSkeleton />;
-}
-
 const durationMeta = (ctx: SpanRowContext) => formatDuration(ctx.span.latency);
 
 /** Hierarchical span tree: expand toggle, name and duration per row, plus an optional trailing cell. */
@@ -35,7 +29,6 @@ export function TraceSpanTree({
   hierarchicalSpans = [],
   onSpanClick,
   selectedSpanId,
-  isLoading,
   fadedTypes,
   expandedSpanIds,
   setExpandedSpanIds,
@@ -44,8 +37,6 @@ export function TraceSpanTree({
   leadingSlot,
   renderTrailing,
 }: TraceSpanTreeProps) {
-  if (isLoading) return <TraceSpanTreeLoading />;
-
   return (
     <>
       {leadingSlot}

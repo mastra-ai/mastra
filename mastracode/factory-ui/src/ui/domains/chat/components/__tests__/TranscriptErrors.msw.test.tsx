@@ -1,21 +1,26 @@
+import type { ModelSelectionRequest, ProviderInfo } from '@internal/factory-contract';
 import type { AgentControllerEvent, MastraDBMessage } from '@mastra/client-js';
+import type { QueryClient } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useEffect } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { useSwitchAgentControllerThreadMutation } from '../../../../../hooks/useAgentControllerThreadMutations';
-import { ChatSessionContext } from '../../context/ChatSessionContext';
-import { ChatConnectionContext } from '../../context/ChatConnectionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../context/ChatModelsProvider';
-import { ChatTranscriptContext } from '../../context/ChatTranscriptContext';
+import { ChatSessionActionsProvider } from '../../context/ChatSessionActionsProvider';
+import { ChatThinkingProvider } from '../../context/ChatThinkingProvider';
+import { ChatTranscriptContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatTranscriptContext';
 import { useAgentControllerTranscript } from '../../hooks/useAgentControllerTranscript';
 import { AGENT_CONTROLLER_ID } from '../../services/constants';
-import { TranscriptEntries } from '../Transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const SIGN_IN_REJECTED = 'Anthropic rejected the stored sign-in.';
 
@@ -45,11 +50,13 @@ function ErrorSession({
   messages,
   liveEvent,
   boundThreadId = 'thread-1',
+  stateThreadId = 'thread-1',
   modelId = 'openai/gpt-5.5',
 }: {
   messages: MastraDBMessage[];
   liveEvent?: AgentControllerEvent;
   boundThreadId?: string;
+  stateThreadId?: string;
   modelId?: string;
 }) {
   const { transcript, onEvent, localUser, failLocalUser, clearPending, pushNotice } = useAgentControllerTranscript({
@@ -83,6 +90,7 @@ function ErrorSession({
             controllerId: 'code',
             sessionId: 'session-1',
             resourceId: 'resource-1',
+            threadId: stateThreadId,
             modeId: 'build',
             modelId,
           },
@@ -105,21 +113,48 @@ function ErrorSession({
             loadMore: { hasMore: false, isLoading: false },
           }}
         >
-          <ChatModelsProvider>
-            <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
-          </ChatModelsProvider>
+          <ChatSessionActionsProvider>
+            <ChatModelsProvider>
+              <ChatThinkingProvider>
+                <TranscriptEntries entries={transcript.entries} onApprove={() => {}} onRespond={() => {}} />
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatSessionActionsProvider>
         </ChatTranscriptContext.Provider>
       </ChatConnectionContext.Provider>
     </ChatSessionContext.Provider>
   );
   return (
     <MemoryRouter initialEntries={['/factories/factory-1/sessions/session-1']}>
-      <Routes>
-        <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
-        <Route path="*" element={session} />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route path="/factories/:factoryId/user/new/:draftSessionId" element={<p>New session draft</p>} />
+          <Route path="*" element={session} />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>
   );
+}
+
+/** Switches the open picker to another provider, from the menu under its list: it lists one provider's models at a time. */
+async function showProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: /^Provider/ }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(name) }));
+}
+
+function recordModelSwitches() {
+  const modelSwitches: ModelSelectionRequest[] = [];
+  server.use(
+    http.put<never, { selection: ModelSelectionRequest }>(
+      `${TEST_BASE_URL}/web/config/session-model`,
+      async ({ request }) => {
+        const { selection } = await request.json();
+        modelSwitches.push(selection);
+        return HttpResponse.json({ modelSelection: { kind: 'model' } });
+      },
+    ),
+  );
+  return modelSwitches;
 }
 
 describe('chat run errors', () => {
@@ -132,7 +167,10 @@ describe('chat run errors', () => {
         HttpResponse.json({ models: [], modelScope: 'user', defaultModelId: null }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-        HttpResponse.json({ modelId: null, thinkingLevel: null }),
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId`, () =>
+        HttpResponse.json({ controllerId: AGENT_CONTROLLER_ID, resourceId: 'resource-1', settings: {} }),
       ),
     );
   });
@@ -181,15 +219,8 @@ describe('chat run errors', () => {
   });
 
   it('quotes a refused model and switches the session to another one from the card', async () => {
-    const modelSwitches: unknown[] = [];
+    const modelSwitches = recordModelSwitches();
     server.use(
-      http.post(
-        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-        async ({ request }) => {
-          modelSwitches.push(await request.json());
-          return HttpResponse.json({ ok: true });
-        },
-      ),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
           models: [
@@ -221,7 +252,7 @@ describe('chat run errors', () => {
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
     await user.click(await screen.findByRole('option', { name: /GPT-5\.4(?! Mini)/ }));
 
-    await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'openai/gpt-5.4' }]));
+    await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.4' }]));
   });
 
   it.each([
@@ -252,15 +283,8 @@ describe('chat run errors', () => {
   ])(
     'names the model behind $title and offers another model next to the credentials',
     async ({ title, model, reply }) => {
-      const modelSwitches: unknown[] = [];
+      const modelSwitches = recordModelSwitches();
       server.use(
-        http.post(
-          `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-          async ({ request }) => {
-            modelSwitches.push(await request.json());
-            return HttpResponse.json({ ok: true });
-          },
-        ),
         http.get(`${TEST_BASE_URL}/web/config/models`, () =>
           HttpResponse.json({
             models: [
@@ -278,9 +302,12 @@ describe('chat run errors', () => {
       expect(await screen.findByRole('link', { name: 'Review credentials' })).toBeVisible();
 
       await user.click(await screen.findByRole('button', { name: 'Change model' }));
+      await showProvider(user, 'Anthropic');
       await user.click(await screen.findByRole('option', { name: /Claude Opus 4\.5/ }));
 
-      await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'anthropic/claude-opus-4-5' }]));
+      await waitFor(() =>
+        expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'anthropic/claude-opus-4-5' }]),
+      );
     },
   );
 
@@ -321,6 +348,7 @@ describe('chat run errors', () => {
         HttpResponse.json({
           remaining: 0,
           unlimited: false,
+          outOfCredits: true,
           canAddCredits: true,
           addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
         }),
@@ -449,6 +477,208 @@ describe('chat run errors', () => {
   });
 });
 
+describe('chat run errors on a provider nobody connected', () => {
+  const notConnected = failedReply(
+    'No usable openai credential is available for openai/gpt-6.3-astra.',
+    'ProviderAuthRequiredError',
+  );
+  const openai: ProviderInfo = {
+    provider: 'openai',
+    envVar: 'OPENAI_API_KEY',
+    source: 'none',
+    oauth: { supported: true, modes: ['device-code'] },
+  };
+
+  const expired: Partial<ProviderInfo> = {
+    source: 'oauth-user',
+    userCredential: 'oauth',
+    userCredentialExpired: true,
+  };
+
+  /** Serves OpenAI as `provider` until a key is saved or a sign-in completes, and records what the page sends. */
+  function serveOpenAI({
+    modelScope = 'user',
+    orgKeyAdmin = true,
+    provider = {},
+  }: { modelScope?: string; orgKeyAdmin?: boolean; provider?: Partial<ProviderInfo> } = {}) {
+    const served = { modelScope, provider: { ...openai, ...provider } };
+    const savedKeys: unknown[] = [];
+    const signIns: unknown[] = [];
+    const sentMessages: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/auth/me`, () =>
+        HttpResponse.json({ authenticated: true, authEnabled: true, user: { userId: 'user-1' } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-1`, () =>
+        HttpResponse.json({ project: { id: 'factory-1', modelScope } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({ models: [], modelScope: served.modelScope, defaultModelId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({ providers: [served.provider], orgKeyAdmin }),
+      ),
+      http.put(`${TEST_BASE_URL}/web/config/providers/openai/key`, async ({ request }) => {
+        savedKeys.push(await request.json());
+        served.provider = { ...openai, source: 'stored-user', userCredential: 'api_key' };
+        return HttpResponse.json({ ok: true });
+      }),
+      http.post(`${TEST_BASE_URL}/web/config/providers/openai/oauth/start`, async ({ request }) => {
+        signIns.push(await request.json());
+        return HttpResponse.json({
+          sessionId: 'device-session',
+          kind: 'device-code',
+          url: 'https://auth.openai.com/codex/device',
+          userCode: 'ABCD-1234',
+          instructions: 'Enter code: ABCD-1234',
+          expiresAt: Date.now() + 600_000,
+          nextPollMs: 10,
+        });
+      }),
+      http.post(`${TEST_BASE_URL}/web/config/providers/openai/oauth/poll`, () => {
+        served.provider = { ...openai, source: 'oauth-user', userCredential: 'oauth' };
+        return HttpResponse.json({ status: 'complete' });
+      }),
+      http.post(
+        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/messages`,
+        async ({ request, params }) => {
+          sentMessages.push({ sessionId: params.sessionId, ...((await request.json()) as object) });
+          return HttpResponse.json({ ok: true });
+        },
+      ),
+    );
+    return { served, savedKeys, signIns, sentMessages };
+  }
+
+  const continued = [{ sessionId: 'session-1', message: 'Continue from where you stopped.' }];
+
+  it('saves a key for the provider and continues the run without leaving the chat', async () => {
+    const { savedKeys, sentMessages } = serveOpenAI();
+    const user = userEvent.setup();
+    renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Add OpenAI API key' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/API key/i), 'sk-mine');
+    await user.click(within(dialog).getByRole('button', { name: /save/i }));
+
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+
+    expect(savedKeys).toEqual([{ key: 'sk-mine', envVar: 'OPENAI_API_KEY', scope: 'user' }]);
+    await waitFor(() => expect(sentMessages).toMatchObject(continued));
+  });
+
+  it.each([
+    { connection: 'a provider nobody connected', provider: {} },
+    { connection: 'a sign-in that expired', provider: expired },
+  ])('signs in to $connection and continues the run on the same thread', async ({ provider }) => {
+    const { signIns, sentMessages } = serveOpenAI({ provider });
+    const user = userEvent.setup();
+    renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Sign in to OpenAI' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+
+    expect(signIns).toEqual([{ mode: 'device-code', scope: 'user' }]);
+    await waitFor(() => expect(sentMessages).toMatchObject(continued));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('reports a sign-in that could not start, without offering to continue', async () => {
+    serveOpenAI();
+    server.use(
+      http.post(`${TEST_BASE_URL}/web/config/providers/openai/oauth/start`, () =>
+        HttpResponse.json({ error: 'OpenAI sign-in is unavailable' }, { status: 503 }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await user.click(await screen.findByRole('button', { name: 'Sign in to OpenAI' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('OpenAI sign-in is unavailable');
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
+  });
+
+  it('drops a half-typed key when the session moves to other credentials', async () => {
+    const { served } = serveOpenAI();
+    const user = userEvent.setup();
+    const { client } = renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+    await user.click(await screen.findByRole('button', { name: 'Add OpenAI API key' }));
+    await user.type(within(await screen.findByRole('dialog')).getByLabelText(/API key/i), 'sk-mine');
+
+    served.modelScope = 'factory';
+    await client.invalidateQueries();
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(await screen.findByRole('button', { name: 'Add OpenAI API key' }));
+    expect(within(await screen.findByRole('dialog')).getByLabelText(/API key/i)).toHaveValue('');
+  });
+
+  it.each([
+    {
+      when: 'only an admin may connect the organization’s provider',
+      serve: { modelScope: 'factory', orgKeyAdmin: false },
+      messages: [notConnected],
+      href: '/factories/factory-1/settings/models#factory-defaults',
+    },
+    {
+      when: 'the thread has moved on from the failure',
+      messages: [notConnected, userMessage('Try again.')],
+    },
+    {
+      when: 'the known model belongs to another thread of the session',
+      messages: [notConnected],
+      stateThreadId: 'thread-0',
+    },
+    {
+      when: 'the memory model failed, not the chat’s',
+      messages: [
+        failedReply(
+          'Observational memory observation buffering failed: Incorrect API key provided',
+          'AI_APICallError',
+          {
+            statusCode: 401,
+          },
+        ),
+      ],
+    },
+  ])(
+    'links to the credential settings when $when',
+    async ({ serve, messages, stateThreadId, href = '/factories/factory-1/settings/models#personal-defaults' }) => {
+      serveOpenAI(serve);
+      const { client } = renderWithProviders(
+        <ErrorSession messages={messages} stateThreadId={stateThreadId} modelId="openai/gpt-6.3-astra" />,
+      );
+
+      await expectOnlyTheSettingsLink(client, href);
+    },
+  );
+
+  it('links to the settings instead of guessing whose credential to save when the payer can’t be read', async () => {
+    serveOpenAI({ modelScope: 'factory' });
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({ error: 'Unavailable' }, { status: 503 }),
+      ),
+    );
+    const { client } = renderWithProviders(<ErrorSession messages={[notConnected]} modelId="openai/gpt-6.3-astra" />);
+
+    await expectOnlyTheSettingsLink(client, '/factories/factory-1/settings/models#personal-defaults');
+  });
+
+  async function expectOnlyTheSettingsLink(client: QueryClient, href: string) {
+    expect(await screen.findByRole('link', { name: 'Review credentials' })).toHaveAttribute('href', href);
+    await waitForMutationsIdle(client);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByRole('link', { name: 'Review credentials' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /OpenAI/ })).not.toBeInTheDocument();
+  }
+});
+
 describe('chat run errors on an account limit', () => {
   async function expectCredentialHolder(holder: string) {
     const credential = await screen.findByText('Runs on Claude Pro/Max');
@@ -476,7 +706,7 @@ describe('chat run errors on an account limit', () => {
         HttpResponse.json({ project: { id: 'factory-1', modelScope: 'hybrid' } }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-        HttpResponse.json({ modelId: null, thinkingLevel: null }),
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
@@ -509,7 +739,7 @@ describe('chat run errors on an account limit', () => {
     stubCredential('organization');
     renderWithProviders(<ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />);
 
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
   });
 
   it('tells the chat owner the limit belongs to their own subscription', async () => {
@@ -531,26 +761,18 @@ describe('chat run errors on an account limit', () => {
   });
 
   it('stops naming the failed model’s credential once the session switches to another provider', async () => {
-    const modelSwitches: unknown[] = [];
+    const modelSwitches = recordModelSwitches();
     stubCredential('organization');
-    server.use(
-      http.post(
-        `${TEST_BASE_URL}/api/agent-controller/${AGENT_CONTROLLER_ID}/sessions/:sessionId/model`,
-        async ({ request }) => {
-          modelSwitches.push(await request.json());
-          return HttpResponse.json({ ok: true });
-        },
-      ),
-    );
     const user = userEvent.setup();
     const { rerender } = renderWithProviders(
       <ErrorSession messages={[rateLimited]} modelId="anthropic/claude-opus-5-5" />,
     );
-    await expectCredentialHolder('Shared by the organization');
+    await expectCredentialHolder('Card work uses the organization’s keys');
 
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
+    await showProvider(user, 'OpenAI');
     await user.click(await screen.findByRole('option', { name: /gpt-5\.5/i }));
-    await waitFor(() => expect(modelSwitches).toEqual([{ modelId: 'openai/gpt-5.5' }]));
+    await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.5' }]));
     rerender(<ErrorSession messages={[rateLimited]} modelId="openai/gpt-5.5" />);
 
     expect(screen.getByText('Provider rate limit reached')).toBeVisible();

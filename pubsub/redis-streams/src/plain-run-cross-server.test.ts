@@ -337,7 +337,7 @@ describe('plain Agent runs across two servers (LibSQL file + Redis)', () => {
 
       expect(JSON.parse((await redis.get(recordKey(runId)))!).status).toBe('finished');
       // A finished run cannot be aborted, and that is reported, not faked.
-      expect(await other.abort(runId, OWNER)).toEqual({ status: 200, body: { aborted: false } });
+      expect(await other.abort(runId, OWNER)).toEqual({ status: 200, body: { aborted: false, reason: 'finished' } });
     });
 
     it('refuses other tenants, anonymous callers and unknown runs on both servers', async () => {

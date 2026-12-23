@@ -3,7 +3,7 @@ import { composeStories } from '@storybook/react-vite';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import * as colorStories from './color-foundations.stories';
-import { BorderColors, Colors } from './colors';
+import { BorderColors, Colors, ElementHueColors } from './colors';
 import * as elevationStories from './elevation-foundations.stories';
 import * as statusStories from './status-foundations.stories';
 import * as surfaceStories from './surface-foundations.stories';
@@ -19,7 +19,15 @@ const themeVariables = themeFiles.flatMap(file =>
 const isBrandColor = (token: string) => token.startsWith('color-brand-') && !themeVariables.includes(token.slice(6));
 
 /** Numbers the colors are built from, not colors. */
-const COLOR_INPUTS = new Set(['fill-tint', 'chart-series-l', 'chart-series-c']);
+const COLOR_INPUTS = new Set([
+  'fill-tint',
+  'border-alpha',
+  'border-strong-alpha',
+  'chart-series-l',
+  'chart-series-c',
+  'icon-hue-l',
+  'icon-hue-c',
+]);
 
 /** Images drawn from theme variables, not colors. */
 const THEME_IMAGES = new Set(['time-field-icon']);
@@ -54,7 +62,7 @@ describe('color foundations coverage', () => {
   it('exposes every Tailwind color from the shared theme', () => {
     const exportedVariables = new Set([...Object.values(Colors), ...Object.values(BorderColors)]);
     const exposedVariables = themeVariables
-      .filter(token => token?.startsWith('color-'))
+      .filter(token => token?.startsWith('color-') && !ElementHueColors.some(color => token === `color-${color}`))
       .map(token => `var(--${token && isBrandColor(token) ? token : token?.slice(6)})`);
 
     expect(exportedVariables).toEqual(new Set(exposedVariables));

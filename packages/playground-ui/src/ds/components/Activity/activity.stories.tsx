@@ -6,7 +6,7 @@ import type { ActivityStatus } from './activity';
 import { Button } from '@/ds/components/Button';
 
 const meta = {
-  title: 'Feedback/Activity',
+  title: 'Design System/Feedback/Activity',
   component: ActivityWick,
   args: { status: 'working' },
   argTypes: { status: { control: 'select', options: ['initializing', 'working', 'ready'] } },

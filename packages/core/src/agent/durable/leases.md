@@ -7,16 +7,15 @@ They protect different things and react differently when lost, so they are not i
 | Lease                 | Protects                                                      | Lives in                                           | Key                                                                             | Owner                                               | TTL / renewal                                   | When lost                                                          |
 | --------------------- | ------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
 | Run ownership         | One execution drives a durable run; stale writes are rejected | Workflows store, or the agent's pubsub as fallback | `runId` (storage), `mastra:durable-agent-execution:v1:[agentId,runId]` (pubsub) | Execution id                                        | 15s / 5s (thread lease TTL)                     | Execution aborts; its writes and publishes are rejected or dropped |
-| Thread lease          | One active run per memory thread                              | Agent's pubsub                                     | `resourceId` + NUL + `threadId`                                                 | Run id, or a qualified `mastra:thread-lease:` token | 15s / 5s (env-configurable)                     | Renewal stops; the current run still finishes                      |
+| Thread lease (legacy) | One active run per memory thread, where storage can't hold it | Agent's pubsub                                     | `resourceId` + NUL + `threadId`                                                 | Run id, or a qualified `mastra:thread-lease:` token | 15s / 5s (env-configurable)                     | Renewal stops; the current run still finishes                      |
 | Thread claim lease    | One process owns a claimed thread                             | Agent's pubsub                                     | `thread-claim:` + thread key                                                    | Process source id                                   | Same as thread lease                            | Claim unsubscribes and calls `onOwnershipLost`                     |
-| Evented step fence    | A redelivered `workflow.step.run` does not run a step twice   | `mastra.pubsub`                                    | `workflow-step-run:${runId}:${eventId}`                                         | Random per delivery                                 | 30s / 10s                                       | Nothing; best effort                                               |
 | Background task lease | One worker runs a background tool call                        | The task row in storage                            | Task id                                                                         | Worker id                                           | `leaseDurationMs` (default 30s) / a third of it | The worker aborts its local run once another worker reclaims it    |
 
 ## Pubsub leases: `LeaseProvider`
 
 Every pubsub-backed lease uses the `LeaseProvider` interface in `src/events/pubsub.ts`: `acquireLease`, `renewLease`, `releaseLease`, `transferLease`, and `getLeaseOwner`. `transferLease` hands a lease from one owner to another atomically, so no third party can acquire it in between.
 
-`EventEmitterPubSub` (in-process map), `UnixSocketPubSub`, `@mastra/redis-streams`, and `@mastra/valkey-streams` implement it. `CachingPubSub` exposes its inner pubsub's provider through `getLeaseProvider()`. A pubsub without lease support (for example `@mastra/google-cloud-pubsub`) resolves to `NoopLeaseProvider`, where every acquire succeeds: single-process behavior, no cross-process exclusion. Each caller resolves its provider itself (`resolveLeaseProvider` in `execution-fence.ts`, `#resolveLeaseProvider` in `thread-stream-runtime.ts`, `#getLeaseProvider` in the evented workflow processor).
+`EventEmitterPubSub` (in-process map), `UnixSocketPubSub`, `@mastra/redis-streams`, and `@mastra/valkey-streams` implement it. `CachingPubSub` exposes its inner pubsub's provider through `getLeaseProvider()`. A pubsub without lease support (for example `@mastra/google-cloud-pubsub`) resolves to `NoopLeaseProvider`, where every acquire succeeds: single-process behavior, no cross-process exclusion. Each caller resolves its provider itself (`resolveLeaseProvider` in `execution-fence.ts`, `#resolveLeaseProvider` in `thread-stream-runtime.ts`).
 
 Pubsub leases expire on the backend's clock (Redis `PEXPIRE`, or `Date.now()` in-process).
 
@@ -58,7 +57,7 @@ Before claiming, `recover()` refuses a run this process is still executing with 
 
 ### Keeping and losing the claim
 
-- **Heartbeat**: every 5s (a third of `EXECUTION_LEASE_TTL_MS`, default 15s, configured through `MASTRA_AGENT_THREAD_LEASE_TTL_MS`) the execution renews. Evented workers on a shared transport also renew the captured owner and generation, without acquiring or transferring ownership. Each worker keeps one participant per execution alive between deliveries until the matching root settles, ownership is lost, or that worker shuts down. The first renewal must complete within one TTL before user work starts. A confirmed different execution marks the worker fence lost (`superseded`); an expired lease without a replacement owner is `unverified` and remains retryable. Backend errors are tolerated until one TTL after the last successful renewal, then the fence is marked lost (`unverified`). Loss aborts the execution through `onLost` listeners.
+- **Heartbeat**: every 5s (a third of `EXECUTION_LEASE_TTL_MS`, default 15s, configured through `MASTRA_AGENT_THREAD_LEASE_TTL_MS`) the execution renews. Evented workers on a shared transport also renew the captured owner and generation, without acquiring or transferring ownership. Each worker keeps one participant per execution alive between deliveries until the matching root settles, ownership is lost, or that worker shuts down. The first renewal must complete within one TTL before user work starts. A confirmed different execution marks the worker fence lost (`superseded`); an expired lease without a replacement owner is `unverified` and remains retryable. A storage claim is judged by the store, not the local clock: a blocked event loop moves the clock without letting the execution renew, so a stall alone never loses the run. The heartbeat counts ticks since its last confirmed renewal instead: renewal errors are tolerated for a TTL's worth of ticks (3 by default), and a renewal still in flight, which may be queued behind other writes, for one more TTL. Each tick sends a new renewal unless one is in flight, and the store's conditional update decides: an execution whose timer was starved keeps the run unless another execution claimed it meanwhile (`superseded`). A renewal answered after a takeover is corrected by the next tick's renewal, so `isLost()` can lag by one interval; writes in that window are still rejected by the store's generation check. A pubsub lease has no generation to tell a late renewal from a later holder's, so it keeps the local deadline: backend errors are tolerated until one TTL after the last successful renewal, then the fence is marked lost (`unverified`). Loss aborts the execution through `onLost` listeners.
 - **Step checks**: `withExecutionFence` wraps each step of the durable loop. It checks ownership before the step, so a superseded execution skips model, tool, and scorer work, and after it, so a stale step fails instead of persisting a `running` snapshot over the new owner's state. Active remote checks read ownership without renewing it; late/background saves retain their separate check that no successor has claimed the run.
 - **In-flight cancellation**: each step invocation subscribes to its local execution fence, or observes ownership remotely every renewal interval (5s by default) when no local fence exists. Remote observation uses `getRunOwnership` or `getLeaseOwner`; it never renews, releases, or takes over the coordinator's claim. A different owner or generation marks the invocation `superseded`; a missing or expired claim marks it `unverified`. Read failures use an uncertainty budget of one TTL (15s by default), starting at invocation entry and reset only by a successful ownership observation. Entry and successful completion require fresh observations. Detection takes up to the observation interval plus backend latency; unavailable or hung reads exhaust the uncertainty budget.
 - **Abort isolation**: ownership loss aborts an invocation-local signal passed to cooperative tools and model calls. Evented workers don't abort their shared workflow controller, which would send `workflow.cancel` to the recovering run. Invocation stream publications stop once loss is detected; engine failure and settlement events retain their existing ownership handling. Polling cannot atomically suppress chunks published between takeover and detection.
@@ -75,9 +74,22 @@ With storage claims, every run-stream event carries the claim's generation, and 
 
 Storage-backed fencing rejects stale writes; invocation cancellation also asks cooperative tools to stop when loss is detected. Neither can undo side effects a tool already caused or force a tool that ignores its `AbortSignal` to stop. A takeover can re-run a tool before the old invocation observes the lost claim, so tools in durable agents must remain idempotent. Cancellation shortens overlap; it doesn't guarantee exactly-once side effects.
 
+## Holding a thread through storage
+
+Files: `../thread-hold/` (the interface and the legacy lease) and `thread-hold/`: `durable-thread-hold.ts`, `thread-turn.ts` (how a run waits for or takes over a thread), `thread-store-lookup.ts` (which stores can do it).
+
+Durable and evented runs hold their thread through its row in memory storage, where the store supports it:
+
+- `signalRunId` on the row names the run that has the thread. `tryAdmitSignalRun` sets it in one atomic step, and the run clears it when it ends.
+- That run's ownership claim says whether it is alive. It has no second heartbeat.
+- After a crash, the next run waits for the claim to expire. It then recovers the crashed run or takes over the thread.
+- A takeover raises the old run's memory fence, so the store rejects its late writes.
+
 ## Thread lease
 
 File: `../thread-stream-runtime.ts`.
+
+Legacy. It remains for plain agents and for setups where storage can't hold threads yet. Build new features on durable agents.
 
 Thread-bound runs (signals, `subscribeToThread`, idle wakes) allow at most one active run per memory thread across processes. A message for a busy thread is folded into the running run or queued behind it instead of starting a competing run.
 
@@ -87,7 +99,7 @@ Thread-bound runs (signals, `subscribeToThread`, idle wakes) allow at most one a
 - The thread runtime stops renewal when the lease is gone and lets the current stream finish, preferring a duplicate over dropped messages. Shared evented worker invocations instead stop within their ownership uncertainty budget if they cannot renew the captured thread token; their unfinished deliveries remain retryable. Released fire-and-forget when a local run ends, or awaited during shared terminal settlement.
 - Recovery uses it as the liveness signal for durable runs without an ownership record (`isRunHoldingThreadLease`). Without a lease-capable pubsub, those runs are treated as not live.
 
-The thread lease does not fence writes. A durable run on a thread holds both its run ownership claim and the thread lease, for different reasons.
+The thread lease does not fence writes. A durable run that takes it holds both its run ownership claim and the thread lease, for different reasons.
 
 Older processes cannot decode the qualified JSON owner tokens, and the new codec treats older delimiter-qualified tokens as bare run IDs. Drain active thread runs and restart API and worker processes together when upgrading a shared deployment; do not mix lease-owner encodings on the same thread keys.
 
@@ -101,19 +113,6 @@ File: `../thread-stream-runtime.ts`.
 - If the lease is held, the claimant asks the holder through peer discovery. A holder whose `yieldOwnership()` returns true transfers the lease to the claimant and unsubscribes; the claimant then tries to acquire once more.
 - Renewed on the thread lease interval. If a renewal fails and reacquiring fails, the claim unsubscribes and calls `onOwnershipLost`.
 - Without a lease-capable pubsub, exclusivity relies on peer discovery alone, and yielding is a silent release.
-
-## Evented step fence
-
-File: `../../workflows/evented/workflow-event-processor/index.ts`.
-
-A broker redelivers a `workflow.step.run` event whose ack deadline passed while the step is still running (#24589). Redeliveries keep the event id; new executions (loop iterations, retries, foreach items) get new events.
-
-- Key: `workflow-step-run:${runId}:${eventId}`. Owner: a random id per `handle()` call. TTL 30s (`STEP_FENCE_TTL_MS`), renewed every 10s.
-- A delivery that cannot acquire the lease is a duplicate and is acked and dropped.
-- Best effort: if acquiring throws, the step runs anyway; renewal errors are logged.
-- On success the lease is kept until it expires, so a late duplicate is still dropped. On failure it is released, so the broker's retry can run the step.
-
-This deduplicates deliveries. It does not fence writes and is independent of run ownership.
 
 ## Background task lease
 
@@ -129,4 +128,4 @@ A background tool call must run on one worker, and another worker must be able t
 
 ## Duplication
 
-Each lease has its own renewal loop and constants: run ownership and the thread leases share `MASTRA_AGENT_THREAD_LEASE_TTL_MS` (15s/5s by default), the evented step fence uses 30s/10s, and background tasks are configurable. The two storage leases use unrelated contracts and different clocks. A shared renewing-lease helper (acquire, renew at a third of the TTL, mark lost at a local deadline, release, with a per-caller policy for errors) could replace the pubsub loops, and background tasks could move to the store's clock.
+Each lease has its own renewal loop and constants: run ownership and the thread leases share `MASTRA_AGENT_THREAD_LEASE_TTL_MS` (15s/5s by default), and background tasks are configurable. The two storage leases use unrelated contracts and different clocks. A shared renewing-lease helper (acquire, renew at a third of the TTL, mark lost at a local deadline, release, with a per-caller policy for errors) could replace the pubsub loops, and background tasks could move to the store's clock.

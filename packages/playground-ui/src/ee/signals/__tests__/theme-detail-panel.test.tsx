@@ -85,23 +85,21 @@ describe('ThemeDetailPanel', () => {
       expect((await screen.findByRole('tooltip')).textContent).toContain('What the user wanted');
     });
 
-    it('paginates examples with page numbers in both directions', async () => {
+    it('paginates examples in both directions', async () => {
       usePanelHandlers();
       renderPanel();
       await screen.findByText('Add this transcript to my workspace.');
-      expect(screen.getByText('Page 1 of 2')).not.toBeNull();
-      expect(screen.getByRole('button', { name: 'Previous' }).hasAttribute('disabled')).toBe(true);
+      expect(screen.getByRole('button', { name: 'Prev' }).getAttribute('aria-disabled')).toBe('true');
 
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
       expect(await screen.findByText('Save the transcript with the project.')).not.toBeNull();
-      expect(screen.getByText('Page 2 of 2')).not.toBeNull();
-      expect(screen.getByRole('button', { name: 'Next' }).hasAttribute('disabled')).toBe(true);
+      expect(screen.getByRole('button', { name: 'Next' }).getAttribute('aria-disabled')).toBe('true');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
 
       expect(await screen.findByText('Add this transcript to my workspace.')).not.toBeNull();
-      expect(screen.getByText('Page 1 of 2')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Prev' }).getAttribute('aria-disabled')).toBe('true');
     });
 
     it('summarizes the trend and plots the lifecycle in time order', async () => {
@@ -130,7 +128,7 @@ describe('ThemeDetailPanel', () => {
       rerenderSnapshot('new-snapshot-cursor');
 
       expect(await screen.findByText('Add this transcript to my workspace.')).not.toBeNull();
-      expect(screen.getByText('Page 1 of 2')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Prev' }).getAttribute('aria-disabled')).toBe('true');
     });
   });
 

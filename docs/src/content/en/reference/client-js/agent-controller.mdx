@@ -109,27 +109,27 @@ Creates or resumes the session.
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description:
-      "Memory resource that owns the session's threads. Defaults to the session id, so a session created with only an id keeps one resource of its own.",
-  },
-  {
-    name: 'tags',
-    type: 'Record<string, string>',
-    isOptional: true,
-    description:
-      'Scopes initial thread selection. A thread is a resume candidate only when its metadata matches every tag.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Binds the session to one exact thread, creating it with that ID when it does not exist.',
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description:
+        "Memory resource that owns the session's threads. When omitted, a session that already exists, or a stored thread with the session id, keeps its resource. Otherwise it defaults to the session id, so a new session created with only an id keeps one resource of its own.",
+    },
+    {
+      name: 'tags',
+      type: 'Record<string, string>',
+      isOptional: true,
+      description:
+        'Scopes initial thread selection. A thread is a resume candidate only when its metadata matches every tag.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Binds the session to one exact thread, creating it with that ID when it does not exist.',
+    },
+  ]}
 />
 
 Returns: `Promise<CreateAgentControllerSessionResponse>`
@@ -140,49 +140,49 @@ Subscribes to the session's event stream over SSE. The promise resolves once the
 
 <PropertiesTable
   content={[
-  {
-    name: 'onEvent',
-    type: '(event: AgentControllerEvent) => void',
-    description: 'Called for each event received over the stream. See Events for the event types.',
-  },
-  {
-    name: 'onError',
-    type: '(error: unknown) => void',
-    isOptional: true,
-    description:
-      'Called when the stream errors or ends and no further reconnect will be attempted. The subscription is dead after this fires.',
-  },
-  {
-    name: 'onReconnect',
-    type: '() => void',
-    isOptional: true,
-    description:
-      'Called each time the stream is re-established after a drop. The server does not replay events missed while disconnected, so re-sync from here with `session.state()` and, for the message gap, `session.listMessages()`.',
-  },
-  {
-    name: 'reconnect',
-    type: 'boolean | { maxRetries?: number; delayMs?: number; maxDelayMs?: number }',
-    isOptional: true,
-    description:
-      'Re-establishes the stream after an established stream drops. Retries back off exponentially from `delayMs` (default `1000`) up to `maxDelayMs` (default `30000`). `maxRetries` (default `Infinity`) bounds the attempts per outage and resets once a connection is re-established. When retries are exhausted, `onError` fires. A reconnect request that fails with a 4xx (other than `408` and `429`) or `501` stops reconnecting immediately and passes that `MastraClientError` to `onError`.',
-  },
-  {
-    name: 'idleTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description:
-      'Treats the stream as dropped after this many milliseconds without receiving any data. Server heartbeats, sent every 25 seconds, reset the timer, so only a silent connection, such as one left half-open by laptop sleep or a proxy timeout, trips it. A timeout is handled like any other drop: it triggers `reconnect` and `onReconnect` when reconnect is enabled, otherwise `onError`. Also bounds opening the stream: `subscribe()` rejects, and a reconnect attempt counts as failed, when no response arrives in time. Set to `0` to disable.',
-  },
-  {
-    name: 'displayState',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Set to `false` to receive no `display_state_changed` snapshots, including the one that opens the stream. The stream then opens with the session state as ordinary events instead: a `message_start` for the reply in flight, the latest `om_status`, and a `usage_update` carrying the token total. Use this when the client keeps its own state from events, since each snapshot carries the whole display state.',
-  },
-]}
+    {
+      name: 'onEvent',
+      type: '(event: AgentControllerEvent) => void',
+      description: 'Called for each event received over the stream. See Events for the event types.',
+    },
+    {
+      name: 'onError',
+      type: '(error: unknown) => void',
+      isOptional: true,
+      description:
+        'Called when the stream errors or ends and no further reconnect will be attempted. The subscription is dead after this fires.',
+    },
+    {
+      name: 'onReconnect',
+      type: '() => void',
+      isOptional: true,
+      description:
+        'Called each time the stream is re-established after a drop. The server does not replay events missed while disconnected, so re-sync from here with `session.state()` and, for the message gap, `session.listMessages()`.',
+    },
+    {
+      name: 'reconnect',
+      type: 'boolean | { maxRetries?: number; delayMs?: number; maxDelayMs?: number }',
+      isOptional: true,
+      description:
+        'Re-establishes the stream after an established stream drops. Retries back off exponentially from `delayMs` (default `1000`) up to `maxDelayMs` (default `30000`). `maxRetries` (default `Infinity`) bounds the attempts per outage and resets once a connection is re-established. When retries are exhausted, `onError` fires. A reconnect request that fails with a 4xx (other than `408` and `429`) or `501` stops reconnecting immediately and passes that `MastraClientError` to `onError`.',
+    },
+    {
+      name: 'idleTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description:
+        'Treats the stream as dropped after this many milliseconds without receiving any data. Server heartbeats, sent every 25 seconds, reset the timer, so only a silent connection, such as one left half-open by laptop sleep or a proxy timeout, trips it. A timeout is handled like any other drop: it triggers `reconnect` and `onReconnect` when reconnect is enabled, otherwise `onError`. Also bounds opening the stream: `subscribe()` rejects, and a reconnect attempt counts as failed, when no response arrives in time. Set to `0` to disable.',
+    },
+    {
+      name: 'displayState',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Set to `false` to receive no `display_state_changed` snapshots, including the one that opens the stream. The stream then opens with the session state as ordinary events instead: a `message_start` for the reply in flight, the latest `om_status`, and a `usage_update` carrying the token total. Use this when the client keeps its own state from events, since each snapshot carries the whole display state.',
+    },
+  ]}
 />
 
 Returns: `Promise<AgentControllerSubscription>`, an object with an `unsubscribe()` method that stops reading and releases the stream.
@@ -242,7 +242,7 @@ Switches the active mode.
 Switches the session's active model and persists it as the current model for the active thread, independently of mode changes. Pass `{ thinkingLevel }` as the second argument to apply and persist a thinking level with the model.
 
 ```typescript
-await session.switchModel('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+await session.switchModel('__ROUTER_ANTHROPIC_MODEL_SONNET__', {
   thinkingLevel: 'high',
 })
 ```
@@ -275,13 +275,13 @@ Renames a thread.
 
 ### `deleteThread(threadId)`
 
-Deletes a thread. If it's the active thread, the session unbinds.
+Deletes a thread. If it's the active thread, its run is asked to stop first, with a wait of up to five seconds, and the session unbinds.
 
-### `listMessages(threadId, limit?)`
+### `listMessages(threadId, limit?)`, `listMessages(threadId, options)`
 
-Lists the messages of a thread with `createdAt` hydrated to `Date`.
+Lists the messages of a thread with `createdAt` hydrated to `Date`. With no second argument or a numeric `limit`, it returns an array of messages. Pass an options object with `page`, `perPage`, `orderBy`, `filter`, or `include` to get a paginated result instead.
 
-Returns: `Promise<MastraDBMessage[]>`
+Returns: `Promise<MastraDBMessage[]>` for the `limit` form, or `Promise<AgentControllerListMessagesResult>` (`{ messages, total, page, perPage, hasMore }`) for the options form
 
 ### `getGoal()`, `setGoal(objective, options?)`, `updateGoal(options)`, `clearGoal()`
 
@@ -289,7 +289,13 @@ Read, set, update, and clear the goal for the session's thread. `setGoal` accept
 
 ### `getPermissions()`, `setPermissionForCategory(category, policy)`, `setPermissionForTool(toolName, policy)`
 
-Read and set the per-category and per-tool approval policies.
+Read and set the per-category and per-tool approval policies. `getPermissions()` also returns `grants`: the categories and tools that run without asking on the current thread, including "Always allow" choices.
+
+### `revokeCategoryGrant(category)`
+
+Revokes an "Always allow" category grant on the session's current thread, so tools in that category follow the category's policy again.
+
+Returns: `Promise<{ revoked: boolean }>`. `revoked` is `false` when the thread had no grant for that category.
 
 ### `getResourceIds()`, `setResourceId(newResourceId)`
 
@@ -311,10 +317,10 @@ Returns: `Promise<SendNotificationResult>`
 
 | Group | Events |
 | - | - |
-| Run | `agent_start`, `agent_end`, `usage_update`, `goal_evaluation`, `follow_up_queued` |
+| Run | `agent_start`, `agent_end`, `usage_update`, `goal_evaluation`, `task_complete_evaluation`, `follow_up_queued` |
 | Messages | `message_start`, `message_update`, `message_end` |
 | Tools | `tool_input_start`, `tool_input_delta`, `tool_input_end`, `tool_start`, `tool_update`, `tool_end`, `shell_output`, `command_exit`, `tool_approval_required`, `tool_suspended`, `tool_suspension_cancelled`, `task_updated` |
-| Session | `state_changed`, `display_state_changed`, `mode_changed`, `model_changed`, `thread_changed`, `thread_created`, `thread_deleted`, `thread_title_updated` |
+| Session | `state_changed`, `display_state_changed`, `mode_changed`, `model_changed`, `thread_changed`, `thread_created`, `thread_deleted`, `thread_title_updated`, `thread_owner_changed` |
 | Subagents | `subagent_start`, `subagent_text_delta`, `subagent_tool_start`, `subagent_tool_end`, `subagent_end`, `subagent_model_changed` |
 | Memory | `om_observation_start`, `om_observation_end`, `om_observation_failed`, `om_reflection_start`, `om_reflection_end`, `om_reflection_failed`, `om_buffering_start`, `om_buffering_end`, `om_buffering_failed`, `om_model_changed`, `om_activation`, `om_status`, `om_thread_title_updated` |
 | Workspace | `workspace_ready`, `workspace_error`, `workspace_status_changed` |

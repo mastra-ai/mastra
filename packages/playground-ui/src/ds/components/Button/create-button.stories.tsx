@@ -5,7 +5,7 @@ import { CreateButton } from './CreateButton';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof CreateButton> = {
-  title: 'Elements/CreateButton',
+  title: 'Design System/Elements/CreateButton',
   component: CreateButton,
   decorators: [
     Story => (

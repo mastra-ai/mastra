@@ -14,6 +14,7 @@ import {
   requestsByHour,
   requestsVsPreviousSeries,
 } from '../MetricsCard/metrics-story-data';
+import { Txt } from '../Txt';
 import { MetricsLineChart } from './metrics-line-chart';
 import type { MetricsLineChartSeries } from './metrics-line-chart';
 import { MetricsLineChartLegend } from './metrics-line-chart-legend';
@@ -74,7 +75,7 @@ export const SinglePoint: Story = {
 
 // 30 daily buckets, as the latency card renders for the 30d preset.
 const latencyData: Record<string, unknown>[] = Array.from({ length: 30 }, (_, i) => ({
-  time: new Date(2026, 7, 26 + i).toLocaleDateString('en-US', { month: 'short', day: '2-digit' }),
+  time: new Date(2026, 7, 26 + i).toLocaleDateString(undefined, { month: 'short', day: '2-digit' }),
   p50: Math.round(130 + 25 * Math.sin(i / 2.5)),
   p95: Math.round(550 + 160 * Math.sin(i / 3.5 + 1)),
 }));
@@ -112,7 +113,7 @@ function TrafficCard(args: ComponentProps<typeof MetricsLineChart>) {
           </Button>
         </MetricsCard.Actions>
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex flex-col gap-4 overflow-visible">
+      <MetricsCard.Content variant="chart">
         <MetricsCard.Toolbar>
           <MetricsLineChartLegend series={chart.series} />
         </MetricsCard.Toolbar>
@@ -223,12 +224,14 @@ export const EdgeLabels: Story = {
 
 function FillCard({ title, total, children }: { title: string; total: string; children: ReactNode }) {
   return (
-    <MetricsCard className="min-h-0! min-w-0!">
+    <MetricsCard fill>
       <MetricsCard.TopBar>
         <MetricsCard.Title>{title}</MetricsCard.Title>
         <MetricsCard.Total value={total} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex h-full flex-col">{children}</MetricsCard.Content>
+      <MetricsCard.Content variant="chart" className="h-full">
+        {children}
+      </MetricsCard.Content>
     </MetricsCard>
   );
 }
@@ -299,3 +302,23 @@ export const Markers: Story = {
     </div>
   ),
 };
+
+function RangeSelectDemo() {
+  const [picked, setPicked] = useState<string>();
+  return (
+    <div className="grid w-[min(48rem,calc(100vw-3rem))] gap-3">
+      <MetricsLineChart
+        data={data}
+        series={series}
+        height={260}
+        onZoom={({ start, end }) => setPicked(`${String(data[start]?.time)} – ${String(data[end]?.time)}`)}
+      />
+      <Txt variant="body-sm" tone={picked ? 'ink' : 'faint'}>
+        {picked ? `Selected ${picked}` : 'Drag across two or more points, e.g. to zoom into that time span.'}
+      </Txt>
+    </div>
+  );
+}
+
+/** `onZoom`: drag across points to select them (crosshair cursor, shaded band); a click stays a click. */
+export const RangeSelect: Story = { render: () => <RangeSelectDemo /> };

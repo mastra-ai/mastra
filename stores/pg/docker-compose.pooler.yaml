@@ -43,6 +43,9 @@ services:
       - db
     ports:
       - '8475:8474' # admin API for the test setup hook
+      # Latency-injected endpoint straight to Postgres, without pgBouncer, for a
+      # proxy that a test creates listening on 5433 (pipeline-latency.pooler.test.ts).
+      - '5440:5433'
 
   pgbouncer:
     image: edoburu/pgbouncer:v1.26.1-p0

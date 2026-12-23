@@ -15,6 +15,7 @@ describe('shipped provider registry', () => {
       'confluence',
       'discord',
       'elevenlabs',
+      'exa',
       'figma',
       'fireflies',
       'github',
@@ -45,8 +46,8 @@ describe('shipped provider registry', () => {
       'snowflake',
       'stripe',
       'supabase',
-      'twitter-v2',
       'workos',
+      'x',
       'zendesk',
     ]);
   });

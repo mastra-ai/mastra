@@ -25,6 +25,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { getTableName, getSchemaName, parseJsonResilient } from '../utils';
 
@@ -48,14 +49,14 @@ export class MCPClientsPG extends MCPClientsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_mcp_client_versions_client_version`,
         table: TABLE_MCP_CLIENT_VERSIONS,
         columns: ['mcpClientId', 'versionNumber'],
         unique: true,
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {

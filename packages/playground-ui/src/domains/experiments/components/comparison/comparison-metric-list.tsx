@@ -1,9 +1,7 @@
 'use client';
 
-import { Fragment } from 'react';
 import type { ReactNode } from 'react';
-import { ScoreDelta } from './score-delta';
-import { useLinkComponent } from '@/lib/framework';
+import { MetricRow } from './metric-row';
 import { cn } from '@/utils/cn';
 
 /** One measurable line: its value, and its trend against the baseline on contenders. */
@@ -23,19 +21,7 @@ export interface ComparisonMetric {
   emphasis?: boolean;
 }
 
-/** Scorer key: links out to the scorer page. */
-export function ScorerLabel({ scorerId }: { scorerId: string }) {
-  const { Link, paths } = useLinkComponent();
-  return (
-    <Link
-      href={paths.scorerLink(scorerId)}
-      aria-label={`Open ${scorerId}`}
-      className="min-w-0 truncate hover:text-foreground hover:underline"
-    >
-      {scorerId}
-    </Link>
-  );
-}
+export const metricListClass = 'grid auto-rows-[minmax(1.5rem,auto)] items-center gap-x-4 gap-y-1';
 
 /**
  * Key/value list of measurable figures. Values are the standout data of the page, so they
@@ -49,37 +35,12 @@ export function ComparisonMetricList({ metrics }: { metrics: ComparisonMetric[] 
   return (
     <dl
       className={cn(
-        'grid auto-rows-[minmax(1.5rem,auto)] items-center gap-x-4 gap-y-1',
+        metricListClass,
         hasTrend ? 'grid-cols-[minmax(0,1fr)_auto_auto]' : 'grid-cols-[minmax(0,1fr)_auto]',
       )}
     >
-      {metrics.map(({ id, icon, label, value, delta, formatDelta, rawValue, higherIsBetter, emphasis }) => (
-        <Fragment key={id}>
-          <dt className="flex min-w-0 items-center gap-1.5 text-body-sm text-muted-foreground [&>svg]:size-icon-sm [&>svg]:shrink-0">
-            {icon}
-            {label}
-          </dt>
-          <dd
-            className={cn(
-              'flex min-w-0 justify-end text-right text-foreground tabular-nums',
-              emphasis ? 'text-heading font-semibold' : 'text-body-sm',
-            )}
-          >
-            {value}
-          </dd>
-          {hasTrend && (
-            <dd className="flex justify-end text-body-sm">
-              {delta != null && (
-                <ScoreDelta
-                  delta={delta}
-                  format={formatDelta}
-                  higherIsBetter={higherIsBetter}
-                  baseline={rawValue != null ? rawValue - delta : undefined}
-                />
-              )}
-            </dd>
-          )}
-        </Fragment>
+      {metrics.map(metric => (
+        <MetricRow key={metric.id} metric={metric} withTrend={hasTrend} />
       ))}
     </dl>
   );

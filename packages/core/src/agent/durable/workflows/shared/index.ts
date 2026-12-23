@@ -31,6 +31,8 @@ export type { IterationStateUpdateInput, StepRecord } from './iteration-state';
 
 export { loadAccumulatedSteps, readAccumulatedSteps, storeAccumulatedSteps } from './accumulated-steps';
 
+export { loadRunConstants } from './run-constants';
+
 export {
   buildDeferredStepFinishChunk,
   buildDurableStepContent,
@@ -49,4 +51,4 @@ export {
   storeMessageListState,
 } from './message-list-state';
 
-export { resolveDurableToolCallConcurrency } from './tool-call-concurrency';
+export { resolveDurableToolCallConcurrency, toolCallsRunSideBySide } from './tool-call-concurrency';

@@ -7,7 +7,7 @@ import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof DatePicker> = {
-  title: 'Elements/Calendar',
+  title: 'Design System/Elements/Calendar',
   component: DatePicker,
   parameters: {
     layout: 'centered',

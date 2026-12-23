@@ -38,7 +38,7 @@ const mastra = new Mastra({
 
 ## Documentation
 
-- [Deploy to Cloudflare](https://mastra.ai/integrations/deploy/cloudflare)
+- [Deploy to Cloudflare](https://mastra.ai/integrations/deploy/cloudflare): the recommended route for new projects, without `CloudflareDeployer`
 - [CloudflareDeployer reference](https://mastra.ai/reference/deployer/cloudflare)
 
 ## Changelog

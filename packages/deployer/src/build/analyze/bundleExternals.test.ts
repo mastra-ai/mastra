@@ -1123,5 +1123,56 @@ describe('bundleExternals', () => {
       expect(sharedChunk!.fileName).not.toContain('node_modules/.cache');
       expect(await pathExists(join(testDir, sharedChunk!.fileName))).toBe(true);
     });
+
+    it('should write a transpiled package nested in a workspace node_modules to its own cache', async () => {
+      const coreDir = join(testDir, 'packages', 'core');
+      const libDir = join(coreDir, 'node_modules', 'ts-lib');
+      await ensureDir(libDir);
+      await writeFile(
+        join(coreDir, 'package.json'),
+        JSON.stringify({ name: '@workspace/core', version: '1.0.0', main: 'index.js', type: 'module' }),
+      );
+      await writeFile(join(coreDir, 'index.js'), 'export const coreFn = () => "core";');
+      await writeFile(
+        join(libDir, 'package.json'),
+        JSON.stringify({
+          name: 'ts-lib',
+          version: '1.0.0',
+          type: 'module',
+          exports: { '.': './index.js', './sub': './sub.js' },
+        }),
+      );
+      await writeFile(join(libDir, 'shared.js'), 'export const shared = () => "shared";');
+      await writeFile(
+        join(libDir, 'index.js'),
+        'import { shared } from "./shared.js"; export const a = () => shared();',
+      );
+      await writeFile(join(libDir, 'sub.js'), 'import { shared } from "./shared.js"; export const b = () => shared();');
+      await ensureDir(join(testDir, 'node_modules', '@workspace'));
+      await symlink(coreDir, join(testDir, 'node_modules', '@workspace', 'core'), 'dir');
+      await symlink(libDir, join(testDir, 'node_modules', 'ts-lib'), 'dir');
+
+      const workspaceMap = new Map<string, WorkspacePackageInfo>([
+        ['@workspace/core', { location: coreDir, dependencies: {}, version: '1.0.0' }],
+      ]);
+      const depsToOptimize = new Map<string, DependencyMetadata>([
+        ['@workspace/core', { exports: ['coreFn'], rootPath: coreDir, isWorkspace: true }],
+        ['ts-lib', { exports: ['a'], rootPath: libDir, isWorkspace: false }],
+        ['ts-lib/sub', { exports: ['b'], rootPath: libDir, isWorkspace: false }],
+      ]);
+
+      const result = await bundleExternals(depsToOptimize, testDir, {
+        workspaceRoot: testDir,
+        projectRoot: join(testDir, 'app'),
+        workspaceMap,
+        bundlerOptions: { ...normalizeExternals(true), transpilePackages: ['ts-lib'], isDev: true },
+      });
+
+      const sharedChunk = result.output.find(
+        o => o.type === 'chunk' && !o.isEntry && o.moduleIds.some(id => id.endsWith('shared.js')),
+      );
+      expect(sharedChunk).toBeDefined();
+      expect(sharedChunk!.fileName).not.toMatch(/^packages\/core\/node_modules\/\.cache\//);
+    });
   });
 });

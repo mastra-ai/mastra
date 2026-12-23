@@ -10,7 +10,7 @@ const RUNNING = {
 } as const;
 
 const meta: Meta<typeof Status> = {
-  title: 'Feedback/StatusIndicators',
+  title: 'Design System/Feedback/StatusIndicators',
   component: Status,
   parameters: {
     layout: 'centered',

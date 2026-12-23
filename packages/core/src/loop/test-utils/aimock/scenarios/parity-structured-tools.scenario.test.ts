@@ -22,24 +22,6 @@ describeParity('structured-tools parity', target => {
     const commits = new Map<string, number[]>();
     const observations = await expectParity(target, {
       model: { tapes: [toolCallTape('step', { n: 1 }, 't48-step'), textOnlyTape(JSON.stringify(OBJECT))] },
-      differences: {
-        [target]: {
-          reason: 'COR-1390: wrapped engines emit object-result after step-finish but before finish.',
-          expect: plain => {
-            const expected = structuredClone(plain);
-            for (const turn of expected.turns) {
-              const index = turn.chunkTypes.indexOf('object-result');
-              expect(index).toBeGreaterThan(-1);
-              const finishIndex = turn.chunkTypes.indexOf('finish');
-              for (const list of [turn.chunkTypes, turn.chunks, turn.chunkPayloads]) {
-                const [result] = list.splice(index, 1);
-                list.splice(finishIndex - 1, 0, result!);
-              }
-            }
-            return expected;
-          },
-        },
-      },
       buildAgent: ({ engine, model }) => {
         const committed: number[] = [];
         commits.set(engine, committed);

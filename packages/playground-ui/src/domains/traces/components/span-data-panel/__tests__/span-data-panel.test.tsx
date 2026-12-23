@@ -4,10 +4,12 @@ import { useState } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SpanTab } from '../../../types';
-import { spanFixture } from '../../__tests__/fixtures/span-data-panel-view';
+import { spanFixture } from '../../__tests__/fixtures/span-data-panel';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import { toolCallsGenerationSpan, TOOL_CALLS_TRACE_ID } from '../../span-payload/__tests__/fixtures/span-tool-calls';
-import { SpanDataPanel } from '../index';
+import { SpanDataPanel, SpanDataPanelError, SpanDataPanelSkeleton } from '../index';
 import type { SpanDataPanelProps } from '../index';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 // jsdom does not provide PointerEvent, which Base UI tabs dispatch.
 beforeAll(() => vi.stubGlobal('PointerEvent', MouseEvent));
@@ -19,6 +21,27 @@ type PanelProps = Partial<SpanDataPanelProps>;
 const renderPanel = (props: PanelProps = {}) =>
   render(<SpanDataPanel traceId="trace-1" spanId="span-1" span={spanFixture} {...props} />);
 
+const detailsTab = (
+  <SpanDataPanel.Tab value="details">
+    <SpanDataPanel.Details />
+  </SpanDataPanel.Tab>
+);
+const inputTab = (
+  <SpanDataPanel.Tab value="input">
+    <SpanDataPanel.Input />
+  </SpanDataPanel.Tab>
+);
+const outputTab = (
+  <SpanDataPanel.Tab value="output">
+    <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} />
+  </SpanDataPanel.Tab>
+);
+const feedbackTab = (count?: number) => (
+  <SpanDataPanel.Tab value="feedback" count={count}>
+    <p>Host feedback</p>
+  </SpanDataPanel.Tab>
+);
+
 const everyTab: PanelProps = {
   header: (
     <SpanDataPanel.Header
@@ -26,16 +49,20 @@ const everyTab: PanelProps = {
       actions={<SpanDataPanel.CloseButton onClose={() => {}} />}
     />
   ),
-  details: <SpanDataPanel.Details />,
-  input: <SpanDataPanel.Input />,
-  output: <SpanDataPanel.Output />,
-  feedback: <p>Host feedback</p>,
+  children: (
+    <>
+      {detailsTab}
+      {inputTab}
+      {outputTab}
+      {feedbackTab()}
+    </>
+  ),
 };
 
 const tabNames = () => screen.getAllByRole('tab').map(tab => tab.textContent);
 
 describe('SpanDataPanel', () => {
-  describe('when the host fills every slot', () => {
+  describe('when the host puts every tab inside it', () => {
     it('offers Details, Input, Output and Feedback, in that order, on Details', () => {
       renderPanel(everyTab);
 
@@ -49,7 +76,7 @@ describe('SpanDataPanel', () => {
       expect(screen.getByRole('region', { name: 'agent run' })).toBeTruthy();
     });
 
-    it('shows what the host put in the feedback slot on its tab', () => {
+    it('shows what the host put in the Feedback tab when it opens', () => {
       renderPanel(everyTab);
 
       fireEvent.click(screen.getByRole('tab', { name: /Feedback/ }));
@@ -58,29 +85,52 @@ describe('SpanDataPanel', () => {
     });
 
     it('counts the feedback on its tab', () => {
-      renderPanel({ ...everyTab, feedbackCount: 3 });
+      renderPanel({ ...everyTab, children: feedbackTab(3) });
 
       expect(tabNames()).toContain('Feedback (3)');
     });
   });
 
-  describe('when the host leaves a tab slot empty', () => {
+  describe('when the host leaves a tab out', () => {
     it('offers no tab for it', () => {
-      renderPanel({ details: <SpanDataPanel.Details />, output: <SpanDataPanel.Output /> });
+      renderPanel({
+        children: (
+          <>
+            {detailsTab}
+            {outputTab}
+          </>
+        ),
+      });
 
       expect(tabNames()).toEqual(['Details', 'Output']);
     });
 
     it('opens the first offered tab when the asked one is not offered', () => {
-      renderPanel({ output: <SpanDataPanel.Output />, activeTab: 'feedback' });
+      renderPanel({ children: outputTab, activeTab: 'feedback' });
 
       expect(screen.getByRole('tabpanel', { name: 'Output' })).toBeTruthy();
     });
   });
 
+  describe('when the host puts its tabs in another order, some in a fragment', () => {
+    it('offers them in its order, opening Details first', () => {
+      renderPanel({
+        children: (
+          <>
+            {outputTab}
+            <>{detailsTab}</>
+          </>
+        ),
+      });
+
+      expect(tabNames()).toEqual(['Output', 'Details']);
+      expect(screen.getByRole('tabpanel', { name: 'Details' })).toBeTruthy();
+    });
+  });
+
   describe('when the host leaves the header out', () => {
     it('draws no header controls', () => {
-      renderPanel({ details: <SpanDataPanel.Details /> });
+      renderPanel({ children: detailsTab });
 
       expect(screen.queryByRole('button', { name: 'Close span' })).toBeNull();
       expect(screen.getByRole('region', { name: 'agent run' })).toBeTruthy();
@@ -102,7 +152,7 @@ describe('SpanDataPanel', () => {
             }
           />
         ),
-        details: <SpanDataPanel.Details />,
+        children: detailsTab,
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'Go to trace' }));
@@ -115,7 +165,7 @@ describe('SpanDataPanel', () => {
       const onNext = vi.fn();
       renderPanel({
         header: <SpanDataPanel.Header actions={<SpanDataPanel.Navigation onNext={onNext} />} />,
-        details: <SpanDataPanel.Details />,
+        children: detailsTab,
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'Go to next span' }));
@@ -137,9 +187,10 @@ describe('SpanDataPanel', () => {
             setTab(next);
             onTabChange(next);
           }}
-          details={<SpanDataPanel.Details />}
-          output={<SpanDataPanel.Output />}
-        />
+        >
+          {detailsTab}
+          {outputTab}
+        </SpanDataPanel>
       );
     }
 
@@ -167,9 +218,10 @@ describe('SpanDataPanel', () => {
           spanId="generation"
           // Text only: tool calls render through the chat renderer, which loads MCP app tools.
           span={{ ...toolCallsGenerationSpan, output: { text: 'No rain is expected.' } }}
-          input={<SpanDataPanel.Input />}
-          output={<SpanDataPanel.Output />}
-        />,
+        >
+          {inputTab}
+          {outputTab}
+        </SpanDataPanel>,
       );
 
       fireEvent.click(screen.getByRole('tab', { name: /Input/ }));
@@ -183,8 +235,12 @@ describe('SpanDataPanel', () => {
   describe('when the span failed', () => {
     it('flags the Output tab', () => {
       renderPanel({
-        details: <SpanDataPanel.Details />,
-        output: <SpanDataPanel.Output />,
+        children: (
+          <>
+            {detailsTab}
+            {outputTab}
+          </>
+        ),
         span: { ...spanFixture, error: { message: 'boom' } },
       });
 
@@ -192,12 +248,44 @@ describe('SpanDataPanel', () => {
     });
   });
 
-  describe('when the span record is still loading', () => {
-    it('says so instead of the tabs', () => {
-      renderPanel({ ...everyTab, span: undefined, isLoading: true });
+  describe('when the host has no record yet and fills the fallback with the skeleton', () => {
+    it('says the span is loading', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
 
-      expect(screen.getByText('Loading span details...')).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading span details' })).toBeTruthy();
+    });
+
+    it('shows no tab', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
+
       expect(screen.queryByRole('tab')).toBeNull();
+    });
+
+    it('keeps the header to close it', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
+
+      expect(screen.getByRole('button', { name: 'Close span' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host fills the fallback with the load error', () => {
+    it('says the span failed to load', () => {
+      renderPanel({
+        ...everyTab,
+        span: undefined,
+        fallback: <SpanDataPanelError sessionExpired={<SessionExpired />} error={new Error('store down')} />,
+      });
+
+      expect(screen.getByText('Failed to load span')).toBeTruthy();
+    });
+  });
+
+  describe('when the host has a record and a fallback', () => {
+    it('shows the tabs, not the fallback', () => {
+      renderPanel({ ...everyTab, fallback: <SpanDataPanelSkeleton /> });
+
+      expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+      expect(screen.getAllByRole('tab').length).toBeGreaterThan(0);
     });
   });
 

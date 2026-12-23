@@ -7,8 +7,10 @@ import { bucketCountRows, zoomWindow } from '@/domains/observability/lib/histogr
 
 export type TracesExplorerHistogramProps = {
   /**
-   * Trace and error counts over the list's window (Studio: `useTracesHistogramQuery`). Omitted, no chart
-   * shows: the host has no counts for this window (e.g. its store can't aggregate it).
+   * Trace and error counts over the list's window (`useTracesHistogram` from `@mastra/react/hooks/traces`, with
+   * `useTracesHistogramRequest(…)`). Omitted, no chart
+   * shows: the host has no counts for this window (e.g. its store can't aggregate it). While it loads
+   * them, the host renders `TracesExplorer.HistogramSkeleton` instead.
    */
   data?: TracesExplorerHistogramData;
 };
@@ -40,9 +42,6 @@ export function TracesExplorerHistogram({ data }: TracesExplorerHistogramProps) 
       label="Traces over time"
       resourceLabel="Traces"
       buckets={buckets}
-      isLoading={data.isLoading}
-      isError={data.isError}
-      isUpdating={data.isUpdating}
       onZoom={range => {
         const { from, to } = zoomWindow(buckets, range, data.timeRange);
         zoomDateRange(from, to);

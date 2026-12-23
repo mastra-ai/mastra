@@ -142,6 +142,7 @@ export class SyncObservationStrategy extends ObservationStrategy {
         formatMessagesForObserver(this.opts.messages, {
           maxPartLength: 500,
           timeZone: this.opts.record.observedTimezone,
+          includeReasoning: this.observationConfig.observeReasoning,
         }),
       threadId: this.opts.threadId,
       resourceId: this.opts.resourceId,

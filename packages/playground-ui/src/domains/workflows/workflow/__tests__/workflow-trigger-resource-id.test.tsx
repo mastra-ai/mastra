@@ -8,19 +8,37 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { completedChunks } from '../../context/__tests__/fixtures/workflow-stream';
 import { WorkflowRunContext } from '../../context/workflow-run-context';
 import { WorkflowRunProvider } from '../../context/workflow-run-provider';
+import { useWorkflowRunResourceId } from '../workflow-run-resource-id';
 import { WorkflowTrigger } from '../workflow-trigger';
 import { twoStepWorkflow } from './fixtures/workflow-debug-step-controls';
 import { server } from '@/test/msw-server';
 
-const TRIGGER_PROPS = {
-  requestContext: {},
-  canExecute: true,
-  runActionsSlot: ({ resourceId, setResourceId }: { resourceId: string; setResourceId: (id: string) => void }) => (
+/** A run action as a host writes one: it edits the resource ID the trigger holds. */
+function ResourceIdField() {
+  const { resourceId, setResourceId } = useWorkflowRunResourceId();
+  return (
     <label>
       Resource ID
       <input value={resourceId} onChange={event => setResourceId(event.target.value)} />
     </label>
-  ),
+  );
+}
+
+const TRIGGER_PROPS = {
+  requestContext: {},
+  canExecute: true,
+  runActions: <ResourceIdField />,
+};
+
+type RequestBody = Record<string, unknown>;
+
+const isRequestBody = (value: unknown): value is RequestBody =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const readBody = async (request: Request): Promise<RequestBody> => {
+  const body: unknown = await request.json();
+  if (!isRequestBody(body)) throw new Error(`Expected a JSON object as the request body, got ${JSON.stringify(body)}`);
+  return body;
 };
 
 const BASE_URL = 'http://localhost:4111';
@@ -33,16 +51,16 @@ function TriggerPanel() {
 }
 
 function renderTrigger() {
-  const bodies: { createRun: Record<string, unknown>[]; stream?: Record<string, unknown> } = { createRun: [] };
+  const bodies: { createRun: RequestBody[]; stream?: RequestBody } = { createRun: [] };
   server.use(
     http.get(`${BASE_URL}/api/auth/capabilities`, () => HttpResponse.json({})),
     http.get(`${BASE_URL}/api/workflows/two-step-workflow`, () => HttpResponse.json(twoStepWorkflow)),
     http.post(`${BASE_URL}/api/workflows/two-step-workflow/create-run`, async ({ request }) => {
-      bodies.createRun.push((await request.json()) as Record<string, unknown>);
+      bodies.createRun.push(await readBody(request));
       return HttpResponse.json({ runId: 'live-run' });
     }),
     http.post(`${BASE_URL}/api/workflows/two-step-workflow/stream`, async ({ request }) => {
-      bodies.stream = (await request.json()) as Record<string, unknown>;
+      bodies.stream = await readBody(request);
       return new HttpResponse(completedChunks.map(chunk => JSON.stringify(chunk) + '\x1e').join(''));
     }),
   );

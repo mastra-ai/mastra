@@ -10,10 +10,15 @@ import type { PublicSchema } from '../../schema';
 import type { ChunkType } from '../types';
 import { ChunkFrom } from '../types';
 import {
+  StructuredOutputAccumulator,
   createJsonTextStreamTransformer,
   createObjectStreamTransformer,
+  createOutputHandler,
   escapeUnescapedControlCharsInJsonStrings,
+  isStructuredOutputError,
+  markProducedObjectResult,
 } from './output-format-handlers';
+import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 
 function finishChunk(reason: 'stop' | 'length' | 'content-filter' | 'error'): ChunkType<unknown> {
   return {
@@ -1763,5 +1768,218 @@ Want to work on challenging problems"}`;
 
       expect(JSON.parse(text)).toEqual([{ a: 1 }, { a: 2, b: 3 }]);
     });
+  });
+});
+
+// COR-1547: the durable step finalizes with the accumulator and publishes the parsed value before
+// validation; a reader that holds the live schema validates that value again.
+describe('StructuredOutputAccumulator', () => {
+  const runId = 'test-run';
+  const objectResult = (object: unknown, metadata?: { fallback?: boolean }) =>
+    ({ type: 'object-result', runId, from: ChunkFrom.AGENT, object, ...(metadata ? { metadata } : {}) }) as Extract<
+      ChunkType<any>,
+      { type: 'object-result' }
+    >;
+  const textDelta = (text: string) =>
+    ({ type: 'text-delta', runId, from: ChunkFrom.AGENT, payload: { id: 't', text } }) as Extract<
+      ChunkType<any>,
+      { type: 'text-delta' }
+    >;
+
+  describe('finalize', () => {
+    it('returns the parsed value before validation next to the validated object', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ when: z.string().transform(value => value.length) }) },
+      });
+      const delta = textDelta('{"when":"today"}');
+      accumulator.observe(delta);
+      await accumulator.appendText(delta);
+
+      const result = await accumulator.finalize('stop');
+
+      expect(result?.raw).toEqual({ value: { when: 'today' } });
+      expect(result?.chunks).toEqual([objectResult({ when: 5 })]);
+      expect(result?.error).toBeUndefined();
+    });
+
+    it('returns the strict error as an identified structured-output error', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ n: z.number() }) },
+      });
+      const delta = textDelta('{"n":"x"}');
+      accumulator.observe(delta);
+      await accumulator.appendText(delta);
+
+      const result = await accumulator.finalize('stop');
+
+      expect(result?.error?.message).toContain('Structured output validation failed');
+      expect(isStructuredOutputError(result?.error)).toBe(true);
+      expect(result?.raw).toEqual({ value: { n: 'x' } });
+    });
+
+    it('carries no raw value when the answer was truncated', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ n: z.number() }), errorStrategy: 'fallback', fallbackValue: { n: 0 } },
+      });
+      const delta = textDelta('{"n":1}');
+      accumulator.observe(delta);
+      await accumulator.appendText(delta);
+
+      const result = await accumulator.finalize('length');
+
+      expect(result?.raw).toBeUndefined();
+      expect(result?.chunks).toEqual([objectResult({ n: 0 }, { fallback: true })]);
+    });
+  });
+
+  describe('revalidate', () => {
+    it('validates the raw value with its own schema, so the transform runs on the raw value', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ when: z.string().transform(value => new Date(value)) }) },
+      });
+      const when = '2026-12-03T10:00:00.000Z';
+
+      const produced = objectResult({ when });
+      accumulator.observe(produced);
+      const chunks = await accumulator.revalidate(produced, { value: { when } });
+
+      expect(chunks).toEqual([objectResult({ when: new Date(when) })]);
+    });
+
+    it('keeps the run-log position and production time of the chunk it replaces', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ n: z.number() }) },
+      });
+      const produced = { ...objectResult({ n: 1 }), index: 42 };
+      stampChunkProducedAt(produced, 1_000);
+      accumulator.observe(produced);
+
+      const [resolved] = await accumulator.revalidate(produced, { value: { n: 1 } });
+
+      expect(resolved).toEqual({ ...objectResult({ n: 1 }), index: 42 });
+      expect(resolved).not.toBe(produced);
+      expect(getChunkProducedAt(resolved)).toBe(1_000);
+    });
+
+    it('leaves a shared raw value unchanged for the next reader when its schema mutates its input', async () => {
+      const exclaim = z.preprocess(
+        value => {
+          const record = value as { city: string };
+          record.city += '!';
+          return record;
+        },
+        z.object({ city: z.string() }),
+      );
+      // On a pubsub that passes events by reference, readers in one process share the raw value.
+      const raw = { value: { city: 'Paris' } };
+      const first = new StructuredOutputAccumulator<any>({ structuredOutput: { schema: exclaim } });
+      const second = new StructuredOutputAccumulator<any>({ structuredOutput: { schema: exclaim } });
+
+      const [fromFirst] = await first.revalidate(objectResult({ city: 'Paris' }), raw);
+      const [fromSecond] = await second.revalidate(objectResult({ city: 'Paris' }), raw);
+
+      expect((fromFirst as { object?: unknown }).object).toEqual({ city: 'Paris!' });
+      expect((fromSecond as { object?: unknown }).object).toEqual({ city: 'Paris!' });
+      expect(raw).toEqual({ value: { city: 'Paris' } });
+    });
+
+    it('returns the raw value as parsed when its schema mutates its input', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: {
+          schema: z.preprocess(
+            value => {
+              const record = value as { city: string };
+              record.city += '!';
+              return record;
+            },
+            z.object({ city: z.string() }),
+          ),
+        },
+      });
+      const delta = textDelta('{"city":"Paris"}');
+      accumulator.observe(delta);
+      await accumulator.appendText(delta);
+
+      const result = await accumulator.finalize('stop');
+
+      expect(result?.raw).toEqual({ value: { city: 'Paris' } });
+      expect(result?.chunks).toEqual([objectResult({ city: 'Paris!' })]);
+    });
+
+    it('applies its own strict strategy when its schema rejects the raw value', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ n: z.number().min(10) }) },
+      });
+
+      const chunks = await accumulator.revalidate(objectResult({ n: 1 }), { value: { n: 1 } });
+
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]!.type).toBe('error');
+      expect(isStructuredOutputError((chunks[0] as Extract<ChunkType<any>, { type: 'error' }>).payload.error)).toBe(
+        true,
+      );
+    });
+
+    it('uses its own fallback value when the producer had nothing parsed and fell back', async () => {
+      const live = { at: new Date(0) };
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ at: z.date() }), errorStrategy: 'fallback', fallbackValue: live },
+      });
+
+      const chunks = await accumulator.revalidate(objectResult(undefined, { fallback: true }), {});
+
+      expect(chunks).toEqual([objectResult(live, { fallback: true })]);
+    });
+
+    it('passes the producer chunk through when it had nothing parsed and did not fall back', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({ structuredOutput: { schema: z.object({}) } });
+      const chunk = objectResult({});
+
+      expect(await accumulator.revalidate(chunk, {})).toEqual([chunk]);
+    });
+  });
+
+  describe('parseFinal', () => {
+    it('unwraps array elements and enum results before validation', async () => {
+      const array = createOutputHandler({ schema: z.array(z.object({ a: z.number() })) });
+      const enumHandler = createOutputHandler({ schema: z.enum(['red', 'green']) });
+
+      expect(await array.parseFinal('{"elements":[{"a":1}]}')).toMatchObject({ success: true, value: [{ a: 1 }] });
+      expect(await enumHandler.parseFinal('{"result":"red"}')).toMatchObject({ success: true, value: 'red' });
+      expect(await enumHandler.parseFinal('"red"')).toMatchObject({ success: false });
+    });
+
+    it('reports an empty answer as a failure and unparseable text as an undefined value', async () => {
+      const object = createOutputHandler({ schema: z.object({ a: z.number() }) });
+
+      expect(await object.parseFinal('')).toMatchObject({ success: false });
+      expect(await object.parseFinal('not json')).toEqual({
+        success: true,
+        value: undefined,
+        diagnosticValue: 'not json',
+      });
+    });
+  });
+});
+
+// COR-1547: the transformer replaces an object-result another process built with its own result.
+describe('createObjectStreamTransformer with a produced object-result', () => {
+  it('validates the producer raw value instead of trusting its object', async () => {
+    const when = '2026-12-03T10:00:00.000Z';
+    const produced = {
+      type: 'object-result',
+      runId: 'test-run',
+      from: ChunkFrom.AGENT,
+      object: { when },
+    } as ChunkType<any>;
+    markProducedObjectResult(produced, { value: { when } });
+    const transformer = createObjectStreamTransformer<any>({
+      structuredOutput: { schema: z.object({ when: z.string().transform(value => new Date(value)) }) },
+    });
+
+    // @ts-expect-error - web/stream readable stream type error
+    const out = await convertAsyncIterableToArray(convertArrayToReadableStream([produced]).pipeThrough(transformer));
+
+    expect(out).toEqual([{ ...produced, object: { when: new Date(when) } }]);
   });
 });

@@ -1,7 +1,12 @@
 import { TABLE_WORKFLOW_SNAPSHOT, TABLE_SCHEMAS } from '@mastra/core/storage';
 import { describe, it, expect } from 'vitest';
 
-import { POSTGRES_IDENTIFIER_MAX_LENGTH, truncateIdentifier, buildConstraintName } from './constraint-utils';
+import {
+  POSTGRES_IDENTIFIER_MAX_LENGTH,
+  truncateIdentifier,
+  buildConstraintName,
+  normalizeDefaultIndexNames,
+} from './constraint-utils';
 import { generateTableSQL } from './index';
 
 // ---------------------------------------------------------------------------
@@ -360,5 +365,68 @@ describe('generateTableSQL with a schema name that needs quoting', () => {
         schemaName: 'bad"name',
       }),
     ).toThrow(/Invalid schema name/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// normalizeDefaultIndexNames
+// ---------------------------------------------------------------------------
+describe('normalizeDefaultIndexNames', () => {
+  const base = { table: TABLE_WORKFLOW_SNAPSHOT, columns: ['id'] };
+
+  it('returns definitions byte-identical when every generated name fits', () => {
+    const defs = [
+      { ...base, name: 'mastra_scores_trace_id_span_id_created_at_idx' },
+      { ...base, name: 'short_idx', unique: true },
+    ];
+    expect(normalizeDefaultIndexNames(defs)).toEqual(defs);
+  });
+
+  it('preserves mixed-case characters and other definition fields', () => {
+    const defs = [{ ...base, name: 'MySchema_mastra_scores_trace_id_span_id_created_at_idx', where: '"x" IS NULL' }];
+    expect(normalizeDefaultIndexNames(defs)).toEqual(defs);
+  });
+
+  it('hashes only the names that exceed 63 UTF-8 bytes', () => {
+    const over = `s${'a'.repeat(20)}_mastra_scores_trace_id_span_id_created_at_idx`; // 22 + 45 = 67 bytes
+    const under = 'short_idx';
+    const [normalizedOver, normalizedUnder] = normalizeDefaultIndexNames([
+      { ...base, name: over },
+      { ...base, name: under },
+    ]);
+
+    expect(normalizedOver.name).toBe(buildConstraintName({ baseName: over, hashWhenTruncated: true }));
+    expect(Buffer.byteLength(normalizedOver.name, 'utf-8')).toBeLessThanOrEqual(POSTGRES_IDENTIFIER_MAX_LENGTH);
+    expect(normalizedOver.name).not.toBe(over);
+    expect(normalizedUnder.name).toBe(under);
+  });
+
+  it('keeps two over-long names distinct after truncation', () => {
+    const prefix = `s${'a'.repeat(20)}_`;
+    const names = [
+      `${prefix}mastra_scores_trace_id_span_id_created_at_idx`,
+      `${prefix}mastra_scores_trace_id_span_id_updated_at_idx`,
+    ];
+    const [first, second] = normalizeDefaultIndexNames(names.map(name => ({ ...base, name })));
+
+    expect(first.name).not.toBe(second.name);
+    expect(first.name.length).toBeLessThanOrEqual(POSTGRES_IDENTIFIER_MAX_LENGTH);
+    expect(second.name.length).toBeLessThanOrEqual(POSTGRES_IDENTIFIER_MAX_LENGTH);
+  });
+
+  it('is deterministic for the same input', () => {
+    const name = `s${'a'.repeat(30)}_mastra_workflow_snapshot_name_createdat_idx`;
+    const once = normalizeDefaultIndexNames([{ ...base, name }]);
+    const twice = normalizeDefaultIndexNames([{ ...base, name }]);
+    expect(once).toEqual(twice);
+  });
+
+  it('normalizes a 10k-definition list well under a second', () => {
+    // Perf guard: the normalizer must stay a single pass over the list.
+    const defs = Array.from({ length: 10_000 }, (_, i) => ({ ...base, name: `s${'a'.repeat(20)}_idx_${i}` }));
+    const start = performance.now();
+    const normalized = normalizeDefaultIndexNames(defs);
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(normalized).toHaveLength(defs.length);
   });
 });

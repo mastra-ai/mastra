@@ -11,7 +11,13 @@ import { resolveCurrentSpan } from '../../observability/utils';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../../tools/payload-transform';
 import type { IdGeneratorContext } from '../../types';
 import { safeStringify } from '../../utils/safe-stringify';
-import { createSignal, isCreatedAgentSignal, isTransientSignalMessage, mastraDBMessageToSignal } from '../signals';
+import {
+  createSignal,
+  isCreatedAgentSignal,
+  isTransientSignalMessage,
+  isUserAuthoredMessage,
+  mastraDBMessageToSignal,
+} from '../signals';
 import type { CreatedAgentSignal } from '../signals';
 import { AIV4Adapter, AIV5Adapter, AIV6Adapter } from './adapters';
 import { CacheKeyGenerator } from './cache/CacheKeyGenerator';
@@ -34,6 +40,7 @@ import { isPersistedCopy } from './conversion/utils';
 import { TypeDetector } from './detection/TypeDetector';
 import type { StoredMessageLoader } from './memory-message-refs';
 import { MessageMerger } from './merge';
+import { startProcessorCall } from './processor-writes';
 import { convertImageFilePart } from './prompt/convert-file';
 import { convertToV1Messages } from './prompt/convert-to-mastra-v1';
 import { downloadAssetsFromMessages, getAssetUrl } from './prompt/download-assets';
@@ -59,14 +66,25 @@ import type {
 } from './state';
 import type { MastraToolInvocation, MastraToolInvocationPart } from './state/types';
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
-import { dropCrossProviderExecutedParts } from './utils/provider-compat';
-import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
+import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
+import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
+import { mergeToolResultProviderMetadata } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
   advancesToolInvocationState,
   isClientToolInvocationUpdate,
   isTerminalToolInvocationState,
 } from './utils/tool-invocation-state';
+
+/**
+ * Anthropic hosted/server tool ids (`srvtoolu_*`) are stable between the call
+ * and its result. They must never be rewritten by the provider-executed
+ * toolName fallback — that fallback exists for providers (e.g. Google
+ * `file_search`) whose result id differs from the call id.
+ */
+function isStableAnthropicHostedToolCallId(toolCallId: string | undefined): boolean {
+  return typeof toolCallId === 'string' && toolCallId.startsWith('srvtoolu_');
+}
 
 function isSignalDataMessage<T extends { role: string; parts: Array<{ type: string }> }>(message: T): boolean {
   return message.role === 'system' && message.parts.length > 0 && message.parts.every(p => p.type.startsWith('data-'));
@@ -105,6 +123,36 @@ function mergeSignalDataParts<T extends { role: string; parts: Array<{ type: str
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isForegroundPrompt(entry: unknown, toolCallId: string, key?: string): entry is Record<string, unknown> {
+  // Background tasks own their prompts beyond the initial dispatch result.
+  return isPlainRecord(entry) && typeof entry.taskId !== 'string' && (entry.toolCallId ?? key) === toolCallId;
+}
+
+// Durable mapping can replay a snapshot taken before the tool step cleared its prompt.
+function clearResolvedToolPrompts({ metadata, parts }: MastraDBMessage['content'], part: MastraToolInvocationPart) {
+  const { state, toolCallId } = part.toolInvocation;
+  if (part.preliminary || !isTerminalToolInvocationState(state)) return;
+
+  // Older snapshots can carry the prompt directly in the transcript.
+  for (const [index, prompt] of parts.entries()) {
+    if (prompt.type !== 'data-tool-call-suspended' && prompt.type !== 'data-tool-call-approval') continue;
+    if (!isForegroundPrompt(prompt.data, toolCallId) || prompt.data.resumed) continue;
+    parts[index] = { ...prompt, data: { ...prompt.data, resumed: true } };
+  }
+
+  if (!metadata) return;
+  for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+    const prompts = metadata[key];
+    if (!isPlainRecord(prompts)) continue;
+    const remaining = { ...prompts };
+    for (const [id, entry] of Object.entries(prompts)) {
+      if (isForegroundPrompt(entry, toolCallId, id)) delete remaining[id];
+    }
+    if (Object.keys(remaining).length) metadata[key] = remaining;
+    else delete metadata[key];
+  }
 }
 
 function mergeBackgroundTasks(
@@ -162,7 +210,8 @@ function withoutStaleToolStates(stored: MastraDBMessage, live: MastraDBMessage):
  * what was saved (an output processor may rewrite text before it is persisted), so none of it is
  * layered onto the stored copy. Only the new state and its outcome fields are taken; the call's
  * arguments and metadata stay as stored. A provider-executed call can only take an approval
- * answer, since the provider, not the client, produces its outcome.
+ * answer, since the provider, not the client, produces its outcome. A mapped tool output comes
+ * from `modelOutputs`, which only the server writes, never from the client's part metadata.
  */
 function userTurnText(message: MastraDBMessage): string {
   const parts = message.content.parts
@@ -172,7 +221,11 @@ function userTurnText(message: MastraDBMessage): string {
   return typeof message.content.content === 'string' ? `${message.content.content}\n${parts}` : parts;
 }
 
-function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): MastraDBMessage {
+function clientToolOutcomes(
+  stored: MastraDBMessage,
+  live: MastraDBMessage,
+  modelOutputs: ReadonlyMap<string, ClientToolModelOutput>,
+): MastraDBMessage {
   const storedCalls = new Map<string, MastraToolInvocationPart>();
   for (const part of stored.content.parts) {
     if (part.type === 'tool-invocation') storedCalls.set(part.toolInvocation.toolCallId, part);
@@ -196,10 +249,23 @@ function clientToolOutcomes(stored: MastraDBMessage, live: MastraDBMessage): Mas
       errorText,
       approval: approval ?? storedCall.toolInvocation.approval,
     };
-    return [{ type: 'tool-invocation' as const, toolInvocation }];
+    const mapped = state === 'result' ? modelOutputs.get(toolCallId) : undefined;
+    if (!mapped || mapped.toolName !== storedCall.toolInvocation.toolName) {
+      return [{ type: 'tool-invocation' as const, toolInvocation }];
+    }
+    const mastra = {
+      ...storedCall.providerMetadata?.mastra,
+      modelOutputComputed: true,
+      ...(mapped.modelOutput != null ? { modelOutput: mapped.modelOutput } : {}),
+    };
+    const providerMetadata = { mastra } as unknown as MastraToolInvocationPart['providerMetadata'];
+    return [{ type: 'tool-invocation' as const, toolInvocation, providerMetadata }];
   });
   return { ...live, content: { format: 2, parts } };
 }
+
+/** `modelOutput` is absent when `toModelOutput` returned nothing and the raw result is used. */
+type ClientToolModelOutput = { toolName: string; modelOutput?: unknown };
 
 type MessageListAddOptions = {
   merge?: boolean;
@@ -311,6 +377,10 @@ export class MessageList {
   // writers (the SemanticRecall output processor and Memory.saveMessages through the save queue)
   // read and update it, so whichever runs second skips what the first one embedded.
   #embeddedMessages = new Map<string, string>();
+
+  // Tool call id -> what the server mapped a client-run tool's result to. Kept off the message
+  // parts because clients can write part metadata.
+  #clientToolModelOutputs = new Map<string, ClientToolModelOutput>();
 
   // Ids of stored messages that changed after loading (e.g. a token count added to a part) and must be
   // saved again. Kept apart from newUserMessages and newResponseMessages so they never show up as new
@@ -474,14 +544,71 @@ export class MessageList {
   }
 
   public addSignal(signal: CreatedAgentSignal, options?: { source?: MessageSource }): CreatedAgentSignal {
-    const source = options?.source ?? 'input';
+    return this.addSignalAt(signal, options?.source ?? 'input');
+  }
+
+  /**
+   * Adds the signals a run takes before a model request. A user message that was sent before input the model has
+   * not answered yet goes before that input instead of after it: two replicas can each hold a message queued for
+   * one thread, and the replica that starts the next turn starts it with its own, whichever was sent first.
+   * Each takes a millisecond between that input and the message before it. When those milliseconds are too few
+   * for all of them, none moves: placing only some would put the latest of them first. Every other signal is
+   * added as `addSignal` adds it. Returns the transcript signals in the order given.
+   * @internal
+   */
+  public addSignalsInSendOrder(signals: CreatedAgentSignal[]): CreatedAgentSignal[] {
+    const sentBefore = new Map<number, Array<{ index: number; acceptedAt: number }>>();
+    signals.forEach((signal, index) => {
+      const input = this.laterUnansweredInputIndex(signal);
+      if (input === undefined) return;
+      const group = sentBefore.get(input) ?? [];
+      group.push({ index, acceptedAt: signal.acceptedAt!.getTime() });
+      sentBefore.set(input, group);
+    });
+    const placedAt = new Map<number, Date>();
+    for (const [input, group] of sentBefore) {
+      const time = this.messages[input]!.createdAt.getTime();
+      const previous = this.messages[input - 1]?.createdAt.getTime();
+      // Input that may already be saved is never moved to make room.
+      if (previous !== undefined && time - previous <= group.length) {
+        return signals.map(signal => this.addSignalAt(signal, 'input'));
+      }
+      // The latest sent is closest to the input; two sent in one millisecond keep the order they arrived in.
+      group
+        .sort((a, b) => b.acceptedAt - a.acceptedAt || b.index - a.index)
+        .forEach(({ index }, position) => placedAt.set(index, new Date(time - 1 - position)));
+    }
+    return signals.map((signal, index) => this.addSignalAt(signal, 'input', placedAt.get(index)));
+  }
+
+  /**
+   * Where the earliest input sent after a user message is in the list, among the input the model has not answered
+   * yet. `undefined` when there is none, so the message keeps its arrival order.
+   */
+  private laterUnansweredInputIndex(signal: CreatedAgentSignal): number | undefined {
+    if (signal.type !== 'user' || signal.transient || !signal.acceptedAt) return undefined;
+    if (!this.getMessageIndex().sorted) this.sortMessages();
+    const acceptedAt = signal.acceptedAt.getTime();
+    let later: number | undefined;
+    for (let index = this.messages.length - 1; index >= 0; index--) {
+      const message = this.messages[index]!;
+      // What the model answered, or read in an earlier turn, keeps its place.
+      if (message.role === 'assistant' || this.memoryMessages.has(message)) break;
+      if (message.role !== 'signal' || !isUserAuthoredMessage(message)) continue;
+      const accepted = (message.content.metadata?.signal as { acceptedAt?: unknown } | undefined)?.acceptedAt;
+      if (typeof accepted === 'string' && Date.parse(accepted) > acceptedAt) later = index;
+    }
+    return later;
+  }
+
+  private addSignalAt(signal: CreatedAgentSignal, source: MessageSource, placedAt?: Date): CreatedAgentSignal {
     // A signal that names the message it precedes (e.g. memory's temporal-gap reminder)
     // sorts just before that message instead of being stamped at arrival time.
     const precedesMessageId = signal.metadata?.precedesMessageId;
     const precededMessage = typeof precedesMessageId === 'string' ? this.getMessageById(precedesMessageId) : undefined;
     const createdAt = precededMessage
       ? new Date(precededMessage.createdAt.getTime() - 1)
-      : this.generateCreatedAt(source, new Date());
+      : (placedAt ?? this.generateCreatedAt(source, new Date()));
     const acceptedAt = signal.acceptedAt ?? signal.createdAt;
     const signalInput = {
       id: signal.id,
@@ -619,6 +746,9 @@ export class MessageList {
       ...(lastStepBoundary ? { lastStepBoundary } : {}),
       ...(prunedResponseMessageIds.length > 0 ? { prunedResponseMessageIds } : {}),
       ...(this.#embeddedMessages.size > 0 ? { embeddedMessages: Object.fromEntries(this.#embeddedMessages) } : {}),
+      ...(this.responseMessageSplits.size > 0
+        ? { responseMessageSplits: Object.fromEntries(this.responseMessageSplits) }
+        : {}),
     };
   }
 
@@ -631,6 +761,11 @@ export class MessageList {
    */
   public getEmbeddedMessages(): Map<string, string> {
     return this.#embeddedMessages;
+  }
+
+  /** @internal */
+  public setClientToolModelOutput(toolCallId: string, output: ClientToolModelOutput): void {
+    this.#clientToolModelOutputs.set(toolCallId, output);
   }
 
   /**
@@ -670,7 +805,7 @@ export class MessageList {
     this.taggedSystemMessages = data.taggedSystemMessages;
     this.memoryInfo = data.memoryInfo;
     this._agentNetworkAppend = data.agentNetworkAppend;
-    this.responseMessageSplits.clear();
+    this.responseMessageSplits = new Map(Object.entries(state.responseMessageSplits ?? {}));
     for (const message of this.messages) {
       this.updateLastCreatedAt(message);
     }
@@ -786,7 +921,9 @@ export class MessageList {
     context: Set<string>;
     getSource: (message: MastraDBMessage) => MessageSource | null;
   } {
-    return this.stateManager.createSourceChecker();
+    const checker = this.stateManager.createSourceChecker();
+    startProcessorCall(this, checker, this.messages);
+    return checker;
   }
 
   /**
@@ -1318,10 +1455,39 @@ export class MessageList {
                 // internal `mastra.modelOutput` marker stays on the part: input
                 // processors read it to tell a toModelOutput-mapped result apart
                 // from a raw fallback (see ToolCallFilter).
-                modelMsg.content[i] = {
-                  ...part,
-                  output: storedModelOutputs.get(part.toolCallId) as any,
-                };
+                //
+                // Only a valid tool-result output is substituted. Threads stored
+                // before core 1.81.0 can hold an untagged `{ error }` from a hook
+                // block; that becomes error-text, and any other untagged object
+                // keeps the raw-result output so the request stays valid (#33027).
+                // The marker then must not claim the raw fallback was mapped.
+                const repaired = repairStoredToolModelOutput(storedModelOutputs.get(part.toolCallId));
+                const mastraOptions = part.providerOptions?.mastra;
+                if (repaired !== undefined) {
+                  modelMsg.content[i] = {
+                    ...part,
+                    output: repaired as any,
+                    ...(mastraOptions
+                      ? {
+                          providerOptions: {
+                            ...part.providerOptions,
+                            mastra: { ...mastraOptions, modelOutput: repaired as any },
+                          },
+                        }
+                      : {}),
+                  };
+                } else if (mastraOptions && Object.hasOwn(mastraOptions, 'modelOutput')) {
+                  const { modelOutput: _rejected, ...restMastra } = mastraOptions;
+                  const { mastra: _mastra, ...restOptions } = part.providerOptions!;
+                  const providerOptions = Object.keys(restMastra).length
+                    ? { ...restOptions, mastra: restMastra }
+                    : restOptions;
+                  const { providerOptions: _old, ...restPart } = part;
+                  modelMsg.content[i] = {
+                    ...restPart,
+                    ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
+                  };
+                }
               }
             }
           }
@@ -1422,6 +1588,7 @@ export class MessageList {
         }
 
         messages = dropCrossProviderExecutedParts(messages, this.messages, options.targetProvider, this.logger);
+        messages = pruneOpenAICompactionHistory(messages, options.targetProvider);
 
         return messages
           .filter(message => message != null)
@@ -1762,20 +1929,29 @@ export class MessageList {
 
   /**
    * Same as {@link drainUnsavedMessages}, plus `restore`, which marks the drained
-   * messages unsaved again so a later save writes them after this one failed.
+   * messages unsaved again so a later save writes them after this one failed, and
+   * `generatedMessageIds`, the IDs of the response messages this run generated.
    */
-  public drainUnsavedMessagesForSave(): { messages: MastraDBMessage[]; restore: () => void } {
+  public drainUnsavedMessagesForSave(): {
+    messages: MastraDBMessage[];
+    generatedMessageIds: string[];
+    restore: () => void;
+  } {
     const userMessages = [...this.newUserMessages];
     const responseMessages = [...this.newResponseMessages];
     const resaveIds = [...this.#messagesToResave];
     const messages = this.messages.filter(
       m => this.newUserMessages.has(m) || this.newResponseMessages.has(m) || this.#messagesToResave.has(m.id),
     );
+    const generatedMessageIds = messages
+      .filter(message => this.newResponseMessages.has(message))
+      .map(message => message.id);
     this.newUserMessages.clear();
     this.newResponseMessages.clear();
     this.#messagesToResave.clear();
     return {
       messages: messages.map(message => this.transformMessageForTranscript(message)),
+      generatedMessageIds,
       restore: () => {
         for (const message of userMessages) {
           if (this.messages.includes(message)) this.newUserMessages.add(message);
@@ -2045,33 +2221,51 @@ export class MessageList {
     // next-turn replay sends a consistent id. The providerExecuted + state:'call'
     // guard leaves client tools (stable ids) untouched, and the legitimate
     // same-stream case (no state:'call' part exists yet) still returns false.
+    //
+    // Anthropic hosted tools are not in that set: `srvtoolu_*` ids are stable,
+    // and a result can arrive before its own call is in the list. Matching by
+    // name would rewrite an older pending hosted call (often next to signed
+    // thinking) to a different id. Skip the fallback for those ids. Calls that
+    // lack a toolName still match a result that also lacks one — a missing
+    // name is not treated as a wildcard, and a stable hosted id is never renamed.
     const inputToolName = inputPart.toolInvocation.toolName;
-    for (let m = this.messages.length - 1; m >= 0; m--) {
-      const msg = this.messages[m]!;
-      if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+    if (!isStableAnthropicHostedToolCallId(toolCallId)) {
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
 
-      for (let i = 0; i < msg.content.parts.length; i++) {
-        const part = msg.content.parts[i];
-        if (part?.type !== 'tool-invocation') continue;
-        // Cast to access providerExecuted which exists at runtime but isn't in the base type
-        const candidate = part as typeof part & { providerExecuted?: boolean };
-        if (
-          candidate.providerExecuted === true &&
-          candidate.toolInvocation?.state === 'call' &&
-          candidate.toolInvocation.toolName === inputToolName
-        ) {
-          // Reconcile the stored id so downstream replay uses the result's id.
-          // Pass the prior id so the legacy `toolInvocations` array can be
-          // resynced from its old key (it still holds the original id).
-          const previousToolCallId = candidate.toolInvocation.toolCallId;
-          candidate.toolInvocation.toolCallId = toolCallId;
-          this.mergeToolResultIntoPart(msg, i, inputPart, metadata, previousToolCallId);
-          return true;
+        for (let i = 0; i < msg.content.parts.length; i++) {
+          const part = msg.content.parts[i];
+          if (part?.type !== 'tool-invocation') continue;
+          // Cast to access providerExecuted which exists at runtime but isn't in the base type
+          const candidate = part as typeof part & { providerExecuted?: boolean };
+          if (
+            candidate.providerExecuted === true &&
+            candidate.toolInvocation?.state === 'call' &&
+            !isStableAnthropicHostedToolCallId(candidate.toolInvocation.toolCallId) &&
+            candidate.toolInvocation.toolName === inputToolName
+          ) {
+            // Reconcile the stored id so downstream replay uses the result's id.
+            // Pass the prior id so the legacy `toolInvocations` array can be
+            // resynced from its old key (it still holds the original id).
+            const previousToolCallId = candidate.toolInvocation.toolCallId;
+            candidate.toolInvocation.toolCallId = toolCallId;
+            this.mergeToolResultIntoPart(msg, i, inputPart, metadata, previousToolCallId);
+            return true;
+          }
         }
       }
     }
 
-    this.logger?.warn(`updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`);
+    const message = `updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`;
+    // A provider-executed result streamed in the same step as its call (or
+    // before it) has no part in the list yet; buildMessagesFromChunks merges it
+    // at step end, so a miss here is expected rather than a warning.
+    if (inputPart.providerExecuted === true) {
+      this.logger?.debug(message);
+    } else {
+      this.logger?.warn(message);
+    }
     return false;
   }
 
@@ -2232,28 +2426,7 @@ export class MessageList {
               string,
               Record<string, AIV5Type.JSONValue>
             >;
-            const merged: Record<string, Record<string, AIV5Type.JSONValue>> = { ...original };
-            for (const [namespace, values] of Object.entries(incoming)) {
-              const existing = merged[namespace];
-              // Only merge when both sides are plain objects; a namespace set to a
-              // non-object (or absent) is replaced wholesale, as before.
-              merged[namespace] =
-                existing &&
-                typeof existing === 'object' &&
-                !Array.isArray(existing) &&
-                values &&
-                typeof values === 'object' &&
-                !Array.isArray(values)
-                  ? { ...existing, ...values }
-                  : values;
-            }
-            // Some hosted tools (e.g. OpenAI `tool_search`) give the call and its
-            // output DIFFERENT Responses item ids (tsc_… / tso_…). The namespace
-            // merge above keeps only one `itemId`, so replay would reference the
-            // same item twice ("Duplicate item found"). Retain the call's id and
-            // stash the result's beside it; prompt conversion splits them back
-            // onto their own tool parts.
-            return preserveResponseItemIdsOnMerge(original, incoming, merged) as AIV5Type.ProviderMetadata;
+            return mergeToolResultProviderMetadata(original, incoming) as AIV5Type.ProviderMetadata;
           })()
         : undefined;
 
@@ -2288,6 +2461,7 @@ export class MessageList {
       ...incomingMeta,
       ...(backgroundTasks ? { backgroundTasks } : {}),
     };
+    clearResolvedToolPrompts(msg.content, mergedPart);
 
     // Keep the legacy AIV4 `content.toolInvocations` array in sync so a later
     // transformMessageForTranscript() can still map this part back: carry over
@@ -2526,6 +2700,16 @@ export class MessageList {
     } else {
       this.systemMessages = [];
     }
+    return this;
+  }
+
+  /**
+   * Hold `tag`'s place in the system message order, so messages added under it later come before
+   * the tags added in between. An empty slot adds no message.
+   * @internal
+   */
+  public reserveSystemSlot(tag: string): this {
+    this.taggedSystemMessages[tag] ||= [];
     return this;
   }
 
@@ -2792,7 +2976,7 @@ export class MessageList {
     ) {
       const replacementIndex = this.messages.indexOf(replacementTarget);
       if (replacementTargetSource === 'input') {
-        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget));
+        MessageMerger.merge(messageV2, clientToolOutcomes(messageV2, replacementTarget, this.#clientToolModelOutputs));
       } else if (messageV2.role === 'user' && replacementTarget.role === 'user') {
         // The authored-turn mark belongs to the text it was set on, so the stored mark only
         // carries over when the live message keeps the same text.

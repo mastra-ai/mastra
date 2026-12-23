@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-import type { PoolAdapter } from '..';
-import { resolvePgConfig } from '.';
+import type { PoolAdapter } from '../index';
+import { resolvePgConfig } from './index';
 
 // Points at a dead port — this test needs no live database. The pool only
 // opens sockets on first checkout.

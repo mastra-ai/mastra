@@ -23,6 +23,7 @@ import {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -139,13 +140,13 @@ export class ScoresPG extends ScoresStorage {
    * @param schemaPrefix - Prefix for index names (e.g. "my_schema_" or "")
    */
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_scores_trace_id_span_id_created_at_idx`,
         table: TABLE_SCORERS,
         columns: ['traceId', 'spanId', 'createdAt DESC'],
       },
-    ];
+    ]);
   }
 
   /**
@@ -561,11 +562,41 @@ export class ScoresPG extends ScoresStorage {
     pagination: StoragePagination;
     filters?: ScoreTenancyFilters;
   }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, spanId, pagination, filters });
+  }
+
+  async listScoresByTrace({
+    traceId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan({ traceId, pagination, filters });
+  }
+
+  private async listScoresByTraceAndSpan({
+    traceId,
+    spanId,
+    pagination,
+    filters,
+  }: {
+    traceId: string;
+    spanId?: string;
+    pagination: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<ListScoresResponse> {
     try {
       const tableName = getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.#schema) });
-      const conditions: string[] = [`"traceId" = $1`, `"spanId" = $2`];
-      const queryParams: any[] = [traceId, spanId];
-      let paramIndex = applyTenancyFilters(conditions, queryParams, 3, filters);
+      const conditions: string[] = [`"traceId" = $1`];
+      const queryParams: any[] = [traceId];
+      if (spanId !== undefined) {
+        queryParams.push(spanId);
+        conditions.push(`"spanId" = $${queryParams.length}`);
+      }
+      let paramIndex = applyTenancyFilters(conditions, queryParams, queryParams.length + 1, filters);
       const whereClause = conditions.join(' AND ');
 
       const countSQLResult = await this.#db.readClient.oneOrNone<{ count: string }>(
@@ -599,7 +630,11 @@ export class ScoresPG extends ScoresStorage {
     } catch (error) {
       throw new MastraError(
         {
-          id: createStorageErrorId('PG', 'GET_SCORES_BY_SPAN', 'FAILED'),
+          id: createStorageErrorId(
+            'PG',
+            spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'GET_SCORES_BY_SPAN',
+            'FAILED',
+          ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
         },

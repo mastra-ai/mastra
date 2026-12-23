@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import { BadgeWrapper } from '../../components/badge-wrapper';
 import type { BadgeWrapperProps } from '../../components/badge-wrapper';
 import { useOptionalToolCall } from '../../context/tool-call-context';
 import { awaitsToolApproval } from './awaits-tool-approval';
-import { ToolApprovalActions, ToolApprovalStatus } from '@/ds/components/ai/tool-approval';
+import { ToolApprovalActions, ToolApprovalCard, ToolApprovalStatus } from '@/ds/components/ai/tool-approval';
 
 export interface ToolApprovalRequest {
   toolCallId: string;
@@ -23,6 +24,7 @@ export interface ToolApprovalRequest {
 function useToolApproval(request: ToolApprovalRequest) {
   const { toolCallId, toolApprovalMetadata, toolName, isNetwork, isGenerateMode } = request;
   const toolCall = useOptionalToolCall();
+  const [savingAlwaysAllow, setSavingAlwaysAllow] = useState(false);
   if (!toolCall) return undefined;
 
   const {
@@ -35,7 +37,9 @@ function useToolApproval(request: ToolApprovalRequest) {
     approveNetworkToolcall,
     declineNetworkToolcall,
     networkToolCallApprovals,
+    approvalOptions,
   } = toolCall;
+  const alwaysAllow = approvalOptions?.alwaysAllow;
 
   const handleApprove = () => {
     if (isNetwork) {
@@ -43,7 +47,7 @@ function useToolApproval(request: ToolApprovalRequest) {
     } else if (isGenerateMode) {
       approveToolcallGenerate(toolCallId);
     } else {
-      approveToolcall(toolCallId);
+      void approveToolcall(toolCallId);
     }
   };
 
@@ -57,6 +61,23 @@ function useToolApproval(request: ToolApprovalRequest) {
     }
   };
 
+  // The tool waiting for permission: a Code Mode program's nested call, or the call itself.
+  const permissionTool = toolApprovalMetadata?.toolName ?? toolName;
+  // Always allow approves through the streamed path; network and generate prompts keep two choices.
+  const offersAlwaysAllow = !isNetwork && !isGenerateMode && !!alwaysAllow?.canAlwaysAllow(permissionTool);
+  const handleAlwaysAllow = async () => {
+    if (!alwaysAllow) return;
+    setSavingAlwaysAllow(true);
+    try {
+      await alwaysAllow.alwaysAllow(permissionTool);
+      await approveToolcall(toolCallId);
+    } catch {
+      // The host reports a failed save, and a failed approval rolls its status back: the call stays pending.
+    } finally {
+      setSavingAlwaysAllow(false);
+    }
+  };
+
   const status = isNetwork
     ? networkToolCallApprovals?.[toolApprovalMetadata?.runId ? `${toolApprovalMetadata.runId}-${toolName}` : toolName]
         ?.status
@@ -66,21 +87,52 @@ function useToolApproval(request: ToolApprovalRequest) {
 
   return {
     status,
-    actions: { onApprove: handleApprove, onDecline: handleDecline, disabled: isRunning, toolName },
+    options: approvalOptions,
+    permissionTool,
+    actions: {
+      onApprove: handleApprove,
+      onDecline: handleDecline,
+      onAlwaysAllow: offersAlwaysAllow ? () => void handleAlwaysAllow() : undefined,
+      disabled: isRunning || savingAlwaysAllow,
+      toolName,
+      labels: approvalOptions?.labels,
+    },
   };
 }
 
 type ToolApprovalBadgeProps = BadgeWrapperProps & { approval: ToolApprovalRequest };
 
-export function ToolApprovalBadge({ approval: request, children, collapsible, ...props }: ToolApprovalBadgeProps) {
+export function ToolApprovalBadge({
+  approval: request,
+  children,
+  collapsible,
+  badges,
+  ...props
+}: ToolApprovalBadgeProps) {
   const approval = useToolApproval(request);
   const pendingActions = approval && !approval.status ? approval.actions : undefined;
+
+  if (pendingActions && approval?.options?.variant === 'card') {
+    return (
+      <ToolApprovalCard
+        {...pendingActions}
+        toolName={approval.permissionTool}
+        args={request.toolApprovalMetadata?.args}
+        title={props.title}
+        icon={props.icon}
+        meta={approval.options.describe?.(approval.permissionTool) ?? props.description}
+        extraInfo={props.extraInfo}
+      >
+        {children}
+      </ToolApprovalCard>
+    );
+  }
 
   return (
     <BadgeWrapper
       {...props}
       collapsible={pendingActions ? false : collapsible}
-      badges={approval && <ToolApprovalStatus status={approval.status} />}
+      badges={approval ? <ToolApprovalStatus status={approval.status} labels={approval.actions.labels} /> : badges}
     >
       {pendingActions ? (
         <>

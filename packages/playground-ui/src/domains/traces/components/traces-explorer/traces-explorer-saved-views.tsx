@@ -1,17 +1,12 @@
-import { useTracesColumns } from './traces-explorer-context';
 import { ObservabilitySavedViews } from '@/domains/observability/saved-views';
 import type { ObservabilitySavedViewsProps } from '@/domains/observability/saved-views';
 
-export type TracesExplorerSavedViewsProps = Pick<
-  ObservabilitySavedViewsProps,
-  'searchParams' | 'setSearchParams' | 'className'
->;
+export type TracesExplorerSavedViewsProps = Omit<ObservabilitySavedViewsProps, 'page'>;
 
 /**
- * Saved views of the traces page, with the explorer's columns. Takes the host's search params, which
- * the host also maps to the explorer's filters. Renders nothing without a `SavedViewsProvider`.
+ * Saved views of the traces page. The host loads them (`useObservabilitySavedViews` with `page: 'traces'`,
+ * its search params and its column picker) and shows this part once it has them.
  */
 export function TracesExplorerSavedViews(props: TracesExplorerSavedViewsProps) {
-  const columns = useTracesColumns();
-  return <ObservabilitySavedViews page="traces" columns={columns} {...props} />;
+  return <ObservabilitySavedViews page="traces" {...props} />;
 }

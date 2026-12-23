@@ -19,6 +19,18 @@ function auditDomain(
   });
 }
 
+/** A request context for an agent turn of `session-1` on `thread-1` whose session state is `state`. */
+function agentRequestContext(state: { factoryProjectId?: string; projectRepositoryId?: string }) {
+  const requestContext = new RequestContext();
+  requestContext.set('controller', {
+    sessionId: 'session-1',
+    threadId: 'thread-1',
+    session: { modeId: 'build', modelId: '' },
+    getState: () => state,
+  });
+  return requestContext;
+}
+
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -168,6 +180,67 @@ describe('AuditDomain', () => {
     });
   });
 
+  const realRow = { orgId: 'org-1', factoryProjectId: 'project-real', projectRepositoryId: 'repo-link-real' };
+  it.each([
+    {
+      name: 'files a forged state project under the session row project',
+      state: { factoryProjectId: 'project-forged', projectRepositoryId: 'repo-link-forged' },
+      row: realRow,
+      recorded: { factoryProjectId: 'project-real', projectRepositoryId: 'repo-link-real' },
+    },
+    {
+      name: 'restores the project of a session rebuilt without one from the session row',
+      state: {},
+      row: realRow,
+      recorded: { factoryProjectId: 'project-real', projectRepositoryId: 'repo-link-real' },
+    },
+    {
+      name: 'keeps the state project when the session has no row',
+      state: { factoryProjectId: 'project-state', projectRepositoryId: 'repo-link-state' },
+      row: null,
+      recorded: { factoryProjectId: 'project-state', projectRepositoryId: 'repo-link-state' },
+    },
+    {
+      name: 'records nothing when the session row belongs to another organization',
+      state: { factoryProjectId: 'project-state' },
+      row: { ...realRow, orgId: 'org-2' },
+      recorded: null,
+    },
+    {
+      name: 'records nothing when the session row has no project',
+      state: { factoryProjectId: 'project-forged', projectRepositoryId: 'repo-link-forged' },
+      row: { ...realRow, factoryProjectId: null },
+      recorded: null,
+    },
+    {
+      name: 'records nothing when the session row cannot be read',
+      state: { factoryProjectId: 'project-forged' },
+      row: new Error('db down'),
+      recorded: null,
+    },
+  ])('$name', async ({ state, row, recorded }) => {
+    const seed = await createFactoryStorageForTests();
+    const domain = auditDomain(seed, {
+      agentTenant: () => ({ orgId: 'org-1', userId: 'user-1' }),
+      sessions: {
+        getBySessionId: async sessionId => {
+          if (row instanceof Error) throw row;
+          return sessionId === 'session-1' ? row : null;
+        },
+      },
+    });
+
+    await domain.emitAgent({
+      requestContext: agentRequestContext(state),
+      input: { action: 'factory.agent.commit', targets: [{ type: 'worktree', id: '/tmp/worktree' }] },
+    });
+
+    const { events } = await seed.audit.list({ orgId: 'org-1' });
+    expect(
+      events.map(({ factoryProjectId, projectRepositoryId }) => ({ factoryProjectId, projectRepositoryId })),
+    ).toEqual(recorded ? [recorded] : []);
+  });
+
   it('serves exactly the project audit route', async () => {
     const seed = await createFactoryStorageForTests();
     expect(
@@ -213,6 +286,29 @@ describe('AuditDomain', () => {
         )
       ).status,
     ).toBe(404);
+  });
+
+  it('serves the audit trail of only the projects its project lookup finds', async () => {
+    const seed = await createFactoryStorageForTests();
+    const create = (name: string) => seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name } });
+    const served = await create('Served project');
+    const hidden = await create('Hidden project');
+    // A host such as Mastra Platform serves one project's Factory from a database other projects share.
+    const domain = auditDomain(seed, {
+      projects: {
+        ensureReady: () => seed.projects.ensureReady(),
+        get: async args => (args.id === served.id ? seed.projects.get(args) : null),
+      },
+    });
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      await next();
+    });
+    mountApiRoutes(app as never, domain.routes());
+
+    expect((await app.request(`/web/factory/projects/${served.id}/audit`)).status).toBe(200);
+    expect((await app.request(`/web/factory/projects/${hidden.id}/audit`)).status).toBe(404);
   });
 
   it('enriches audit actors with resolvable user profiles', async () => {

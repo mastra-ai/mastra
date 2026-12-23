@@ -24,8 +24,8 @@ interface BraintrustExporterConfig extends TrackingExporterConfig {
   apiKey?: string
   endpoint?: string
   projectName?: string
-  braintrustLogger?: Logger<true>
-  currentSpan?: () => Span | undefined
+  braintrustLogger?: BraintrustLogger
+  currentSpan?: () => BraintrustSpan | undefined
   tuningParameters?: Record<string, any>
 }
 ```
@@ -42,50 +42,50 @@ Extends `TrackingExporterConfig`, which builds on `BaseExporterConfig` and inclu
 
 <PropertiesTable
   props={[
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Braintrust API key. Falls back to BRAINTRUST_API_KEY env var.',
-    required: false,
-  },
-  {
-    name: 'endpoint',
-    type: 'string',
-    description: 'Custom Braintrust endpoint. Falls back to BRAINTRUST_ENDPOINT env var.',
-    required: false,
-  },
-  {
-    name: 'projectName',
-    type: 'string',
-    description: "Project name (default: 'mastra-tracing')",
-    required: false,
-  },
-  {
-    name: 'braintrustLogger',
-    type: 'Logger<true>',
-    description: 'Braintrust logger instance for eval and traced span context integration.',
-    required: false,
-  },
-  {
-    name: 'currentSpan',
-    type: '() => Span | undefined',
-    description:
-      'Resolver from the app Braintrust package instance. Use this with braintrustLogger when Eval() or logger.traced() spans are created by a different installed Braintrust SDK copy.',
-    required: false,
-  },
-  {
-    name: 'logLevel',
-    type: "'debug' | 'info' | 'warn' | 'error'",
-    description: "Logger level (default: 'info')",
-    required: false,
-  },
-  {
-    name: 'tuningParameters',
-    type: 'Record<string, any>',
-    description: 'Tuning parameters for Braintrust',
-    required: false,
-  },
-]}
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Braintrust API key. Falls back to BRAINTRUST_API_KEY env var.',
+      required: false,
+    },
+    {
+      name: 'endpoint',
+      type: 'string',
+      description: 'Custom Braintrust endpoint. Falls back to BRAINTRUST_ENDPOINT env var.',
+      required: false,
+    },
+    {
+      name: 'projectName',
+      type: 'string',
+      description: "Project name (default: 'mastra-tracing')",
+      required: false,
+    },
+    {
+      name: 'braintrustLogger',
+      type: 'BraintrustLogger',
+      description: 'Braintrust logger instance for eval and traced span context integration.',
+      required: false,
+    },
+    {
+      name: 'currentSpan',
+      type: '() => BraintrustSpan | undefined',
+      description:
+        'Resolver from the app Braintrust package instance. Use this with braintrustLogger when Eval() or logger.traced() spans are created by a different installed Braintrust SDK copy.',
+      required: false,
+    },
+    {
+      name: 'logLevel',
+      type: "'debug' | 'info' | 'warn' | 'error'",
+      description: "Logger level (default: 'info')",
+      required: false,
+    },
+    {
+      name: 'tuningParameters',
+      type: 'Record<string, any>',
+      description: 'Tuning parameters for Braintrust',
+      required: false,
+    },
+  ]}
 />
 
 ## Methods
@@ -149,7 +149,7 @@ const exporter = new BraintrustExporter({
 | Span Type | Braintrust Type |
 | - | - |
 | `MODEL_GENERATION` | `llm` |
-| `MODEL_CHUNK` | `llm` |
+| `MODEL_CHUNK` | `task` |
 | `TOOL_CALL` | `tool` |
 | `MCP_TOOL_CALL` | `tool` |
 | `PROVIDER_TOOL_CALL` | `tool` |

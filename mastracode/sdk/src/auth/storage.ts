@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { BUILTIN_MODEL_PACKS } from '../onboarding/builtin-model-packs.js';
 import { getAppDataDir } from '../utils/project.js';
 import { anthropicOAuthProvider } from './providers/anthropic.js';
 import { githubCopilotOAuthProvider } from './providers/github-copilot.js';
@@ -44,14 +45,11 @@ function exportApiKey(envVar: string, provider: string, key: string): void {
  * Used when auto-selecting a model after login.
  */
 export const PROVIDER_DEFAULT_MODELS: Record<OAuthProviderId, string> = {
-  anthropic: 'anthropic/claude-fable-5',
-  'openai-codex': 'openai/gpt-5.6-sol',
-  // gpt-4.1 routes through `/chat/completions` (which our OpenAI-compatible
-  // adapter handles); Anthropic-shaped Copilot models (Claude on `/v1/messages`)
-  // are not yet wired up, so picking one as the post-login default would error.
-  'github-copilot': 'github-copilot/gpt-4.1',
-  'kimi-for-coding': 'kimi-code-plan-cn/kimi-for-coding',
-  xai: 'xai/grok-4.5',
+  anthropic: BUILTIN_MODEL_PACKS.anthropic.build,
+  'openai-codex': BUILTIN_MODEL_PACKS.openai.build,
+  'github-copilot': BUILTIN_MODEL_PACKS['github-copilot'].build,
+  'kimi-for-coding': BUILTIN_MODEL_PACKS['kimi-code-plan-cn'].build,
+  xai: BUILTIN_MODEL_PACKS.xai.build,
 };
 
 // Provider registry
@@ -117,6 +115,26 @@ function providerIdentity(provider: OAuthProviderInterface | undefined, creds: O
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The entry, other than `exceptId`, holding the subscription behind `creds`:
+ * a matching identity first, then the pre-A13 id of these tokens, then the same refresh token.
+ */
+function findSameSubscription(
+  entries: OAuthAccountRecord[],
+  providerId: string,
+  creds: OAuthCredentials,
+  identity: string | undefined,
+  exceptId?: string,
+): OAuthAccountRecord | undefined {
+  const others = entries.filter(entry => entry.id !== exceptId);
+  const legacyId = legacyAccountIdFor(providerId, creds.refresh);
+  return (
+    (identity !== undefined ? others.find(entry => entry.identity === identity) : undefined) ??
+    others.find(entry => entry.id === legacyId) ??
+    others.find(entry => entry.refresh === creds.refresh)
+  );
 }
 
 function isOAuthAccountRecord(value: unknown): value is OAuthAccountRecord {
@@ -427,7 +445,7 @@ export class AuthStorage {
   async login(
     providerId: OAuthProviderId,
     callbacks: OAuthLoginCallbacks,
-    opts?: { replaceAccountId?: string; activate?: boolean },
+    opts?: { replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
   ): Promise<OAuthAccountRecord> {
     const provider = getOAuthProvider(providerId);
     if (!provider) {
@@ -521,17 +539,37 @@ export class AuthStorage {
    * `activate: false` only applies to the plain add path: the new/updated entry
    * keeps the active state it had, and the previously active account stays
    * active. The first account of a provider is activated regardless.
+   *
+   * `renewHeld` with `replaceAccountId`: when another account already holds
+   * the subscription, or the target is gone, take the plain add path instead,
+   * which renews the account holding it or adds a new one. The store decides
+   * from the same read it writes, so a caller never acts on a stale list.
    */
   async addAccount(
     providerId: string,
     creds: OAuthCredentials,
-    opts?: { label?: string; replaceAccountId?: string; activate?: boolean },
+    opts?: { label?: string; replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
   ): Promise<OAuthAccountRecord> {
+    // With `renewHeld`, resolve the label first: choosing between the aimed and the
+    // holding account, and writing, must share one read with no await between them.
+    const earlyLabel = opts?.renewHeld
+      ? (opts.label ?? (await getOAuthProvider(providerId)?.getAccountLabel?.(creds)) ?? null)
+      : undefined;
     this.reload();
     const entries = this.accountEntries(providerId);
+    const target = opts?.replaceAccountId ? entries.find(entry => entry.id === opts.replaceAccountId) : undefined;
+    const heldElsewhere =
+      opts?.renewHeld && target
+        ? findSameSubscription(
+            entries,
+            providerId,
+            creds,
+            providerIdentity(getOAuthProvider(providerId), creds),
+            target.id,
+          )
+        : undefined;
 
-    if (opts?.replaceAccountId) {
-      const target = entries.find(entry => entry.id === opts.replaceAccountId);
+    if (opts?.replaceAccountId && !(opts.renewHeld && (!target || heldElsewhere))) {
       if (!target) {
         throw new Error(`No account ${opts.replaceAccountId} for provider ${providerId}`);
       }
@@ -551,14 +589,7 @@ export class AuthStorage {
       // inherits the collided entry's active state, so re-authenticating an
       // inactive account onto the active account's credentials cannot leave the
       // registry with no active entry.
-      const legacyId = legacyAccountIdFor(providerId, creds.refresh);
-      const collided = entries.find(
-        entry =>
-          entry.id !== target.id &&
-          ((identity !== undefined && entry.identity === identity) ||
-            entry.id === legacyId ||
-            entry.refresh === creds.refresh),
-      );
+      const collided = findSameSubscription(entries, providerId, creds, identity, target.id);
       // Credential metadata (device id, enterprise URL, …) follows the tokens:
       // when the fresh response omits a field, the collided entry's value is the
       // coherent fallback, not the target's — pairing fresh tokens with another
@@ -616,7 +647,8 @@ export class AuthStorage {
     // clobbered by a stale snapshot.
     const provider = getOAuthProvider(providerId);
     const identity = providerIdentity(provider, creds);
-    const label = opts?.label ?? (await provider?.getAccountLabel?.(creds)) ?? null;
+    const label =
+      earlyLabel !== undefined ? earlyLabel : (opts?.label ?? (await provider?.getAccountLabel?.(creds)) ?? null);
     this.reload();
     const freshEntries = this.accountEntries(providerId);
 
@@ -633,11 +665,7 @@ export class AuthStorage {
     // refresh such an entry's id no longer hashes its current token, and
     // treating that miss as "new account" is exactly how re-adding a
     // subscription used to create a duplicate entry for it.
-    const legacyId = legacyAccountIdFor(providerId, creds.refresh);
-    const existing =
-      (identity ? freshEntries.find(entry => entry.identity === identity) : undefined) ??
-      freshEntries.find(entry => entry.id === legacyId) ??
-      freshEntries.find(entry => entry.refresh === creds.refresh);
+    const existing = findSameSubscription(freshEntries, providerId, creds, identity);
     const id = existing?.id ?? mintAccountId(providerId);
     if (existing) {
       this.data[this.accountKeyFor(id)] = {

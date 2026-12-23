@@ -3,10 +3,15 @@ import { EntityType } from '@mastra/core/observability';
 import { serializeTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/trace-list-columns';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
+import type { RequestHandler } from 'msw';
 import { Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import TracesPage from '..';
+import TracesPage from '../index';
 import {
+  errorPreview,
+  failedSpanDetail,
+  failedTraceQueryPage,
+  fullErrorMessage,
   emptyTraceQueryFields,
   legacyTraceCapabilities,
   noFeedbackCapabilities,
@@ -18,7 +23,10 @@ import {
   traceQueryFieldsWithTags,
   traceQueryTagValues,
   traceQueryWithoutDiscoveryCapabilities,
+  traceQueryFirstOfTwoPages,
   traceQueryPage,
+  traceQuerySecondPage,
+  TRACES_PAGE_TWO_CURSOR,
   traceQueryRegionValues,
   traceQuerySpanModelValues,
   traceQueryPageWithThreadAndEnvironment,
@@ -34,21 +42,27 @@ import {
   emptyTags,
   metricsCapableCapabilities,
   metricsUnavailableCapabilities,
+  noTraceScoresCapabilities,
+  rootSpanScores,
+  noTraceScoreByIdCapabilities,
   threadedTraceSpans,
   traceSpans,
   traceSpansWithPayload,
   traceList,
   traceListWithTwoTraces,
   traceSpanScores,
+  traceSpanScoresFirstPage,
+  traceSpanScoresSecondPage,
   emptyTraceSpanScores,
   traceUsageBreakdown,
 } from './fixtures/traces';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { ObservabilityLayout } from '@/domains/observability/observability-layout';
+import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
-import { pickTraceSideView, traceSideColumn, traceSideViewLabel } from '@/test/trace-side-view';
 
 const TRACE_COLUMN_STORAGE_KEY = `mastra:traces:columns:${TEST_BASE_URL}:/api`;
 const onBreakdownRequest = vi.fn<() => void>();
@@ -82,7 +96,7 @@ const setTracePageHandlers = (capabilities: GetObservabilityCapabilitiesResponse
     http.get(`${TEST_BASE_URL}/api/observability/discovery/entity-names`, () => HttpResponse.json(emptyEntityNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/service-names`, () => HttpResponse.json(emptyServiceNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/environments`, () => HttpResponse.json(emptyEnvironments)),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     // Opening a trace reads the whole trace. Registered after the literal `traces/light`
@@ -160,7 +174,7 @@ beforeEach(() => {
   onBreakdownRequest.mockClear();
 });
 
-// `TracesListView` dispatches a synthetic `scroll` event on its scroll container to make the
+// `TracesList.Rows` (through `TracesDataList`) dispatches a synthetic `scroll` event on its scroll container to make the
 // virtualizer re-read `scrollTop` once a query settles. The virtualizer answers scroll events
 // through a trailing debounce of `isScrollingResetDelay` (150ms) that its `cleanup()` never
 // cancels, so a test that finishes right after a render leaves that timer pending. Vitest tears
@@ -248,7 +262,7 @@ describe('Traces page usage columns', () => {
     });
   });
 
-  describe('Messages column', () => {
+  describe('Messages tab', () => {
     const setThreadedTraceHandlers = () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
@@ -260,14 +274,19 @@ describe('Traces page usage columns', () => {
       );
     };
 
-    it('given an agent trace with a thread id, when opened, then Messages renders as a column and the panel opens wide', async () => {
+    it('given an agent trace with a thread id, when opened, then it starts on the Span tree in a drawer sized to its header and offers a Messages tab', async () => {
       setThreadedTraceHandlers();
 
       const { queryClient } = renderPage('/traces?traceId=trace-a');
 
+      const messagesTab = await screen.findByRole('tab', { name: /Messages/ });
+      expect(screen.getByRole('tab', { name: /Span tree/ }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.queryByTestId('messages-panel')).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).style.width).toBe('56rem');
+
+      fireEvent.click(messagesTab);
+
       expect(await screen.findByTestId('messages-panel')).not.toBeNull();
-      expect(screen.queryByRole('tab', { name: 'Spans' })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-4/5');
       await waitFor(() => {
         expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
         expect(queryClient.isFetching()).toBe(0);
@@ -275,15 +294,15 @@ describe('Traces page usage columns', () => {
     });
 
     describe('given the spanView query param is timeline', () => {
-      it('opens the trace column on the timeline and writes the pick back to the URL', async () => {
+      it('opens the trace on the Timeline tab and writes the pick back to the URL', async () => {
         setThreadedTraceHandlers();
 
         const { queryClient } = renderPage('/traces?traceId=trace-a&spanView=timeline');
 
         expect(await screen.findByLabelText('Trace time axis')).not.toBeNull();
-        expect(screen.getByRole('button', { name: 'Timeline' }).getAttribute('aria-pressed')).toBe('true');
+        expect(screen.getByRole('tab', { name: /Timeline/ }).getAttribute('aria-selected')).toBe('true');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Span tree' }));
+        fireEvent.click(screen.getByRole('tab', { name: /Span tree/ }));
 
         await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('spanView='));
         expect(screen.queryByLabelText('Trace time axis')).toBeNull();
@@ -336,6 +355,7 @@ describe('Traces page usage columns', () => {
         const { queryClient } = renderPage('/traces?traceId=trace-a');
         const traceDialog = () => screen.getByRole('dialog', { name: 'Trace details', hidden: true });
 
+        fireEvent.click(await screen.findByRole('tab', { name: /Messages/ }));
         fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
 
         const threadView = await screen.findByTestId('thread-view-by-trace');
@@ -345,13 +365,13 @@ describe('Traces page usage columns', () => {
         expect(threadDialog?.getAttribute('data-depth')).toBe('2');
         await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
         // The trace stays open underneath.
-        expect(traceDialog().className).toContain('w-4/5');
+        expect(traceDialog().style.width).toBe('56rem');
 
         fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
 
         await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
         expect(screen.getByTestId('messages-panel')).not.toBeNull();
-        expect(traceDialog().className).toContain('w-4/5');
+        expect(traceDialog().style.width).toBe('56rem');
         await waitFor(() => {
           expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
           expect(queryClient.isFetching()).toBe(0);
@@ -359,7 +379,7 @@ describe('Traces page usage columns', () => {
       });
     });
 
-    it('given a trace without a thread id, then no Messages column renders and the panel still opens wide', async () => {
+    it('given a trace without a thread id, then no Messages tab renders and the panel opens sized to its header', async () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)));
 
@@ -369,8 +389,9 @@ describe('Traces page usage columns', () => {
         expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
         expect(queryClient.isFetching()).toBe(0);
       });
-      expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-4/5');
+      expect(screen.getByRole('tab', { name: /Span tree/ })).not.toBeNull();
+      expect(screen.queryByRole('tab', { name: /Messages/ })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).style.width).toBe('56rem');
     });
   });
 
@@ -396,6 +417,125 @@ describe('Traces page usage columns', () => {
 });
 
 describe('Traces page list source', () => {
+  describe('when the server cannot report its capabilities', () => {
+    it('lists traces through the light endpoint instead of waiting for them', async () => {
+      const onTraceQuery = vi.fn<() => void>();
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        // A server older than the capabilities endpoint.
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+        ),
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => {
+          onTraceQuery();
+          return HttpResponse.json(traceQueryPage);
+        }),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+
+      await waitFor(() => expect(onLightList).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+      expect(onTraceQuery).not.toHaveBeenCalled();
+    });
+
+    it('shows why the traces could not be listed when the light endpoint fails too', async () => {
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Failed to load traces')).toBeTruthy();
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+    });
+  });
+
+  describe('when the capabilities request fails on a server that has the endpoint', () => {
+    it('keeps listing traces through the trace query endpoint', async () => {
+      const onTraceQuery = vi.fn<() => void>();
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => {
+          onTraceQuery();
+          return HttpResponse.json(traceQueryPage);
+        }),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+
+      await waitFor(() => expect(onTraceQuery).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(onLightList).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when refreshing the capabilities fails after they loaded', () => {
+    it('keeps the capabilities the server reported', async () => {
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+      const { queryClient } = renderPage();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+        ),
+      );
+      await queryClient.refetchQueries();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(onLightList).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the trace list fails to load', () => {
+    it('lists the traces once the reader tries again', async () => {
+      setTracePageHandlers(traceQueryCapabilities);
+      let failing = true;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
+          failing ? HttpResponse.json({ error: 'boom' }, { status: 500 }) : HttpResponse.json(traceQueryPage),
+        ),
+      );
+
+      const { queryClient } = renderPage();
+      expect(await screen.findByText('Failed to load traces')).toBeTruthy();
+      failing = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByText('Failed to load traces')).toBeNull());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    });
+  });
+
   describe('when the server does not support trace query', () => {
     it('lists traces through the light endpoint without calling trace query', async () => {
       const onTraceQuery = vi.fn<() => void>();
@@ -429,7 +569,7 @@ describe('Traces page list source', () => {
       expect(screen.queryByRole('navigation', { name: 'Observability views' })).toBeNull();
     });
 
-    it('shows no Feedback tab on the trace or span panel and never requests feedback', async () => {
+    it('shows no feedback on the trace or span panel and never requests feedback', async () => {
       const onFeedback = vi.fn<() => void>();
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
@@ -451,8 +591,7 @@ describe('Traces page list source', () => {
         expect(queryClient.isFetching()).toBe(0);
       });
 
-      expect(screen.getAllByRole('tab', { name: /^scores/i }).length).toBeGreaterThan(0);
-      expect(screen.getAllByRole('button', { name: /^score trace/i }).length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: /^Scores/ })).not.toBeNull();
       expect(screen.queryByRole('tab', { name: /feedback/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /^feedback/i })).toBeNull();
       expect(onFeedback).not.toHaveBeenCalled();
@@ -460,7 +599,7 @@ describe('Traces page list source', () => {
   });
 
   describe('when the server supports trace query but not feedback', () => {
-    it('shows no Feedback tab on the trace or span panel and never requests feedback', async () => {
+    it('shows no feedback on the trace or span panel and never requests feedback', async () => {
       const onFeedback = vi.fn<() => void>();
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
@@ -482,11 +621,88 @@ describe('Traces page list source', () => {
         expect(queryClient.isFetching()).toBe(0);
       });
 
-      expect(screen.getAllByRole('tab', { name: /^scores/i }).length).toBeGreaterThan(0);
-      expect(screen.getAllByRole('button', { name: /^score trace/i }).length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: /^Scores/ })).not.toBeNull();
       expect(screen.queryByRole('tab', { name: /feedback/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /^feedback/i })).toBeNull();
       expect(onFeedback).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('Traces page paging', () => {
+  const { intersect } = useMockIntersectionObserver();
+
+  describe('when the end of the list scrolls into view while the list refreshes', () => {
+    it('waits for the refresh, then asks for the next page', async () => {
+      const cursors: (string | null | undefined)[] = [];
+      let release = () => {};
+      const refreshHeld = new Promise<void>(resolve => (release = resolve));
+      let refreshing = false;
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          const body: { page?: { after?: string | null } } = await request.json();
+          const after = body.page?.after;
+          cursors.push(after);
+          if (after === TRACES_PAGE_TWO_CURSOR) return HttpResponse.json(traceQuerySecondPage);
+          if (refreshing) await refreshHeld;
+          return HttpResponse.json(traceQueryFirstOfTwoPages);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+      await waitFor(() => {
+        expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      refreshing = true;
+      void queryClient.invalidateQueries({ type: 'active' });
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+      act(() => intersect(true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // A next-page request now would cancel the refresh and leave its rows stale.
+      expect(cursors).not.toContain(TRACES_PAGE_TWO_CURSOR);
+
+      release();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      act(() => intersect(true));
+
+      await waitFor(() => expect(cursors).toContain(TRACES_PAGE_TWO_CURSOR));
+    });
+  });
+});
+
+describe('Traces page failed paging', () => {
+  withListLayout();
+  const { intersect } = useMockIntersectionObserver();
+
+  describe('when the next page fails', () => {
+    it('keeps the loaded traces, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          const body: { page?: { after?: string | null } } = await request.json();
+          if (body.page?.after !== TRACES_PAGE_TWO_CURSOR) return HttpResponse.json(traceQueryFirstOfTwoPages);
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(traceQuerySecondPage);
+        }),
+      );
+
+      renderPage();
+      expect(await screen.findByText('Studio preview agent')).toBeTruthy();
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more traces.');
+      expect(screen.getByText('Studio preview agent')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('Second page agent')).toBeTruthy();
+      expect(screen.getByText('Studio preview agent')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
     });
   });
 });
@@ -632,6 +848,7 @@ describe('Traces side panel header actions', () => {
         expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
         expect(queryClient.isFetching()).toBe(0);
       });
+      fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       fireEvent.click(await screen.findByRole('combobox', { name: 'Select scorer' }));
       fireEvent.click(await screen.findByRole('option', { name: 'Quality scorer' }));
@@ -643,10 +860,10 @@ describe('Traces side panel header actions', () => {
         }),
       );
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Score trace' })).toBeNull());
-      expect(traceSideViewLabel()).toMatch(/scores/i);
+      expect(await screen.findByRole('dialog', { name: 'Trace scores' })).not.toBeNull();
     });
   });
-  it('shows the trace actions in the panel header when a trace is selected', async () => {
+  it('shows the trace actions in the toolbar when a trace is selected', async () => {
     setTracePageHandlers(metricsCapableCapabilities);
     server.use(
       http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpans)),
@@ -659,20 +876,27 @@ describe('Traces side panel header actions', () => {
       expect(queryClient.isFetching()).toBe(0);
     });
 
-    expect(await screen.findByRole('button', { name: /^score trace/i })).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'Add to dataset' })).not.toBeNull();
+    const toolbar = await screen.findByRole('toolbar', { name: 'Trace actions' });
+    expect(within(toolbar).getByRole('button', { name: /^Scores/ })).not.toBeNull();
+    expect(within(toolbar).getByRole('button', { name: 'Add to dataset' })).not.toBeNull();
     expect(screen.getByRole('button', { name: 'Download trace JSON' })).not.toBeNull();
   });
 });
 
-describe('Traces side panel scores tab', () => {
-  const openScoresTab = async (scoresResponse = emptyTraceSpanScores) => {
+describe('Traces panel scores popover', () => {
+  const openScores = async (scoresResponse = emptyTraceSpanScores, ...handlers: RequestHandler[]) => {
     setTracePageHandlers(metricsCapableCapabilities);
     server.use(
-      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpans)),
+      // First, so they win over the defaults below.
+      ...handlers,
+      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpansWithPayload)),
       http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(scoresResponse)),
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
         HttpResponse.json(scoresResponse),
+      ),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores/:scoreId`, ({ params }) =>
+        HttpResponse.json({ score: scoresResponse.scores.find(score => score.id === params.scoreId) ?? null }),
       ),
     );
 
@@ -682,14 +906,14 @@ describe('Traces side panel scores tab', () => {
       expect(queryClient.isFetching()).toBe(0);
     });
 
-    await pickTraceSideView(/^scores/i);
-    return traceSideColumn();
+    fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
+    return screen.findByRole('dialog', { name: 'Trace scores' });
   };
 
   describe('when the trace has scores', () => {
     it('opens score details in a sibling drawer above the trace and closes it independently', async () => {
-      const scoresTab = await openScoresTab(traceSpanScores);
-      const [firstRelevance] = await within(scoresTab).findAllByRole('button', { name: 'Open Relevance score' });
+      const scores = await openScores(traceSpanScores);
+      const [firstRelevance] = await within(scores).findAllByRole('button', { name: 'Open Relevance score' });
       fireEvent.click(firstRelevance);
 
       const scoreDialog = await screen.findByRole('dialog', { name: 'Score score-1' });
@@ -701,35 +925,98 @@ describe('Traces side panel scores tab', () => {
       expect(screen.getByRole('dialog', { name: 'Trace details', hidden: true })).not.toBeNull();
     });
 
-    it('lists each scorer against its value', async () => {
-      const scoresTab = await openScoresTab(traceSpanScores);
+    it('opens a score picked on the second page', async () => {
+      const scores = await openScores(traceSpanScoresFirstPage);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.get('page') === '1'
+              ? traceSpanScoresSecondPage
+              : traceSpanScoresFirstPage,
+          ),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/scores/score-11`, () =>
+          HttpResponse.json({ score: traceSpanScoresSecondPage.scores[0] }),
+        ),
+      );
 
-      await within(scoresTab).findByText('Toxicity');
+      fireEvent.click(await within(scores).findByRole('button', { name: /next/i }));
+      fireEvent.click(await within(scores).findByRole('button', { name: 'Open Relevance score' }));
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-11' })).not.toBeNull();
+    });
+
+    it.each([
+      ['sends no `traceScoreById` capability', () => HttpResponse.json(noTraceScoreByIdCapabilities)],
+      ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
+    ])('opens a score from the first page when the server %s', async (_, capabilities) => {
+      const byIdRequests = vi.fn<() => void>();
+      const scores = await openScores(
+        traceSpanScores,
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, capabilities),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores/:scoreId`, () => {
+          byIdRequests();
+          return HttpResponse.json({ error: 'Not Found' }, { status: 404 });
+        }),
+      );
+      const [firstRelevance] = await within(scores).findAllByRole('button', { name: 'Open Relevance score' });
+      fireEvent.click(firstRelevance);
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-1' })).not.toBeNull();
+      expect(byIdRequests).not.toHaveBeenCalled();
+    });
+
+    it("lists each scorer against its value, a child span's score included", async () => {
+      const scores = await openScores(traceSpanScores);
+
+      await within(scores).findByText('Toxicity');
       expect(
-        within(scoresTab)
+        within(scores)
           .getAllByRole('term')
           .map(term => term.textContent),
       ).toEqual(['Relevance', 'Relevance', 'Toxicity']);
       expect(
-        within(scoresTab)
+        within(scores)
           .getAllByRole('definition')
           .map(value => value.textContent),
       ).toEqual(['0.40', '0.80', '1.00']);
     });
 
+    it.each([
+      ['sends no `traceScores` capability', () => HttpResponse.json(noTraceScoresCapabilities)],
+      ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
+    ])("lists the root span's scores when the server %s", async (_, capabilities) => {
+      const requests = recordRequests();
+      const scores = await openScores(
+        traceSpanScores,
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, capabilities),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/span-a/scores`, () =>
+          HttpResponse.json(rootSpanScores),
+        ),
+      );
+
+      await within(scores).findAllByText('Relevance');
+      expect(
+        within(scores)
+          .getAllByRole('definition')
+          .map(value => value.textContent),
+      ).toEqual(['0.40', '0.80']);
+      expect(requests).not.toContain('/api/observability/traces/trace-a/scores');
+    });
+
     it('reveals a score reason on hover', async () => {
-      const scoresTab = await openScoresTab({
+      const scores = await openScores({
         ...traceSpanScores,
         scores: [{ ...traceSpanScores.scores[0], reason: 'Stays on the user question' }],
       });
 
-      fireEvent.mouseEnter(await within(scoresTab).findByRole('button', { name: 'Show Relevance reason' }));
+      fireEvent.mouseEnter(await within(scores).findByRole('button', { name: 'Show Relevance reason' }));
       expect(await screen.findByText('Stays on the user question')).not.toBeNull();
     });
   });
 
   describe('when a span is open', () => {
-    it('keeps the span panel open while the scores tab is shown', async () => {
+    it('keeps the span panel open while the scores popover is shown', async () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/spans/span-a`, () =>
@@ -746,28 +1033,30 @@ describe('Traces side panel scores tab', () => {
         expect(queryClient.isFetching()).toBe(0);
       });
 
-      await pickTraceSideView(/^scores/i);
-      const scoresTab = traceSideColumn();
+      fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
+      const scores = await screen.findByRole('dialog', { name: 'Trace scores' });
 
-      expect(await within(scoresTab).findByText(/no scores/i)).not.toBeNull();
+      expect(await within(scores).findByText(/no scores/i)).not.toBeNull();
       expect(screen.getByRole('region', { name: 'Studio preview agent' })).not.toBeNull();
     });
   });
 
   describe('when the trace has no scores', () => {
     it('shows the empty state', async () => {
-      const scoresTab = await openScoresTab();
+      const scores = await openScores();
 
-      expect(await within(scoresTab).findByText(/no scores/i)).not.toBeNull();
+      expect(await within(scores).findByText(/no scores/i)).not.toBeNull();
       expect(screen.queryByText('0.60')).toBeNull();
     });
   });
 });
 
-describe('Traces page columns menu', () => {
-  // jsdom has no layout, so the list virtualizer sees a zero-height scroll container and
-  // renders no rows. Report a fixed viewport so rows (and their cells) materialize, and
-  // stub the Web Animations API that Base UI menus call on close.
+/**
+ * jsdom has no layout, so the list virtualizer sees a zero-height scroll container and renders no rows.
+ * Reports a fixed viewport so rows (and their cells) materialize, and stubs the Web Animations API that
+ * Base UI menus call on close.
+ */
+function withListLayout() {
   let layoutStubs: { rects: ReturnType<typeof vi.spyOn>[]; resizeObserver: typeof ResizeObserver };
   beforeEach(() => {
     const originalResizeObserver = globalThis.ResizeObserver;
@@ -809,6 +1098,10 @@ describe('Traces page columns menu', () => {
     layoutStubs.rects.forEach(stub => stub.mockRestore());
     globalThis.ResizeObserver = layoutStubs.resizeObserver;
   });
+}
+
+describe('Traces page columns menu', () => {
+  withListLayout();
 
   describe('when the page has loaded', () => {
     it('puts the Columns button after the filters', async () => {
@@ -943,6 +1236,76 @@ describe('Traces page columns menu', () => {
 
       expect(await screen.findAllByRole('option', { name: 'tenant' })).toHaveLength(1);
       expect(screen.queryByRole('option', { name: 'tenant.id' })).toBeNull();
+    });
+  });
+});
+
+/**
+ * Rests the mouse on an element, as a reader does to open its hover card. Like a real pointer, it enters the
+ * element and each of its ancestors: enter events don't bubble, and the card's trigger may wrap the text.
+ */
+const hover = (element: HTMLElement) => {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    fireEvent.pointerEnter(node, { pointerType: 'mouse' });
+    fireEvent.mouseEnter(node);
+  }
+  fireEvent.pointerMove(element, { pointerType: 'mouse' });
+  fireEvent.mouseMove(element);
+};
+
+describe('Traces page failed rows', () => {
+  withListLayout();
+
+  const renderFailedTrace = (span: (traceId: string, spanId: string) => Response) => {
+    setTracePageHandlers(traceQueryCapabilities);
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => HttpResponse.json(failedTraceQueryPage)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, ({ params }) =>
+        span(String(params.traceId), String(params.spanId)),
+      ),
+    );
+    window.localStorage.setItem(
+      TRACE_COLUMN_STORAGE_KEY,
+      serializeTraceColumnPreferences({ visibleColumns: ['output'], customColumns: [], metadataKeys: [] }),
+    );
+    renderPage();
+  };
+
+  describe('when the reader hovers the error preview of a failed trace', () => {
+    it("loads the trace's root span and shows its full error", async () => {
+      const onSpan = vi.fn<(traceId: string, spanId: string) => void>();
+      renderFailedTrace((traceId, spanId) => {
+        onSpan(traceId, spanId);
+        return HttpResponse.json(failedSpanDetail);
+      });
+
+      hover(await screen.findByText(errorPreview));
+
+      expect(await screen.findByText(fullErrorMessage)).not.toBeNull();
+      expect(screen.getByText('AI_APICallError')).not.toBeNull();
+      expect(onSpan).toHaveBeenCalledWith('trace-failed', 'span-failed');
+    });
+
+    it('keeps the preview and says the full error could not be loaded when the span request fails', async () => {
+      renderFailedTrace(() => HttpResponse.json({ error: 'boom' }, { status: 500 }));
+
+      hover(await screen.findByText(errorPreview));
+
+      expect(await screen.findByText("Couldn't load the full error.")).not.toBeNull();
+    });
+  });
+
+  describe('before the reader hovers a failed trace', () => {
+    it('does not load its span', async () => {
+      const onSpan = vi.fn<() => void>();
+      renderFailedTrace(() => {
+        onSpan();
+        return HttpResponse.json(failedSpanDetail);
+      });
+
+      await screen.findByText(errorPreview);
+
+      expect(onSpan).not.toHaveBeenCalled();
     });
   });
 });
@@ -1086,6 +1449,41 @@ describe('Traces page filter bar', () => {
       await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('filterEnvironment='));
       expect(Array.from(getFilterChips(), chip => chip.textContent)).toEqual(['Environmentis…']);
       expect(screen.getByTestId('location').textContent).not.toContain('status=');
+    });
+  });
+
+  describe('when the user picks Primitive type › MCP Server', () => {
+    it('queries only traces rooted at an MCP server', async () => {
+      const onQuery = vi.fn<(body: unknown) => void>();
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          onQuery(await request.json());
+          return HttpResponse.json(traceQueryPage);
+        }),
+      );
+      const { queryClient } = renderPage();
+      await waitFor(() => {
+        expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+        expect(queryClient.isFetching()).toBe(0);
+      });
+
+      focusFilterInput();
+      typeInFilter('Primitive type');
+      await screen.findByRole('option', { name: 'Primitive type' });
+      pressInFilter('Enter');
+      await screen.findByRole('option', { name: 'is' });
+      pressInFilter('Enter');
+      typeInFilter('MCP Server');
+      await screen.findByRole('option', { name: 'MCP Server' });
+      pressInFilter('Enter');
+
+      await waitFor(() =>
+        expect(JSON.stringify(onQuery.mock.calls.at(-1)?.[0])).toContain(
+          '{"op":"eq","left":{"path":"entityType"},"right":{"literal":"mcp_server"}}',
+        ),
+      );
+      expect(Array.from(getFilterChips(), chip => chip.textContent)).toEqual(['Primitive typeisMCP Server']);
     });
   });
 

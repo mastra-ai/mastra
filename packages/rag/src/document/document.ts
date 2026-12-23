@@ -71,19 +71,19 @@ export class MDocument {
       transformations.push(new SchemaExtractor(schema));
     }
 
-    if (typeof summary !== 'undefined') {
+    if (summary) {
       transformations.push(new SummaryExtractor(typeof summary === 'boolean' ? {} : summary));
     }
 
-    if (typeof questions !== 'undefined') {
+    if (questions) {
       transformations.push(new QuestionsAnsweredExtractor(typeof questions === 'boolean' ? {} : questions));
     }
 
-    if (typeof keywords !== 'undefined') {
+    if (keywords) {
       transformations.push(new KeywordExtractor(typeof keywords === 'boolean' ? {} : keywords));
     }
 
-    if (typeof title !== 'undefined') {
+    if (title) {
       transformations.push(new TitleExtractor(typeof title === 'boolean' ? {} : title));
       this.chunks = this.chunks.map(doc =>
         doc?.metadata?.docId

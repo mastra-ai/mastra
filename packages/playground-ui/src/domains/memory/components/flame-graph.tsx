@@ -11,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import type { ScatterPointItem } from 'recharts';
 
 import { Button } from '../../../ds/components/Button';
 import { Txt } from '../../../ds/components/Txt';
@@ -66,9 +67,11 @@ function TimeAxis({ domain }: { domain: TDomain }) {
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   return (
     <div className="grid grid-cols-[6rem_1fr] items-center">
-      <Txt variant="meta" tone="muted" className="flex items-center self-stretch border-r border-border pl-3">
-        Time
-      </Txt>
+      <div className="flex items-center self-stretch border-r border-border pl-3">
+        <Txt variant="meta" tone="muted">
+          Time
+        </Txt>
+      </div>
       <div className="flex justify-between px-1 py-1.5">
         {ticks.map(t => (
           <Txt tone="muted" key={t} as="span" variant="meta" font="mono">
@@ -125,13 +128,13 @@ export function FlameTooltip({
   }
 
   return (
-    <Txt as="p" variant="meta" className={`${overlaySurfaceStyle} rounded px-2 py-1`}>
+    <div className={`${overlaySurfaceStyle} flex rounded px-2 py-1`}>
       {time && (
         <Txt as="span" variant="meta" font="mono" tone="ink">
           {time}
         </Txt>
       )}
-    </Txt>
+    </div>
   );
 }
 
@@ -151,9 +154,11 @@ function AreaRow({ label, data, dataKey, color, gradientId, domain, zoomDomain, 
 
   return (
     <div className="relative grid grid-cols-[6rem_1fr] items-center border-b border-border hover:z-10">
-      <Txt variant="meta" tone="muted" className="flex items-center self-stretch border-r border-border pl-3">
-        {label}
-      </Txt>
+      <div className="flex items-center self-stretch border-r border-border pl-3">
+        <Txt variant="meta" tone="muted">
+          {label}
+        </Txt>
+      </div>
       <div>
         <ResponsiveContainer width="100%" height={32}>
           <AreaChart data={data} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -194,9 +199,11 @@ interface EventRowProps {
 function EventRow({ label, data, color, height = 32, domain, zoomDomain }: EventRowProps) {
   return (
     <div className="relative grid grid-cols-[6rem_1fr] items-center border-b border-border hover:z-10">
-      <Txt variant="meta" tone="muted" className="flex items-center self-stretch border-r border-border pl-3">
-        {label}
-      </Txt>
+      <div className="flex items-center self-stretch border-r border-border pl-3">
+        <Txt variant="meta" tone="muted">
+          {label}
+        </Txt>
+      </div>
       <div>
         <ResponsiveContainer width="100%" height={height}>
           <ScatterChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -207,15 +214,12 @@ function EventRow({ label, data, color, height = 32, domain, zoomDomain }: Event
               data={data}
               fill={color}
               isAnimationActive={false}
-              shape={(props: Record<string, unknown>) => {
-                const cx = props.cx as number;
-                return (
-                  <g>
-                    <rect x={cx - 6} y={0} width={12} height={height} fill="transparent" />
-                    <rect x={cx - 1.5} y={0} width={3} height={height} fill={color} />
-                  </g>
-                );
-              }}
+              shape={({ cx = 0 }: ScatterPointItem) => (
+                <g>
+                  <rect x={cx - 6} y={0} width={12} height={height} fill="transparent" />
+                  <rect x={cx - 1.5} y={0} width={3} height={height} fill={color} />
+                </g>
+              )}
             />
           </ScatterChart>
         </ResponsiveContainer>
@@ -255,9 +259,11 @@ function CombinedRow({
 
   return (
     <div className="relative grid grid-cols-[6rem_1fr] items-center border-b border-border hover:z-10">
-      <Txt variant="meta" tone="muted" className="flex items-center self-stretch border-r border-border pl-3">
-        {label}
-      </Txt>
+      <div className="flex items-center self-stretch border-r border-border pl-3">
+        <Txt variant="meta" tone="muted">
+          {label}
+        </Txt>
+      </div>
       <div>
         <ResponsiveContainer width="100%" height={height}>
           <ComposedChart

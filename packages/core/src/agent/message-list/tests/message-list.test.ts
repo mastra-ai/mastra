@@ -1,8 +1,8 @@
 import type { UIMessage, CoreMessage, Message } from '@internal/ai-sdk-v4';
 import { appendClientMessage, appendResponseMessages } from '@internal/ai-sdk-v4';
 import { describe, expect, it } from 'vitest';
-import type { MastraDBMessage, UIMessageWithMetadata } from '../';
 import type { MastraMessageV1 } from '../../../memory';
+import type { MastraDBMessage, UIMessageWithMetadata } from '../index';
 import { MessageList } from '../index';
 import type { AIV4Type, AIV5Type } from '../types';
 
@@ -4542,6 +4542,25 @@ describe('MessageList', () => {
       list.coalesceSplitResponseMessages(split.earlierMessageId, split.currentMessageId);
 
       expect(list.get.response.db().map(message => message.id)).toEqual(['response']);
+    });
+
+    it('still coalesces the split for persistence after a serialize round trip', () => {
+      const list = createSplitList();
+      list.splitResponseMessageAtPartOffset('response', 1);
+
+      const restored = new MessageList().deserialize(JSON.parse(JSON.stringify(list.serialize())));
+
+      expect(restored.cloneForPersistence().get.response.db()).toMatchObject([
+        {
+          id: 'response',
+          content: {
+            parts: [
+              { type: 'reasoning', reasoning: 'thinking' },
+              { type: 'text', text: 'answer' },
+            ],
+          },
+        },
+      ]);
     });
 
     it('hands the original id to the current iteration when earlier parts are removed', () => {

@@ -24,8 +24,13 @@ interface DeepgramWord {
 export class DeepgramVoice extends MastraVoice {
   private speechClient?: ReturnType<typeof createClient>;
   private listeningClient?: ReturnType<typeof createClient>;
-  private storedSpeechModel?: { name: DeepgramModel; apiKey?: string };
-  private storedListeningModel?: { name: DeepgramModel; apiKey?: string };
+  private storedSpeechModel?: { name: DeepgramModel; apiKey?: string; properties?: Record<string, any> };
+  private storedListeningModel?: {
+    name: DeepgramModel;
+    apiKey?: string;
+    language?: string;
+    properties?: Record<string, any>;
+  };
   private storedSpeaker?: DeepgramVoiceId;
 
   constructor({
@@ -60,10 +65,13 @@ export class DeepgramVoice extends MastraVoice {
     this.storedSpeechModel = {
       name: speechModel?.name ?? defaultSpeechModel.name,
       apiKey: speechModel?.apiKey ?? defaultSpeechModel.apiKey,
+      properties: speechModel?.properties,
     };
     this.storedListeningModel = {
       name: listeningModel?.name ?? defaultListeningModel.name,
       apiKey: listeningModel?.apiKey ?? defaultListeningModel.apiKey,
+      language: listeningModel?.language,
+      properties: listeningModel?.properties,
     };
 
     const speechApiKey = speechModel?.apiKey || defaultApiKey;
@@ -133,6 +141,7 @@ export class DeepgramVoice extends MastraVoice {
     const response = await speakClient.request(
       { text },
       {
+        ...this.storedSpeechModel?.properties,
         model: modelName,
         ...Object.fromEntries(Object.entries(options ?? {}).filter(([k]) => k !== 'speaker')),
       },
@@ -208,7 +217,18 @@ export class DeepgramVoice extends MastraVoice {
     }
     const buffer = Buffer.concat(chunks);
     const { diarize, diarize_speaker_count: _, ...restOptions } = options ?? {};
-    const requested = { ...restOptions, model: this.storedListeningModel?.name, diarize };
+    const storedProperties = this.storedListeningModel?.properties;
+    // Constructor `properties` are request defaults. A per-call value replaces
+    // them only when it is actually set, so an absent (undefined) per-call value
+    // never erases the same key supplied through `properties`.
+    const definedOptions = Object.fromEntries(Object.entries(restOptions).filter(([, value]) => value !== undefined));
+    const requested = {
+      ...storedProperties,
+      ...definedOptions,
+      language: restOptions.language ?? this.storedListeningModel?.language ?? storedProperties?.language,
+      model: this.storedListeningModel?.name,
+      diarize: diarize ?? storedProperties?.diarize,
+    };
     const { result, error } = await this.listeningClient.listen.prerecorded.transcribeFile(
       buffer,
       Object.fromEntries(Object.entries(requested).filter(([, value]) => value !== undefined)),

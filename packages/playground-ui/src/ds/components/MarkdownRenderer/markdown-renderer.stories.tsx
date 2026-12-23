@@ -4,7 +4,7 @@ import { TooltipProvider } from '../Tooltip';
 import { MarkdownRenderer } from './markdown-renderer';
 
 const meta: Meta<typeof MarkdownRenderer> = {
-  title: 'Composite/MarkdownRenderer',
+  title: 'Design System/Composite/MarkdownRenderer',
   component: MarkdownRenderer,
   decorators: [
     Story => (
@@ -180,6 +180,46 @@ const agent = new Agent({
 > Note: Make sure you have your API keys configured before running.
 
 For more details, check out the [documentation](https://mastra.ai/docs).`,
+  },
+};
+
+/** An agent reply as chat shows it: prose and tables at `body-sm`, with bold and headings at bold (700) so they read apart from it. */
+export const ChatReply: Story = {
+  args: {
+    children: `Here is what I can do in your workspace. I can create, edit and organize most things, with a few **limits** noted at the end.
+
+### Creating things
+
+- **Collections**: creates folders, including nested ones.
+- **Questions and metrics**: writes the query, picks a chart type and saves it to a collection.
+- **Dashboards**: lays out cards and adds filters.
+
+### Editing things
+
+- **Questions and metrics**: rename, change the description or chart type, swap the query, move to another collection, or archive.
+- **Dashboards**: rename, move, archive, and add, remove or reorder cards.
+  - Cards keep their *filters* when moved, and a \`card_id\` never changes.
+
+#### Limits
+
+1. I can't delete anything permanently; archived items stay restorable.
+2. Run \`npm run sync\` after a schema change. See the [sync guide](https://mastra.ai/docs) for details.
+
+> **Note:** Changes made here show up for everyone with access to the collection.
+
+| Item | Create | Edit |
+| --- | --- | --- |
+| **Collections** | Yes | Rename, move |
+| Questions | Yes | Everything |`,
+  },
+};
+
+/** `size="caption"` for markdown inside a detail or a fold; `tone="muted"` for text that steps back. Bold text and links keep their ink. */
+export const CaptionMuted: Story = {
+  args: {
+    size: 'caption',
+    tone: 'muted',
+    children: 'A suggested reply, **set back** from the answer, with a [link](https://mastra.ai) that keeps its ink.',
   },
 };
 

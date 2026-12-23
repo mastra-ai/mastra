@@ -14,16 +14,17 @@ Sends Tracing data to Arize Phoenix or Arize AX, as well as any OpenTelemetry-co
 ## Constructor
 
 ```typescript oxfmt:false
-new ArizeExporter(config: ArizeExporterConfig)
+new ArizeExporter(config?: ArizeExporterConfig)
 ```
 
 ## `ArizeExporterConfig`
 
 ```typescript
-type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider'> & {
+type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider' | 'signals'> & {
   // Phoenix / OpenTelemetry configuration
   endpoint?: string
   apiKey?: string
+  signals?: OtelExporterConfig['signals'] & { feedback?: boolean }
 
   // Arize AX configuration
   spaceId?: string
@@ -34,11 +35,11 @@ type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider'> & {
 }
 ```
 
-Inherits from `OtelExporterConfig` (excluding `provider`), which includes:
+Inherits the following options from `OtelExporterConfig`:
 
 - `timeout?: number` - Export timeout in milliseconds (default: 30000)
 - `batchSize?: number` - Number of spans per batch (default: 512)
-- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` - Log level (default: WARN)
+- `logLevel?: LogLevel | 'debug' | 'info' | 'warn' | 'error'` - Log level (default: INFO)
 - `resourceAttributes?: Record<string, any>` - Custom resource attributes
 
 ### Metadata passthrough
@@ -47,62 +48,69 @@ Non-reserved span attributes are serialized into the OpenInference `metadata` pa
 
 <PropertiesTable
   props={[
-  {
-    name: 'endpoint',
-    type: 'string',
-    description:
-      'Collector endpoint for trace exports. Falls back to PHOENIX_COLLECTOR_ENDPOINT env var. Required for Phoenix.',
-    required: false,
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'API key for authentication. Falls back to ARIZE_API_KEY or PHOENIX_API_KEY env var.',
-    required: false,
-  },
-  {
-    name: 'spaceId',
-    type: 'string',
-    description: 'Arize AX space identifier. Falls back to ARIZE_SPACE_ID env var. Required for Arize AX.',
-    required: false,
-  },
-  {
-    name: 'projectName',
-    type: 'string',
-    description: 'Project name. Falls back to ARIZE_PROJECT_NAME or PHOENIX_PROJECT_NAME env var.',
-    required: false,
-  },
-  {
-    name: 'headers',
-    type: 'Record<string, string>',
-    description: 'Additional headers for OTLP requests',
-    required: false,
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Timeout in milliseconds before exporting spans (default: 30000)',
-    required: false,
-  },
-  {
-    name: 'batchSize',
-    type: 'number',
-    description: 'Number of spans to batch before export (default: 512)',
-    required: false,
-  },
-  {
-    name: 'logLevel',
-    type: "'debug' | 'info' | 'warn' | 'error'",
-    description: "Logger level (default: 'warn')",
-    required: false,
-  },
-  {
-    name: 'resourceAttributes',
-    type: 'Record<string, any>',
-    description: 'Custom resource attributes added to each span',
-    required: false,
-  },
-]}
+    {
+      name: 'endpoint',
+      type: 'string',
+      description:
+        'Collector endpoint for trace exports. Falls back to PHOENIX_COLLECTOR_ENDPOINT env var. Required for Phoenix.',
+      required: false,
+    },
+    {
+      name: 'signals.feedback',
+      type: 'boolean',
+      description:
+        'Send addFeedback() ratings and comments as human annotations to Phoenix. Defaults to true when the trace URL matches PHOENIX_COLLECTOR_ENDPOINT or its fallback PHOENIX_ENDPOINT, traces are enabled, and you use the built-in trace exporter. Set to true for a direct Phoenix URL ending in /v1/traces. Ignored for Arize AX.',
+      required: false,
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'API key for authentication. Falls back to ARIZE_API_KEY or PHOENIX_API_KEY env var.',
+      required: false,
+    },
+    {
+      name: 'spaceId',
+      type: 'string',
+      description: 'Arize AX space identifier. Falls back to ARIZE_SPACE_ID env var. Required for Arize AX.',
+      required: false,
+    },
+    {
+      name: 'projectName',
+      type: 'string',
+      description: 'Project name. Falls back to ARIZE_PROJECT_NAME or PHOENIX_PROJECT_NAME env var.',
+      required: false,
+    },
+    {
+      name: 'headers',
+      type: 'Record<string, string>',
+      description: 'Additional headers for OpenTelemetry requests and Phoenix annotations.',
+      required: false,
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Timeout in milliseconds before exporting spans (default: 30000)',
+      required: false,
+    },
+    {
+      name: 'batchSize',
+      type: 'number',
+      description: 'Number of spans to batch before export (default: 512)',
+      required: false,
+    },
+    {
+      name: 'logLevel',
+      type: "'debug' | 'info' | 'warn' | 'error'",
+      description: "Logger level (default: 'info')",
+      required: false,
+    },
+    {
+      name: 'resourceAttributes',
+      type: 'Record<string, any>',
+      description: 'Custom resource attributes added to each span',
+      required: false,
+    },
+  ]}
 />
 
 ## Methods

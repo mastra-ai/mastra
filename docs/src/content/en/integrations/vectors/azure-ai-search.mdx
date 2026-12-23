@@ -7,50 +7,197 @@ packages:
 
 # Azure AI Search vector store
 
-The `AzureAISearchVector` class provides vector search using [Azure AI Search](https://learn.microsoft.com/azure/search/vector-search-overview), Microsoft's cloud search service with native vector search support. It offers metadata filtering, hybrid (vector + text) search, and semantic ranking on top of an existing Azure AI Search resource.
+`AzureAISearchVector` stores embeddings in [Azure AI Search](https://learn.microsoft.com/azure/search/vector-search-overview), Microsoft's cloud search service with native vector search. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/azure-ai-search` package and adds metadata filtering, hybrid (vector + text) search, and semantic ranking on top of an existing Azure AI Search service.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/azure-ai-search@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Create an Azure AI Search service in the [Azure portal](https://portal.azure.com/), then copy its URL and an admin API key from the service's **Keys** page. `AzureAISearchVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+AZURE_AI_SEARCH_ENDPOINT=https://your-service.search.windows.net
+AZURE_AI_SEARCH_API_KEY=your-admin-api-key
+```
+
+To use Microsoft Entra ID instead of an API key, pass a `TokenCredential` such as `DefaultAzureCredential` from `@azure/identity` as `credential`. Install `@azure/identity` for that:
+
+```bash npm2yarn
+npm install @azure/identity
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AzureAISearchVector } from '@mastra/azure-ai-search'
+
+export const mastra = new Mastra({
+  vectors: {
+    azureVector: new AzureAISearchVector({
+      id: 'azure-ai-search',
+      endpoint: process.env.AZURE_AI_SEARCH_ENDPOINT!,
+      credential: process.env.AZURE_AI_SEARCH_API_KEY!,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('azureVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('azureVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+Azure AI Search index names must be lowercase and can contain only letters, digits, and dashes.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/azure-ai-search-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { AzureAISearchVector } from '@mastra/azure-ai-search'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new AzureAISearchVector({
+      id: 'azure-ai-search',
+      endpoint: process.env.AZURE_AI_SEARCH_ENDPOINT!,
+      credential: process.env.AZURE_AI_SEARCH_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('azureVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. Azure AI Search indexes new documents asynchronously, which is why the script retries the query. If it throws, check `AZURE_AI_SEARCH_ENDPOINT` and that `AZURE_AI_SEARCH_API_KEY` is an admin key, because query keys can't create indexes.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance.',
-  },
-  {
-    name: 'endpoint',
-    type: 'string',
-    description: "The endpoint URL of your Azure AI Search service, e.g. 'https://your-service.search.windows.net'.",
-  },
-  {
-    name: 'credential',
-    type: 'string | AzureKeyCredential | TokenCredential',
-    description:
-      'An admin API key string, an AzureKeyCredential, or an Azure Identity TokenCredential (e.g. DefaultAzureCredential) for Azure AD authentication.',
-  },
-  {
-    name: 'apiVersion',
-    type: 'string',
-    isOptional: true,
-    description: 'Azure AI Search REST API version to use. Defaults to the SDK default.',
-  },
-  {
-    name: 'clientOptions',
-    type: "Omit<SearchClientOptions, 'apiVersion'>",
-    isOptional: true,
-    description:
-      'Additional options passed to the underlying SearchClient/SearchIndexClient, such as additionalPolicies for proxies, custom headers, or retry behavior.',
-  },
-  {
-    name: 'autoIndexMetadata',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Add a filterable field to the index the first time a top-level string, number, or boolean metadata key is seen in upsert() or updateVector(). Azure AI Search can only filter on declared fields, so this is required for Memory semantic recall (which filters by thread_id and resource_id) unless you declare those keys via metadataIndexes. Set to false to manage the schema yourself.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance.',
+    },
+    {
+      name: 'endpoint',
+      type: 'string',
+      description: "The endpoint URL of your Azure AI Search service, e.g. 'https://your-service.search.windows.net'.",
+    },
+    {
+      name: 'credential',
+      type: 'string | AzureKeyCredential | TokenCredential',
+      description:
+        'An admin API key string, an AzureKeyCredential, or an Azure Identity TokenCredential (e.g. DefaultAzureCredential) for Azure AD authentication.',
+    },
+    {
+      name: 'apiVersion',
+      type: 'string',
+      isOptional: true,
+      description: 'Azure AI Search REST API version to use. Defaults to the SDK default.',
+    },
+    {
+      name: 'clientOptions',
+      type: "Omit<SearchClientOptions, 'apiVersion'>",
+      isOptional: true,
+      description:
+        'Additional options passed to the underlying SearchClient/SearchIndexClient, such as additionalPolicies for proxies, custom headers, or retry behavior.',
+    },
+    {
+      name: 'autoIndexMetadata',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Add a filterable field to the index the first time a top-level string, number, or boolean metadata key is seen in upsert() or updateVector(). Azure AI Search can only filter on declared fields, so this is required for Memory semantic recall (which filters by thread_id and resource_id) unless you declare those keys via metadataIndexes. Set to false to manage the schema yourself.',
+    },
+  ]}
 />
 
 ```typescript
@@ -69,31 +216,31 @@ const vectorStore = new AzureAISearchVector({
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension (must match your embedding model)',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    isOptional: true,
-    defaultValue: 'cosine',
-    description: 'Distance metric for similarity search',
-  },
-  {
-    name: 'metadataIndexes',
-    type: "Array<string | { name: string; type: 'string' | 'number' | 'boolean' }>",
-    isOptional: true,
-    description:
-      'Metadata keys to declare as explicit filterable fields up front. Optional when autoIndexMetadata is enabled (the default), since fields are then added on first write. Values whose JavaScript type does not match the declared field type are kept in the JSON metadata blob only.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension (must match your embedding model)',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      isOptional: true,
+      defaultValue: 'cosine',
+      description: 'Distance metric for similarity search',
+    },
+    {
+      name: 'metadataIndexes',
+      type: "Array<string | { name: string; type: 'string' | 'number' | 'boolean' }>",
+      isOptional: true,
+      description:
+        'Metadata keys to declare as explicit filterable fields up front. Optional when autoIndexMetadata is enabled (the default), since fields are then added on first write. Values whose JavaScript type does not match the declared field type are kept in the JSON metadata blob only.',
+    },
+  ]}
 />
 
 For Azure AI Search-specific index features (custom vector field name, additional schema fields, HNSW parameters, semantic configuration), use `createAdvancedIndex()` with `AzureAISearchCreateIndexParams`.
@@ -102,74 +249,74 @@ For Azure AI Search-specific index features (custom vector field name, additiona
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to upsert into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'Optional vector IDs (auto-generated if not provided). IDs containing characters other than letters, digits, _, - and = are stored base64url-encoded and decoded back on read, so any string is accepted.',
-  },
-  {
-    name: 'deleteFilter',
-    type: 'AzureAISearchVectorFilter',
-    isOptional: true,
-    description: 'Azure AI Search-specific: delete documents matching this filter before upserting.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to upsert into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'Optional vector IDs (auto-generated if not provided). IDs containing characters other than letters, digits, _, - and = are stored base64url-encoded and decoded back on read, so any string is accepted.',
+    },
+    {
+      name: 'deleteFilter',
+      type: 'AzureAISearchVectorFilter',
+      isOptional: true,
+      description: 'Azure AI Search-specific: delete documents matching this filter before upserting.',
+    },
+  ]}
 />
 
 ### `query()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to query',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector to find similar vectors',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'AzureAISearchVectorFilter',
-    isOptional: true,
-    description:
-      'Metadata filter for the query, using Mastra operators ($eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $exists, $and, $or, $not). Translated to an Azure OData $filter; raw OData strings are not accepted.',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include vectors in the results',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to query',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector to find similar vectors',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'AzureAISearchVectorFilter',
+      isOptional: true,
+      description:
+        'Metadata filter for the query, using Mastra operators ($eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $exists, $and, $or, $not). Translated to an Azure OData $filter; raw OData strings are not accepted.',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include vectors in the results',
+    },
+  ]}
 />
 
 Unsupported filter operators (for example `$regex`, `$size`, or `$all`, none of which map to Azure AI Search's OData filter syntax) throw an error rather than being silently dropped from the query.
@@ -182,12 +329,12 @@ Returns an array of index names as strings.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to describe',
+    },
+  ]}
 />
 
 Returns:
@@ -204,12 +351,12 @@ interface IndexStats {
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to delete',
+    },
+  ]}
 />
 
 ### `updateVector()`
@@ -218,46 +365,46 @@ Update a single vector by ID or by metadata filter. Either `id` or `filter` must
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector to update',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description: 'ID of the vector to update (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'AzureAISearchVectorFilter',
-    isOptional: true,
-    description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
-  },
-  {
-    name: 'update',
-    type: 'object',
-    description: 'Update parameters: { vector?: number[]; metadata?: Record<string, any> }',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector to update',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description: 'ID of the vector to update (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'AzureAISearchVectorFilter',
+      isOptional: true,
+      description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
+    },
+    {
+      name: 'update',
+      type: 'object',
+      description: 'Update parameters: { vector?: number[]; metadata?: Record<string, any> }',
+    },
+  ]}
 />
 
 ### `deleteVector()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector to delete',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector to delete',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector to delete',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -266,31 +413,31 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Array of vector IDs to delete (mutually exclusive with filter)',
-  },
-  {
-    name: 'filter',
-    type: 'AzureAISearchVectorFilter',
-    isOptional: true,
-    description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Array of vector IDs to delete (mutually exclusive with filter)',
+    },
+    {
+      name: 'filter',
+      type: 'AzureAISearchVectorFilter',
+      isOptional: true,
+      description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
+    },
+  ]}
 />
 
 ## Azure-specific query methods
 
 Beyond the standard `query()` method, `AzureAISearchVector` exposes Azure AI Search-specific capabilities:
 
-- **`advancedQuery()`**: exposes Azure AI Search vector query parameters directly, including exhaustive search, query weighting, oversampling, additional vector queries for multi-vector search, pre/post filtering mode, and text-based query types (`semantic`, `hybrid`).
+- **`advancedQuery()`**: exposes Azure AI Search vector query parameters directly, including exhaustive search, query weighting, oversampling, additional vector queries for multi-vector search, pre/post filtering mode, and text-based query types (`simple`, `full`, `semantic`).
 - **`semanticQuery()`**: convenience wrapper around `advancedQuery()` for semantic ranking with a configured semantic configuration.
 - **`hybridQuery()`**: convenience wrapper combining vector search with a full-text query.
 - **`multiVectorQuery()`**: convenience wrapper for querying against multiple weighted vectors at once.

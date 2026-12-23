@@ -211,3 +211,16 @@ export const baseLogMessageSchema = z.object({
   hostname: z.string(),
   name: z.string(),
 });
+
+/**
+ * Resolved author object — server-side enrichment of `authorId` against the
+ * configured auth provider. Only `id` is required; the other fields mirror
+ * what `/auth/me` exposes and are optional because providers may not return
+ * every field.
+ */
+export const resolvedAuthorSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+  avatarUrl: z.string().optional(),
+});

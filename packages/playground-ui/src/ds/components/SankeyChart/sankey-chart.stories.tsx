@@ -75,7 +75,7 @@ function UserLandControls() {
                 return (
                   <div
                     key={column.id}
-                    className="rounded-md border border-border bg-background px-2.5 py-1.5 text-caption text-foreground"
+                    className="rounded-md border border-border bg-background px-2 py-1.5 text-caption text-foreground"
                   >
                     {checkbox}
                   </div>
@@ -89,7 +89,7 @@ function UserLandControls() {
                     <div
                       ref={dragProvided.innerRef}
                       {...dragProvided.draggableProps}
-                      className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-caption text-foreground"
+                      className="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5 text-caption text-foreground"
                     >
                       {checkbox}
                       <button

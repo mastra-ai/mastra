@@ -66,3 +66,24 @@ export function buildConstraintName({
   }
   return truncateIdentifier(fullName, maxLength);
 }
+
+/**
+ * Shortens generated default index names that exceed Postgres' identifier
+ * limit, leaving every name that already fits untouched.
+ *
+ * Default index names are built as `<schemaPrefix><base>` with no length check,
+ * so a long-but-valid `schemaName` silently overflows: the runtime
+ * `CREATE INDEX` fails and is only logged, and DDL export throws outright
+ * (#31238). Names that fit must stay byte-for-byte identical, including their
+ * case, so this only routes overflowing names through the hash-on-truncation
+ * path in {@link buildConstraintName}; that keeps runtime creation and exported
+ * DDL in agreement and avoids the tail collisions plain truncation would cause
+ * for definitions that share a long `<schema>_` prefix.
+ */
+export function normalizeDefaultIndexNames<T extends { name: string }>(definitions: readonly T[]): T[] {
+  return definitions.map(definition =>
+    Buffer.byteLength(definition.name, 'utf-8') > POSTGRES_IDENTIFIER_MAX_LENGTH
+      ? { ...definition, name: buildConstraintName({ baseName: definition.name, hashWhenTruncated: true }) }
+      : definition,
+  );
+}

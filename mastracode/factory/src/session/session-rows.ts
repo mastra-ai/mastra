@@ -1,18 +1,22 @@
-import { DEFAULT_BOARD_ID } from '../boards/default-board.js';
+import {
+  cardChangeRequest,
+  cardContextSessions,
+  cardThreadSession,
+  DEFAULT_BOARD_ID,
+  isPersonSessionBranch,
+  isPullRequestCard,
+  isSettledChangeRequest,
+  sessionRowStatus,
+} from '@internal/factory-contract';
+import type { CardChangeRequest, CardContextSession, ContextPhase } from '@internal/factory-contract';
 import type { BoardRegistry } from '../boards/registry.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { SessionRow } from '../routes/contracts.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import { isSeenBy } from '../storage/domains/source-control/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
-import { isPersonSessionBranch } from '../work-item-branch.js';
-import { cardContextSessions, cardThreadSession } from '../work-items/card-context-sessions.js';
-import type { CardContextSession, ContextPhase } from '../work-items/card-context-sessions.js';
 import { cardFacts } from '../work-items/card-facts.js';
-import { cardChangeRequest, isPullRequestCard, isSettledChangeRequest } from '../work-items/change-requests.js';
-import type { CardChangeRequest } from '../work-items/change-requests.js';
 import { relatedCardsIn } from '../work-items/list-related-cards.js';
-import { sessionRowStatus } from './session-row-status.js';
 
 export interface RowSession {
   readonly id: string;
@@ -395,6 +399,21 @@ export class SessionRowIndex {
     }
     const byCard = rowsByCard(factoryRows);
     return [...oneRowPerCard(factoryRows, byCard, viewer), ...linkFollowedCards(userRows, byCard, viewer)];
+  }
+
+  /**
+   * Each session's own status, by the id its row goes by, for the sessions the reader sees that are neither
+   * idle nor done. A card's row shows its most urgent session's status instead, and a person's row also waits
+   * on the cards that person follows.
+   */
+  sessionStatuses(viewer: SessionStatusViewer): ReadonlyMap<string, SessionActivityStatus> {
+    return new Map(
+      this.#sessions.flatMap(entry => {
+        if (!isSeenBy(entry.session, viewer.viewerUserId)) return [];
+        const status = sessionStatus(entry, viewer);
+        return isInFlight(status) ? [[entry.session.sessionId, status] as const] : [];
+      }),
+    );
   }
 
   /** Each card's status as its sidebar row shows it, and whether one of its sessions holds it, by card id. */

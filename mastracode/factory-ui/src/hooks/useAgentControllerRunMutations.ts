@@ -1,12 +1,18 @@
-import type { AgentControllerCommandAck, PlanResume } from '@mastra/client-js';
+import type { AgentControllerCommandAck } from '@mastra/client-js';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from '../api/keys';
 import {
+  RejectedReplyError,
+  isEndedPrompt,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionActionsContext';
+import {
   createAgentControllerClient,
   requireAgentControllerSession,
 } from '../ui/domains/chat/services/agentControllerClient';
+
+export { RejectedReplyError, isEndedPrompt };
 
 interface AgentControllerRunMutationArgs {
   agentControllerId: string;
@@ -83,7 +89,8 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
       resumeData,
     }: {
       toolCallId: string;
-      resumeData: string | string[] | PlanResume;
+      /** Passed to the server as is: a string for ask_user, a plan decision, or any JSON value a tool's resume schema accepts. */
+      resumeData: unknown;
       /** The caller handles a reply to an ended prompt itself, so don't report it. */
       quietWhenEnded?: boolean;
     }) => requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),
@@ -94,21 +101,6 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
       void invalidateSession();
     },
   });
-}
-
-export class RejectedReplyError extends Error {
-  constructor(readonly reason: string | undefined) {
-    super(
-      reason === 'no_pending_suspension'
-        ? 'This request is no longer waiting for a reply. Its run has ended.'
-        : 'Your reply was not delivered. Someone may have already answered it.',
-    );
-  }
-}
-
-/** True when nothing will ever answer the prompt, so its card should go. */
-export function isEndedPrompt(error: unknown): boolean {
-  return error instanceof RejectedReplyError && error.reason === 'no_pending_suspension';
 }
 
 /** The server answers a reply it can't deliver with 200 and `ok: false`. */

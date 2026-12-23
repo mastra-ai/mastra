@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { MCPClientsOracle } from '.';
+import { MCPClientsOracle } from './index';
 
 function createMCPClientsOracle(): MCPClientsOracle {
   return new MCPClientsOracle({ poolManager: {} as any });

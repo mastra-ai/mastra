@@ -99,9 +99,9 @@ interface BaseChunkType {
   /**
    * Position of the run-log entry this chunk came from, on durable and evented agent streams and
    * on `observe()` for any agent, when the transport numbers its entries. To resume after a dropped connection, observe the run
-   * from the last received chunk's `index + 1`. Entries that send no chunk leave gaps. Structured-output `object` chunks are
-   * built by the client, so they carry no index, and neither does an `abort` chunk, whose index is on the `finish` sent
-   * beside it: resume from the last chunk that has one. An `object-result` logged by a structuring-model run carries an index.
+   * from the last received chunk's `index + 1`. Entries that send no chunk leave gaps. Structured-output `object` and
+   * `object-result` chunks carry an index when the run logged them; ones the client built from text carry none, and neither
+   * does an `abort` chunk, whose index is on the `finish` sent beside it: resume from the last chunk that has one.
    */
   index?: number;
 }
@@ -224,6 +224,8 @@ export interface ToolCallPayload<TArgs = unknown, TOutput = unknown> {
   args?: TArgs & {
     __mastraMetadata?: MastraMetadata;
   };
+  /** Why `args` is missing, when the model's JSON could not be parsed. Never quotes the arguments. */
+  argsParseError?: string;
   /** True when the provider ran the tool itself (e.g. a provider-hosted search tool). */
   providerExecuted?: boolean;
   providerMetadata?: ProviderMetadata;
@@ -345,6 +347,7 @@ export interface ThreadHistoryPayload {
   /**
    * Run holding the thread lease at hydration, or null when idle. When the lease backend doesn't answer in time,
    * this is the run this process last saw take the thread, and it can be stale.
+   * Durable agents that hold threads through memory storage read it from there instead.
    */
   activeRunId: string | null;
 }
@@ -432,6 +435,8 @@ export interface ToolOutputDeniedPayload {
 }
 
 interface AbortPayload {
+  /** Why the run stopped, when a processor named it (e.g. memory refusing to prepare a stopped run). */
+  reason?: string;
   [key: string]: unknown;
 }
 
@@ -890,6 +895,8 @@ interface ToolCallApprovalPayload extends DelegatedPauseIdentity {
   toolCallId: string;
   toolName: string;
   args: Record<string, any>;
+  /** What the tool passed to `suspend()` with its approval request. Absent when it passed nothing, or when the agent asked before running the tool. */
+  suspendPayload?: any;
   resumeSchema: string;
   /** Epoch ms when approval was requested; matches the tool part's `updatedAt`. */
   updatedAt?: number;
@@ -1179,6 +1186,9 @@ export type WorkflowStreamEvent =
       };
     });
 
+/** Chunks emitted on a workflow run's `fullStream`, including `data-*` chunks from `writer.custom()`. */
+export type WorkflowRunOutputChunk = WorkflowStreamEvent | (Omit<DataChunkType, 'data'> & { data: unknown });
+
 // Strongly typed chunk type (currently only OUTPUT is strongly typed, tools use dynamic types)
 export type TypedChunkType<OUTPUT = undefined> =
   | AgentChunkType<OUTPUT>
@@ -1367,6 +1377,8 @@ export type MastraModelOutputOptions<OUTPUT = undefined> = {
    * running output processors on the error once recovery has been ruled out.
    */
   deferErrorChunks?: boolean;
+  /** Processor retries that led to this model call, passed to output stream processors as `retryCount`. */
+  processorRetryCount?: number;
   returnScorerData?: boolean;
   /** Loads response messages the run pruned from its message list (kept there by id only) for scorer data. */
   loadStoredMessages?: StoredMessageLoader;

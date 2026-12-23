@@ -1,58 +1,34 @@
-import type { ReactNode } from 'react';
-import type { SpanRecord, TraceSpanRecord } from '../../types';
-import { SpanDataPanelView } from '../span-data-panel-view';
-import type { RegisteredTools } from '../span-payload/span-tools-section';
-import type { TraceToolCallsProps } from '../trace-tool-calls';
+import { SpanDataPanel } from '../span-data-panel';
+import type { SpanDataPanelProps } from '../span-data-panel';
 import { useThreadTrace } from './thread-trace-context';
 
-export interface ThreadTraceSpanDetailProps extends TraceToolCallsProps {
-  /** Full record of the selected span (`getSpan`); the host loads it for `useThreadTrace().selected`. */
-  span?: SpanRecord;
-  isLoading?: boolean;
-  /** Every span of the selected span's trace (`getTrace`), so its tool calls show their results. */
-  traceSpans?: TraceSpanRecord[];
-  /** The tool registry (`listTools`), so offered tools link to their pages. */
-  registeredTools?: RegisteredTools;
-  /** Replaces the Input tab (Studio: `LiveSpanInput`). */
-  input?: ReactNode;
-  /** Replaces the Output tab (Studio: `LiveSpanOutput`). */
-  output?: ReactNode;
-  className?: string;
-}
+export type ThreadTraceSpanDetailProps = Pick<SpanDataPanelProps, 'span' | 'fallback' | 'className' | 'children'>;
 
 /**
- * The open span's standard detail, closed back through the root's selection. Draws the record it is given;
- * for another layout, put your own `SpanDataPanel` composition in the root's `spanDetail` slot.
+ * The open span: a `SpanDataPanel` on the thread's selected span, with its name and a close button that
+ * clears the selection. Put its tabs inside it (`SpanDataPanel.Tab`); it draws the record it is given
+ * (`getSpan`) for `useThreadTrace().selected`.
  */
-export function ThreadTraceSpanDetail({
-  span,
-  isLoading,
-  traceSpans,
-  registeredTools,
-  mcpAppTools,
-  renderToolCall,
-  input,
-  output,
-  className,
-}: ThreadTraceSpanDetailProps) {
+export function ThreadTraceSpanDetail({ span, fallback, className, children }: ThreadTraceSpanDetailProps) {
   const { selected, selectSpan } = useThreadTrace();
   if (!selected) return null;
   return (
-    <SpanDataPanelView
+    <SpanDataPanel
       // Keyed by trace only: stepping between spans of a trace keeps the panel's tab and view.
       key={selected.traceId}
-      className={className}
       traceId={selected.traceId}
       spanId={selected.spanId}
       span={span}
-      isLoading={isLoading}
-      traceSpans={traceSpans}
-      registeredTools={registeredTools}
-      mcpAppTools={mcpAppTools}
-      renderToolCall={renderToolCall}
-      input={input}
-      output={output}
-      onClose={() => selectSpan(selected.traceId, undefined)}
-    />
+      fallback={fallback}
+      className={className}
+      header={
+        <SpanDataPanel.Header
+          identity={<SpanDataPanel.Identity />}
+          actions={<SpanDataPanel.CloseButton onClose={() => selectSpan(selected.traceId, undefined)} />}
+        />
+      }
+    >
+      {children}
+    </SpanDataPanel>
   );
 }

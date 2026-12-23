@@ -4,10 +4,10 @@ import { TIMELINE_TICKS, TIMELINE_TRACK_PADDING } from '../utils/span-timeline';
 import { getOverallLatency } from '../utils/span-timing';
 import { getTimelineMarkersLayout } from '../utils/timeline-markers';
 import type { TraceStreamingTimings } from '../utils/timeline-markers';
+import type { SpanRowContext } from './span-rows';
 import { SpanRows } from './span-rows';
 import { SpanTimelineRow, TimelineGridlines } from './span-timeline-row';
 import { TimelineTimingRows } from './trace-span-timeline-markers';
-import { TraceSpanTreeLoading } from './trace-span-tree';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -22,7 +22,6 @@ export type TraceSpanTimelineProps = {
   hierarchicalSpans: UISpan[];
   onSpanClick: (id: string) => void;
   selectedSpanId?: string;
-  isLoading?: boolean;
   fadedTypes?: string[];
   expandedSpanIds?: string[];
   setExpandedSpanIds?: Dispatch<SetStateAction<string[]>>;
@@ -33,6 +32,8 @@ export type TraceSpanTimelineProps = {
   leadingSlot?: ReactNode;
   /** Adds a collapsed "Metrics" row above the spans, revealing a row per streaming timing. */
   streamingTimings?: TraceStreamingTimings;
+  /** Optional end-of-row cell, after the bar. Adds a trailing column sized to its widest cell. */
+  renderTrailing?: (ctx: SpanRowContext) => ReactNode;
 };
 
 /**
@@ -44,7 +45,6 @@ export function TraceSpanTimeline({
   hierarchicalSpans = [],
   onSpanClick,
   selectedSpanId,
-  isLoading,
   fadedTypes,
   expandedSpanIds,
   setExpandedSpanIds,
@@ -52,37 +52,44 @@ export function TraceSpanTimeline({
   revealSpanId,
   leadingSlot,
   streamingTimings,
+  renderTrailing,
 }: TraceSpanTimelineProps) {
-  if (isLoading) return <TraceSpanTreeLoading />;
-
   const overallLatency = getOverallLatency(hierarchicalSpans);
   const markers = getTimelineMarkersLayout(hierarchicalSpans, overallLatency, streamingTimings);
 
   return (
     <>
       {leadingSlot}
-      <div className="grid grid-cols-[minmax(12rem,2fr)_minmax(12rem,3fr)] content-start gap-y-px overflow-hidden py-1">
-        {/* Header row: empty name cell, then the axis on the same track as the bars. */}
-        <div />
-        <div className={TIMELINE_TRACK_PADDING}>
-          <div aria-label="Trace time axis" className="relative h-6 tabular-nums">
-            <TimelineGridlines />
-            {TIMELINE_TICKS.map((tick, index) => (
-              <Txt
-                tone="muted"
-                as="span"
-                variant="meta"
-                key={tick}
-                style={{ left: `${tick * 100}%` }}
-                // Each label sits just after its gridline; the last one lands in the track's right padding.
-                className={cn(
-                  'absolute top-0.5 px-1.5 whitespace-nowrap',
-                  index > 0 && index < TIMELINE_TICKS.length - 1 && 'hidden sm:inline',
-                )}
-              >
-                {formatTick(overallLatency * tick)}
-              </Txt>
-            ))}
+      <div
+        className={cn('grid content-start gap-y-px overflow-hidden py-1', {
+          'grid-cols-[minmax(12rem,2fr)_minmax(12rem,3fr)]': !renderTrailing,
+          'grid-cols-[minmax(12rem,2fr)_minmax(12rem,3fr)_auto]': !!renderTrailing,
+        })}
+      >
+        {/* Header row: empty name cell, then the axis on the same track as the bars (no trailing header). */}
+        <div className="col-span-full grid grid-cols-subgrid">
+          <div />
+          <div className={TIMELINE_TRACK_PADDING}>
+            <div aria-label="Trace time axis" className="relative h-6 tabular-nums">
+              <TimelineGridlines />
+              {TIMELINE_TICKS.map((tick, index) => (
+                <Txt
+                  tone="muted"
+                  as="span"
+                  variant="meta"
+                  wrap="nowrap"
+                  key={tick}
+                  style={{ left: `${tick * 100}%` }}
+                  // Each label sits just after its gridline; the last one lands in the track's right padding.
+                  className={cn(
+                    'absolute top-0.5 ml-1.5',
+                    index > 0 && index < TIMELINE_TICKS.length - 1 && 'hidden sm:inline',
+                  )}
+                >
+                  {formatTick(overallLatency * tick)}
+                </Txt>
+              ))}
+            </div>
           </div>
         </div>
         {markers && <TimelineTimingRows layout={markers} />}
@@ -95,7 +102,7 @@ export function TraceSpanTimeline({
           featuredSpanIds={featuredSpanIds}
           expandedSpanIds={expandedSpanIds}
           setExpandedSpanIds={setExpandedSpanIds}
-          renderRow={ctx => <SpanTimelineRow ctx={ctx} />}
+          renderRow={ctx => <SpanTimelineRow ctx={ctx} trailing={renderTrailing?.(ctx)} />}
         />
       </div>
     </>

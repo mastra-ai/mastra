@@ -49,7 +49,7 @@ export const VoiceCallPanel = ({ voiceCall }: VoiceCallPanelProps) => {
         </Txt>
       </div>
       {lastUserCaption && (
-        <Txt variant="caption" tone="muted" className="mt-2 truncate" data-testid="voice-caption-user">
+        <Txt variant="caption" tone="muted" truncate className="mt-2" data-testid="voice-caption-user">
           {lastUserCaption.text}
         </Txt>
       )}

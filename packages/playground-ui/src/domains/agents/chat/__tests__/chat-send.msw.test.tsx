@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import type { StreamParams } from '@mastra/client-js';
+import type { SendAgentMessageParams, StreamParams } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Memory } from '@mastra/memory';
@@ -12,7 +12,7 @@ import { http, HttpResponse } from 'msw';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatProvider } from '../chat-provider';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
@@ -170,4 +170,85 @@ describe('the send a chat hands out', () => {
       expect(billing.map(body => body.requestContext)).toEqual([expect.objectContaining({ team: 'billing' })]);
     },
   );
+});
+
+/** Serves the thread-signal routes and records each send-message body. */
+function serveThreadSignals(id: string) {
+  const bodies: SendAgentMessageParams[] = [];
+  server.use(
+    http.get(`${BASE_URL}/api/memory/config`, () => HttpResponse.json({ config: { lastMessages: 10 } })),
+    http.post(`${BASE_URL}/api/agents/${id}/threads/subscribe`, () => {
+      const body = new ReadableStream<Uint8Array>();
+      return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
+    }),
+    http.post(`${BASE_URL}/api/agents/${id}/send-message`, async ({ request }) => {
+      bodies.push((await request.json()) as SendAgentMessageParams);
+      return HttpResponse.json({ accepted: true, runId: 'run-1', signal: { id: 'signal-1' } });
+    }),
+  );
+  return bodies;
+}
+
+function SendOnce() {
+  const send = useChatSend();
+  return <button onClick={() => void send({ message: 'When should we meet?' })}>Ask</button>;
+}
+
+function renderThreadChat(agentId: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <MastraReactProvider baseUrl={BASE_URL}>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ChatProvider agentId={agentId} threadId="thread-1">
+            <SendOnce />
+          </ChatProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </MastraReactProvider>,
+  );
+}
+
+const stubBrowserTimeZone = (timeZone: () => string) => {
+  const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+    return { ...real.call(this), timeZone: timeZone() };
+  });
+};
+
+describe('the browser time zone on a chat send', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends the browser time zone as a message attribute', async () => {
+    stubBrowserTimeZone(() => 'Europe/Paris');
+    const bodies = serveThreadSignals('support');
+    renderThreadChat('support');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1), TURN);
+    const message = bodies[0]?.message as { attributes?: Record<string, unknown> } | undefined;
+    expect(message?.attributes).toEqual({ timeZone: 'Europe/Paris' });
+  });
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new RangeError('no zone');
+      },
+    ],
+    ['is empty', () => ''],
+  ])('sends no attributes when the browser zone lookup %s', async (_case, timeZone) => {
+    stubBrowserTimeZone(timeZone);
+    const bodies = serveThreadSignals('support');
+    renderThreadChat('support');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1), TURN);
+    expect(bodies[0]?.message).not.toHaveProperty('attributes');
+  });
 });

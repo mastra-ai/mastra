@@ -1,13 +1,12 @@
-import type { AddDatasetItemParams, DatasetItemToolMock } from '@mastra/client-js';
+import type { AddDatasetItemParams } from '@mastra/client-js';
+import { parseJsonOrTextField, parseObjectField, parseToolMocksField } from '../../utils/item-fields';
+import type { ItemFieldError, ItemJsonField } from '../../utils/item-fields';
 import { isToolStepType } from './trajectory-types';
 import type { ExpectedStep, TrajectoryOrdering, TrajectoryStepRow } from './trajectory-types';
 
-export type AddItemField = 'input' | 'groundTruth' | 'toolMocks' | 'requestContext' | 'expectedTrajectory';
+export type AddItemField = ItemJsonField;
 
-export interface AddItemError {
-  field: AddItemField;
-  message: string;
-}
+export type AddItemError = ItemFieldError;
 
 export interface AddItemDraft {
   /** JSON is sent parsed; anything else is sent as plain text. */
@@ -26,55 +25,14 @@ export interface AddItemDraft {
 
 export type AddItemParams = Omit<AddDatasetItemParams, 'datasetId'>;
 
-type JsonResult = { ok: true; value: unknown } | { ok: false };
-
-const parseJson = (raw: string): JsonResult => {
-  try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch {
-    return { ok: false };
-  }
-};
-
-/** Text that parses as JSON is sent as that value; any other text is sent as a string. */
-const parseJsonOrText = (raw: string): unknown => {
-  const parsed = parseJson(raw);
-  return parsed.ok ? parsed.value : raw;
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** Blank sends nothing; anything else must be a JSON object. */
-const parseOptionalObject = (raw: string): { ok: true; value?: Record<string, unknown> } | { ok: false } => {
-  if (!raw.trim()) return { ok: true };
-  const parsed = parseJson(raw);
-  if (!parsed.ok || !isRecord(parsed.value)) return { ok: false };
-  return { ok: true, value: parsed.value };
-};
-
-const isToolMock = (value: unknown): value is DatasetItemToolMock =>
-  isRecord(value) && typeof value.toolName === 'string' && isRecord(value.args);
-
-/** Blank sends nothing; anything else must be a JSON array of `{ toolName, args, output }` mocks. */
-function parseToolMocks(raw: string): { toolMocks?: DatasetItemToolMock[] } | { message: string } {
-  if (!raw.trim()) return {};
-  const parsed = parseJson(raw);
-  if (!parsed.ok) return { message: 'Tool mocks must be valid JSON' };
-  if (!Array.isArray(parsed.value)) return { message: 'Tool mocks must be a JSON array' };
-  if (!parsed.value.every(isToolMock))
-    return { message: 'Each tool mock needs a "toolName" string and an "args" object' };
-  return parsed.value.length > 0 ? { toolMocks: parsed.value } : {};
-}
-
 function toExpectedStep(row: TrajectoryStepRow, index: number): { step: ExpectedStep } | { message: string } {
   const label = `Step ${index + 1}`;
   const name = row.name.trim();
   if (!name) return { message: `${label} needs a name` };
 
   // Only tool steps have expected args; any other type parses blank and sends none.
-  const toolArgs = parseOptionalObject(isToolStepType(row.stepType) ? row.toolArgs : '');
-  if (!toolArgs.ok) return { message: `The expected args of ${label.toLowerCase()} must be a JSON object` };
+  const toolArgs = parseObjectField('expectedTrajectory', isToolStepType(row.stepType) ? row.toolArgs : '', label);
+  if ('error' in toolArgs) return { message: `The expected args of ${label.toLowerCase()} must be a JSON object` };
   const args = toolArgs.value ? { toolArgs: toolArgs.value } : {};
 
   // A prefilled row keeps its recorded details; the editor's name and args replace the recorded ones.
@@ -92,19 +50,21 @@ function toExpectedStep(row: TrajectoryStepRow, index: number): { step: Expected
 
 /** The request body for the dialog, or the first error with the field that owns it. Options that are off are left out. */
 export function buildAddItemPayload(draft: AddItemDraft): { params: AddItemParams } | { error: AddItemError } {
-  if (!draft.input.trim()) return { error: { field: 'input', message: 'Input is required' } };
-  const params: AddItemParams = { input: parseJsonOrText(draft.input) };
+  const input = parseJsonOrTextField('input', draft.input, 'Input', { required: true });
+  if ('error' in input) return input;
+  const params: AddItemParams = { input: input.value };
 
-  if (draft.groundTruth.trim()) params.groundTruth = parseJsonOrText(draft.groundTruth);
+  const groundTruth = parseJsonOrTextField('groundTruth', draft.groundTruth, 'Ground truth');
+  if ('error' in groundTruth) return groundTruth;
+  if (groundTruth.value !== undefined) params.groundTruth = groundTruth.value;
 
-  const toolMocks = parseToolMocks(draft.toolMocks);
-  if ('message' in toolMocks) return { error: { field: 'toolMocks', message: toolMocks.message } };
-  if (toolMocks.toolMocks) params.toolMocks = toolMocks.toolMocks;
+  const toolMocks = parseToolMocksField(draft.toolMocks);
+  if ('error' in toolMocks) return toolMocks;
+  if (toolMocks.value?.length) params.toolMocks = toolMocks.value;
 
   if (draft.requestContextEnabled) {
-    const requestContext = parseOptionalObject(draft.requestContext);
-    if (!requestContext.ok)
-      return { error: { field: 'requestContext', message: 'Request context must be a JSON object' } };
+    const requestContext = parseObjectField('requestContext', draft.requestContext, 'Request context');
+    if ('error' in requestContext) return requestContext;
     if (requestContext.value) params.requestContext = requestContext.value;
   }
 

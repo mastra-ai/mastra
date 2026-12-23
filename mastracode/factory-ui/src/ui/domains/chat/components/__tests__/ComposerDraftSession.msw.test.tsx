@@ -156,7 +156,7 @@ describe('Composer on a lazy user-session draft', () => {
     const { client } = renderDraft();
 
     const modelPicker = await screen.findByLabelText('Session model');
-    await waitFor(() => expect(modelPicker).toHaveAttribute('title', expect.stringContaining('gpt-4o-mini')));
+    await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
     await user.click(modelPicker);
     await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
     expect(modelPicker).toHaveAttribute('title', expect.stringContaining('gpt-5.4-mini'));
@@ -181,7 +181,7 @@ describe('Composer on a lazy user-session draft', () => {
       http.post(`${TEST_BASE_URL}/web/source-control/projects/${PROJECT_REPOSITORY_ID}/sessions`, () =>
         HttpResponse.json({ session: createdDraftSession('keep my prompt') }),
       ),
-      http.post(`${TEST_BASE_URL}/api/agent-controller/code/sessions/${SESSION_ID}/model`, () =>
+      http.put(`${TEST_BASE_URL}/web/config/session-model`, () =>
         HttpResponse.json({ error: 'Model unavailable' }, { status: 500 }),
       ),
     );
@@ -310,5 +310,42 @@ describe('Composer on a lazy user-session draft', () => {
     expect(message).toHaveValue('/nope try this');
     expect(sessionPosts).toBe(0);
     expect(preparation.controllerCreates).toBe(0);
+  });
+
+  it('takes typing while the draft waits on its Factory, and sends nothing until the Factory loads', async () => {
+    stubPreparingSession();
+    let loadFactory = () => {};
+    const factoryLoaded = new Promise<void>(resolve => {
+      loadFactory = resolve;
+    });
+    let sessionPosts = 0;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, async () => {
+        await factoryLoaded;
+        return HttpResponse.json({
+          project: {
+            id: FACTORY_ID,
+            name: 'Preparing',
+            repositories: [{ projectRepositoryId: PROJECT_REPOSITORY_ID }],
+          },
+        });
+      }),
+      http.post(`${TEST_BASE_URL}/web/source-control/projects/${PROJECT_REPOSITORY_ID}/sessions`, () => {
+        sessionPosts += 1;
+        return HttpResponse.json({ session: createdDraftSession('typed early') });
+      }),
+    );
+    const user = userEvent.setup();
+    renderDraft();
+
+    const message = await screen.findByRole('textbox', { name: 'Message' });
+    expect(message).toBeEnabled();
+    await user.type(message, 'typed early');
+    await user.keyboard('{Enter}');
+
+    expect(message).toHaveValue('typed early');
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(sessionPosts).toBe(0);
+    loadFactory();
   });
 });

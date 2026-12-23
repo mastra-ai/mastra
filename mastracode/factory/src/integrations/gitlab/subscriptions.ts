@@ -1,3 +1,5 @@
+import { UniqueViolationError } from '@mastra/core/storage';
+
 import type { IntegrationStorageHandle, IntegrationSubscription } from '../../storage/domains/integrations/base.js';
 
 export type GitLabSignalSubscriptionSource = 'auto-create-change-request' | 'explicit-tool';
@@ -69,47 +71,79 @@ export function mergeRequestUrl(host: string, projectPath: string, changeRequest
   return `https://${normalizeSubscriptionHost(host)}/${projectPath.replace(/^\/+|\/+$/g, '')}/-/merge_requests/${changeRequestId}`;
 }
 
+/**
+ * Whether a row is this organization's row for the session's thread. Same rule as GitHub: the
+ * unique index allows one row per target, session and thread, so `resourceId` stays out of the
+ * match, and the organization check keeps another organization's row out of reach.
+ */
 function sameSession(row: GitLabSignalSubscriptionRow, input: SubscribeToMergeRequestInput): boolean {
-  return (
-    row.orgId === input.orgId &&
-    row.sessionId === input.sessionId &&
-    row.resourceId === input.resourceId &&
-    row.threadId === input.threadId
-  );
+  return row.orgId === input.orgId && row.sessionId === input.sessionId && row.threadId === input.threadId;
 }
 
+/** This organization's row for the session's thread on the merge request, if any. */
+async function findSessionRow(
+  targetKey: string,
+  input: SubscribeToMergeRequestInput,
+  storage: GitLabSubscriptionStorage,
+): Promise<GitLabSignalSubscriptionRow | undefined> {
+  return (await storage.subscriptions.listByTarget(targetKey)).find(row => sameSession(row, input));
+}
+
+/** Mark a subscription `open` again when it was retired, and return it as open. */
+async function reopen(
+  row: GitLabSignalSubscriptionRow,
+  storage: GitLabSubscriptionStorage,
+): Promise<GitLabSignalSubscriptionRow> {
+  if (row.status !== 'open') await storage.subscriptions.updateStatus(row.id, 'open');
+  return { ...row, status: 'open' };
+}
+
+/**
+ * Subscribe a session's thread to a merge request, returning its one row for that merge request,
+ * reopened when it was retired. A row recorded under another resource keeps that resource. A
+ * concurrent call for the same session and thread loses on the unique index and returns the row
+ * the other call created. Throws the `UniqueViolationError` when the conflicting row belongs to
+ * another organization.
+ */
 export async function subscribeToMergeRequest(
   input: SubscribeToMergeRequestInput,
   storage: GitLabSubscriptionStorage,
 ): Promise<GitLabSignalSubscriptionRow> {
   const targetKey = mergeRequestTargetKey(input);
-  const existing = (await storage.subscriptions.listByTarget(targetKey)).find(row => sameSession(row, input));
-  if (existing) {
-    if (existing.status !== 'open') await storage.subscriptions.updateStatus(existing.id, 'open');
-    return { ...existing, status: 'open' };
-  }
+  const existing = await findSessionRow(targetKey, input, storage);
+  if (existing) return reopen(existing, storage);
 
-  return storage.subscriptions.create({
-    orgId: input.orgId,
-    targetKey,
-    sessionId: input.sessionId,
-    resourceId: input.resourceId,
-    threadId: input.threadId,
-    status: 'open',
-    data: {
-      host: normalizeSubscriptionHost(input.host),
-      projectId: input.projectId,
-      projectPath: input.projectPath,
-      projectRepositoryId: input.projectRepositoryId,
-      installationExternalId: input.installationExternalId,
-      changeRequestId: input.changeRequestId,
-      ownerId: input.ownerId,
-      source: input.source,
-      subscribedByUserId: input.subscribedByUserId ?? null,
-    },
-  });
+  try {
+    return await storage.subscriptions.create({
+      orgId: input.orgId,
+      targetKey,
+      sessionId: input.sessionId,
+      resourceId: input.resourceId,
+      threadId: input.threadId,
+      status: 'open',
+      data: {
+        host: normalizeSubscriptionHost(input.host),
+        projectId: input.projectId,
+        projectPath: input.projectPath,
+        projectRepositoryId: input.projectRepositoryId,
+        installationExternalId: input.installationExternalId,
+        changeRequestId: input.changeRequestId,
+        ownerId: input.ownerId,
+        source: input.source,
+        subscribedByUserId: input.subscribedByUserId ?? null,
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof UniqueViolationError)) throw error;
+    // A concurrent call inserted the row after our lookup. When the conflicting row belongs to
+    // another organization (a forged session id) the lookup misses and the violation propagates.
+    const winner = await findSessionRow(targetKey, input, storage);
+    if (!winner) throw error;
+    return reopen(winner, storage);
+  }
 }
 
+/** Delete this organization's row for the session's thread, whatever resource it was recorded under. */
 export async function unsubscribeFromMergeRequest(
   input: SubscribeToMergeRequestInput,
   storage: GitLabSubscriptionStorage,

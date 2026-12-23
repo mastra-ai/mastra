@@ -1,7 +1,7 @@
 import type { GetAgentResponse } from '@mastra/client-js';
 import { useId } from 'react';
 import { Button } from '@/ds/components/Button';
-import { CardDescription, CardTitle } from '@/ds/components/Card';
+import { CardTitle } from '@/ds/components/Card';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Txt } from '@/ds/components/Txt';
 import { ToolsIcon } from '@/ds/icons/ToolsIcon';
@@ -57,11 +57,13 @@ export function AgentToolsDetails({ agentName, tools }: AgentToolsDetailsProps) 
           >
             {toolEntries.map(([toolKey, tool]) => (
               <li key={toolKey} className="grid gap-1">
-                <Txt as="span" variant="column" tone="ink" className="overflow-wrap-anywhere">
+                <Txt as="span" variant="column" tone="ink" wrap="anywhere">
                   {tool.id || toolKey}
                 </Txt>
                 {tool.description ? (
-                  <CardDescription className="overflow-wrap-anywhere">{tool.description}</CardDescription>
+                  <Txt variant="caption" tone="muted" wrap="anywhere">
+                    {tool.description}
+                  </Txt>
                 ) : null}
               </li>
             ))}

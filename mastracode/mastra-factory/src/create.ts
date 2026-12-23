@@ -25,6 +25,8 @@ import { canScaffoldInto, cloneTemplate, renameProject } from './utils/clone.js'
 import { detectPackageManager, getInstallArgs } from './utils/pm.js';
 import { pinMastraPackages, versionTagForAnalytics } from './utils/versions.js';
 
+const FACTORY_KEY_PERMISSIONS = ['org:read', 'org:write', 'integrations:write'];
+
 export const PLATFORM_TEMPLATE_REPO = 'https://github.com/mastra-ai/template-factory';
 export const SELF_HOSTED_TEMPLATE_REPO = 'https://github.com/mastra-ai/template-factory-self-hosted';
 
@@ -382,6 +384,7 @@ async function runPlatformProvisioning({
         token,
         orgId,
         keyName: `create-factory: ${projectName}`,
+        permissions: FACTORY_KEY_PERMISSIONS,
       });
       keySpinner.stop('Platform API key created.');
     } catch (err) {

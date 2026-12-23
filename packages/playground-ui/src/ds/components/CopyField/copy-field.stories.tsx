@@ -3,7 +3,7 @@ import { ThemeProvider } from '../ThemeProvider';
 import { CopyField } from './copy-field';
 
 const meta: Meta<typeof CopyField> = {
-  title: 'Composite/CopyField',
+  title: 'Design System/Composite/CopyField',
   component: CopyField,
   parameters: { layout: 'padded' },
   decorators: [

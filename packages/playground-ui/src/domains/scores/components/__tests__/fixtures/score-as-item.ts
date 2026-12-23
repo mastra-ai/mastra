@@ -1,11 +1,9 @@
-import type { ComponentProps } from 'react';
+import type { ScoreDataPanelDatasetDialogArgs } from '../../score-data-panel-view';
 
-import type { ScoreAsItemDialog } from '../../score-as-item-dialog';
-
-type ScoreAsItemDialogScore = NonNullable<ComponentProps<typeof ScoreAsItemDialog>['score']>;
+type ScoreAsItemDialogScore = ScoreDataPanelDatasetDialogArgs['score'];
 
 export function createScore(input: unknown, output: unknown): ScoreAsItemDialogScore {
-  const timestamp = new Date('2026-07-16T12:00:00.000Z');
+  const timestamp = '2026-07-16T12:00:00.000Z';
 
   return {
     id: 'score-1',

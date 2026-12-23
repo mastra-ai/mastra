@@ -26,7 +26,7 @@ import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import type { WorkflowRunState } from '../../../workflows/types';
-import { Agent } from '../../agent';
+import { Agent, AGENT_RESUME_CLAIM_STALE_MS } from '../../agent';
 import { MessageList } from '../../message-list';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
@@ -403,6 +403,183 @@ describe('Resume API', () => {
         id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
         message: 'No registry entry found for run missing-cold-run. Cannot resume.',
       });
+    });
+
+    it.each([true, false])('finishes a run the plain engine suspended (approved: %s)', async approved => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const config = {
+        id: 'moved-to-durable-agent',
+        name: 'Moved To Durable Agent',
+        instructions: 'Test resuming across engines',
+        tools: {
+          gated: createTool({
+            id: 'gated',
+            description: 'Needs approval',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute,
+          }),
+        },
+      };
+      const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+      void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+      const suspended = await plainAgent.stream('Go');
+      await suspended.consumeStream();
+      expect((await plainAgent.listSuspendedRuns()).total).toBe(1);
+
+      const durableAgent = createDurableAgent({
+        agent: new Agent({ ...config, model: createTextModel('Done') as LanguageModelV2 }),
+        pubsub,
+      });
+      void new Mastra({ agents: { agent: durableAgent }, storage, logger: false });
+      const resumed = await durableAgent.resumeStream({ approved }, { runId: suspended.runId });
+      expect(await resumed.text).toContain('Done');
+      expect(execute).toHaveBeenCalledTimes(approved ? 1 : 0);
+      expect((await durableAgent.listSuspendedRuns()).total).toBe(0);
+
+      await expect(durableAgent.resumeStream({ approved }, { runId: suspended.runId })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+      });
+    });
+
+    it('refuses a run the plain engine suspended for another agent', async () => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const tools = {
+        gated: createTool({
+          id: 'gated',
+          description: 'Needs approval',
+          inputSchema: z.object({}),
+          requireApproval: true,
+          execute,
+        }),
+      };
+      const owner = new Agent({
+        id: 'plain-run-owner',
+        name: 'Plain Run Owner',
+        instructions: 'Test plain run ownership',
+        model: createSuspendingToolModel('gated', {}) as LanguageModelV2,
+        tools,
+      });
+      void new Mastra({ agents: { owner }, storage, logger: false });
+      const suspended = await owner.stream('Go');
+      await suspended.consumeStream();
+
+      const other = createDurableAgent({
+        agent: new Agent({
+          id: 'other-durable-agent',
+          name: 'Other Durable Agent',
+          instructions: 'Test plain run ownership',
+          model: createTextModel('Done') as LanguageModelV2,
+          tools,
+        }),
+        pubsub,
+      });
+      void new Mastra({ agents: { other }, storage, logger: false });
+      await expect(other.resumeStream({ approved: true }, { runId: suspended.runId })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+      });
+      expect(execute).not.toHaveBeenCalled();
+      expect((await owner.listSuspendedRuns()).total).toBe(1);
+    });
+
+    it.each([
+      ['takes over', 'whose process died', AGENT_RESUME_CLAIM_STALE_MS + 1_000],
+      ['refuses', 'that may still be starting', 0],
+    ])(
+      '%s a plain resume %s',
+      async (outcome, _claim, claimAge) => {
+        const storage = new InMemoryStore();
+        const execute = vi.fn(async () => ({ ok: true }));
+        const config = {
+          id: 'claimed-plain-run-agent',
+          name: 'Claimed Plain Run Agent',
+          instructions: 'Test claimed plain runs',
+          tools: {
+            gated: createTool({
+              id: 'gated',
+              description: 'Needs approval',
+              inputSchema: z.object({}),
+              requireApproval: true,
+              execute,
+            }),
+          },
+        };
+        const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+        void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+        const suspended = await plainAgent.stream('Go');
+        await suspended.consumeStream();
+        const claimedAt = Date.now() - claimAge;
+        const workflows = (await storage.getStore('workflows'))!;
+        await workflows.updateWorkflowState({
+          workflowName: 'agentic-loop',
+          runId: suspended.runId,
+          opts: {
+            status: 'pending',
+            expectedStatus: 'suspended',
+            resumeClaimedAt: claimedAt,
+            resumeClaimIntent: { claimedAt, toolCallId: undefined, resumeData: { approved: true } },
+          },
+        });
+
+        const agent = createDurableAgent({
+          agent: new Agent({ ...config, model: createTextModel('Done') as LanguageModelV2 }),
+          pubsub,
+        });
+        void new Mastra({ agents: { agent }, storage, logger: false });
+        const resumed = agent.resumeStream({ approved: true }, { runId: suspended.runId });
+        if (outcome === 'refuses') {
+          await expect(resumed).rejects.toMatchObject({ id: 'AGENT_RESUME_ALREADY_CLAIMED' });
+          expect(execute).not.toHaveBeenCalled();
+        } else {
+          expect(await (await resumed).text).toContain('Done');
+          expect(execute).toHaveBeenCalledTimes(1);
+        }
+      },
+      30_000,
+    );
+
+    it('finishes a run the plain engine suspended that needs a second approval', async () => {
+      const storage = new InMemoryStore();
+      const execute = vi.fn(async () => ({ ok: true }));
+      const config = {
+        id: 'second-approval-agent',
+        name: 'Second Approval Agent',
+        instructions: 'Test resuming across engines twice',
+        tools: {
+          gated: createTool({
+            id: 'gated',
+            description: 'Needs approval',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute,
+          }),
+        },
+      };
+      const plainAgent = new Agent({ ...config, model: createSuspendingToolModel('gated', {}) as LanguageModelV2 });
+      void new Mastra({ agents: { agent: plainAgent }, storage, logger: false });
+      const suspended = await plainAgent.stream('Go');
+      await suspended.consumeStream();
+
+      const moveToDurable = (model: MockLanguageModelV2) => {
+        const agent = createDurableAgent({ agent: new Agent({ ...config, model: model as LanguageModelV2 }), pubsub });
+        void new Mastra({ agents: { agent }, storage, logger: false });
+        return agent;
+      };
+      const first = await moveToDurable(createSuspendingToolModel('gated', {})).resumeStream(
+        { approved: true },
+        { runId: suspended.runId },
+      );
+      await first.consumeStream();
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      const second = moveToDurable(createTextModel('Done'));
+      expect((await second.listSuspendedRuns()).total).toBe(1);
+      const finished = await second.resumeStream({ approved: true }, { runId: suspended.runId });
+      expect(await finished.text).toContain('Done');
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect((await second.listSuspendedRuns()).total).toBe(0);
     });
 
     it('does not rehydrate a persisted run owned by another agent', async () => {
@@ -1325,7 +1502,7 @@ describe('Observe API', () => {
         outputProcessors: [{ id: 'private-processor', processOutputStream }],
         returnScorerData: true,
       });
-      const entry = globalRunRegistry.get(runId)!;
+      const entry = globalRunRegistry.get(runId, mastra)!;
       entry.messageList!.add({ role: 'assistant', content: 'Private producer answer' }, 'response');
       const resolveProcessors = vi.spyOn(baseAgent, 'listOutputProcessors');
       const subscribe = vi.spyOn(producer.pubsub, 'subscribeWithReplay');
@@ -1342,7 +1519,7 @@ describe('Observe API', () => {
         expect(processOutputStream).not.toHaveBeenCalled();
         expect(subscribe).not.toHaveBeenCalled();
         expect(observer.runRegistry.has(runId)).toBe(false);
-        expect(globalRunRegistry.get(runId)).toBe(entry);
+        expect(globalRunRegistry.get(runId, mastra)).toBe(entry);
         expect(entry.requestContext).toBe(requestContext);
 
         const ownerResult = await producer.observe(runId);
@@ -1366,7 +1543,7 @@ describe('Observe API', () => {
       } finally {
         unexpectedResult?.detach();
         producer.runRegistry.cleanup(runId);
-        globalRunRegistry.delete(runId);
+        globalRunRegistry.delete(runId, mastra);
         resolveProcessors.mockRestore();
         subscribe.mockRestore();
       }
@@ -1397,7 +1574,7 @@ describe('Observe API', () => {
           outputProcessors: [processor],
           returnScorerData: true,
         });
-        const entry = globalRunRegistry.get(runId)!;
+        const entry = globalRunRegistry.get(runId, mastra)!;
         expect(entry.agentId).toBe(producer.id);
         expect(producer.runRegistry.get(runId)?.agentId).toBe(producer.id);
         if (identity === 'legacy') delete entry.agentId;
@@ -1432,7 +1609,7 @@ describe('Observe API', () => {
         } finally {
           result.detach();
           producer.runRegistry.cleanup(runId);
-          globalRunRegistry.delete(runId);
+          globalRunRegistry.delete(runId, mastra);
           resolveProcessors.mockRestore();
         }
       },

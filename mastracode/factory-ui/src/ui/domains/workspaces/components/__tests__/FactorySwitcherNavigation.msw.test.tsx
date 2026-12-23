@@ -48,6 +48,21 @@ async function switchToNextFactory(expectedLocation: string) {
 }
 
 describe('Factory switch navigation', () => {
+  describe('when only one factory is available', () => {
+    it('shows the factory name without a selector', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+          HttpResponse.json({ projects: [factorySwitcherProjects[0]] }),
+        ),
+      );
+
+      renderFactorySwitcher('/factories/factory-current/work');
+
+      expect(await screen.findByText('Current Factory')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Select factory' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('when switching from a factory board tab', () => {
     it.each([
       {

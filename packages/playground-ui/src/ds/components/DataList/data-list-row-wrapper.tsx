@@ -1,7 +1,8 @@
 import { forwardRef } from 'react';
 import type { ComponentPropsWithoutRef, KeyboardEvent, MouseEvent } from 'react';
 import { DataListRowWrapperContext } from './data-list-row-wrapper-context';
-import { dataListRowOuterStyles, dataListRowStateStyles } from './shared';
+import { dataListOwnTracksRowStyles, dataListRowOuterStyles, dataListRowStateStyles } from './shared';
+import type { DataListRowTracks } from './shared';
 import { focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -14,6 +15,20 @@ export type DataListRowWrapperProps = ComponentPropsWithoutRef<'div'> & {
    * `event.stopPropagation()` on their click.
    */
   onSelectRow?: () => void;
+  /**
+   * A change to the row is in flight (a move, an update): the row dims and shows a wait cursor until it settles.
+   * Sets `aria-busy`.
+   */
+  pending?: boolean;
+  /**
+   * The row the page was opened for (a deep link): a ring draws the eye to it. Exposed as `data-highlighted`.
+   */
+  highlighted?: boolean;
+  /**
+   * `own` lays the row's cells on its own tracks, set with `[--data-list-row-columns:…]` in `className`, instead
+   * of the list's `columns`; see `DataListRowTracks`. Defaults to `list`.
+   */
+  tracks?: DataListRowTracks;
 };
 
 /**
@@ -29,7 +44,10 @@ export type DataListRowWrapperProps = ComponentPropsWithoutRef<'div'> & {
  * same in wrapped and standalone rows.
  */
 export const DataListRowWrapper = forwardRef<HTMLDivElement, DataListRowWrapperProps>(
-  ({ children, className, onSelectRow, onClick, onKeyDown, tabIndex, ...rest }, ref) => {
+  (
+    { children, className, onSelectRow, onClick, onKeyDown, tabIndex, pending, highlighted, tracks = 'list', ...rest },
+    ref,
+  ) => {
     const isSelectable = onSelectRow !== undefined;
 
     const handleClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -56,12 +74,18 @@ export const DataListRowWrapper = forwardRef<HTMLDivElement, DataListRowWrapperP
           ref={ref}
           tabIndex={tabIndex ?? (isSelectable ? 0 : undefined)}
           className={cn(
-            'grid grid-cols-subgrid gap-0',
+            tracks === 'list' && 'grid grid-cols-subgrid gap-0',
             ...dataListRowOuterStyles,
             ...dataListRowStateStyles,
+            // After the outer styles: an own-tracks row is taller than a list row.
+            tracks === 'own' && dataListOwnTracksRowStyles,
             isSelectable && cn('cursor-pointer', focusRingInset),
+            pending && 'cursor-wait opacity-70',
+            highlighted && 'ring-2 ring-warning-indicator/60 ring-offset-2 ring-offset-background',
             className,
           )}
+          aria-busy={pending || undefined}
+          data-highlighted={highlighted || undefined}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
           {...rest}

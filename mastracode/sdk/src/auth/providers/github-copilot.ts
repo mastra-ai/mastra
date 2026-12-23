@@ -10,12 +10,14 @@
  *   - `access`  holds the short-lived Copilot bearer token (~30 minutes).
  *   - `expires` is the Copilot bearer expiry (ms epoch, with a 5-minute safety buffer).
  *   - `enterpriseUrl` is the GitHub Enterprise hostname, or undefined for github.com.
+ *   - `login` is the GitHub login the subscription belongs to, read at sign-in (github.com only).
  */
 
 import type { OAuthCredentials, OAuthLoginCallbacks, OAuthProviderInterface } from '../types.js';
 
 export type GitHubCopilotCredentials = OAuthCredentials & {
   enterpriseUrl?: string;
+  login?: string;
 };
 
 const decode = (s: string): string => atob(s);
@@ -111,6 +113,21 @@ export function getGitHubCopilotBaseUrl(token?: string, enterpriseDomain?: strin
   }
   if (enterpriseDomain) return `https://copilot-api.${enterpriseDomain}`;
   return 'https://api.individual.githubcopilot.com';
+}
+
+/** The GitHub login behind a github.com OAuth token, or undefined when GitHub can't say. */
+async function fetchGitHubLogin(githubToken: string, signal?: AbortSignal): Promise<string | undefined> {
+  try {
+    const response = await fetch('https://api.github.com/user', {
+      headers: { Authorization: `Bearer ${githubToken}`, Accept: 'application/vnd.github+json' },
+      signal: requestSignal(signal),
+    });
+    if (!response.ok) return undefined;
+    const user = (await response.json()) as { login?: unknown };
+    return typeof user.login === 'string' && user.login.length > 0 ? user.login : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchJson(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
@@ -297,7 +314,8 @@ export async function pollGitHubCopilotDeviceLogin(
     const githubAccessToken = (raw as DeviceTokenSuccessResponse).access_token;
     options?.onProgress?.('Fetching Copilot token...');
     const credentials = await refreshGitHubCopilotToken(githubAccessToken, pending.enterpriseDomain, options?.signal);
-    return { status: 'complete', credentials };
+    const login = pending.enterpriseDomain ? undefined : await fetchGitHubLogin(githubAccessToken, options?.signal);
+    return { status: 'complete', credentials: login ? { ...credentials, login } : credentials };
   }
 
   if (raw && typeof raw === 'object' && typeof (raw as DeviceTokenErrorResponse).error === 'string') {
@@ -545,7 +563,8 @@ export const githubCopilotOAuthProvider: OAuthProviderInterface = {
 
   async refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
     const creds = credentials as GitHubCopilotCredentials;
-    return refreshGitHubCopilotToken(creds.refresh, creds.enterpriseUrl);
+    const refreshed = await refreshGitHubCopilotToken(creds.refresh, creds.enterpriseUrl);
+    return creds.login ? { ...refreshed, login: creds.login } : refreshed;
   },
 
   getApiKey(credentials: OAuthCredentials): string {
@@ -553,29 +572,18 @@ export const githubCopilotOAuthProvider: OAuthProviderInterface = {
   },
 
   /**
-   * The stored refresh token is the long-lived GitHub OAuth token — use it to
-   * resolve the account's GitHub login for the account manager. Enterprise
-   * tokens don't work against api.github.com, which just falls through to the
-   * label prompt/default.
+   * The GitHub login kept at sign-in. Credentials stored before it was kept
+   * resolve it with the long-lived GitHub OAuth token (the refresh token).
    */
   async getAccountLabel(credentials: OAuthCredentials): Promise<string | undefined> {
-    // Enterprise credentials authenticate against the enterprise host, not
-    // GitHub.com — sending that token to api.github.com would disclose it.
-    // Enterprise accounts fall through to the label prompt/default instead.
-    if ((credentials as GitHubCopilotCredentials).enterpriseUrl) return undefined;
-    try {
-      const response = await fetch('https://api.github.com/user', {
-        headers: {
-          Authorization: `Bearer ${credentials.refresh}`,
-          Accept: 'application/vnd.github+json',
-        },
-        signal: requestSignal(),
-      });
-      if (!response.ok) return undefined;
-      const user = (await response.json()) as { login?: unknown };
-      return typeof user.login === 'string' && user.login.length > 0 ? user.login : undefined;
-    } catch {
-      return undefined;
-    }
+    const creds = credentials as GitHubCopilotCredentials;
+    // Enterprise tokens authenticate against the enterprise host, not GitHub.com:
+    // sending one to api.github.com would disclose it.
+    if (creds.login || creds.enterpriseUrl) return creds.login;
+    return fetchGitHubLogin(creds.refresh);
+  },
+
+  getAccountOwner(credentials: OAuthCredentials): string | undefined {
+    return (credentials as GitHubCopilotCredentials).login;
   },
 };

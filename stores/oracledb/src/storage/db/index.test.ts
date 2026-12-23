@@ -1,7 +1,7 @@
 import { TABLE_MESSAGES, TABLE_SCHEMAS, TABLE_THREADS } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
-import { OracleDB } from '.';
+import { OracleDB } from './index';
 
 function createDb(connectionOverrides: Record<string, unknown> = {}) {
   const connection = {

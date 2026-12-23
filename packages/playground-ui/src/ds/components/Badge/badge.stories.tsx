@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Badge } from './Badge';
 import type { BadgeProps } from './Badge';
+import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 import { IconExclamationCircle } from '@/ds/icons/central/IconExclamationCircle';
@@ -11,7 +12,7 @@ import { IconTag } from '@/ds/icons/central/IconTag';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Elements/Badge',
+  title: 'Design System/Elements/Badge',
   component: Badge,
   parameters: {
     layout: 'centered',
@@ -69,7 +70,7 @@ export const StyleComparison: Story = {
     layout: 'padded',
   },
   render: () => (
-    <div className="mx-auto grid w-full max-w-3xl items-start gap-10 py-4 md:grid-cols-2">
+    <div className="mx-auto grid w-full max-w-3xl items-start gap-8 py-4 md:grid-cols-2">
       {comparisonGroups.map(group => (
         <section key={group.label} className="flex min-w-0 flex-col gap-4 md:first:col-span-2">
           <h2 className="text-subheading text-foreground">{group.label}</h2>
@@ -141,6 +142,41 @@ export const Emphasis: Story = {
           Cyan subtle
         </Badge>
       </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge emphasis="outline">Neutral outline</Badge>
+        <Badge variant="success" emphasis="outline">
+          Success outline
+        </Badge>
+        <Badge variant="purple" emphasis="outline">
+          Purple outline
+        </Badge>
+      </div>
+    </div>
+  ),
+};
+
+/** `pill` for a count, a place or a label chip; `dotColor` paints a label's own colour, here a user-picked hex. */
+export const ShapeAndDot: Story = {
+  render: () => (
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge size="xs" emphasis="subtle" shape="pill" numeric>
+        3
+      </Badge>
+      <Badge size="xs" emphasis="subtle" shape="pill" numeric>
+        2/5
+      </Badge>
+      <Badge shape="pill" numeric>
+        4/10
+      </Badge>
+      <Badge size="sm" emphasis="outline" shape="pill">
+        review
+      </Badge>
+      <Badge size="sm" emphasis="outline" shape="pill" indicator="dot" dotColor="#e5484d">
+        bug
+      </Badge>
+      <Badge size="sm" emphasis="outline" shape="pill" indicator="dot" dotColor="#7c66dc">
+        design-system
+      </Badge>
     </div>
   ),
 };
@@ -169,6 +205,39 @@ export const Sizes: Story = {
           With icon
         </Badge>
       </div>
+    </div>
+  ),
+};
+
+/**
+ * `numeric` holds figures still as they change, `wrap` lets a long value break onto more lines, and `interactive`
+ * tints the badge on hover when it is the face of a control. A badge keeps its own case inside an uppercase heading.
+ */
+export const Behaviours: Story = {
+  render: () => (
+    <div className="flex w-64 flex-col items-start gap-3">
+      <div className="flex gap-2">
+        <Badge size="sm" numeric>
+          v11
+        </Badge>
+        <Badge size="sm" numeric>
+          v88
+        </Badge>
+      </div>
+      <Badge wrap indicator="dot" className="min-w-0">
+        {'{"lastMessages":20,"semanticRecall":{"topK":3,"messageRange":2},"workingMemory":true}'}
+      </Badge>
+      <button type="button" className="flex rounded-[7px]">
+        <Badge variant="neutral" emphasis="subtle" size="sm" interactive>
+          Signal id 7f3a2c
+        </Badge>
+      </button>
+      <Txt as="h3" variant="eyebrow" tone="muted">
+        Anthropic{' '}
+        <Badge variant="success" size="xs">
+          Recommended
+        </Badge>
+      </Txt>
     </div>
   ),
 };

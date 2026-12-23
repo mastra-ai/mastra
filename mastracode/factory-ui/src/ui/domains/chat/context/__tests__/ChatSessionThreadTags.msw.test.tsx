@@ -1,13 +1,14 @@
 import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../RouterSessionHost';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import { FACTORY_ID, SESSION_ID, stubPreparingSession } from '../../components/__tests__/composer-session-test-fixture';
 import { ChatSessionConfigProvider } from '../ChatSessionProvider';
-import { useChatSessionContext } from '../useChatSessionContext';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 function SessionAddress() {
   const { resourceId, threadTags } = useChatSessionContext();
@@ -36,16 +37,18 @@ function renderSession(resourceId: string) {
   );
   renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/user/threads/${SESSION_ID}`]}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/user/threads/:threadId"
-          element={
-            <ChatSessionConfigProvider threadId={SESSION_ID} userScoped>
-              <SessionAddress />
-            </ChatSessionConfigProvider>
-          }
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/user/threads/:threadId"
+            element={
+              <ChatSessionConfigProvider threadId={SESSION_ID} userScoped>
+                <SessionAddress />
+              </ChatSessionConfigProvider>
+            }
+          />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }

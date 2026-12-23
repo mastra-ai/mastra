@@ -46,6 +46,20 @@ describe('Steps', () => {
     expect(screen.getAllByLabelText('Done')).toHaveLength(1);
   });
 
+  it('marks the current step for assistive tech', () => {
+    render(
+      <Steps>
+        <Steps.Step title="Basics" done />
+        <Steps.Step title="Tools" current />
+        <Steps.Step title="Done" />
+      </Steps>,
+    );
+
+    const items = screen.getAllByRole('listitem');
+    expect(items[1]?.getAttribute('aria-current')).toBe('step');
+    expect(items[0]?.getAttribute('aria-current')).toBeNull();
+  });
+
   it('renders the description, action and content it is given', () => {
     render(
       <Steps>

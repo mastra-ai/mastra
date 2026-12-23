@@ -2,12 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
+import { format, resolveConfig } from 'prettier';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { planHandwrittenTools, writeProvider } from '../../scripts/generate-provider.js';
 import type { GeneratedTool, ToolRegistration } from '../../scripts/generate-provider.js';
 import { listInstalledProviderIds, providerDir, readManifest, readManifestIn } from '../../scripts/provider-utils.js';
 import type { ProviderManifest } from '../../scripts/provider-utils.js';
+import { templatePinFor } from '../../scripts/templates-config.js';
 import { PROVIDERS } from '../providers/index.js';
 
 // Lets a test make the rename that publishes a regenerated provider fail.
@@ -48,11 +50,49 @@ describe('regenerating a provider', () => {
   it.each(generated)('keeps every tool $localId registers today', ({ localId, manifest }) => {
     const tools = generatedTools(localId, manifest);
     const { handwrittenTools } = planHandwrittenTools(providerDir(localId), localId, tools);
-    const registration = PROVIDERS.find(provider => provider.integrationId === localId);
+    const providerKey = localId === 'twitter-v2' ? 'x' : localId;
+    const registration = PROVIDERS.find(provider => provider.integrationId === providerKey);
     if (!registration || !('createTools' in registration)) throw new Error(`${localId} is not a registered toolset`);
 
     const planned = [...tools, ...handwrittenTools].map(tool => tool.key).sort();
     expect(planned).toEqual(Object.keys(registration.createTools()).sort());
+  });
+
+  it('preserves the X catalogue key and existing tool names when regenerating Twitter', async () => {
+    const localId = 'twitter-v2';
+    const manifest = readManifest(localId)!;
+    const root = mkdtempSync(resolve(tmpdir(), 'connect-x-registration-'));
+    const outputDir = resolve(root, localId);
+    try {
+      await writeProvider({
+        outputDir,
+        providerId: manifest.providerId,
+        localId,
+        templateSha: manifest.templateSha,
+        pin: templatePinFor(localId),
+        tools: generatedTools(localId, manifest).map(tool => ({
+          ...tool,
+          source: readFileSync(resolve(providerDir(localId), 'tools', `${tool.slug}.ts`), 'utf8'),
+        })),
+        skippedActions: manifest.skippedActions,
+      });
+      const formatting = { ...(await resolveConfig(resolve(providerDir(localId), 'index.ts'))), parser: 'typescript' };
+      const registration = await format(readFileSync(resolve(outputDir, 'index.ts'), 'utf8'), formatting);
+      expect(registration).toContain("integrationId: 'x'");
+      expect(registration).toContain("envVar: 'MASTRA_X_CONNECTION_ID'");
+      expect(registration).not.toContain('aliasIntegrationIds');
+      expect(registration).toBe(readFileSync(resolve(providerDir(localId), 'index.ts'), 'utf8'));
+      const toolKeys = [
+        ...readFileSync(resolve(outputDir, 'tools.ts'), 'utf8').matchAll(/^\s+(twitter_v2_\w+):/gm),
+      ].map(match => match[1]);
+      expect(toolKeys.sort()).toEqual(
+        generatedTools(localId, manifest)
+          .map(tool => tool.key)
+          .sort(),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps the Zendesk tools no template covers', () => {

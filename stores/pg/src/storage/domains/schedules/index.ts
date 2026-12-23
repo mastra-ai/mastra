@@ -24,6 +24,7 @@ import { parseSchemaName, schemaNamePrefix } from '../../../shared/schema-name';
 import type { DbClient } from '../../client';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { resolveTargets, runPrune } from '../../retention';
 
@@ -53,13 +54,34 @@ function toNumber(val: unknown): number {
   return Number(val);
 }
 
+/**
+ * Root rows keep the public id as their `id`, exactly as before tenants. A
+ * tenant's row gets a random `id` and keeps its public id in `tenant_key`, unique
+ * per tenant, so tenant ids never collide with root ids (including ids saved
+ * before this release) or with another tenant's.
+ */
+function publicId(row: Record<string, any>): string {
+  return String(row.tenant_key ?? row.id);
+}
+
+/**
+ * Columns this store owns, so tables gain them even when an older
+ * `@mastra/core` (whose schemas predate tenants) is installed.
+ */
+const TENANT_COLUMNS = {
+  tenant_id: { type: 'text', nullable: true },
+  tenant_key: { type: 'text', nullable: true },
+} as const;
+const SCHEDULES_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULES], ...TENANT_COLUMNS };
+const TRIGGERS_SCHEMA = { ...TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS], ...TENANT_COLUMNS };
+
 function rowToSchedule(row: Record<string, any>): Schedule {
   const target = parseJson<ScheduleTarget>(row.target);
   if (!target) {
     throw new Error(`Schedule row ${row.id} has invalid target`);
   }
   const schedule: Schedule = {
-    id: String(row.id),
+    id: publicId(row),
     target: normalizeScheduleTarget(target),
     cron: String(row.cron),
     status: String(row.status) as ScheduleStatus,
@@ -76,12 +98,13 @@ function rowToSchedule(row: Record<string, any>): Schedule {
   if (row.owner_id != null) schedule.ownerId = String(row.owner_id);
   if (row.run_at != null) schedule.runAt = Number(row.run_at);
   if (row.end_at != null) schedule.endAt = Number(row.end_at);
+  if (row.tenant_id != null) schedule.tenantId = String(row.tenant_id);
   return schedule;
 }
 
 function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   const trigger: ScheduleTrigger = {
-    id: row.id != null ? String(row.id) : undefined,
+    id: row.id != null ? publicId(row) : undefined,
     scheduleId: String(row.schedule_id),
     runId: row.run_id != null ? String(row.run_id) : null,
     scheduledFireAt: toNumber(row.scheduled_fire_at),
@@ -94,6 +117,7 @@ function rowToTrigger(row: Record<string, any>): ScheduleTrigger {
   if (row.parent_trigger_id != null) trigger.parentTriggerId = String(row.parent_trigger_id);
   const metadata = parseJson<Record<string, unknown>>(row.metadata);
   if (metadata !== undefined) trigger.metadata = metadata;
+  if (row.tenant_id != null) trigger.tenantId = String(row.tenant_id);
   return trigger;
 }
 
@@ -104,6 +128,7 @@ export class SchedulesPG extends SchedulesStorage {
   #schema: string;
   #skipDefaultIndexes?: boolean;
   #indexes?: CreateIndexOptions[];
+  #tenantId?: string;
 
   /** Tables managed by this domain */
   static readonly MANAGED_TABLES = [TABLE_SCHEDULES, TABLE_SCHEDULE_TRIGGERS] as const;
@@ -129,20 +154,53 @@ export class SchedulesPG extends SchedulesStorage {
     this.#indexes = indexes?.filter(idx => (SchedulesPG.MANAGED_TABLES as readonly string[]).includes(idx.table));
   }
 
-  async init(): Promise<void> {
-    await this.#db.createTable({
-      tableName: TABLE_SCHEDULES,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
+  forTenant(tenantId: string): SchedulesStorage {
+    const view = new SchedulesPG({
+      client: this.#client,
+      readClient: this.#readClient,
+      schemaName: this.#schema,
+      skipDefaultIndexes: this.#skipDefaultIndexes,
+      indexes: this.#indexes,
     });
+    view.#tenantId = tenantId;
+    return view;
+  }
+
+  /** Matches the row with this public id in this view; `$n` values are pushed onto `params`. */
+  #byId(id: string, params: unknown[]): string {
+    params.push(id);
+    const idParam = `$${params.length}`;
+    if (this.#tenantId === undefined) return `id = ${idParam} AND tenant_id IS NULL`;
+    return `tenant_key = ${idParam} AND ${this.#tenantCondition(params)}`;
+  }
+
+  /** `id` and `tenant_key` for a new row with this public id. */
+  #keys(id: string): { id: string; tenant_key: string | null } {
+    return this.#tenantId === undefined ? { id, tenant_key: null } : { id: crypto.randomUUID(), tenant_key: id };
+  }
+
+  /** `tenant_id` match for this view; `$n` is pushed onto `params`. */
+  #tenantCondition(params: unknown[]): string {
+    if (this.#tenantId === undefined) return 'tenant_id IS NULL';
+    params.push(this.#tenantId);
+    return `tenant_id = $${params.length}`;
+  }
+
+  async init(): Promise<void> {
+    await this.#db.createTable({ tableName: TABLE_SCHEDULES, schema: SCHEDULES_SCHEMA });
     await this.#db.alterTable({
       tableName: TABLE_SCHEDULES,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
-      ifNotExists: ['run_at', 'end_at'],
+      schema: SCHEDULES_SCHEMA,
+      ifNotExists: ['run_at', 'end_at', 'tenant_id', 'tenant_key'],
     });
-    await this.#db.createTable({
+    await this.#db.createTable({ tableName: TABLE_SCHEDULE_TRIGGERS, schema: TRIGGERS_SCHEMA });
+    await this.#db.alterTable({
       tableName: TABLE_SCHEDULE_TRIGGERS,
-      schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+      schema: TRIGGERS_SCHEMA,
+      ifNotExists: ['tenant_id', 'tenant_key'],
     });
+    // Required (not a default index): it is what keeps a tenant's ids unique.
+    for (const def of SchedulesPG.getTenantKeyIndexDefs()) await this.#db.createIndex(def);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
@@ -177,6 +235,8 @@ export class SchedulesPG extends SchedulesStorage {
    * `triggers` policy's `maxAge`, batched. Schedule definitions are never pruned.
    */
   async prune(policies: Record<string, TableRetentionPolicy>, options?: PruneOptions): Promise<PruneResult[]> {
+    // Retention runs table-wide; a tenant's view must not delete other tenants' history.
+    if (this.#tenantId !== undefined) throw new Error('Prune schedule history from the root store, not a tenant view');
     await this.ensureRetentionIndexes(policies);
     const targets = resolveTargets({
       policies,
@@ -191,18 +251,35 @@ export class SchedulesPG extends SchedulesStorage {
    * @param schemaPrefix - Prefix for index names (e.g. "my_schema_" or "")
    */
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_mastra_schedules_status_next_fire`,
         table: TABLE_SCHEDULES,
         columns: ['status', 'next_fire_at'],
       },
       {
+        name: `${schemaPrefix}idx_mastra_schedules_tenant_created`,
+        table: TABLE_SCHEDULES,
+        columns: ['tenant_id', 'created_at'],
+      },
+      {
         name: `${schemaPrefix}idx_mastra_schedule_triggers_schedule_fire`,
         table: TABLE_SCHEDULE_TRIGGERS,
         columns: ['schedule_id', 'actual_fire_at DESC'],
       },
-    ];
+    ]);
+  }
+
+  /**
+   * Unique `(tenant_id, tenant_key)` on both tables: one public id per tenant.
+   * Unprefixed (index names are already per schema) so a long schema name can
+   * never push this required index past Postgres' 63-character limit.
+   */
+  static getTenantKeyIndexDefs(): CreateIndexOptions[] {
+    return [
+      { name: 'mastra_schedules_tenant_key', table: TABLE_SCHEDULES },
+      { name: 'mastra_schedule_triggers_tenant_key', table: TABLE_SCHEDULE_TRIGGERS },
+    ].map(def => ({ ...def, columns: ['tenant_id', 'tenant_key'], unique: true }));
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
@@ -244,7 +321,7 @@ export class SchedulesPG extends SchedulesStorage {
     statements.push(
       generateTableSQL({
         tableName: TABLE_SCHEDULES,
-        schema: TABLE_SCHEMAS[TABLE_SCHEDULES],
+        schema: SCHEDULES_SCHEMA,
         schemaName,
         includeAllConstraints: true,
       }),
@@ -252,22 +329,30 @@ export class SchedulesPG extends SchedulesStorage {
     statements.push(
       generateTableSQL({
         tableName: TABLE_SCHEDULE_TRIGGERS,
-        schema: TABLE_SCHEMAS[TABLE_SCHEDULE_TRIGGERS],
+        schema: TRIGGERS_SCHEMA,
         schemaName,
         includeAllConstraints: true,
       }),
     );
 
-    for (const idx of SchedulesPG.getDefaultIndexDefs(schemaPrefix)) {
+    for (const idx of [...SchedulesPG.getTenantKeyIndexDefs(), ...SchedulesPG.getDefaultIndexDefs(schemaPrefix)]) {
       statements.push(generateIndexSQL(idx, schemaName));
     }
 
     return statements;
   }
 
+  /** The root store clears everything; a tenant's view clears only that tenant. */
   async dangerouslyClearAll(): Promise<void> {
-    await this.#db.clearTable({ tableName: TABLE_SCHEDULE_TRIGGERS });
-    await this.#db.clearTable({ tableName: TABLE_SCHEDULES });
+    if (this.#tenantId === undefined) {
+      await this.#db.clearTable({ tableName: TABLE_SCHEDULE_TRIGGERS });
+      await this.#db.clearTable({ tableName: TABLE_SCHEDULES });
+      return;
+    }
+    for (const table of [TABLE_SCHEDULE_TRIGGERS, TABLE_SCHEDULES] as const) {
+      const params: unknown[] = [];
+      await this.#client.none(`DELETE FROM ${this.#table(table)} WHERE ${this.#tenantCondition(params)}`, params);
+    }
   }
 
   #table(tableName: typeof TABLE_SCHEDULES | typeof TABLE_SCHEDULE_TRIGGERS): string {
@@ -283,7 +368,7 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.insert({
       tableName: TABLE_SCHEDULES,
       record: {
-        id: schedule.id,
+        ...this.#keys(schedule.id),
         target: schedule.target,
         cron: schedule.cron,
         timezone: schedule.timezone ?? null,
@@ -298,9 +383,11 @@ export class SchedulesPG extends SchedulesStorage {
         owner_id: schedule.ownerId ?? null,
         run_at: schedule.runAt ?? null,
         end_at: schedule.endAt ?? null,
+        tenant_id: this.#tenantId ?? null,
       },
     });
-    return schedule;
+    const { tenantId: _ignored, ...rest } = schedule;
+    return this.#tenantId === undefined ? rest : { ...rest, tenantId: this.#tenantId };
   }
 
   async getSchedule(id: string): Promise<Schedule | null> {
@@ -312,16 +399,17 @@ export class SchedulesPG extends SchedulesStorage {
    * lagging read replica cannot yield stale or missing rows mid-update.
    */
   async #getSchedule(client: DbClient, id: string): Promise<Schedule | null> {
+    const params: unknown[] = [];
     const row = await client.oneOrNone<Record<string, any>>(
-      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`,
-      [id],
+      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${this.#byId(id, params)}`,
+      params,
     );
     return row ? rowToSchedule(row) : null;
   }
 
   async listSchedules(filter?: ScheduleFilter): Promise<Schedule[]> {
-    const conditions: string[] = [];
     const params: unknown[] = [];
+    const conditions: string[] = [this.#tenantCondition(params)];
 
     if (filter?.status) {
       params.push(filter.status);
@@ -349,22 +437,35 @@ export class SchedulesPG extends SchedulesStorage {
       }
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = await this.#readClient.manyOrNone<Record<string, any>>(
-      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} ${where} ORDER BY created_at ASC`,
+      `SELECT * FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${conditions.join(' AND ')} ORDER BY created_at ASC`,
       params,
     );
     return rows.map(rowToSchedule);
   }
 
-  async listDueSchedules(now: number, limit?: number): Promise<Schedule[]> {
+  async listDueSchedules(
+    now: number,
+    limit?: number,
+    options?: { unscoped?: boolean; tenants?: boolean },
+  ): Promise<Schedule[]> {
     const cap = limit ?? 100;
+    // Without a tenant this spans every tenant, so one tick claims for all of them.
+    const params: unknown[] = ['active', now, cap];
+    const tenant =
+      this.#tenantId !== undefined
+        ? `AND ${this.#tenantCondition(params)}`
+        : options?.unscoped
+          ? 'AND tenant_id IS NULL'
+          : options?.tenants
+            ? 'AND tenant_id IS NOT NULL'
+            : '';
     const rows = await this.#client.manyOrNone<Record<string, any>>(
       `SELECT * FROM ${this.#table(TABLE_SCHEDULES)}
-       WHERE status = $1 AND next_fire_at <= $2
+       WHERE status = $1 AND next_fire_at <= $2 ${tenant}
        ORDER BY next_fire_at ASC
        LIMIT $3`,
-      ['active', now, cap],
+      params,
     );
     return rows.map(rowToSchedule);
   }
@@ -402,9 +503,8 @@ export class SchedulesPG extends SchedulesStorage {
       return existing;
     }
 
-    params.push(id);
     await this.#client.none(
-      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE id = $${params.length}`,
+      `UPDATE ${this.#table(TABLE_SCHEDULES)} SET ${setClauses.join(', ')} WHERE ${this.#byId(id, params)}`,
       params,
     );
 
@@ -421,18 +521,32 @@ export class SchedulesPG extends SchedulesStorage {
     lastRunId: string,
     newStatus?: ScheduleStatus,
   ): Promise<boolean> {
+    const params: unknown[] = [
+      newNextFireAt,
+      lastFireAt,
+      lastRunId,
+      Date.now(),
+      expectedNextFireAt,
+      'active',
+      newStatus ?? null,
+    ];
     const result = await this.#client.query(
       `UPDATE ${this.#table(TABLE_SCHEDULES)}
-       SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($8, status)
-       WHERE id = $5 AND next_fire_at = $6 AND status = $7`,
-      [newNextFireAt, lastFireAt, lastRunId, Date.now(), id, expectedNextFireAt, 'active', newStatus ?? null],
+       SET next_fire_at = $1, last_fire_at = $2, last_run_id = $3, updated_at = $4, status = COALESCE($7, status)
+       WHERE next_fire_at = $5 AND status = $6 AND ${this.#byId(id, params)}`,
+      params,
     );
     return (result.rowCount ?? 0) > 0;
   }
 
   async deleteSchedule(id: string): Promise<void> {
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1`, [id]);
-    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE id = $1`, [id]);
+    const triggerParams: unknown[] = [id];
+    await this.#client.none(
+      `DELETE FROM ${this.#table(TABLE_SCHEDULE_TRIGGERS)} WHERE schedule_id = $1 AND ${this.#tenantCondition(triggerParams)}`,
+      triggerParams,
+    );
+    const params: unknown[] = [];
+    await this.#client.none(`DELETE FROM ${this.#table(TABLE_SCHEDULES)} WHERE ${this.#byId(id, params)}`, params);
   }
 
   async recordTrigger(trigger: ScheduleTrigger): Promise<void> {
@@ -440,7 +554,7 @@ export class SchedulesPG extends SchedulesStorage {
     await this.#db.insert({
       tableName: TABLE_SCHEDULE_TRIGGERS,
       record: {
-        id,
+        ...this.#keys(id),
         schedule_id: trigger.scheduleId,
         run_id: trigger.runId,
         scheduled_fire_at: trigger.scheduledFireAt,
@@ -450,13 +564,14 @@ export class SchedulesPG extends SchedulesStorage {
         trigger_kind: trigger.triggerKind ?? 'schedule-fire',
         parent_trigger_id: trigger.parentTriggerId ?? null,
         metadata: trigger.metadata ?? null,
+        tenant_id: this.#tenantId ?? null,
       },
     });
   }
 
   async listTriggers(scheduleId: string, opts?: ScheduleTriggerListOptions): Promise<ScheduleTrigger[]> {
-    const conditions: string[] = [];
     const params: unknown[] = [];
+    const conditions: string[] = [this.#tenantCondition(params)];
 
     params.push(scheduleId);
     conditions.push(`schedule_id = $${params.length}`);

@@ -503,6 +503,9 @@ export function getDefaultValidPathParams(route: ServerRoute): Record<string, an
   if (route.path.includes(':resultId')) params.resultId = 'test-result';
   if (route.path.includes(':datasetVersion')) params.datasetVersion = '1';
 
+  // Agent controller tool categories are an enum
+  if (route.path.includes('/grants/categories/:category')) params.category = 'edit';
+
   // Tool provider route params
   if (route.path.includes(':providerId')) params.providerId = 'test-provider';
   if (route.path.includes(':toolSlug')) params.toolSlug = 'test-tool-slug';

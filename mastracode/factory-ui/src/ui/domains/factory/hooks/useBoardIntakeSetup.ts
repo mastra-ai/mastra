@@ -1,13 +1,19 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
+import type { BoardIntakeSetup } from '@mastra/playground-ui/domains/factory';
+import { useIntakeRoutesQuery } from '@mastra/react/hooks/factory';
+import { DEFAULT_BOARD_ID, placesArrivals } from '@internal/factory-contract';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
 import { useIntakeBindingsQuery, useIntakeConfigQuery } from '../../../../hooks/useIntakeConfig';
-import { useIntakeRoutesQuery } from '../../../../hooks/useIntakeRoutes';
 import { useIncidentioStatusQuery } from '../../../../hooks/useIncidentioData';
 import { useJiraStatusQuery } from '../../../../hooks/useJiraData';
 import { useLinearStatusQuery } from '../../../../hooks/useLinearData';
-import { placesArrivals } from '@mastra/factory/boards/intake-order';
 import type { LinkedRepositoryPayload } from '../../workspaces/services/github';
 import type { InstalledBoardInfo } from '../../../../api/types';
+
+/** What the board shows of its intake, with how far the reads behind it got: the host picks the placeholder. */
+export interface BoardIntakeState extends BoardIntakeSetup {
+  isPending: boolean;
+  failure?: { message: string; retry: () => void };
+}
 
 /**
  * Whether anything files new cards onto a board, so its initial phase can ask for the setup it
@@ -25,7 +31,7 @@ export function useBoardIntakeSetup({
   /** Every linked repository; the first decides between GitHub and GitLab. */
   repositories: readonly LinkedRepositoryPayload[];
   definition: InstalledBoardInfo;
-}) {
+}): BoardIntakeState {
   const kind = definition.id;
   const defaultBoard = kind === DEFAULT_BOARD_ID;
   const gitlabRepository = repositories[0]?.provider === 'gitlab';

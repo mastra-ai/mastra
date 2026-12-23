@@ -19,7 +19,7 @@ import {
   EXPORT_STORED_AGENT_ROUTE,
   OPEN_STORED_AGENT_CHANGE_REQUEST_ROUTE,
 } from '../../handlers/stored-agents';
-import type { ServerRoute } from '.';
+import type { ServerRoute } from './index';
 
 /**
  * Routes for stored agents CRUD operations and version management.

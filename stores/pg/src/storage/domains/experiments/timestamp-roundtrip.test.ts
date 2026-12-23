@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 // Regression for experiment results reading back with insert-time timestamps.

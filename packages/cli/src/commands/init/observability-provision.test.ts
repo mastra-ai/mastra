@@ -158,7 +158,11 @@ describe('provisionObservabilityProject', () => {
       'https://platform.test/v1/auth/tokens',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: 'mastra observability – my-app' }),
+        body: JSON.stringify({
+          name: 'mastra observability – my-app',
+          projects: ['p1'],
+          permissions: ['observability:write'],
+        }),
       }),
     );
   });
@@ -196,7 +200,11 @@ describe('provisionObservabilityProject', () => {
       'https://platform.test/v1/auth/tokens',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: 'mastra observability – Beta' }),
+        body: JSON.stringify({
+          name: 'mastra observability – Beta',
+          projects: ['p2'],
+          permissions: ['observability:write'],
+        }),
       }),
     );
   });

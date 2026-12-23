@@ -1,5 +1,24 @@
-import { Batch, Decoder, GlideClient, InfBoundary } from '@valkey/valkey-glide';
+import { Batch, ConnectionError, Decoder, GlideClient, InfBoundary } from '@valkey/valkey-glide';
 import type { GlideClientConfiguration, GlideString } from '@valkey/valkey-glide';
+
+/** A server replaying its dataset after a restart answers `LOADING`, which GLIDE reports as `BusyLoadingError`. */
+export function isLoadingError(error: unknown): boolean {
+  return error instanceof Error && (error.message.includes('BusyLoadingError') || error.message.startsWith('LOADING'));
+}
+
+/**
+ * Whether a command failed for a reason that a later attempt can get past: the
+ * server is still loading, or the connection dropped. GLIDE reconnects on its
+ * own but does not resend the command. Other server replies (wrong type, OOM,
+ * auth) are not transient.
+ *
+ * A `TimeoutError` is not: the request was sent and no reply came within
+ * `requestTimeout`, yet a busy server still runs it once it catches up.
+ * Sending it again would append the event once per attempt.
+ */
+export function isTransientError(error: unknown): boolean {
+  return isLoadingError(error) || error instanceof ConnectionError;
+}
 
 export type ValkeyClientOptions = Omit<Partial<GlideClientConfiguration>, 'addresses'> & {
   url?: string;
@@ -45,8 +64,12 @@ class ValkeyMulti {
     this.#batch.xgroupCreate(key, group, id, { mkStream: options.MKSTREAM });
     return this;
   }
-  async exec(): Promise<unknown[]> {
-    return (await (await this.getClient()).exec(this.#batch, true, { decoder: Decoder.String })) ?? [];
+  /** `timeout` replaces the client's `requestTimeout` for this transaction. */
+  async exec(options: { timeout?: number } = {}): Promise<unknown[]> {
+    return (
+      (await (await this.getClient()).exec(this.#batch, true, { decoder: Decoder.String, timeout: options.timeout })) ??
+      []
+    );
   }
 }
 
@@ -63,7 +86,10 @@ export class ValkeyStreamsClient {
     await this.getClient();
   }
   async quit() {
-    (await this.getClient()).close();
+    // Never connected, or the connect failed: there is nothing to close, and
+    // getClient() would open a connection only to close it.
+    if (!this.#client) return;
+    (await this.#client).close();
   }
   multi() {
     return new ValkeyMulti(() => this.getClient());
@@ -129,15 +155,6 @@ export class ValkeyStreamsClient {
       deliveriesCounter,
     }));
   }
-  async xClaim(key: string, group: string, consumer: string, minIdle: number, ids: string[]) {
-    const result = await (
-      await this.getClient()
-    ).xclaim(key, group, consumer, minIdle, ids, { decoder: Decoder.String });
-    return Object.entries(result ?? {}).map(([id, fields]) => ({
-      id,
-      message: Object.fromEntries(fields.map(([field, value]) => [text(field), text(value)])),
-    }));
-  }
   async xRange(key: string, start: string, end: string, options: { COUNT?: number } = {}) {
     return records(await this.command(['XRANGE', key, start, end, ...countArgs(options)]));
   }
@@ -166,16 +183,24 @@ export class ValkeyStreamsClient {
     const result = await this.command(['GET', key]);
     return result === null ? null : text(result);
   }
-  async eval(script: string, options: { keys: string[]; arguments: string[] }) {
-    return Number(
-      await this.command(['EVAL', script, String(options.keys.length), ...options.keys, ...options.arguments]),
-    );
+  /**
+   * The script's reply as GLIDE decodes it: a number, a string, or nested
+   * arrays of them. `timeoutMs` replaces the client's `requestTimeout` for
+   * this call. GLIDE takes a timeout per batch, not per command, so the call
+   * is then sent as a batch of one.
+   */
+  async eval(script: string, options: { keys: string[]; arguments: string[] }, timeoutMs?: number): Promise<unknown> {
+    const args = ['EVAL', script, String(options.keys.length), ...options.keys, ...options.arguments];
+    if (timeoutMs === undefined) return this.command(args);
+    const batch = new Batch(false).customCommand(args);
+    const replies = await (await this.getClient()).exec(batch, true, { decoder: Decoder.String, timeout: timeoutMs });
+    return replies?.[0];
   }
   private getClient() {
     if (!this.#client) {
       const { url, ...configuration } = this.options;
       const parsed = url ? new URL(url) : undefined;
-      this.#client = GlideClient.createClient({
+      const client = GlideClient.createClient({
         ...configuration,
         addresses: configuration.addresses ?? [
           { host: parsed?.hostname ?? 'localhost', port: Number(parsed?.port || 6379) },
@@ -188,6 +213,12 @@ export class ValkeyStreamsClient {
           configuration.useTLS ??
           (parsed ? parsed.protocol === 'rediss:' || parsed.protocol === 'valkeys:' : undefined),
         clientInfoTag: configuration.clientInfoTag ?? 'mastra',
+      });
+      this.#client = client;
+      // A failed first connect must not be kept: every later command would get
+      // the same rejection, and `isOpen` would stay true with no client behind it.
+      client.catch(() => {
+        if (this.#client === client) this.#client = undefined;
       });
     }
     return this.#client;

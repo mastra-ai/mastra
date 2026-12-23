@@ -211,7 +211,20 @@ function parseObject(objectSchema: JsonSchemaObject & { type: 'object' }, refs: 
   return output;
 }
 
-const parserOverride = (schema: JsonSchemaObject, refs: Refs) => {
+const parserOverride = (schema: JsonSchemaObject, refs: Refs): string | undefined => {
+  // A oneOf whose discriminator name needs escaping is parsed as a plain union.
+  const discriminator = (schema as { discriminator?: { propertyName?: unknown } }).discriminator;
+  if (
+    schema.oneOf &&
+    discriminator &&
+    typeof discriminator === 'object' &&
+    typeof discriminator.propertyName === 'string' &&
+    JSON.stringify(discriminator.propertyName) !== `"${discriminator.propertyName}"`
+  ) {
+    const { discriminator: _discriminator, ...rest } = schema as JsonSchemaObject & { discriminator?: unknown };
+    return parseSchema(rest as JsonSchemaObject, refs);
+  }
+
   let parsed = '';
   let seen = refs.seen.get(schema);
   if (its.an.anyOf(schema)) {
@@ -258,7 +271,7 @@ const parserOverride = (schema: JsonSchemaObject, refs: Refs) => {
         if (discriminators.length > 0) {
           const discriminator = discriminators[0];
           if (discriminator) {
-            parsed = `z.discriminatedUnion("${discriminator}", [${schema.anyOf
+            parsed = `z.discriminatedUnion(${JSON.stringify(discriminator)}, [${schema.anyOf
               .map((schema, i) =>
                 parseSchema(schema, {
                   ...refs,
@@ -332,13 +345,10 @@ const addAnnotations = (schema: JsonSchemaObject, parsed: string): string => {
 };
 
 export function jsonSchemaToZod(schema: JsonSchema, options: Options = {}): string {
-  const result = jsonSchemaToZodOriginal(schema, { ...options, parserOverride });
-
-  // Fix: The upstream json-schema-to-zod generates TypeScript syntax `reduce<z.ZodError[]>`
-  // in parseOneOf which fails when evaluated at runtime with Function().
-  // This catches any oneOf usage that bypasses our parserOverride (e.g., non-object contexts).
-  // See: https://github.com/mastra-ai/mastra/issues/11610
-  return result.replace(/\.reduce<[^>]+>/g, '.reduce');
+  // `patches/json-schema-to-zod` makes upstream emit plain JavaScript (no `reduce<…>` type argument)
+  // and escape discriminator names, so the result is evaluated as generated: rewriting it as text
+  // would also rewrite the caller's strings inside it.
+  return jsonSchemaToZodOriginal(schema, { ...options, parserOverride });
 }
 
 // Re-export all named exports from json-schema-to-zod (excluding the default export)

@@ -18,6 +18,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getTableName, getSchemaName } from '../utils';
 
 function normaliseScope(raw: unknown): StorageToolProviderConnectionScope {
@@ -70,13 +71,13 @@ export class ToolProviderConnectionsPG extends ToolProviderConnectionsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_tool_provider_connections_author`,
         table: TABLE_TOOL_PROVIDER_CONNECTIONS,
         columns: ['authorId', 'providerId', 'toolkit'],
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {

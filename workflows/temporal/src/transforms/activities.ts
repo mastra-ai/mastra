@@ -249,7 +249,7 @@ function createMappingActivityStatements(
       exportName = `${baseExportName}${exportSuffix++}`;
     }
     usedExportNames.add(exportName);
-    const contextNames = ['requestContext', 'runId', 'resourceId', 'workflowId'];
+    const contextNames = ['requestContext', 'runId', 'resourceId', 'workflowId', 'tracingContext'];
     const params = t.objectPattern([
       t.objectProperty(t.identifier('inputData'), t.identifier('inputData'), false, true),
       t.objectProperty(t.identifier('initData'), t.identifier('initData'), false, true),
@@ -266,9 +266,22 @@ function createMappingActivityStatements(
         .filter(name => name !== 'requestContext')
         .map(name => t.objectProperty(t.identifier(name), t.identifier(name), false, true)),
     ]);
-    const callbackExpression = t.cloneNode(callback, true) as t.Expression;
-    const body = t.callExpression(callbackExpression, [callbackContext]);
+    // The callback stays outside the generated function, so the parameters hide no binding that it uses.
+    let callbackName = `${exportName}Callback`;
+    while (usedExportNames.has(callbackName)) {
+      callbackName = `${callbackName}_`;
+    }
+    usedExportNames.add(callbackName);
+    const body = t.callExpression(t.identifier(callbackName), [callbackContext]);
+    // A callback given by name is read when the activity runs: its declaration can come later in the module.
+    const hoistedCallback = t.isIdentifier(callback)
+      ? t.arrowFunctionExpression(
+          [t.identifier(callbackName)],
+          t.callExpression(t.cloneNode(callback), [t.identifier(callbackName)]),
+        )
+      : (t.cloneNode(callback, true) as t.Expression);
     statements.push(
+      t.variableDeclaration('const', [t.variableDeclarator(t.identifier(callbackName), hoistedCallback)]),
       t.exportNamedDeclaration(
         t.variableDeclaration('const', [
           t.variableDeclarator(t.identifier(exportName), t.arrowFunctionExpression([params], body, true)),
@@ -340,8 +353,19 @@ function createPreservedDeclaration(
   );
 }
 
+function isMastraReExport(specifier: t.Node): boolean {
+  return (
+    t.isExportSpecifier(specifier) &&
+    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
+    t.isIdentifier(specifier.local, { name: 'mastra' })
+  );
+}
+
 function hasLocalMastraBinding(ast: t.File): boolean {
   return ast.program.body.some(statement => {
+    if (t.isExportNamedDeclaration(statement) && statement.source) {
+      return statement.specifiers.some(isMastraReExport);
+    }
     const declaration = t.isExportNamedDeclaration(statement) ? statement.declaration : statement;
     if (!t.isVariableDeclaration(declaration)) {
       return false;
@@ -352,22 +376,16 @@ function hasLocalMastraBinding(ast: t.File): boolean {
 }
 
 function createTemporalActivitiesHelperStatements(
-  mastraImportPath: string | null,
   hasMastraBinding: boolean,
   requestContextClassName: string,
 ): t.Statement[] {
-  const executeBody = mastraImportPath
-    ? `
-      const { mastra } = await import(${JSON.stringify(mastraImportPath)});
-      return executeTemporalStep(args, { ...withRequestContext(params, args), mastra });
-    `
-    : hasMastraBinding
-      ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra });'
-      : 'return executeTemporalStep(args, withRequestContext(params, args));';
+  const executeBody = hasMastraBinding
+    ? 'return executeTemporalStep(args, { ...withRequestContext(params, args), mastra: params.mastra ?? mastra });'
+    : 'return executeTemporalStep(args, withRequestContext(params, args));';
 
   const helperSource = `
     function withRequestContext(params, args) {
-      const { requestContext, initData, ...rest } = params;
+      const { requestContext, initData, mastra: _mastra, ...rest } = params;
       let suspended;
       return {
         ...rest,
@@ -415,6 +433,8 @@ function createTemporalActivitiesHelperStatements(
         },
       };
     }
+
+    ${hasMastraBinding ? 'export const __getTemporalMastra = () => mastra;' : ''}
   `;
 
   return parse(helperSource, {
@@ -479,6 +499,8 @@ export async function buildTemporalActivitiesModule(
           const stepFactoryBindings = collectCreateStepFactoryBindings(ast.program);
           const staticFunctionBindings = collectStaticFunctionBindings(ast.program);
           const sourceFilePath = id;
+          // Only the entry's exports become Activities. Other modules keep `mastra` for the entry to import.
+          const isEntry = this.getModuleInfo(id)?.isEntry;
           const hasMastraBinding = hasLocalMastraBinding(ast);
           let helperInserted = false;
 
@@ -487,9 +509,7 @@ export async function buildTemporalActivitiesModule(
               return;
             }
 
-            statements.push(
-              ...createTemporalActivitiesHelperStatements(null, hasMastraBinding, requestContextClassName),
-            );
+            statements.push(...createTemporalActivitiesHelperStatements(hasMastraBinding, requestContextClassName));
             helperInserted = true;
           };
 
@@ -693,7 +713,7 @@ export async function buildTemporalActivitiesModule(
                   continue;
                 }
 
-                if (declaration.id.name === 'mastra') {
+                if (declaration.id.name === 'mastra' && isEntry) {
                   localDeclarations.push(createPreservedDeclaration(declaration, strippedNames));
                   continue;
                 }
@@ -751,7 +771,7 @@ export async function buildTemporalActivitiesModule(
                   specifier =>
                     t.isExportSpecifier(specifier) &&
                     t.isIdentifier(specifier.local) &&
-                    specifier.local.name !== 'mastra' &&
+                    (specifier.local.name !== 'mastra' || !isEntry) &&
                     !workflowBindingNames.has(specifier.local.name) &&
                     !seenNames.has(specifier.local.name),
                 );
@@ -763,14 +783,18 @@ export async function buildTemporalActivitiesModule(
               }
 
               if (statement.declaration == null && statement.source) {
-                const mastraSpecifiers = statement.specifiers.filter(
-                  specifier =>
-                    t.isExportSpecifier(specifier) &&
-                    t.isIdentifier(specifier.exported, { name: 'mastra' }) &&
-                    t.isIdentifier(specifier.local, { name: 'mastra' }),
-                );
+                if (!isEntry) {
+                  const mastraSpecifiers = statement.specifiers.filter(
+                    specifier =>
+                      t.isExportSpecifier(specifier) && t.isIdentifier(specifier.exported, { name: 'mastra' }),
+                  );
+                  if (mastraSpecifiers.length > 0) {
+                    statements.push(t.exportNamedDeclaration(null, mastraSpecifiers, statement.source));
+                  }
+                  continue;
+                }
 
-                if (mastraSpecifiers.length > 0) {
+                if (statement.specifiers.some(isMastraReExport)) {
                   statements.push(
                     t.importDeclaration(
                       [t.importSpecifier(t.identifier('mastra'), t.identifier('mastra'))],

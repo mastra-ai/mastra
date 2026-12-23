@@ -9,9 +9,9 @@ import {
   InputNumberInput,
 } from '@mastra/playground-ui/components/InputNumber';
 import { SegmentedControl, SegmentedControlItem } from '@mastra/playground-ui/components/SegmentedControl';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { InfoTooltip } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 
@@ -40,7 +40,15 @@ function choiceToAttachment(choice: AttachmentChoice): 'auto' | boolean {
 }
 
 // Stays editable while saving: disabling would drop focus mid-edit.
-function TokenThresholdInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+function TokenThresholdInput({
+  value,
+  disabled,
+  onCommit,
+}: {
+  value: number;
+  disabled: boolean;
+  onCommit: (value: number) => void;
+}) {
   const [draft, setDraft] = useState<number | null>(value);
   // Compared with what was sent, not a saved value whose response may still be in flight.
   const [sent, setSent] = useState(value);
@@ -74,6 +82,7 @@ function TokenThresholdInput({ value, onCommit }: { value: number; onCommit: (va
       step={1000}
       largeStep={10000}
       format={{ maximumFractionDigits: 0 }}
+      disabled={disabled}
       onValueChange={setDraft}
       onValueCommitted={(next, details) => {
         // Typing and arrow-key stepping save once on blur; a stepper press saves when released.
@@ -99,18 +108,49 @@ function TokenThresholdInput({ value, onCommit }: { value: number; onCommit: (va
   );
 }
 
+function OMSkeleton() {
+  const field = <Skeleton className="h-control-sm w-full rounded-full motion-reduce:before:animate-none" />;
+  return (
+    <div role="status" aria-label="Loading observational-memory settings" className="@container flex flex-col gap-3">
+      <ol aria-hidden className="flex flex-col">
+        <OMRow as="li" rail="node" label="Messages" />
+        <OMRow as="li" rail="edge" label="Observe after" controlNamesItself>
+          {field}
+        </OMRow>
+        <OMRow as="li" rail="node" label="Observer" controlNamesItself>
+          {field}
+        </OMRow>
+        <OMRow as="li" rail="edge" label="Reflect after" controlNamesItself>
+          {field}
+        </OMRow>
+        <OMRow as="li" rail="node" label="Reflector" controlNamesItself>
+          {field}
+        </OMRow>
+      </ol>
+      <div aria-hidden>
+        <OMRow rail="none" label="Attachments" controlNamesItself>
+          <Skeleton className="h-control-sm w-36 rounded-full motion-reduce:before:animate-none" />
+        </OMRow>
+      </div>
+    </div>
+  );
+}
+
 export function OMSection({
   sessionId,
   factoryId,
   threadId,
   resourceId,
   models,
+  readOnlyReason,
 }: {
   sessionId?: string;
   factoryId?: string;
   threadId?: string;
   resourceId?: string;
   models: AvailableModelOption[];
+  /** Why the viewer can't change these settings; they're shown but not editable. */
+  readOnlyReason?: string;
 }) {
   const omQuery = useOMQuery(sessionId, factoryId, threadId, resourceId);
   const observerMutation = useUpdateOMModel(sessionId, 'observer', factoryId, threadId, resourceId);
@@ -123,6 +163,7 @@ export function OMSection({
     reflectorMutation.isPending ||
     thresholdsMutation.isPending ||
     attachmentsMutation.isPending;
+  const locked = busy || readOnlyReason !== undefined;
   const mutationError = [
     observerMutation.error,
     reflectorMutation.error,
@@ -137,9 +178,7 @@ export function OMSection({
     mutation.mutate({ modelId });
   };
 
-  if (omQuery.isPending) {
-    return <SettingsSkeleton label="Loading observational-memory settings" rows={5} />;
-  }
+  if (omQuery.isPending) return <OMSkeleton />;
 
   if (omQuery.data === undefined) {
     return (
@@ -156,6 +195,11 @@ export function OMSection({
   const attachmentChoice = attachmentToChoice(config.observeAttachments);
   return (
     <div className="flex flex-col gap-4">
+      {readOnlyReason && (
+        <Txt as="p" variant="caption" tone="muted">
+          {readOnlyReason}
+        </Txt>
+      )}
       {error && (
         <Txt as="p" variant="caption" className="text-destructive-foreground">
           {error}
@@ -179,6 +223,7 @@ export function OMSection({
           <OMRow as="li" rail="edge" label="Observe after" info="Message tokens processed before the observer runs.">
             <TokenThresholdInput
               value={config.observationThreshold}
+              disabled={readOnlyReason !== undefined}
               onCommit={observationThreshold => thresholdsMutation.mutate({ observationThreshold })}
             />
           </OMRow>
@@ -190,7 +235,7 @@ export function OMSection({
               placeholder="Select observer model"
               aria-label="Observer model"
               size="sm"
-              disabled={busy}
+              disabled={locked}
               onValueChange={modelId => switchModel('observer', modelId)}
             />
           </OMRow>
@@ -202,6 +247,7 @@ export function OMSection({
           >
             <TokenThresholdInput
               value={config.reflectionThreshold}
+              disabled={readOnlyReason !== undefined}
               onCommit={reflectionThreshold => thresholdsMutation.mutate({ reflectionThreshold })}
             />
           </OMRow>
@@ -213,7 +259,7 @@ export function OMSection({
               placeholder="Select reflector model"
               aria-label="Reflector model"
               size="sm"
-              disabled={busy}
+              disabled={locked}
               onValueChange={modelId => switchModel('reflector', modelId)}
             />
           </OMRow>
@@ -228,7 +274,7 @@ export function OMSection({
             aria-label="Observe attachments"
             size="sm"
             value={attachmentChoice}
-            disabled={busy}
+            disabled={locked}
             onValueChange={choice => attachmentsMutation.mutate({ value: choiceToAttachment(choice) })}
           >
             <SegmentedControlItem value="auto">Auto</SegmentedControlItem>
@@ -264,7 +310,7 @@ type OMRowCellsProps = {
 
 function OMRow({ as: Row = 'div', rail, ...cells }: { as?: 'li' | 'div'; rail: RailMark } & OMRowCellsProps) {
   return (
-    <Row className="group/row grid min-h-10 grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1 @min-[30rem]:grid-cols-[2rem_6.5rem_minmax(0,20rem)]">
+    <Row className="group/row grid min-h-10 grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1 @min-[30rem]:grid-cols-[2rem_6.5rem_minmax(0,13.75rem)]">
       <span aria-hidden="true" className="row-span-2 flex flex-col items-center self-stretch @min-[30rem]:row-span-1">
         {RAIL_MARKS[rail]}
       </span>

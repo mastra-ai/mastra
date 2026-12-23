@@ -70,12 +70,15 @@ export function configureCreateCommand(command: Command) {
       parseCreateLLMProvider,
     )
     .option('-k, --llm-api-key <key>', 'API key for the model provider; cannot be used with --empty or --template')
-    .option('--no-skills', 'Do not install Mastra skills')
+    .option(
+      '--no-skills',
+      'Skip installing Mastra skills. Coding agents use them for current Mastra APIs and model IDs; keep them unless you install skills another way',
+    )
     .option('--no-git', 'Do not initialize a git repository')
     .option('--no-install', 'Skip installing dependencies')
     .option(
       '-t, --template [template]',
-      'Create from a template slug or public GitHub URL, or select interactively when omitted; cannot be used with --empty, --llm, or --llm-api-key',
+      'Create from a template slug, public GitHub URL, or GitHub source (owner/repo[/path][#ref]), or select interactively when omitted; cannot be used with --empty, --llm, or --llm-api-key',
     )
     .option('--timeout <milliseconds>', 'Package installation timeout in milliseconds', parseCreateTimeout, 60_000);
 }

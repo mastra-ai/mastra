@@ -39,22 +39,14 @@ async function setup(advertised = [REVIEWER, BUILDER, LEAD]) {
   return { send, connect, sendNotificationSignal };
 }
 
-describe('refusing a peer id that is not saved', () => {
-  it('names the saved peer a mistyped id most likely meant and sends nothing until an exact resend', async () => {
+describe('peer id validation and optional connections', () => {
+  it('routes a well-formed unsaved id without substituting a nearby saved peer', async () => {
     const { send, sendNotificationSignal } = await setup();
-
-    const refused = await send(MISTYPED_REVIEWER_ID);
-
-    expect(refused.isError).toBe(true);
-    expect(refused.content.startsWith(`Cannot send: no saved peer has id ${MISTYPED_REVIEWER_ID}.`)).toBe(true);
-    expect(refused.content).toContain(`Did you mean ${REVIEWER_ID} ("reviewer")?`);
-    expect(refused.content).not.toContain(BUILDER_ID);
-    expect(refused.content).not.toContain(LEAD_ID);
-    expect(sendNotificationSignal).not.toHaveBeenCalled();
-
-    const resent = await send(REVIEWER_ID);
-    expect(resent).toMatchObject({ isError: false, routingAction: 'deliver' });
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
+    expect(await send(MISTYPED_REVIEWER_ID)).toMatchObject({ isError: false, routingAction: 'deliver' });
+    expect(sendNotificationSignal).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ resourceId: RESOURCE_ID, threadId: 'f4c572af-7c10-4836-a1a5-33c4473f2b33' }),
+    );
   });
 
   it('names the same peer when agent_connect gets the mistyped id', async () => {
@@ -80,13 +72,13 @@ describe('refusing a peer id that is not saved', () => {
   it('names the saved peer whose id had a stretch of another saved peer id spliced into it', async () => {
     // The sender's model copied the reviewer's id but took the middle groups from the builder's id
     // (9c10-4836-a1a5 -> 09cd-499c-94b5). That is 9 edits from the reviewer and 17 from the builder.
-    const { send, sendNotificationSignal } = await setup();
+    const { connect, sendNotificationSignal } = await setup();
     const splicedId = `code-agent:${RESOURCE_ID}:f4c572af-09cd-499c-94b5-33c4473f2b33`;
 
-    const refused = await send(splicedId);
+    const refused = await connect([splicedId]);
 
     expect(refused.isError).toBe(true);
-    expect(refused.content.startsWith(`Cannot send: no saved peer has id ${splicedId}.`)).toBe(true);
+    expect(refused.content.startsWith(`Unknown or unadvertised agent peer id: ${splicedId}.`)).toBe(true);
     expect(refused.content).toContain(`Did you mean ${REVIEWER_ID} ("reviewer")?`);
     expect(refused.content).not.toContain(BUILDER_ID);
     expect(refused.content).not.toContain('is not saved');
@@ -101,15 +93,14 @@ describe('refusing a peer id that is not saved', () => {
     expect(refused.content).toContain(`Did you mean ${REVIEWER_ID} ("reviewer")?`);
   });
 
-  it('keeps the refusal for a saved peer that is not advertised distinct from an unknown id', async () => {
+  it('sends to a saved peer even after advertisements stop', async () => {
     const advertised = [REVIEWER, BUILDER];
     const { send } = await setup(advertised);
     advertised.length = 0;
 
     const refused = await send(REVIEWER_ID);
 
-    expect(refused.isError).toBe(true);
-    expect(refused.content).toBe(`Cannot send: saved peer is not currently advertised. Peer: ${REVIEWER_ID}`);
+    expect(refused.isError).toBe(false);
   });
 
   it('suggests nothing for an id that is close to no saved peer', async () => {
@@ -117,8 +108,7 @@ describe('refusing a peer id that is not saved', () => {
     const unknownId = `code-agent:${RESOURCE_ID}:00000000-0000-4000-8000-000000000000`;
 
     await expect(send(unknownId)).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: no saved peer has id ${unknownId}`,
+      isError: false,
     });
     await expect(connect([unknownId])).resolves.toMatchObject({
       isError: true,
@@ -131,8 +121,8 @@ describe('refusing a peer id that is not saved', () => {
     const otherResourceId = `code-agent:other-resource:${REVIEWER.threadId}`;
 
     await expect(send(otherResourceId)).resolves.toMatchObject({
-      isError: true,
-      content: `Cannot send: no saved peer has id ${otherResourceId}`,
+      isError: false,
+      target: { resourceId: 'other-resource' },
     });
   });
 
@@ -144,9 +134,9 @@ describe('refusing a peer id that is not saved', () => {
       threadId: `f4c572af-9c10-4836-a1a5-33c4473f2b${end}`,
       label: `two-edits-${end}`,
     }));
-    const { send } = await setup([...twoEdits, oneEdit]);
+    const { connect } = await setup([...twoEdits, oneEdit]);
 
-    const refused = await send(MISTYPED_REVIEWER_ID);
+    const refused = await connect([MISTYPED_REVIEWER_ID]);
 
     expect(refused.isError).toBe(true);
     const positions = [oneEdit, ...twoEdits].map(peer => refused.content.indexOf(peerId(peer)));

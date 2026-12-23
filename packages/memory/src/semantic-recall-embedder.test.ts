@@ -193,6 +193,79 @@ describe('message updates on a self-embedding store', () => {
     expect(args.documents).toEqual(['the edited text']);
     expect(args.vectors).toBeUndefined();
   });
+
+  it('re-indexes an edited tool-result-only message by its new result (#33674)', async () => {
+    const vector = makeServerVector();
+    const memory = makeServerMemory(vector);
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 'T', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const toolParts = (tempC: number) => [
+      {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'weather', args: {}, result: { tempC } },
+      },
+    ];
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'tool-1',
+          role: 'assistant',
+          content: { format: 2, parts: toolParts(10) },
+          createdAt: new Date(),
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        } as MastraDBMessage,
+      ],
+    });
+    vi.mocked(vector.upsert).mockClear();
+
+    await memory.updateMessages({ messages: [{ id: 'tool-1', content: { format: 2, parts: toolParts(25) } } as any] });
+
+    const [args] = vi.mocked(vector.upsert).mock.calls[0]! as any[];
+    expect(args.documents).toEqual(['weather: {"tempC":25}']);
+  });
+
+  it('indexes the retained tool result when an edit clears only the text (#33674)', async () => {
+    const vector = makeServerVector();
+    const memory = makeServerMemory(vector);
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 'T', createdAt: new Date(), updatedAt: new Date() },
+    });
+    await memory.saveMessages({
+      messages: [
+        {
+          id: 'mixed-1',
+          role: 'assistant',
+          content: {
+            format: 2,
+            content: 'old text',
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: {
+                  state: 'result',
+                  toolCallId: 'c1',
+                  toolName: 'weather',
+                  args: {},
+                  result: { tempC: 10 },
+                },
+              },
+            ],
+          },
+          createdAt: new Date(),
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        } as MastraDBMessage,
+      ],
+    });
+    vi.mocked(vector.upsert).mockClear();
+
+    await memory.updateMessages({ messages: [{ id: 'mixed-1', content: { content: '' } } as any] });
+
+    const [args] = vi.mocked(vector.upsert).mock.calls[0]! as any[];
+    expect(args.documents).toEqual(['weather: {"tempC":10}']);
+  });
 });
 
 describe('thread copies on a self-embedding store', () => {

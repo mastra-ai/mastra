@@ -144,7 +144,8 @@ function closeServer(server: net.Server): Promise<void> {
 /**
  * Max number of times a local subscriber callback may be redelivered after a
  * nack. MUST be >= the consumer-side retry budget
- * (`WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS`) — otherwise the transport
+ * (`WorkflowEventProcessor.DEFAULT_MAX_DELIVERY_ATTEMPTS`, which applies
+ * because this transport reports no `maxDeliveryAttempts`) — otherwise the transport
  * gives up before the consumer can exhaust its budget and surface the terminal
  * failure, which would leave the run silently hung.
  *
@@ -570,7 +571,11 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     }
 
     const group = options?.group;
-    const hadMembership = this.#hasLocalMembership(topic, group);
+    // A subscription that is mid-unsubscribe no longer holds the broker
+    // membership, so it must not stop this one from subscribing.
+    const hadMembership = [...subscriptions.values()].some(
+      s => s.group === group && !this.#leavingSubscriptions.has(s),
+    );
     const wasConnected = Boolean(this.#clientSocket && !this.#clientSocket.destroyed);
     subscriptions.set(cb, { callback: cb, group });
     this.#subscriptions.set(topic, subscriptions);
@@ -853,7 +858,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     while (true) {
       throwIfAborted();
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       let ownerNames: string[];
@@ -878,7 +883,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
       }
 
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       const nextGeneration = latestName ? Number(latestName.slice(0, -5)) + 1 : 0;
@@ -953,7 +958,17 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
 
   async #removeLeaseMutationRecovery(recoveryPath: string): Promise<void> {
     await unlink(recoveryPath).catch(() => {});
-    await rm(`${recoveryPath}.owners`, { recursive: true, force: true });
+    await this.#removeLeaseRecoveryOwners(`${recoveryPath}.owners`);
+  }
+
+  /**
+   * A contender that saw the marker before it was unlinked can still be writing an owner candidate here.
+   * Leave the directory to it: its next marker check fails and it removes the directory itself.
+   */
+  async #removeLeaseRecoveryOwners(ownerDirectory: string): Promise<void> {
+    await rm(ownerDirectory, { recursive: true, force: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw error;
+    });
   }
 
   /** Releases this holder's immutable lock generation after any earlier recovery has completed. */

@@ -346,7 +346,7 @@ export function createPerStepWorkflows(ctx: WorkflowCreatorContext) {
 
     const after = createStep({
       id: 'after',
-      inputSchema: z.object({}),
+      inputSchema: z.object({ branchA: z.object({ value: z.string() }).optional() }),
       outputSchema: z.object({ value: z.string() }),
       execute: async ctx => mockRegistry.get('perstep-no-branch:after')(ctx),
     });

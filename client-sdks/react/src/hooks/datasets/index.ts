@@ -5,5 +5,6 @@ export * from './use-compare-experiments';
 export * from './use-dataset-experiments';
 export * from './use-dataset-item-versions';
 export * from './use-dataset-versions';
+export * from './use-all-dataset-versions';
 export * from './use-experiments';
 export * from './use-workflow-schema';

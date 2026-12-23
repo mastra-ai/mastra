@@ -8,7 +8,7 @@
  * Replicas are separate Mastra instances, each with its own pubsub, sharing
  * one store the way pods share one database.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { PubSub } from '../../../events/pubsub';
@@ -16,11 +16,12 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import type { MastraStorage } from '../../../storage';
 import type { WorkflowsStorage } from '../../../storage/domains/workflows/base';
+import { createRunStorage } from '../../run-storage';
 import { getEntryWorkflow } from '../../step-entry';
 import type { StepFlowEntry } from '../../types';
 import type { Workflow } from '../../workflow';
 import { WorkflowEventProcessor } from '../workflow-event-processor';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 
 type Built = { id: string; createRun: (options?: { runId?: string }) => Promise<any> };
 
@@ -165,9 +166,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget. */
+/**
+ * The attempt number of a delivery whose earlier deliveries used up the processor's delivery budget.
+ * These cases run on `EventEmitterPubSub`, which reports no delivery cap, so the budget is the default.
+ */
 const EXHAUSTED_ATTEMPT =
-  (WorkflowEventProcessor as unknown as { MAX_DELIVERY_ATTEMPTS: number }).MAX_DELIVERY_ATTEMPTS + 1;
+  (WorkflowEventProcessor as unknown as { DEFAULT_MAX_DELIVERY_ATTEMPTS: number }).DEFAULT_MAX_DELIVERY_ATTEMPTS + 1;
 
 /**
  * A copy of `event` as a broker would store it. The start of a nested run
@@ -192,8 +196,14 @@ const samePath = (event: Event, path: number[]) =>
  */
 type Intercept = (event: Event) => 'drop' | Promise<void> | undefined;
 
+/**
+ * What happens after a replica published a finish event (`workflow.suspend`, `workflow.end`...):
+ * a promise holds the replica's handler there until it resolves. The event is already delivered.
+ */
+type AfterFinish = (event: Event) => Promise<void> | undefined;
+
 /** Wraps a pubsub so the `workflows` events it publishes are recorded and pass through `intercept`. */
-function recordWorkflowEvents(inner: PubSub, intercept: Intercept = () => undefined) {
+function recordWorkflowEvents(inner: PubSub, intercept: Intercept = () => undefined, afterFinish?: AfterFinish) {
   const published: Event[] = [];
   const pubsub = new Proxy(inner, {
     get(target, prop) {
@@ -215,6 +225,12 @@ function recordWorkflowEvents(inner: PubSub, intercept: Intercept = () => undefi
                 .catch(error => console.error('A held workflow event could not be published', error));
               return;
             }
+          }
+
+          if (topic === 'workflows-finish' && afterFinish) {
+            await target.publish(topic, event, options);
+            await afterFinish(event);
+            return;
           }
 
           return target.publish(topic, event, options);
@@ -312,6 +328,7 @@ export function describeFinishedOccurrenceCases({
   describe('evented step deliveries that arrive after the step finished (#28712)', () => {
     const replicas: Mastra[] = [];
     afterEach(async () => {
+      vi.restoreAllMocks();
       await Promise.all(replicas.splice(0).map(mastra => mastra.shutdown({ drainTimeout: 0 })));
     });
 
@@ -321,8 +338,13 @@ export function describeFinishedOccurrenceCases({
      * `delivered` the same events as its subscribers receive them, with the id a
      * broker keeps on redelivery.
      */
-    async function startReplica<W extends Built>(workflow: W, intercept?: Intercept, afterWrite?: AfterWrite) {
-      const { pubsub, published } = recordWorkflowEvents(new EventEmitterPubSub(), intercept);
+    async function startReplica<W extends Built>(
+      workflow: W,
+      intercept?: Intercept,
+      afterWrite?: AfterWrite,
+      afterFinish?: AfterFinish,
+    ) {
+      const { pubsub, published } = recordWorkflowEvents(new EventEmitterPubSub(), intercept, afterFinish);
       const graph = (workflow as unknown as { stepGraph: StepFlowEntry[] }).stepGraph;
       const nested = graph.flatMap(entry => {
         const child =
@@ -1387,10 +1409,587 @@ export function describeFinishedOccurrenceCases({
       expect(executions).toEqual(['first', 'second', 'first', 'second']);
     }, 20_000);
 
+    // The suspend's caller can resume the run as soon as the suspend is published. The resume's
+    // running record must not be taken for the one a suspend that declined its snapshot leaves.
+    it('keeps a run that is resumed while its suspend is still being handled', async () => {
+      const resumed = deferred<void>();
+      const lastStarted = deferred<void>();
+      const lastReleased = deferred<void>();
+      const suspendHandled = deferred<void>();
+      const processor = WorkflowEventProcessor.prototype as unknown as {
+        processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+      };
+      const handleSuspend = processor.processWorkflowSuspend;
+      vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        await handleSuspend.apply(this, args);
+        suspendHandled.resolve();
+      });
+      let held = false;
+      const a = await startReplica(
+        createWorkflow({
+          id: 'finished',
+          inputSchema: Num,
+          outputSchema: Num,
+          options: { shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'running' },
+        })
+          .then(
+            createStep({
+              id: 'gate',
+              inputSchema: Num,
+              outputSchema: Num,
+              resumeSchema: z.object({ ok: z.boolean() }),
+              execute: async ({ inputData, resumeData, suspend }) => {
+                if (!resumeData) {
+                  await suspend({});
+                }
+                return inputData;
+              },
+            }),
+          )
+          .then(
+            work('last', async () => {
+              lastStarted.resolve();
+              await lastReleased.promise;
+            }),
+          )
+          .commit(),
+        undefined,
+        undefined,
+        event => {
+          if (event.type !== 'workflow.suspend' || held) {
+            return undefined;
+          }
+
+          held = true;
+          return resumed.promise;
+        },
+      );
+      const run = await a.workflow.createRun({ runId: uniqueRunId() });
+      expect((await run.start({ inputData: { n: 1 } })).status).toBe('suspended');
+      const resuming = run.resume({ step: 'gate', resumeData: { ok: true } });
+      try {
+        // A resume that rejects before it reaches `last` fails the test with its own error.
+        await Promise.race([lastStarted.promise, resuming.then(() => {})]);
+        expect((await storedRun(run.runId))?.status).toBe('running');
+        // The suspend's handler goes on while the resumed run is still running.
+        resumed.resolve();
+        await suspendHandled.promise;
+        expect((await storedRun(run.runId))?.status).toBe('running');
+      } finally {
+        resumed.resolve();
+        lastReleased.resolve();
+      }
+
+      expect((await resuming).status).toBe('success');
+      expect((await storedRun(run.runId))?.status).toBe('success');
+    }, 20_000);
+
+    // A suspend that declined its snapshot deletes the guarded-only running record it left, but not a
+    // cancel's record that replaced it, however late the cancel lands before the delete.
+    it.each([1, 2] as const)(
+      'keeps the record of a run canceled just before its declined suspend deletes it (storage v%i)',
+      async storageVersion => {
+        const store = (await getStorage().getStore('workflows'))!;
+        // Storage v1 stores a declined run's record only for step guards.
+        if (storageVersion === 1 && !store.supportsWorkflowStepGuards()) return;
+        const suspendHandled = deferred<void>();
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+        };
+        const handleSuspend = processor.processWorkflowSuspend;
+        vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+          this: unknown,
+          ...args: unknown[]
+        ) {
+          try {
+            await handleSuspend.apply(this, args);
+          } finally {
+            suspendHandled.resolve();
+          }
+        });
+        let run: { runId: string; cancel(): Promise<void> } | undefined;
+        let canceledBeforeDelete = false;
+        let statusAfterDelete: string | undefined;
+        // Every replica's store shares the prototype, so the cancel lands after the suspend's last read.
+        const storeProto = Object.getPrototypeOf(store) as WorkflowsStorage;
+        const deleteRun = storeProto.deleteWorkflowRunById;
+        vi.spyOn(storeProto, 'deleteWorkflowRunById').mockImplementation(async function (
+          this: WorkflowsStorage,
+          ...args: Parameters<WorkflowsStorage['deleteWorkflowRunById']>
+        ) {
+          if (run && args[0].runId === run.runId && !canceledBeforeDelete) {
+            canceledBeforeDelete = true;
+            await run.cancel();
+            expect((await storedRun(run.runId))?.status).toBe('canceled');
+            const deleted = await deleteRun.apply(this, args);
+            // Read before the cancel's own event can store the run again.
+            statusAfterDelete = (await storedRun(run.runId))?.status;
+            return deleted;
+          }
+          return deleteRun.apply(this, args);
+        });
+        const a = await startReplica(
+          createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: Num,
+            options: { storageVersion, shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus === 'canceled' },
+          })
+            .then(
+              createStep({
+                id: 'gate',
+                inputSchema: Num,
+                outputSchema: Num,
+                resumeSchema: z.object({ ok: z.boolean() }),
+                execute: async ({ inputData, resumeData, suspend }) => {
+                  if (!resumeData) {
+                    await suspend({});
+                  }
+                  return inputData;
+                },
+              }),
+            )
+            .commit(),
+        );
+        const created = await a.workflow.createRun({ runId: uniqueRunId() });
+        run = created;
+        expect((await created.start({ inputData: { n: 1 } })).status).toBe('suspended');
+        await suspendHandled.promise;
+
+        // The suspend chose the guarded-only record for deletion, and the cancel landed first.
+        expect(canceledBeforeDelete).toBe(true);
+        expect(statusAfterDelete).toBe('canceled');
+        expect((await storedRun(created.runId))?.status).toBe('canceled');
+      },
+      20_000,
+    );
+
+    // A step bails, and a copy of its step.run arrives after the bail is saved but before the run
+    // ends (for example a broker redelivery while the first worker is slow). The copy adopts the
+    // saved result and must end the run with it, not continue to the next step. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue past a bail when a copy of the step arrives before the run ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(
+              createStep({
+                id: 'bails',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ bail }) => {
+                  executions.push('bails');
+                  return bail({ n: 1 });
+                },
+              }),
+            )
+            .then(work('after', async id => void executions.push(id)))
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => event.type === 'workflow.step.run' && samePath(event, [0]))!;
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the run itself, while the original's end is still held.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        expect(executions).not.toContain('after');
+        expect(
+          a.published.filter(
+            event => event.runId === run.runId && event.type === 'workflow.step.run' && samePath(event, [1]),
+          ),
+        ).toEqual([]);
+      },
+      20_000,
+    );
+
+    // The same race inside a nested workflow: the child's bail ends only the child, so the parent
+    // continues with the bail output, and the child's steps after the bail never run. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue a nested workflow past a bail when a copy of its step arrives before it ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, the child's, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const child = createWorkflow({
+          id: 'finished-child',
+          inputSchema: Num,
+          outputSchema: Num,
+          options: { storageVersion },
+        })
+          .then(
+            createStep({
+              id: 'bails',
+              inputSchema: Num,
+              outputSchema: Num,
+              execute: async ({ bail }) => {
+                executions.push('bails');
+                return bail({ n: 1 });
+              },
+            }),
+          )
+          .then(work('child-after', async id => void executions.push(id)))
+          .commit();
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(child)
+            .then(
+              createStep({
+                id: 'parent-after',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ inputData }) => {
+                  executions.push('parent-after');
+                  return { n: inputData.n + 10 };
+                },
+              }),
+            )
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        const isChildStepRun = (event: Event, path: number[]) =>
+          event.type === 'workflow.step.run' &&
+          (event.data as { workflowId?: string }).workflowId === 'finished-child' &&
+          samePath(event, path);
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => isChildStepRun(event, [0]))!;
+          expect(original).toBeDefined();
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the child itself, while the original's end is still held, and the parent continues.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 11 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        // Without step guards the copy may run the bailing step again; nothing after the bail may run.
+        expect(executions).not.toContain('child-after');
+        expect(executions.filter(id => id === 'parent-after')).toHaveLength(1);
+        expect(a.published.filter(event => isChildStepRun(event, [1]))).toEqual([]);
+      },
+      20_000,
+    );
+
+    // A loop's later iterations are published by the step that ran it; they must keep the execution's id.
+    it.each([1, 2] as const)(
+      'deletes the record of a declined suspend that follows a loop (storage v%i)',
+      async storageVersion => {
+        const store = (await getStorage().getStore('workflows'))!;
+        if (storageVersion === 1 && !store.supportsWorkflowStepGuards()) return;
+        const suspendHandled = deferred<void>();
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+        };
+        const handleSuspend = processor.processWorkflowSuspend;
+        vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+          this: unknown,
+          ...args: unknown[]
+        ) {
+          try {
+            await handleSuspend.apply(this, args);
+          } finally {
+            suspendHandled.resolve();
+          }
+        });
+        const a = await startReplica(
+          createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: Num,
+            options: { storageVersion, shouldPersistSnapshot: () => false },
+          })
+            .dountil(
+              createStep({
+                id: 'count',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ inputData }) => ({ n: inputData.n + 1 }),
+              }),
+              async ({ inputData }) => inputData.n >= 3,
+            )
+            .then(
+              createStep({
+                id: 'gate',
+                inputSchema: Num,
+                outputSchema: Num,
+                resumeSchema: z.object({ ok: z.boolean() }),
+                execute: async ({ inputData, resumeData, suspend }) => {
+                  if (!resumeData) {
+                    await suspend({});
+                  }
+                  return inputData;
+                },
+              }),
+            )
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        expect((await run.start({ inputData: { n: 0 } })).status).toBe('suspended');
+        await suspendHandled.promise;
+        expect(await storedRun(run.runId)).toBeNull();
+      },
+      20_000,
+    );
+
+    // A sleep's continuation is published from its timer; it must keep the execution's id.
+    it.each([
+      [1, 'sleep'],
+      [2, 'sleep'],
+      [1, 'sleepUntil'],
+      [2, 'sleepUntil'],
+    ] as const)(
+      'deletes the record of a declined suspend that follows a wait (storage v%i, %s)',
+      async (storageVersion, wait) => {
+        const store = (await getStorage().getStore('workflows'))!;
+        if (storageVersion === 1 && !store.supportsWorkflowStepGuards()) return;
+        const suspendHandled = deferred<void>();
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+        };
+        const handleSuspend = processor.processWorkflowSuspend;
+        vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+          this: unknown,
+          ...args: unknown[]
+        ) {
+          try {
+            await handleSuspend.apply(this, args);
+          } finally {
+            suspendHandled.resolve();
+          }
+        });
+        const workflow = createWorkflow({
+          id: 'finished',
+          inputSchema: Num,
+          outputSchema: Num,
+          options: { storageVersion, shouldPersistSnapshot: () => false },
+        });
+        const a = await startReplica(
+          (wait === 'sleep' ? workflow.sleep(10) : workflow.sleepUntil(new Date(Date.now() + 10)))
+            .then(
+              createStep({
+                id: 'gate',
+                inputSchema: Num,
+                outputSchema: Num,
+                resumeSchema: z.object({ ok: z.boolean() }),
+                execute: async ({ inputData, resumeData, suspend }) => {
+                  if (!resumeData) {
+                    await suspend({});
+                  }
+                  return inputData;
+                },
+              }),
+            )
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        expect((await run.start({ inputData: { n: 0 } })).status).toBe('suspended');
+        await suspendHandled.promise;
+        expect(await storedRun(run.runId)).toBeNull();
+      },
+      20_000,
+    );
+
+    // The same run id can be stored again by a newer execution after the suspend is published; its
+    // running record, guarded-only like the declined one, is not the record the suspend left.
+    it.each([1, 2] as const)(
+      'keeps a newer execution stored under the run id before its declined suspend deletes it (storage v%i)',
+      async storageVersion => {
+        const store = (await getStorage().getStore('workflows'))!;
+        if (storageVersion === 1 && !store.supportsWorkflowStepGuards()) return;
+        const suspendHandled = deferred<void>();
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+        };
+        const handleSuspend = processor.processWorkflowSuspend;
+        vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+          this: unknown,
+          ...args: unknown[]
+        ) {
+          try {
+            await handleSuspend.apply(this, args);
+          } finally {
+            suspendHandled.resolve();
+          }
+        });
+        let runId: string | undefined;
+        let replacedBeforeDelete = false;
+        const storeProto = Object.getPrototypeOf(store) as WorkflowsStorage;
+        const deleteRun = storeProto.deleteWorkflowRunById;
+        vi.spyOn(storeProto, 'deleteWorkflowRunById').mockImplementation(async function (
+          this: WorkflowsStorage,
+          ...args: Parameters<WorkflowsStorage['deleteWorkflowRunById']>
+        ) {
+          if (runId && args[0].runId === runId && !replacedBeforeDelete) {
+            replacedBeforeDelete = true;
+            const declined = (await storedRun(runId))!;
+            expect(declined).toMatchObject({ status: 'running', guardedOnlySnapshot: true });
+            await createRunStorage({
+              storageVersion,
+              workflowName: 'finished',
+              runId,
+              getStore: async () => store,
+            }).writeSnapshot({
+              ...declined,
+              timestamp: Date.now(),
+              guardedOnlySnapshotId: `${declined.guardedOnlySnapshotId}-replacement`,
+            });
+          }
+          return deleteRun.apply(this, args);
+        });
+        const a = await startReplica(
+          createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: Num,
+            options: { storageVersion, shouldPersistSnapshot: () => false },
+          })
+            .then(
+              createStep({
+                id: 'gate',
+                inputSchema: Num,
+                outputSchema: Num,
+                resumeSchema: z.object({ ok: z.boolean() }),
+                execute: async ({ inputData, resumeData, suspend }) => {
+                  if (!resumeData) {
+                    await suspend({});
+                  }
+                  return inputData;
+                },
+              }),
+            )
+            .commit(),
+        );
+        const created = await a.workflow.createRun({ runId: uniqueRunId() });
+        runId = created.runId;
+        expect((await created.start({ inputData: { n: 1 } })).status).toBe('suspended');
+        await suspendHandled.promise;
+
+        expect(replacedBeforeDelete).toBe(true);
+        expect(await storedRun(created.runId)).toMatchObject({
+          status: 'running',
+          guardedOnlySnapshotId: expect.stringMatching(/-replacement$/),
+        });
+      },
+      20_000,
+    );
+
+    // A newer execution can store the run id while this one is still running, before its suspend
+    // reaches cleanup; the suspend must delete only the record this execution wrote.
+    it.each([1, 2] as const)(
+      'keeps a newer execution stored under the run id before its declined suspend is handled (storage v%i)',
+      async storageVersion => {
+        const store = (await getStorage().getStore('workflows'))!;
+        if (storageVersion === 1 && !store.supportsWorkflowStepGuards()) return;
+        const suspendHandled = deferred<void>();
+        let runId: string | undefined;
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          processWorkflowSuspend: (...args: unknown[]) => Promise<void>;
+        };
+        const handleSuspend = processor.processWorkflowSuspend;
+        vi.spyOn(processor, 'processWorkflowSuspend').mockImplementation(async function (
+          this: unknown,
+          ...args: unknown[]
+        ) {
+          try {
+            const declined = (await storedRun(runId!))!;
+            expect(declined).toMatchObject({ status: 'running', guardedOnlySnapshot: true });
+            await createRunStorage({
+              storageVersion,
+              workflowName: 'finished',
+              runId: runId!,
+              getStore: async () => store,
+            }).writeSnapshot({
+              ...declined,
+              timestamp: Date.now(),
+              guardedOnlySnapshotId: `${declined.guardedOnlySnapshotId}-replacement`,
+            });
+            await handleSuspend.apply(this, args);
+          } finally {
+            suspendHandled.resolve();
+          }
+        });
+        const a = await startReplica(
+          createWorkflow({
+            id: 'finished',
+            inputSchema: Num,
+            outputSchema: Num,
+            options: { storageVersion, shouldPersistSnapshot: () => false },
+          })
+            .then(
+              createStep({
+                id: 'gate',
+                inputSchema: Num,
+                outputSchema: Num,
+                resumeSchema: z.object({ ok: z.boolean() }),
+                execute: async ({ inputData, resumeData, suspend }) => {
+                  if (!resumeData) {
+                    await suspend({});
+                  }
+                  return inputData;
+                },
+              }),
+            )
+            .commit(),
+        );
+        const created = await a.workflow.createRun({ runId: uniqueRunId() });
+        runId = created.runId;
+        expect((await created.start({ inputData: { n: 1 } })).status).toBe('suspended');
+        await suspendHandled.promise;
+
+        expect(await storedRun(created.runId)).toMatchObject({
+          status: 'running',
+          guardedOnlySnapshotId: expect.stringMatching(/-replacement$/),
+        });
+      },
+      20_000,
+    );
+
     // A workflow that skips running snapshots leaves the stored active path at the step that last
     // saved one, here the step that suspended. The check can't tell from it whether the run went
     // past a finished step, so a late delivery runs the step again instead of leaving the run stuck.
-    it('runs a finished step again when the workflow does not save running snapshots', async () => {
+    // On a store with step guards the step after the resume is guarded too. The redelivery shares
+    // the ID of the first delivery, which saved the result, so the guard continues the run from it.
+    it('finishes the run after a late delivery when the workflow does not save running snapshots', async () => {
       const executions: string[] = [];
       const build = (replica: string) => {
         const reused = work('reused', async id => void executions.push(`${replica}:${id}`));
@@ -1443,7 +2042,7 @@ export function describeFinishedOccurrenceCases({
       expect(await redeliver(b, original)).toEqual({ ok: true });
 
       await expect.poll(async () => (await storedRun(run.runId))?.status).toBe('success');
-      expect(executions).toEqual(['A:reused', 'A:reused', 'B:reused', 'B:last']);
+      expect(executions).toEqual(['A:reused', 'A:reused', ...(stepGuards ? [] : ['B:reused']), 'B:last']);
     }, 20_000);
   });
 }

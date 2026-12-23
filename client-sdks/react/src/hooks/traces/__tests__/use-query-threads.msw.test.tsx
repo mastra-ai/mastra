@@ -78,6 +78,27 @@ describe('useQueryThreads', () => {
     });
   });
 
+  describe('when the next page fails', () => {
+    it('keeps the loaded rows and reports the failed page apart from them', async () => {
+      server.use(
+        http.post<never, QueryTraceThreadsInput>(THREADS_QUERY_URL, async ({ request }) => {
+          const body = await request.json();
+          if (body.page?.after) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(threadQueryFirstPage);
+        }),
+      );
+      const { result } = renderHook(() => useQueryThreads({ query }), { wrapper: makeWrapper() });
+      await waitFor(() => expect(result.current.threads).toEqual(threadQueryFirstPage.threads));
+      expect(result.current.isFetchNextPageError).toBe(false);
+
+      act(() => result.current.setEndOfListElement(document.createElement('div')));
+      act(() => intersect(true));
+
+      await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true));
+      expect(result.current.threads).toEqual(threadQueryFirstPage.threads);
+    });
+  });
+
   describe('when the first page is the last one', () => {
     it('does not request another page when the end of the list scrolls into view', async () => {
       const requests = serveThreadPages(threadQueryLastPage);

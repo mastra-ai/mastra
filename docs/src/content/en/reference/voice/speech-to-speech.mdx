@@ -16,13 +16,13 @@ STS enables continuous bidirectional audio communication through listening to ev
 ## Configuration
 
 - **`apiKey`**: Your OpenAI API key. Falls back to the `OPENAI_API_KEY` environment variable.
-- **`model`**: The model ID to use for real-time voice interactions (e.g., `gpt-5.1-realtime`).
+- **`model`**: The model ID to use for real-time voice interactions (e.g., `__AI_SDK_OPENAI_MODEL_REALTIME__`).
 - **`speaker`**: The default voice ID for speech synthesis. You can specify which voice to use for the speech output.
 
 ```typescript
 const voice = new OpenAIRealtimeVoice({
   apiKey: 'your-openai-api-key',
-  model: 'gpt-5.1-realtime',
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
   speaker: 'alloy', // Default voice
 })
 
@@ -41,7 +41,7 @@ const agent = new Agent({
   id: 'agent',
   name: 'OpenAI Realtime Agent',
   instructions: `You are a helpful assistant with real-time voice capabilities.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new OpenAIRealtimeVoice(),
 })
 
@@ -49,8 +49,8 @@ const agent = new Agent({
 await agent.voice.connect()
 
 // Listen for agent audio responses
-agent.voice.on('speaker', ({ audio }) => {
-  playAudio(audio)
+agent.voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
 // Initiate the conversation
@@ -76,7 +76,7 @@ export const agent = new Agent({
   id: 'speech-to-speech-agent',
   name: 'Speech-to-Speech Agent',
   instructions: 'You are a helpful assistant with speech-to-speech capabilities.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     search,
     calculate,
@@ -120,7 +120,7 @@ export const agent = new Agent({
   id: 'support-line',
   name: 'Support Line',
   instructions: ({ requestContext }) => `Help user ${requestContext.get('user')}.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: ({ requestContext }) =>
     new OpenAIRealtimeVoice({
       apiKey: requestContext.get('apiKey'),
@@ -155,10 +155,10 @@ const agent = new Agent({
   name: 'Gemini Live Agent',
   instructions: 'You are a helpful assistant with real-time voice capabilities.',
   // Model used for text generation; voice provider handles realtime audio
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new GeminiLiveVoice({
     apiKey: process.env.GOOGLE_API_KEY,
-    model: 'gemini-2.0-flash-exp',
+    model: '__AI_SDK_GOOGLE_MODEL_LIVE__',
     speaker: 'Puck',
     debug: true,
     // Vertex AI option:
@@ -171,8 +171,8 @@ const agent = new Agent({
 
 await agent.voice.connect()
 
-agent.voice.on('speaker', ({ audio }) => {
-  playAudio(audio)
+agent.voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
 agent.voice.on('writing', ({ role, text }) => {
@@ -202,7 +202,7 @@ const agent = new Agent({
   name: 'Nova Sonic Agent',
   instructions: 'You are a helpful assistant with real-time voice capabilities.',
   // Model used for text generation; voice provider handles realtime audio
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new NovaSonicVoice({
     region: 'us-east-1',
     speaker: 'matthew',
@@ -246,7 +246,7 @@ const agent = new Agent({
   name: 'Inworld Realtime Agent',
   instructions: 'You are a helpful assistant with real-time voice capabilities.',
   // Model used for text generation; voice provider handles realtime audio
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new InworldRealtimeVoice({
     apiKey: process.env.INWORLD_API_KEY,
     model: 'inworld/models/gemma-4-26b-a4b-it',

@@ -321,6 +321,10 @@ export async function mountAzure(mountPath: string, config: E2BAzureBlobMountCon
   const mountCmd = `sudo blobfuse2 mount ${shellQuote(mountPath)} --config-file=${shellQuote(configPath)}${prefixFlags}`;
   logger.debug(`${LOG_PREFIX} Mounting Azure Blob:`, mountCmd);
 
+  // Last chance to notice that this mount lost the path while it was preparing:
+  // a stale call must not issue its FUSE mount after a newer one succeeded.
+  ctx.assertMountStillOwned?.();
+
   try {
     const result = await sandbox.commands.run(mountCmd, { timeoutMs: 60_000 });
     logger.debug(`${LOG_PREFIX} blobfuse2 result:`, {

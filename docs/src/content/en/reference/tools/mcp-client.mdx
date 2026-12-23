@@ -34,56 +34,56 @@ constructor({
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    description:
-      'Optional unique identifier for the configuration instance. Use this to prevent memory leaks when creating multiple instances with identical configurations.',
-  },
-  {
-    name: 'servers',
-    type: 'Record<string, MastraMCPServerDefinition>',
-    description:
-      'A map of server configurations, where each key is a unique server identifier and the value is the server configuration.',
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description: 'Global timeout value in milliseconds for all servers unless overridden in individual server configs.',
-  },
-  {
-    name: 'typegen',
-    type: '{ outFile: string }',
-    isOptional: true,
-    description:
-      'Enables optional CLI generation for this client. outFile must be a nonempty path, resolved from the command working directory. Construction stores readonly metadata and does not generate files.',
-  },
-  {
-    name: 'clientInfo',
-    type: '{ name?: string; version?: string }',
-    isOptional: true,
-    description:
-      "Client name and version every server receives on connect and with each request, so servers can attribute traffic to your application. Defaults to the server key as `name` and `'1.0.0'` as `version`. Individual server configs can override either field with their own `clientInfo`. Doesn't change tool name prefixes, which always use the server key.",
-  },
-  {
-    name: 'registerProcessHooks',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Install process exit and signal hooks that disconnect servers and end the process. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
-  },
-  {
-    name: 'webhook',
-    type: 'MCPClientWebhookOptions',
-    isOptional: true,
-    description:
-      'Experimental. Enables webhook delivery for [MCP events](#webhook-delivery). Servers POST occurrences to `webhook.url`, which must route to `events.handleWebhook()`.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      description:
+        'Optional unique identifier for the configuration instance. Use this to prevent memory leaks when creating multiple instances with identical configurations.',
+    },
+    {
+      name: 'servers',
+      type: 'Record<string, MastraMCPServerDefinition>',
+      description:
+        'A map of server configurations, where each key is a unique server identifier and the value is the server configuration.',
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description: 'Global timeout value in milliseconds for all servers unless overridden in individual server configs.',
+    },
+    {
+      name: 'typegen',
+      type: '{ outFile: string }',
+      isOptional: true,
+      description:
+        'Enables optional CLI generation for this client. outFile must be a nonempty path, resolved from the command working directory. Construction stores readonly metadata and does not generate files.',
+    },
+    {
+      name: 'clientInfo',
+      type: '{ name?: string; version?: string }',
+      isOptional: true,
+      description:
+        "Client name and version every server receives on connect and with each request, so servers can attribute traffic to your application. Defaults to the server key as `name` and `'1.0.0'` as `version`. Individual server configs can override either field with their own `clientInfo`. Doesn't change tool name prefixes, which always use the server key.",
+    },
+    {
+      name: 'registerProcessHooks',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Install process exit and signal hooks that disconnect servers and end the process. The hooks are shared and removed once the last client that registered them disconnects. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
+    },
+    {
+      name: 'webhook',
+      type: 'MCPClientWebhookOptions',
+      isOptional: true,
+      description:
+        'Experimental. Enables webhook delivery for [MCP events](#webhook-delivery). Servers POST occurrences to `webhook.url`, which must route to `events.handleWebhook()`.',
+    },
+  ]}
 />
 
 ### Typed client contracts
@@ -229,181 +229,185 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
 
 <PropertiesTable
   content={[
-  {
-    name: 'command',
-    type: 'string',
-    isOptional: true,
-    description: 'For Stdio servers: The command to execute.',
-  },
-  {
-    name: 'args',
-    type: 'string[]',
-    isOptional: true,
-    description: 'For Stdio servers: Arguments to pass to the command.',
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    isOptional: true,
-    description: 'For Stdio servers: Environment variables to set for the command.',
-  },
-  {
-    name: 'inheritDefaultEnv',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      "For Stdio servers: Whether the subprocess environment starts from the MCP SDK's default inherited environment. The default is a curated whitelist, not the full process environment: on POSIX it inherits HOME, LOGNAME, PATH, SHELL, TERM, and USER; on Windows it inherits APPDATA, HOMEDRIVE, HOMEPATH, LOCALAPPDATA, PATH, PROCESSOR_ARCHITECTURE, SYSTEMDRIVE, SYSTEMROOT, TEMP, USERNAME, and USERPROFILE. When set to `false`, only the variables explicitly listed in `env` are passed to the subprocess. Note that a subprocess without PATH may fail to spawn commands that are not absolute paths.",
-  },
-  {
-    name: 'url',
-    type: 'URL',
-    isOptional: true,
-    description: 'For HTTP servers: The URL of the server.',
-  },
-  {
-    name: 'requestInit',
-    type: 'RequestInit',
-    isOptional: true,
-    description: 'For HTTP servers: Request configuration for the fetch API.',
-  },
-  {
-    name: 'fetch',
-    type: 'MastraFetchLike',
-    isOptional: true,
-    description:
-      'For HTTP servers: Custom fetch implementation used for all network requests. Receives an optional third `requestContext` parameter containing request-scoped data (e.g., authentication cookies, bearer tokens) from the incoming request. When provided, this function will be used for all HTTP requests, allowing you to add dynamic authentication headers, forward request-scoped credentials to the MCP server, customize request behavior per-request, or intercept and modify requests/responses. When `fetch` is provided, `requestInit` and `authProvider` become optional, as you can handle these concerns within your custom fetch function.',
-  },
-  {
-    name: 'allowedHosts',
-    type: 'string[]',
-    isOptional: true,
-    description:
-      'For HTTP servers: Opt-in allowlist of hosts the client may contact on behalf of this server. Each entry is matched against the URL host (hostname plus port when the URL carries a non-default port), for example `"api.example.com"` or `"localhost:8080"`. Matching is exact and case-insensitive on the hostname; wildcards are not supported and the URL scheme is not checked. An empty array denies all requests. When unset, no restriction is applied. See the Security section below for enforcement details.',
-  },
-  {
-    name: 'logger',
-    type: 'LogHandler',
-    isOptional: true,
-    description: 'Optional additional handler for logging.',
-  },
-  {
-    name: 'protocolVersion',
-    type: "'2026-07-28' | 'legacy'",
-    isOptional: true,
-    description:
-      "Pins the protocol revision instead of probing for it. `'2026-07-28'` connects only to servers that offer the current revision. `'legacy'` uses the pre-2026 `initialize` handshake without probing, for servers known not to have upgraded. When omitted the client probes with `server/discover` and speaks whichever revision the server offers.",
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    isOptional: true,
-    description: 'Server-specific timeout in milliseconds. Falls back to the client-level `timeout` when omitted.',
-  },
-  {
-    name: 'clientInfo',
-    type: '{ name?: string; version?: string }',
-    isOptional: true,
-    description:
-      'Overrides the top-level `clientInfo` for this server. Fields you set replace the top-level values; fields you omit keep them.',
-  },
-  {
-    name: 'capabilities',
-    type: 'MCPClientCapabilities',
-    isOptional: true,
-    description:
-      'Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. Roots and sampling are not supported.',
-  },
-  {
-    name: 'inputRequests',
-    type: 'MCPInputRequestHandler',
-    isOptional: true,
-    description:
-      'Answers input requests from this server. When a tool, resource or prompt call ends as `input_required`, the handler is called with each embedded request and the client retries the call with the answers. Without a handler an `input_required` result surfaces as an error. See Answering input requests below.',
-  },
-  {
-    name: 'tasks',
-    type: 'boolean | MCPClientTasksOptions',
-    isOptional: true,
-    description:
-      'Experimental. Lets this server answer tool calls with an MCP task, which the client waits for. `pollIntervalMs` (default `5000`) is used when the server suggests no interval. The client waits at least 100 ms and at most 1 hour between polls, whatever the server suggests. Both values must be at most `2147483647` (about 24.8 days), the longest delay a timer allows. `maxWaitMs` stops waiting and cancels the task after that long; by default only the server TTL applies. See the `tasks` property below.',
-  },
-  {
-    name: 'authProvider',
-    type: 'OAuthClientProvider',
-    isOptional: true,
-    description:
-      'For HTTP servers: OAuth authentication provider for automatic token refresh and OAuth flow management. Use MCPOAuthClientProvider for a ready-to-use implementation.',
-  },
-  {
-    name: 'enableServerLogs',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description:
-      'Whether to request per-request server logs. Attaches the `io.modelcontextprotocol/logLevel` metadata key to every request so the server delivers `notifications/message` for it, and forwards delivered messages to `logger`.',
-  },
-  {
-    name: 'serverLogLevel',
-    type: 'LoggingLevel',
-    isOptional: true,
-    defaultValue: "'info'",
-    description: 'Minimum severity requested from the server for per-request logs.',
-  },
-  {
-    name: 'enableProgressTracking',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Whether to send a `progressToken` with tool calls so the server can report progress. See the `progress` property.',
-  },
-  {
-    name: 'traceContext',
-    type: '() => MCPTraceContext | undefined',
-    isOptional: true,
-    description:
-      'Returns the W3C `traceparent`, optional `tracestate` and `baggage` to send as request `_meta` on every call to this server. Called when each request is sent so it can read a request-local carrier. Without this option, a tool call made by a traced agent or workflow sends the `traceparent` of its tool call span. When the reply names the server span that handled the call, as `MCPServer` does, the tool call span links to it. Set this option to send your own trace context, or return `undefined` to send none. Explicit `_meta` keys on a tool call take precedence. Servers built with `MCPServer` link their request span to the span the `traceparent` names and expose the received values to tools as `requestContext.get("traceContext")`; they are observability data and are never used for authorization.',
-  },
-  {
-    name: 'forwardInstructions',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Whether to append instructions advertised by this MCP server to an agent's system prompt when the agent uses this server's tools. Disabled by default; enable it only for servers you trust, since the instructions are injected into the agent's system prompt.",
-  },
-  {
-    name: 'instructionsMaxLength',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '512',
-    description: "Maximum number of server instruction characters to append to an agent's system prompt.",
-  },
-  {
-    name: 'requireToolApproval',
-    type: 'boolean | (params: RequireToolApprovalContext) => boolean | Promise<boolean>',
-    isOptional: true,
-    description:
-      'Require human approval before executing tools from this server. When set to `true`, all tools require approval. When set to a function, the function is called with the tool name, arguments, request context, and any tool annotations advertised by the server to dynamically decide whether approval is needed.',
-  },
-  {
-    name: 'onToolError',
-    type: "'throw' | 'return'",
-    isOptional: true,
-    defaultValue: "'throw'",
-    description:
-      "How to handle tool execution failures the server reports in-band with `isError: true`. `'throw'` raises a `MastraError` carrying the server's error text, so the failure reaches tool spans, stream chunks, scorers, and the model. Any `structuredContent` is kept on `error.details.structuredContent` as a JSON string. `'return'` resolves with the full `CallToolResult` (`isError`, `content`, and `structuredContent`) instead of throwing.",
-  },
-  {
-    name: 'jsonSchemaValidator',
-    type: 'JsonSchemaValidator',
-    isOptional: true,
-    description:
-      'Validator used for MCP tool schemas and structured results. The default supports JSON Schema 2020-12. Provide a compatible validator such as CfWorkerJsonSchemaValidator in runtimes that disallow dynamic code generation.',
-  },
-]}
+    {
+      name: 'command',
+      type: 'string',
+      isOptional: true,
+      description: 'For Stdio servers: The command to execute.',
+    },
+    {
+      name: 'args',
+      type: 'string[]',
+      isOptional: true,
+      description: 'For Stdio servers: Arguments to pass to the command.',
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      isOptional: true,
+      description: 'For Stdio servers: Environment variables to set for the command.',
+    },
+    {
+      name: 'inheritDefaultEnv',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        "For Stdio servers: Whether the subprocess environment starts from the MCP SDK's default inherited environment. The default is a curated whitelist, not the full process environment: on POSIX it inherits HOME, LOGNAME, PATH, SHELL, TERM, and USER; on Windows it inherits APPDATA, HOMEDRIVE, HOMEPATH, LOCALAPPDATA, PATH, PROCESSOR_ARCHITECTURE, SYSTEMDRIVE, SYSTEMROOT, TEMP, USERNAME, and USERPROFILE. When set to `false`, only the variables explicitly listed in `env` are passed to the subprocess. Note that a subprocess without PATH may fail to spawn commands that are not absolute paths.",
+    },
+    {
+      name: 'url',
+      type: 'URL',
+      isOptional: true,
+      description: 'For HTTP servers: The URL of the server.',
+    },
+    {
+      name: 'requestInit',
+      type: 'RequestInit',
+      isOptional: true,
+      description: 'For HTTP servers: Request configuration for the fetch API.',
+    },
+    {
+      name: 'fetch',
+      type: 'MastraFetchLike',
+      isOptional: true,
+      description:
+        'For HTTP servers: Custom fetch implementation used for all network requests. Receives an optional third `requestContext` parameter containing request-scoped data (e.g., authentication cookies, bearer tokens) from the incoming request. When provided, this function will be used for all HTTP requests, allowing you to add dynamic authentication headers, forward request-scoped credentials to the MCP server, customize request behavior per-request, or intercept and modify requests/responses. When `fetch` is provided, `requestInit` and `authProvider` become optional, as you can handle these concerns within your custom fetch function.',
+    },
+    {
+      name: 'allowedHosts',
+      type: 'string[]',
+      isOptional: true,
+      description:
+        'For HTTP servers: Opt-in allowlist of hosts the client may contact on behalf of this server. Each entry is matched against the URL host (hostname plus port when the URL carries a non-default port), for example `"api.example.com"` or `"localhost:8080"`. Matching is exact and case-insensitive on the hostname; wildcards are not supported and the URL scheme is not checked. An empty array denies all requests. When unset, no restriction is applied. See the Security section below for enforcement details.',
+    },
+    {
+      name: 'logger',
+      type: 'LogHandler',
+      isOptional: true,
+      description: 'Optional additional handler for logging.',
+    },
+    {
+      name: 'protocolVersion',
+      type: "'2026-07-28' | 'legacy'",
+      isOptional: true,
+      description:
+        "Pins the protocol revision instead of probing for it. `'2026-07-28'` connects only to servers that offer the current revision. `'legacy'` uses the pre-2026 `initialize` handshake without probing, for servers known not to have upgraded. When omitted the client probes with `server/discover` and speaks whichever revision the server offers.",
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      isOptional: true,
+      description: 'Server-specific timeout in milliseconds. Falls back to the client-level `timeout` when omitted.',
+    },
+    {
+      name: 'clientInfo',
+      type: '{ name?: string; version?: string }',
+      isOptional: true,
+      description:
+        'Overrides the top-level `clientInfo` for this server. Fields you set replace the top-level values; fields you omit keep them.',
+    },
+    {
+      name: 'capabilities',
+      type: 'MCPClientCapabilities',
+      isOptional: true,
+      description:
+        "Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. `extensions` is keyed by extension id: set an entry to `false` or `null` to opt out of an extension Mastra advertises by default (such as `io.modelcontextprotocol/ui` for MCP Apps), or to an object to customise its settings. One exception: enabling the server's `tasks` option takes precedence and advertises `io.modelcontextprotocol/tasks` as `{}`, overriding any entry set here for that id. Roots and sampling are not supported.",
+    },
+    {
+      name: 'inputRequests',
+      type: 'MCPInputRequestHandler',
+      isOptional: true,
+      description:
+        'Answers input requests from this server. When a tool, resource or prompt call ends as `input_required`, the handler is called with each embedded request and the client retries the call with the answers. Without a handler an `input_required` result surfaces as an error. See Answering input requests below.',
+    },
+    {
+      name: 'tasks',
+      type: 'boolean | MCPClientTasksOptions',
+      isOptional: true,
+      description:
+        'Experimental. Lets this server answer tool calls with an MCP task, which the client waits for. `pollIntervalMs` (default `5000`) is used when the server suggests no interval. The client waits at least 100 ms and at most 1 hour between polls, whatever the server suggests. Both values must be at most `2147483647` (about 24.8 days), the longest delay a timer allows. `maxWaitMs` stops waiting and cancels the task after that long; by default only the server TTL applies. `suspendOnInput: false` makes an agent or workflow tool call fail instead of suspending when its task needs input. See the `tasks` property below.',
+    },
+    {
+      name: 'authProvider',
+      type: 'OAuthClientProvider',
+      isOptional: true,
+      description:
+        'For HTTP servers: OAuth authentication provider for automatic token refresh and OAuth flow management. Use MCPOAuthClientProvider for a ready-to-use implementation.',
+    },
+    {
+      name: 'enableServerLogs',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Whether to request per-request server logs. Attaches the `io.modelcontextprotocol/logLevel` metadata key to every request so the server delivers `notifications/message` for it, and forwards delivered messages to `logger`.',
+    },
+    {
+      name: 'serverLogLevel',
+      type: 'LoggingLevel',
+      isOptional: true,
+      defaultValue: "'info'",
+      description: 'Minimum severity requested from the server for per-request logs.',
+    },
+    {
+      name: 'enableProgressTracking',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Whether to send a `progressToken` with tool calls so the server can report progress. See the `progress` property.',
+    },
+    {
+      name: 'traceContext',
+      type: '() => MCPTraceContext | undefined',
+      isOptional: true,
+      description:
+        'Returns the W3C `traceparent`, optional `tracestate` and `baggage` to send as request `_meta` on every call to this server. Called when each request is sent so it can read a request-local carrier. Without this option, a tool call made by a traced agent or workflow sends the `traceparent` of its tool call span. When the reply names the server span that handled the call, as `MCPServer` does, the tool call span links to it. Set this option to send your own trace context, or return `undefined` to send none. Explicit `_meta` keys on a tool call take precedence. Servers built with `MCPServer` link their request span to the span the `traceparent` names and expose the received values to tools as `requestContext.get("traceContext")`; they are observability data and are never used for authorization.',
+    },
+    {
+      name: 'forwardInstructions',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Whether to append instructions advertised by this MCP server to an agent's system prompt when the agent uses this server's tools. Disabled by default; enable it only for servers you trust, since the instructions are injected into the agent's system prompt.",
+    },
+    {
+      name: 'instructionsMaxLength',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '512',
+      description: "Maximum number of server instruction characters to append to an agent's system prompt.",
+    },
+    {
+      name: 'requireToolApproval',
+      type: 'boolean | (params: RequireToolApprovalContext) => boolean | Promise<boolean>',
+      isOptional: true,
+      description:
+        'Require human approval before executing tools from this server. When set to `true`, all tools require approval. When set to a function, the function is called with the tool name, arguments, request context, and any tool annotations advertised by the server to dynamically decide whether approval is needed.',
+    },
+    {
+      name: 'onToolError',
+      type: "'throw' | 'return'",
+      isOptional: true,
+      defaultValue: "'throw'",
+      description:
+        "How to handle tool execution failures the server reports in-band with `isError: true`. `'throw'` raises a `MastraError` carrying the server's error text, so the failure reaches tool spans, stream chunks, scorers, and the model. Any `structuredContent` is kept on `error.details.structuredContent` as a JSON string. `'return'` resolves with the full `CallToolResult` (`isError`, `content`, and `structuredContent`) instead of throwing.",
+    },
+    {
+      name: 'jsonSchemaValidator',
+      type: 'JsonSchemaValidator',
+      isOptional: true,
+      description:
+        'Validator used for MCP tool structured results. The default uses Ajv and supports JSON Schema 2020-12. On Cloudflare Workers, which disallow code generation from strings, the default is `CfWorkerJsonSchemaValidator`. A validator you provide is always used instead. See [validation on Cloudflare Workers](#validation-on-cloudflare-workers).',
+    },
+  ]}
 />
+
+## Validation on Cloudflare Workers
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile the JSON Schemas MCP tools advertise. On Workers, `MCPClient` validates tool input and structured output with the `@cfworker/json-schema` interpreter instead. Bundlers that target Workers select it through the `workerd` export condition, so you don't need to configure anything. A `jsonSchemaValidator` you pass replaces the interpreter for structured output only. Tool input is always validated by Mastra. The interpreter accepts and rejects the same tool input as Ajv, except in three known cases: it accepts `0.3` as a multiple of `0.1`, it accepts `a@b` as an `email`, and it validates schemas that declare a `$schema` other than draft-07 or 2020-12, which fail validation outside Workers.
 
 ## Tool approval
 
@@ -789,7 +793,7 @@ async cancelAuthentication(serverName: string): Promise<boolean>
 
 ### `disconnect()`
 
-Disconnects from all MCP servers and cleans up resources.
+Disconnects from all MCP servers and cleans up resources. Tools obtained before disconnect reject when called and don't reopen a connection. To use server tools again, call [`listTools()`](#listtools) and use the newly returned tools.
 
 ```typescript oxfmt:false
 async disconnect(): Promise<void>
@@ -913,6 +917,36 @@ const content = await mcpClient.resources.read('myWeatherServer', 'weather://cur
 console.log('Current weather:', content.contents[0].text)
 ```
 
+#### `resources.complete({ serverName, uri, argument, context? })`
+
+Asks a server to suggest values for one variable of a resource template (`completion/complete`). Pass the template's `uriTemplate` as `uri`, or a concrete URI that matches it (for example `weather://paris`).
+
+```typescript oxfmt:false
+async complete({
+  serverName,
+  uri,
+  argument,
+  context,
+}: {
+  serverName: string;
+  uri: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+
+The arguments and errors match [`prompts.complete()`](#promptscomplete-servername-name-argument-context-).
+
+Example:
+
+```typescript
+const { values } = await mcpClient.resources.complete({
+  serverName: 'myWeatherServer',
+  uri: 'weather://{city}',
+  argument: { name: 'city', value: 'Par' },
+})
+```
+
 #### `resources.subscribe(serverName: string, uri: string)`
 
 Subscribes to updates for a specific resource on a server. Mastra adds the URI to a single managed `subscriptions/listen` stream per server. Subscribing to the same URI more than once has no effect while the stream is active. Mastra restores the stream after a reconnect and closes it when the client disconnects.
@@ -978,6 +1012,32 @@ mcpClient.resources.onListChanged('myWeatherServer', () => {
   // await mcpClient.resources.list();
 })
 ```
+
+### `skills` property
+
+Reads [Agent Skills](https://agentskills.io) that servers serve over the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview). When a skill lists its files, every file is checked against the size and SHA-256 digest the server listed for it. A file that isn't listed, or doesn't match, throws an error whose `cause` is a `SkillVerificationError`.
+
+A skill with `resources: 'dynamic'` lists no files, so its files are returned unchecked with `verified: false`. If your application needs verified content, check `verified` before using a file.
+
+```typescript
+const skills = await mcp.skills.list()
+const [skill] = skills.docsServer
+
+// SKILL.md, with its parsed frontmatter and the markdown after it
+const manifest = await mcp.skills.read('docsServer', skill)
+console.log(manifest.frontmatter.description, manifest.body)
+
+// Another file of the skill, by its path relative to the skill
+const reference = await mcp.skills.read('docsServer', skill, 'references/REFERENCE.md')
+console.log(reference.text)
+```
+
+- `list()`: The skills of every configured server, keyed by server name. A server without the extension lists none.
+- `get(serverName, uri)`: One skill by the URI of its `SKILL.md`, such as `skill://git-workflow/SKILL.md`.
+- `read(serverName, skill, ref?)`: Reads one file, and verifies it when the skill lists its files. `verified` in the result says whether it was checked. `ref` is a path relative to the skill, or an absolute `skill://` URI. Without it, reads the skill's `SKILL.md`. Returns `{ uri, mimeType, bytes, text, verified, frontmatter, body }`. `frontmatter` and `body` are set only for `SKILL.md`.
+- `readDirectory(serverName, uri)`: The files and folders directly inside a skill folder, such as `skill://git-workflow/references`. The server must support directory reads.
+
+The client only reads skills. Deciding which skills an agent uses, and asking a user before loading one, is up to your application.
 
 ### `prompts` property
 
@@ -1045,6 +1105,40 @@ const { messages } = await mcpClient.prompts.get({
   args: { location: 'London' },
 })
 console.log(messages)
+```
+
+#### `prompts.complete({ serverName, name, argument, context? })`
+
+Asks a server to suggest values for one argument of a prompt, for example to autocomplete it while a user types (`completion/complete`).
+
+```typescript oxfmt:false
+async complete({
+  serverName,
+  name,
+  argument,
+  context,
+}: {
+  serverName: string;
+  name: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+
+- `argument.value`: What the user has typed so far.
+- `context.arguments`: Values of the prompt's other arguments the user already chose.
+
+The server returns at most 100 values. The method throws a `MastraError` when the server doesn't declare the `completions` capability or rejects the request.
+
+Example:
+
+```typescript
+const { values } = await mcpClient.prompts.complete({
+  serverName: 'myWeatherServer',
+  name: 'current',
+  argument: { name: 'location', value: 'Lon' },
+})
+console.log(values) // e.g. ['London', 'Long Beach']
 ```
 
 #### `prompts.onListChanged(serverName: string, handler: () => void)`
@@ -1187,81 +1281,81 @@ The client picks the first mode the event offers in this order: `webhook` (only 
 
 <PropertiesTable
   content={[
-  {
-    name: 'delivery',
-    type: "'webhook' | 'push' | 'poll'",
-    isOptional: true,
-    description:
-      "Forces a delivery mode. When the event doesn't offer it, or for `webhook` without client `webhook` settings, `subscribe()` rejects with `MCP_CLIENT_SUBSCRIBE_EVENT_FAILED` and `error.cause.id` is `MCP_EVENTS_NO_COMPATIBLE_DELIVERY_MODE` or `MCP_EVENTS_WEBHOOK_NOT_CONFIGURED`.",
-  },
-  {
-    name: 'cursor',
-    type: 'string | null',
-    isOptional: true,
-    description: 'Resumes from a cursor saved earlier. Omit or pass `null` to start from now.',
-  },
-  {
-    name: 'maxAgeMs',
-    type: 'number',
-    isOptional: true,
-    description: 'Asks the server not to replay occurrences older than this.',
-  },
-  {
-    name: 'maxEvents',
-    type: 'number',
-    isOptional: true,
-    description: 'Maximum occurrences per poll response. Poll mode only.',
-  },
-  {
-    name: 'minPollIntervalMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description: 'Lower bound for the wait between polls, applied to the server-suggested `nextPollMs`.',
-  },
-  {
-    name: 'heartbeatTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '60000',
-    description:
-      'Push mode reopens the stream from the last cursor after this long without any message from the server.',
-  },
-  {
-    name: 'streamOpenTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    description: 'How long to wait for the server to confirm a push stream. Defaults to the server request timeout.',
-  },
-  {
-    name: 'dedupWindow',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description: 'Number of recent event ids remembered to drop duplicate occurrences.',
-  },
-  {
-    name: 'maxBufferedEvents',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description:
-      "Most occurrences held while your loop isn't reading. When full, the oldest unread occurrence is dropped, the next one has `truncated` set, and `onError` receives `MCP_EVENTS_BUFFER_OVERFLOW`.",
-  },
-  {
-    name: 'retry',
-    type: '{ initialDelayMs?: number; maxDelayMs?: number; factor?: number; maxAttempts?: number }',
-    isOptional: true,
-    description:
-      'Backoff with full jitter for transient failures. Defaults to 1000 ms initial delay, 30000 ms maximum, factor 2, unlimited retries.',
-  },
-  {
-    name: 'signal',
-    type: 'AbortSignal',
-    isOptional: true,
-    description: 'Aborting it cancels the subscription.',
-  },
-]}
+    {
+      name: 'delivery',
+      type: "'webhook' | 'push' | 'poll'",
+      isOptional: true,
+      description:
+        "Forces a delivery mode. When the event doesn't offer it, or for `webhook` without client `webhook` settings, `subscribe()` rejects with `MCP_CLIENT_SUBSCRIBE_EVENT_FAILED` and `error.cause.id` is `MCP_EVENTS_NO_COMPATIBLE_DELIVERY_MODE` or `MCP_EVENTS_WEBHOOK_NOT_CONFIGURED`.",
+    },
+    {
+      name: 'cursor',
+      type: 'string | null',
+      isOptional: true,
+      description: 'Resumes from a cursor saved earlier. Omit or pass `null` to start from now.',
+    },
+    {
+      name: 'maxAgeMs',
+      type: 'number',
+      isOptional: true,
+      description: 'Asks the server not to replay occurrences older than this.',
+    },
+    {
+      name: 'maxEvents',
+      type: 'number',
+      isOptional: true,
+      description: 'Maximum occurrences per poll response. Poll mode only.',
+    },
+    {
+      name: 'minPollIntervalMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description: 'Lower bound for the wait between polls, applied to the server-suggested `nextPollMs`.',
+    },
+    {
+      name: 'heartbeatTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '60000',
+      description:
+        'Push mode reopens the stream from the last cursor after this long without any message from the server.',
+    },
+    {
+      name: 'streamOpenTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      description: 'How long to wait for the server to confirm a push stream. Defaults to the server request timeout.',
+    },
+    {
+      name: 'dedupWindow',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description: 'Number of recent event ids remembered to drop duplicate occurrences.',
+    },
+    {
+      name: 'maxBufferedEvents',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description:
+        "Most occurrences held while your loop isn't reading. When full, the oldest unread occurrence is dropped, the next one has `truncated` set, and `onError` receives `MCP_EVENTS_BUFFER_OVERFLOW`.",
+    },
+    {
+      name: 'retry',
+      type: '{ initialDelayMs?: number; maxDelayMs?: number; factor?: number; maxAttempts?: number }',
+      isOptional: true,
+      description:
+        'Backoff with full jitter for transient failures. Defaults to 1000 ms initial delay, 30000 ms maximum, factor 2, unlimited retries.',
+    },
+    {
+      name: 'signal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description: 'Aborting it cancels the subscription.',
+    },
+  ]}
 />
 
 The returned `MCPEventSubscription` is an async iterable of occurrences (`eventId`, `name`, `timestamp`, `data`) with these members:
@@ -1327,33 +1421,33 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description: 'Public `https` URL that routes to `events.handleWebhook()`.',
-  },
-  {
-    name: 'secret',
-    type: 'string',
-    isOptional: true,
-    description:
-      "A `whsec_` signing secret used for every subscription. By default the client generates a fresh secret for each subscription, so one server can't sign deliveries for another server's subscriptions.",
-  },
-  {
-    name: 'ttlMs',
-    type: 'number | null',
-    isOptional: true,
-    description:
-      'Suggested subscription lifetime. `null` asks for no expiry, which the server may decline. Defaults to the server default.',
-  },
-  {
-    name: 'refreshMarginMs',
-    type: 'number',
-    isOptional: true,
-    description:
-      'How long before the server-granted `refreshBefore` time to refresh the subscription. Defaults to the smaller of 60 seconds and 20% of the grant.',
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description: 'Public `https` URL that routes to `events.handleWebhook()`.',
+    },
+    {
+      name: 'secret',
+      type: 'string',
+      isOptional: true,
+      description:
+        "A `whsec_` signing secret used for every subscription. By default the client generates a fresh secret for each subscription, so one server can't sign deliveries for another server's subscriptions.",
+    },
+    {
+      name: 'ttlMs',
+      type: 'number | null',
+      isOptional: true,
+      description:
+        'Suggested subscription lifetime. `null` asks for no expiry, which the server may decline. Defaults to the server default.',
+    },
+    {
+      name: 'refreshMarginMs',
+      type: 'number',
+      isOptional: true,
+      description:
+        'How long before the server-granted `refreshBefore` time to refresh the subscription. Defaults to the smaller of 60 seconds and 20% of the grant.',
+    },
+  ]}
 />
 
 The client refreshes each subscription before it expires by repeating `events/subscribe` with the latest cursor. When the server reports failing delivery in `deliveryStatus`, for example because your endpoint timed out, `onError` receives `MCP_EVENTS_WEBHOOK_DELIVERY_FAILING` with `lastError` in its details. The `cursor` in each webhook delivery only covers occurrences your endpoint has acknowledged, so resuming from a saved cursor can deliver the last handled occurrence again. The next refresh resumes a suspended subscription. `cancel()` sends `events/unsubscribe`.
@@ -1389,7 +1483,7 @@ export const repoAgent = new Agent({
   id: 'repo-agent',
   name: 'Repo Agent',
   instructions: 'Triage repository activity.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   signals: [repoEvents],
 })
 
@@ -1405,69 +1499,69 @@ If the subscription ends, for example because the server terminates it, each sub
 
 <PropertiesTable
   content={[
-  {
-    name: 'client',
-    type: "Pick<MCPClient, 'events'>",
-    description: 'The client used to list and subscribe to events.',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    isOptional: true,
-    defaultValue: "'mcp-events'",
-    description: 'Provider id, used as the notification `source`.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    isOptional: true,
-    defaultValue: "'MCP Events'",
-    description: 'Display name.',
-  },
-  {
-    name: 'cursorStore',
-    type: 'MCPEventCursorStore',
-    isOptional: true,
-    defaultValue: 'InMemoryMCPEventCursorStore',
-    description:
-      'Stores the resume cursor for each subscription. Implement `get(key)`, `set(key, cursor)` and `delete(key)` with durable storage so a subscription continues from its last cursor when a thread is subscribed again after a restart. Only cursors are stored, not which threads are subscribed. Only non-null cursors are stored.',
-  },
-  {
-    name: 'subscribeOptions',
-    type: "Omit<MCPEventSubscribeOptions, 'cursor' | 'signal'>",
-    isOptional: true,
-    description: 'Options for every MCP subscription, for example `maxAgeMs` to bound the backlog replayed on resume.',
-  },
-  {
-    name: 'priority',
-    type: 'NotificationPriority',
-    isOptional: true,
-    defaultValue: "'medium'",
-    description: 'Priority of event notifications.',
-  },
-  {
-    name: 'coalesce',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      "Sets `coalesceKey: 'mcp-events:<key>'` on event notifications, whatever the provider `id`. Pending notifications from one subscription then merge, so a burst that arrives before the agent reads its inbox keeps only the latest occurrence. When off, every occurrence is its own notification.",
-  },
-  {
-    name: 'tools',
-    type: 'boolean | { servers: string[] }',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Gives the agent the `mcp_events_list`, `mcp_events_subscribe` and `mcp_events_unsubscribe` tools, which act on the current thread and require memory. Event descriptions and error messages from the server reach the model inside the same untrusted-data block as event data. Subscriptions made through the tools are lost on restart. Pass `servers` to limit them to those servers.',
-  },
-  {
-    name: 'onError',
-    type: '(error: unknown, info: { server: string; event: string; key: string }) => void',
-    isOptional: true,
-    description: 'Receives delivery, cursor store and subscription errors.',
-  },
-]}
+    {
+      name: 'client',
+      type: "Pick<MCPClient, 'events'>",
+      description: 'The client used to list and subscribe to events.',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      isOptional: true,
+      defaultValue: "'mcp-events'",
+      description: 'Provider id, used as the notification `source`.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      isOptional: true,
+      defaultValue: "'MCP Events'",
+      description: 'Display name.',
+    },
+    {
+      name: 'cursorStore',
+      type: 'MCPEventCursorStore',
+      isOptional: true,
+      defaultValue: 'InMemoryMCPEventCursorStore',
+      description:
+        'Stores the resume cursor for each subscription. Implement `get(key)`, `set(key, cursor)` and `delete(key)` with durable storage so a subscription continues from its last cursor when a thread is subscribed again after a restart. Only cursors are stored, not which threads are subscribed. Only non-null cursors are stored.',
+    },
+    {
+      name: 'subscribeOptions',
+      type: "Omit<MCPEventSubscribeOptions, 'cursor' | 'signal'>",
+      isOptional: true,
+      description: 'Options for every MCP subscription, for example `maxAgeMs` to bound the backlog replayed on resume.',
+    },
+    {
+      name: 'priority',
+      type: 'NotificationPriority',
+      isOptional: true,
+      defaultValue: "'medium'",
+      description: 'Priority of event notifications.',
+    },
+    {
+      name: 'coalesce',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        "Sets `coalesceKey: 'mcp-events:<key>'` on event notifications, whatever the provider `id`. Pending notifications from one subscription then merge, so a burst that arrives before the agent reads its inbox keeps only the latest occurrence. When off, every occurrence is its own notification.",
+    },
+    {
+      name: 'tools',
+      type: 'boolean | { servers: string[] }',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Gives the agent the `mcp_events_list`, `mcp_events_subscribe` and `mcp_events_unsubscribe` tools, which act on the current thread and require memory. Event descriptions and error messages from the server reach the model inside the same untrusted-data block as event data. Subscriptions made through the tools are lost on restart. Pass `servers` to limit them to those servers.',
+    },
+    {
+      name: 'onError',
+      type: '(error: unknown, info: { server: string; event: string; key: string }) => void',
+      isOptional: true,
+      description: 'Receives delivery, cursor store and subscription errors.',
+    },
+  ]}
 />
 
 The provider has these methods:
@@ -1575,6 +1669,8 @@ await agent.resumeStream(
 On resume the client sends the answers to the same task with `tasks/update` and keeps polling it. It never sends `tools/call` again. If the server asks again, the call suspends again with the new requests. If the task ended meanwhile, the call fails with the usual task error, such as `MCP_CLIENT_TOOL_TASK_CANCELLED`, or `MCP_CLIENT_TOOL_TASK_POLL_FAILED` when the server no longer knows the task. Resume data that isn't `{ inputResponses: { [key]: { action: 'accept' | 'decline' | 'cancel', content? } } }`, or that leaves a request unanswered, fails with `MCP_CLIENT_TOOL_TASK_RESUME_INVALID` without contacting the server.
 
 A configured `inputRequests` handler takes precedence: the call then never suspends.
+
+If your app can't resume a suspended tool call, set `tasks: { suspendOnInput: false }`. A task that needs input then fails the call with `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED`, as a direct `tool.execute()` call does, and the task stays open on the server until its TTL ends.
 
 The payload holds the MCP task id, which grants access to the task. It's stored with the suspended tool call, so treat it like the rest of the thread's data.
 
@@ -1902,7 +1998,7 @@ const agent = new Agent({
   id: 'multi-tool-agent',
   name: 'Multi-tool Agent',
   instructions: 'You have access to multiple tool servers.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: await mcp.listTools(),
 })
 
@@ -1953,7 +2049,7 @@ const agent = new Agent({
   id: 'multi-tool-agent',
   name: 'Multi-tool Agent',
   instructions: 'You help users check stocks and weather.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 // Later, configure MCP with user-specific settings
@@ -2049,7 +2145,7 @@ process.once('SIGTERM', async () => {
 })
 ```
 
-Set the option on every `MCPClient` in the process before connecting. Once any client registers the default hooks, the global `SIGINT` and `SIGTERM` listeners remain until the process exits, even after `disconnect()`.
+The default hooks are shared across the process: the first client that registers them installs them, and the last one to disconnect removes them again. A connected client keeps the shutdown behavior above: `SIGINT` and `SIGTERM` disconnect its servers and end the process. After the last client disconnects, the listeners are gone and a later `SIGTERM` runs your own handler to completion. Set `registerProcessHooks: false` on every `MCPClient` in the process before connecting if your application should own shutdown even while clients are connected.
 
 With hooks disabled, your application is responsible for closing MCP connections. In a Mastra server, coordinate `disconnect()` with your server's shutdown lifecycle so in-flight requests can finish using the client.
 
@@ -2091,7 +2187,7 @@ const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant.',
-  model: openai('gpt-5.4'),
+  model: openai('__AI_SDK_OPENAI_MODEL__'),
   tools: await mcpClient.listTools(),
 })
 

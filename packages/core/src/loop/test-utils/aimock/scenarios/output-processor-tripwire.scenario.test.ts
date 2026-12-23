@@ -150,6 +150,51 @@ describeForAllEngines('Support agent output guardrails', engine => {
     expect(await output.text).toBe('Sorry for the delay! It arrives Thursday.');
   });
 
+  it.each([
+    { name: 'without retry', retry: false, maxProcessorRetries: 3 },
+    { name: 'after retries are exhausted', retry: true, maxProcessorRetries: 0 },
+  ])('tools rejected $name never run (#31986)', async ({ retry, maxProcessorRetries }) => {
+    let refundsIssued = 0;
+    const issueRefund = createTool({
+      id: 'issueRefund',
+      description: 'Refund an order.',
+      inputSchema: z.object({ orderId: z.string() }),
+      execute: async () => {
+        refundsIssued++;
+        return { ok: true };
+      },
+    });
+    const refundGuard: Processor = {
+      id: 'refund-guard',
+      processOutputStep: async ({ toolCalls, abort, messageList }) => {
+        if (toolCalls?.length) abort('Refund rejected', { retry });
+        return messageList;
+      },
+    };
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      tools: { issueRefund },
+      stopWhen: stepCountIs(5),
+      maxProcessorRetries,
+      outputProcessors: [refundGuard],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', sequenceIndex: 0 },
+          {
+            toolCalls: [{ id: 'call_1', name: 'issueRefund', arguments: { orderId: '4821' } }],
+          },
+        );
+      },
+    });
+
+    expect(output.tripwire).toMatchObject({ reason: 'Refund rejected', processorId: 'refund-guard' });
+    expect(refundsIssued).toBe(0);
+    expect(await output.toolResults).toHaveLength(0);
+  });
+
   // Technical: abort({ retry: false }) in processOutputStep must end the run with
   // finishReason 'tripwire', set output.tripwire { reason, processorId }, and clear the text.
   // Before #26168 some engines still surfaced the rejected step text or finished as 'stop'. (#26048)

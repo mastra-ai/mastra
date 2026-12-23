@@ -134,6 +134,12 @@ export const INTAKE_SOURCE_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
     /** Labels whose issues this binding takes, as the user typed them; `null` takes every unclaimed issue. */
     labels: { type: 'json', nullable: true },
     created_by_user_id: { type: 'text', nullable: true },
+    /**
+     * When an organization admin saved this binding, for integrations whose bindings need one
+     * (`bindingRequiresAdmin`). Null until then: such a binding stays inert.
+     */
+    approved_at: { type: 'timestamp', nullable: true },
+    approved_by_user_id: { type: 'text', nullable: true },
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
   },
@@ -164,6 +170,8 @@ export interface IntakeSourceBinding {
   /** Labels whose issues this binding takes; `null` takes every issue no other binding's labels claim. */
   labels: string[] | null;
   createdAt: Date;
+  /** When an organization admin last saved it; null when none has. See `Intake.bindingRequiresAdmin`. */
+  approvedAt: Date | null;
 }
 
 /** Another Factory project's binding that already takes some of the requested issues. */
@@ -242,6 +250,7 @@ type IntakeSourceBindingRow = {
   factory_project_id: string;
   labels?: string[] | null;
   created_by_user_id?: string | null;
+  approved_at?: Date | null;
   created_at: Date;
 };
 function toIntakeSourceBinding(row: IntakeSourceBindingRow): IntakeSourceBinding {
@@ -251,6 +260,7 @@ function toIntakeSourceBinding(row: IntakeSourceBindingRow): IntakeSourceBinding
     factoryProjectId: row.factory_project_id,
     labels: row.labels ?? null,
     createdAt: row.created_at,
+    approvedAt: row.approved_at ?? null,
   };
 }
 
@@ -278,13 +288,21 @@ async function upsertBinding(
   key: { org_id: string; integration_id: string; source_id: string; factory_project_id: string },
   patch: { labels: string[] | null },
   userId: string | undefined,
+  adminApproved: boolean | undefined,
 ): Promise<void> {
   const now = new Date();
-  const updated = await ops.updateMany('intake_source_subscriptions', key, { ...patch, updated_at: now });
+  // Only an admin's save sets approval; any other leaves what an admin approved before.
+  const approval = adminApproved ? { approved_at: now, approved_by_user_id: userId ?? null } : {};
+  const updated = await ops.updateMany('intake_source_subscriptions', key, {
+    ...patch,
+    ...approval,
+    updated_at: now,
+  });
   if (updated > 0) return;
   await ops.insertOne('intake_source_subscriptions', {
     ...key,
     ...patch,
+    ...approval,
     created_by_user_id: userId ?? null,
     created_at: now,
     updated_at: now,
@@ -613,12 +631,15 @@ export class IntakeStorage extends FactoryStorageDomain {
     sourceId,
     factoryProjectId,
     userId,
+    adminApproved,
   }: {
     orgId: string;
     integrationId: string;
     sourceId: string;
     factoryProjectId: string;
     userId?: string;
+    /** The writer is an organization admin (or auth is off); records the binding as approved. */
+    adminApproved?: boolean;
   }): Promise<void> {
     const source = { org_id: orgId, integration_id: integrationId, source_id: sourceId };
     await this.storage.withTransaction(
@@ -632,7 +653,13 @@ export class IntakeStorage extends FactoryStorageDomain {
             factory_project_id: row.factory_project_id,
           });
         }
-        await upsertBinding(ops, { ...source, factory_project_id: factoryProjectId }, { labels: null }, userId);
+        await upsertBinding(
+          ops,
+          { ...source, factory_project_id: factoryProjectId },
+          { labels: null },
+          userId,
+          adminApproved,
+        );
       },
       { isolationLevel: 'serializable' },
     );
@@ -652,6 +679,7 @@ export class IntakeStorage extends FactoryStorageDomain {
     factoryProjectId,
     labels,
     userId,
+    adminApproved,
   }: {
     orgId: string;
     integrationId: string;
@@ -659,6 +687,8 @@ export class IntakeStorage extends FactoryStorageDomain {
     factoryProjectId: string;
     labels: string[] | null;
     userId?: string;
+    /** The writer is an organization admin (or auth is off); records the binding as approved. */
+    adminApproved?: boolean;
   }): Promise<{ conflicts: IntakeBindingConflict[] }> {
     const source = { org_id: orgId, integration_id: integrationId, source_id: sourceId };
     const kept = labels === null ? null : normalizeBindingLabels(labels);
@@ -668,7 +698,13 @@ export class IntakeStorage extends FactoryStorageDomain {
         const rows = await ops.findMany<IntakeSourceBindingRow>('intake_source_subscriptions', source);
         const conflicts = bindingConflicts(factoryProjectId, kept, rows);
         if (conflicts.length > 0) return { conflicts };
-        await upsertBinding(ops, { ...source, factory_project_id: factoryProjectId }, { labels: kept }, userId);
+        await upsertBinding(
+          ops,
+          { ...source, factory_project_id: factoryProjectId },
+          { labels: kept },
+          userId,
+          adminApproved,
+        );
         return { conflicts: [] };
       },
       { isolationLevel: 'serializable' },

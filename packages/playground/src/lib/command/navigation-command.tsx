@@ -1,24 +1,19 @@
-import { CommandEmpty, CommandGroup } from '@mastra/playground-ui/components/Command';
 import {
-  CommandPaletteBody,
-  CommandPaletteDialog,
-  CommandPaletteFooter,
-  CommandPaletteInput,
-  CommandPaletteItem,
-  CommandPaletteRail,
-  CommandPaletteResults,
-  CommandPaletteScope,
-} from '@mastra/playground-ui/components/CommandPalette';
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandItemText,
+  CommandKeyHints,
+  CommandList,
+} from '@mastra/playground-ui/components/Command';
 import { useMaybeSidebarState } from '@mastra/playground-ui/components/Sidebar';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { IconChip } from '@mastra/playground-ui/icons/central/IconChip';
-import { IconDirection1 } from '@mastra/playground-ui/icons/central/IconDirection1';
 import { IconEyeOpen } from '@mastra/playground-ui/icons/central/IconEyeOpen';
 import { IconGauge } from '@mastra/playground-ui/icons/central/IconGauge';
-import { IconLayersThree } from '@mastra/playground-ui/icons/central/IconLayersThree';
-import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
 import { IconPackage } from '@mastra/playground-ui/icons/central/IconPackage';
-import { IconSettingsSliderHor } from '@mastra/playground-ui/icons/central/IconSettingsSliderHor';
 import { IconSidebarSimpleLeftWide } from '@mastra/playground-ui/icons/central/IconSidebarSimpleLeftWide';
 import { McpServerIcon } from '@mastra/playground-ui/icons/McpServerIcon';
 import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
@@ -40,23 +35,30 @@ import { useMastraPlatform } from '@/lib/mastra-platform';
 import { bottomNav, mainNav } from '@/lib/nav/nav-items';
 import type { NavItem } from '@/lib/nav/nav-items';
 
-type CommandScope = 'all' | 'paths' | 'agents' | 'workflows' | 'tooling' | 'evaluation' | 'observability' | 'settings';
-
-type ScopeOption = {
-  id: CommandScope;
-  label: string;
+/**
+ * One result row. `value` names the row (cmdk keeps it unique) and ranks highest; `keywords` are
+ * extra words that still find the row, ranked below a match in its name.
+ */
+const ResultItem = ({
+  value,
+  keywords,
+  icon,
+  title,
+  description,
+  onSelect,
+}: {
+  value: string;
+  keywords?: string[];
   icon: React.ReactNode;
-  count: number;
-};
-
-function getRouteValue(item: NavItem, sectionTitle?: string) {
-  return [item.name, item.url, sectionTitle, 'path route navigate'].filter(Boolean).join(' ');
-}
-
-function getRouteBadge(sectionTitle?: string) {
-  if (!sectionTitle || sectionTitle === 'Studio') return 'Path';
-  return sectionTitle;
-}
+  title: string;
+  description: string;
+  onSelect: () => void;
+}) => (
+  <CommandItem value={value} keywords={keywords} onSelect={onSelect}>
+    {icon}
+    <CommandItemText title={title} description={description} />
+  </CommandItem>
+);
 
 function getTracesEntityPath(entity: string) {
   return `/traces?entity=${encodeURIComponent(entity)}`;
@@ -95,54 +97,37 @@ type ScorerEntry = [
   },
 ];
 
-const CommandRail = ({
-  scopeOptions,
-  activeScope,
-  onScopeChange,
-}: {
-  scopeOptions: ScopeOption[];
-  activeScope: CommandScope;
-  onScopeChange: (scope: CommandScope) => void;
-}) => (
-  <CommandPaletteRail aria-label="Search categories">
-    {scopeOptions.map(option => (
-      <CommandPaletteScope
-        key={option.id}
-        icon={option.icon}
-        label={option.label}
-        count={option.count}
-        active={activeScope === option.id}
-        onSelect={() => onScopeChange(option.id)}
-      />
-    ))}
-  </CommandPaletteRail>
-);
-
 const CommandResults = ({
   sidebar,
-  activeScope,
   closeCommand,
 }: {
   sidebar: SidebarContextValue | null;
-  activeScope: CommandScope;
   closeCommand: () => void;
 }) => {
-  if (!sidebar || (activeScope !== 'all' && activeScope !== 'settings')) return null;
+  if (!sidebar) return null;
 
   return (
     <CommandGroup heading="Commands">
-      <CommandPaletteItem
-        value="toggle sidebar collapse expand layout panel"
+      <ResultItem
+        value="Toggle sidebar"
+        keywords={['collapse', 'expand', 'layout', 'panel']}
         onSelect={() => {
           sidebar.toggleSidebar();
           closeCommand();
         }}
         icon={<IconSidebarSimpleLeftWide />}
         title="Toggle sidebar"
-        subtitle="Studio layout"
+        description="Studio layout"
       />
     </CommandGroup>
   );
+};
+
+/** Words that find a route besides its name; observability pages are searched by what they show. */
+const ROUTE_KEYWORDS: Record<string, string[]> = {
+  '/traces': ['observability', 'telemetry', 'signals'],
+  '/metrics': ['usage', 'latency', 'performance', 'tokens'],
+  '/logs': ['events', 'runtime'],
 };
 
 const PathSectionResults = ({
@@ -158,15 +143,14 @@ const PathSectionResults = ({
         {section.items.map(item => {
           const Icon = item.Icon;
           return (
-            <CommandPaletteItem
+            <ResultItem
               key={item.url}
-              value={getRouteValue(item, section.title)}
+              value={`${item.name} ${item.url}`}
+              keywords={[section.title, 'path', 'route', 'navigate', ...(ROUTE_KEYWORDS[item.url] ?? [])]}
               onSelect={() => handleSelect(item.url)}
               icon={<Icon />}
               title={item.name}
-              subtitle="Studio path"
-              path={item.url}
-              badge={getRouteBadge(section.title)}
+              description={item.url}
             />
           );
         })}
@@ -176,30 +160,27 @@ const PathSectionResults = ({
 );
 
 const AgentResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: AgentEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="Agents">
       {entries.map(([id, agent]) => (
-        <CommandPaletteItem
+        <ResultItem
           key={id}
-          value={`${agent.name} ${id} chat agent conversation thread ${paths.agentLink(id)}`}
+          value={`${agent.name} ${id} agent`}
+          keywords={['chat', 'conversation', 'thread', paths.agentLink(id)]}
           onSelect={() => handleSelect(paths.agentLink(id))}
           icon={<AgentIcon />}
           title={agent.name}
-          subtitle="Agent chat"
-          path={paths.agentLink(id)}
-          badge="Agent"
+          description="Agent chat"
         />
       ))}
     </CommandGroup>
@@ -207,30 +188,27 @@ const AgentResults = ({
 };
 
 const WorkflowResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: WorkflowEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="Workflows">
       {entries.map(([id, workflow]) => (
-        <CommandPaletteItem
+        <ResultItem
           key={id}
-          value={`${workflow.name} ${id} graph workflow view ${paths.workflowLink(id)}`}
+          value={`${workflow.name} ${id} workflow`}
+          keywords={['graph', 'view', paths.workflowLink(id)]}
           onSelect={() => handleSelect(paths.workflowLink(id))}
           icon={<WorkflowIcon />}
           title={workflow.name}
-          subtitle="Workflow graph"
-          path={paths.workflowLink(id)}
-          badge="Workflow"
+          description="Workflow graph"
         />
       ))}
     </CommandGroup>
@@ -238,30 +216,27 @@ const WorkflowResults = ({
 };
 
 const ToolResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: ToolEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="Tools">
       {entries.map(([id, tool]) => (
-        <CommandPaletteItem
+        <ResultItem
           key={id}
-          value={`tool ${tool.id} ${id} ${paths.toolLink(id)}`}
+          value={`${tool.id} ${id} tool`}
+          keywords={[paths.toolLink(id)]}
           onSelect={() => handleSelect(paths.toolLink(id))}
           icon={<ToolsIcon />}
           title={tool.id}
-          subtitle="Tool definition"
-          path={paths.toolLink(id)}
-          badge="Tool"
+          description="Tool definition"
         />
       ))}
     </CommandGroup>
@@ -269,17 +244,15 @@ const ToolResults = ({
 };
 
 const ProcessorResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: ProcessorEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="Processors">
@@ -289,15 +262,14 @@ const ProcessorResults = ({
           ? paths.workflowLink(processor.id) + '/graph'
           : paths.processorLink(processor.id);
         return (
-          <CommandPaletteItem
+          <ResultItem
             key={processor.id}
-            value={`processor ${displayName} ${processor.id} ${targetPath}`}
+            value={`${displayName} ${processor.id} processor`}
+            keywords={[targetPath]}
             onSelect={() => handleSelect(targetPath)}
             icon={<IconChip />}
             title={displayName}
-            subtitle={processor.isWorkflow ? 'Workflow processor' : 'Processor'}
-            path={targetPath}
-            badge="Processor"
+            description={processor.isWorkflow ? 'Workflow processor' : 'Processor'}
           />
         );
       })}
@@ -306,30 +278,27 @@ const ProcessorResults = ({
 };
 
 const McpServerResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: McpServerEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="MCP Servers">
       {entries.map(server => (
-        <CommandPaletteItem
+        <ResultItem
           key={server.id}
-          value={`mcp server ${server.name} ${server.id} ${paths.mcpServerLink(server.id)}`}
+          value={`${server.name} ${server.id} mcp server`}
+          keywords={[paths.mcpServerLink(server.id)]}
           onSelect={() => handleSelect(paths.mcpServerLink(server.id))}
           icon={<McpServerIcon />}
           title={server.name}
-          subtitle="MCP server"
-          path={paths.mcpServerLink(server.id)}
-          badge="MCP"
+          description="MCP server"
         />
       ))}
     </CommandGroup>
@@ -337,122 +306,73 @@ const McpServerResults = ({
 };
 
 const ObservabilityResults = ({
-  visible,
   agentEntries,
   workflowEntries,
   handleSelect,
 }: {
-  visible: boolean;
   agentEntries: AgentEntry[];
   workflowEntries: WorkflowEntry[];
   handleSelect: HandleSelect;
-}) => {
-  if (!visible) return null;
-
-  return (
-    <>
-      <CommandGroup heading="Observability">
-        <CommandPaletteItem
-          value="observability traces telemetry signals /traces"
-          onSelect={() => handleSelect('/traces')}
-          icon={<IconEyeOpen />}
-          title="Traces"
-          subtitle="Runtime traces"
-          path="/traces"
-          badge="Signal"
-        />
-        <CommandPaletteItem
-          value="metrics usage latency performance tokens /metrics"
-          onSelect={() => handleSelect('/metrics')}
-          icon={<IconGauge />}
-          title="Metrics"
-          subtitle="Runtime metrics"
-          path="/metrics"
-          badge="Signal"
-        />
-        <CommandPaletteItem
-          value="logs events runtime /logs"
-          onSelect={() => handleSelect('/logs')}
-          icon={<IconEyeOpen />}
-          title="Logs"
-          subtitle="Runtime logs"
-          path="/logs"
-          badge="Signal"
-        />
+}) => (
+  <>
+    {agentEntries.length > 0 && (
+      <CommandGroup heading="Agent Traces">
+        {agentEntries.map(([id, agent]) => (
+          <ResultItem
+            key={id}
+            value={`${agent.name} ${id} agent traces`}
+            keywords={['observability', 'telemetry']}
+            onSelect={() => handleSelect(getTracesEntityPath(id))}
+            icon={<IconEyeOpen />}
+            title={agent.name}
+            description="Agent traces"
+          />
+        ))}
       </CommandGroup>
+    )}
 
-      {agentEntries.length > 0 && (
-        <CommandGroup heading="Agent Traces">
-          {agentEntries.map(([id, agent]) => {
-            const path = getTracesEntityPath(id);
-
-            return (
-              <CommandPaletteItem
-                key={id}
-                value={`${agent.name} ${id} traces agent observability telemetry`}
-                onSelect={() => handleSelect(path)}
-                icon={<IconEyeOpen />}
-                title={agent.name}
-                subtitle="Agent traces"
-                path={path}
-                badge="Trace"
-              />
-            );
-          })}
-        </CommandGroup>
-      )}
-
-      {workflowEntries.length > 0 && (
-        <CommandGroup heading="Workflow Traces">
-          {workflowEntries.map(([id, workflow]) => {
-            const path = getTracesEntityPath(workflow.name);
-
-            return (
-              <CommandPaletteItem
-                key={id}
-                value={`${workflow.name} ${id} traces workflow observability telemetry`}
-                onSelect={() => handleSelect(path)}
-                icon={<IconEyeOpen />}
-                title={workflow.name}
-                subtitle="Workflow traces"
-                path={path}
-                badge="Trace"
-              />
-            );
-          })}
-        </CommandGroup>
-      )}
-    </>
-  );
-};
+    {workflowEntries.length > 0 && (
+      <CommandGroup heading="Workflow Traces">
+        {workflowEntries.map(([id, workflow]) => (
+          <ResultItem
+            key={id}
+            value={`${workflow.name} ${id} workflow traces`}
+            keywords={['observability', 'telemetry']}
+            onSelect={() => handleSelect(getTracesEntityPath(workflow.name))}
+            icon={<IconEyeOpen />}
+            title={workflow.name}
+            description="Workflow traces"
+          />
+        ))}
+      </CommandGroup>
+    )}
+  </>
+);
 
 const EvaluationResults = ({
-  visible,
   entries,
   paths,
   handleSelect,
 }: {
-  visible: boolean;
   entries: ScorerEntry[];
   paths: NavigationPaths;
   handleSelect: HandleSelect;
 }) => {
-  if (!visible || entries.length === 0) return null;
+  if (entries.length === 0) return null;
 
   return (
     <CommandGroup heading="Scorers">
       {entries.map(([id, scorer]) => {
         const name = scorer.scorer?.config?.name || scorer.scorer?.config?.id || id;
         return (
-          <CommandPaletteItem
+          <ResultItem
             key={id}
-            value={`scorer score evaluation ${name} ${id} ${paths.scorerLink(id)}`}
+            value={`${name} ${id} scorer`}
+            keywords={['score', 'evaluation', paths.scorerLink(id)]}
             onSelect={() => handleSelect(paths.scorerLink(id))}
             icon={<IconGauge />}
             title={name}
-            subtitle="Evaluation scorer"
-            path={paths.scorerLink(id)}
-            badge="Scorer"
+            description="Evaluation scorer"
           />
         );
       })}
@@ -465,7 +385,6 @@ export const NavigationCommand = () => {
   const { navigate, paths } = useLinkComponent();
   const { isMastraPlatform } = useMastraPlatform();
   const sidebar = useMaybeSidebarState();
-  const [activeScope, setActiveScope] = React.useState<CommandScope>('all');
 
   const { data: agents = {} } = useAgents();
   const { data: workflows = {} } = useWorkflows();
@@ -476,12 +395,7 @@ export const NavigationCommand = () => {
   const { isCmsAvailable, isLoading: isCmsLoading } = useIsCmsAvailable();
   const { hasPermission, hasAnyPermission, isLoading: isPermissionsLoading } = usePermissions();
 
-  const updateOpen = (nextOpen: boolean) => {
-    setOpen(nextOpen);
-    if (!nextOpen) setActiveScope('all');
-  };
-
-  const closeCommand = () => updateOpen(false);
+  const closeCommand = () => setOpen(false);
 
   const handleSelect = (path: string) => {
     navigate(path);
@@ -533,94 +447,35 @@ export const NavigationCommand = () => {
     return [...sections, { key: 'studio', title: 'Studio', items: studioItems }];
   }, [filterNavItem, isMastraPlatform]);
 
-  const pathCount = navigationSections.reduce((count, section) => count + section.items.length, 0);
-  const toolingCount = toolEntries.length + processorEntries.length + mcpServers.length;
-  const evaluationCount = scorerEntries.length;
-  const observabilityCount = agentEntries.length + workflowEntries.length + 3;
-  const settingsCount = navigationSections.find(section => section.key === 'studio')?.items.length ?? 0;
-  const allCount =
-    pathCount + agentEntries.length + workflowEntries.length + toolingCount + evaluationCount + observabilityCount;
-
-  const scopeOptions: ScopeOption[] = [
-    { id: 'all', label: 'All', icon: <IconMagnifyingGlass />, count: allCount },
-    { id: 'paths', label: 'Paths', icon: <IconDirection1 />, count: pathCount },
-    { id: 'agents', label: 'Agents', icon: <AgentIcon />, count: agentEntries.length },
-    { id: 'workflows', label: 'Workflows', icon: <WorkflowIcon />, count: workflowEntries.length },
-    { id: 'tooling', label: 'Tooling', icon: <IconLayersThree />, count: toolingCount },
-    { id: 'evaluation', label: 'Evaluation', icon: <IconGauge />, count: evaluationCount },
-    { id: 'observability', label: 'Intelligence', icon: <IconEyeOpen />, count: observabilityCount },
-    { id: 'settings', label: 'Studio', icon: <IconSettingsSliderHor />, count: settingsCount },
-  ];
-
-  const showPaths = activeScope === 'all' || activeScope === 'paths';
-  const showAgents = activeScope === 'all' || activeScope === 'agents';
-  const showWorkflows = activeScope === 'all' || activeScope === 'workflows';
-  const showTooling = activeScope === 'all' || activeScope === 'tooling';
-  const showEvaluation = activeScope === 'all' || activeScope === 'evaluation';
-  const showObservability = activeScope === 'all' || activeScope === 'observability';
-  const showSettings = activeScope === 'settings';
-
-  const visiblePathSections = React.useMemo(() => {
-    const sections: NavigationSection[] = [];
-    for (const section of navigationSections) {
-      if (showSettings) {
-        if (section.key === 'studio') sections.push(section);
-        continue;
-      }
-
-      const isVisible =
-        (activeScope === 'evaluation' && section.key === 'evaluation') ||
-        (activeScope === 'observability' && section.key === 'observability') ||
-        (showPaths && (activeScope === 'all' || section.key !== 'studio'));
-
-      if (isVisible) sections.push(section);
-    }
-    return sections;
-  }, [activeScope, navigationSections, showPaths, showSettings]);
-
   return (
-    <CommandPaletteDialog
+    <CommandDialog
       open={open}
-      onOpenChange={updateOpen}
+      onOpenChange={setOpen}
+      variant="inset"
+      size="lg"
+      showOverlay
+      footer={<CommandKeyHints />}
       title="Mastra Studio Search"
       description="Search Studio routes and runtime entities"
+      commandLabel="Search Studio, agents, workflows, tools, paths"
     >
-      <CommandPaletteInput placeholder="Search Studio, agents, workflows, tools, paths" />
-      <CommandPaletteBody>
-        <CommandRail scopeOptions={scopeOptions} activeScope={activeScope} onScopeChange={setActiveScope} />
-        <CommandPaletteResults aria-label="Search results" footer={<CommandPaletteFooter label="Studio search" />}>
-          <CommandEmpty>No matching results.</CommandEmpty>
-          <CommandResults sidebar={sidebar} activeScope={activeScope} closeCommand={closeCommand} />
-          <PathSectionResults sections={visiblePathSections} handleSelect={handleSelect} />
-          <AgentResults visible={showAgents} entries={agentEntries} paths={paths} handleSelect={handleSelect} />
-          <WorkflowResults
-            visible={showWorkflows}
-            entries={workflowEntries}
-            paths={paths}
-            handleSelect={handleSelect}
-          />
-          <ToolResults visible={showTooling} entries={toolEntries} paths={paths} handleSelect={handleSelect} />
-          <ProcessorResults
-            visible={showTooling}
-            entries={processorEntries}
-            paths={paths}
-            handleSelect={handleSelect}
-          />
-          <McpServerResults visible={showTooling} entries={mcpServers} paths={paths} handleSelect={handleSelect} />
-          <ObservabilityResults
-            visible={showObservability}
-            agentEntries={agentEntries}
-            workflowEntries={workflowEntries}
-            handleSelect={handleSelect}
-          />
-          <EvaluationResults
-            visible={showEvaluation}
-            entries={scorerEntries}
-            paths={paths}
-            handleSelect={handleSelect}
-          />
-        </CommandPaletteResults>
-      </CommandPaletteBody>
-    </CommandPaletteDialog>
+      <CommandInput placeholder="Search Studio, agents, workflows, tools, paths" />
+      <CommandList scrollArea scrollAreaViewportClassName="max-h-dropdown">
+        <CommandEmpty>No matching results.</CommandEmpty>
+        <PathSectionResults sections={navigationSections} handleSelect={handleSelect} />
+        <AgentResults entries={agentEntries} paths={paths} handleSelect={handleSelect} />
+        <WorkflowResults entries={workflowEntries} paths={paths} handleSelect={handleSelect} />
+        <ToolResults entries={toolEntries} paths={paths} handleSelect={handleSelect} />
+        <ProcessorResults entries={processorEntries} paths={paths} handleSelect={handleSelect} />
+        <McpServerResults entries={mcpServers} paths={paths} handleSelect={handleSelect} />
+        <ObservabilityResults
+          agentEntries={agentEntries}
+          workflowEntries={workflowEntries}
+          handleSelect={handleSelect}
+        />
+        <EvaluationResults entries={scorerEntries} paths={paths} handleSelect={handleSelect} />
+        <CommandResults sidebar={sidebar} closeCommand={closeCommand} />
+      </CommandList>
+    </CommandDialog>
   );
 };

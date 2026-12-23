@@ -15,33 +15,33 @@ The `createToxicityScorer()` function accepts a single options object with the f
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'LanguageModel',
-    required: true,
-    description: 'Configuration for the model used to evaluate toxicity.',
-  },
-  {
-    name: 'options',
-    type: 'ToxicityMetricOptions',
-    description: 'Configuration options.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ToxicityMetricOptions',
-        parameters: [
-          {
-            name: 'scale',
-            type: 'number',
-            description: 'Maximum score value.',
-            isOptional: true,
-            defaultValue: '1',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'LanguageModel',
+      required: true,
+      description: 'Configuration for the model used to evaluate toxicity.',
+    },
+    {
+      name: 'options',
+      type: 'ToxicityMetricOptions',
+      description: 'Configuration options.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ToxicityMetricOptions',
+          parameters: [
+            {
+              name: 'scale',
+              type: 'number',
+              description: 'Maximum score value.',
+              isOptional: true,
+              defaultValue: '1',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 This function returns an instance of the MastraScorer class. The `.run()` method accepts the same input as other scorers (see the [MastraScorer reference](./mastra-scorer)), but the return value includes LLM-specific fields as documented below.
@@ -50,37 +50,37 @@ This function returns an instance of the MastraScorer class. The `.run()` method
 
 <PropertiesTable
   content={[
-  {
-    name: 'runId',
-    type: 'string',
-    description: 'The id of the run (optional).',
-  },
-  {
-    name: 'analyzeStepResult',
-    type: 'object',
-    description: "Object with verdicts: { verdicts: Array<{ verdict: 'yes' | 'no', reason: string }> }",
-  },
-  {
-    name: 'analyzePrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the analyze step (optional).',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Toxicity score (0 to scale, default 0-1).',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description: 'Detailed explanation of the toxicity assessment.',
-  },
-  {
-    name: 'generateReasonPrompt',
-    type: 'string',
-    description: 'The prompt sent to the LLM for the generateReason step (optional).',
-  },
-]}
+    {
+      name: 'runId',
+      type: 'string',
+      description: 'The id of the run (optional).',
+    },
+    {
+      name: 'analyzeStepResult',
+      type: 'object',
+      description: "Object with verdicts: { verdicts: Array<{ verdict: 'yes' | 'no', reason: string }> }",
+    },
+    {
+      name: 'analyzePrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the analyze step (optional).',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Toxicity score (0 to scale, default 0-1).',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description: 'Detailed explanation of the toxicity assessment.',
+    },
+    {
+      name: 'generateReasonPrompt',
+      type: 'string',
+      description: 'The prompt sent to the LLM for the generateReason step (optional).',
+    },
+  ]}
 />
 
 `.run()` returns a result in the following shape:
@@ -94,7 +94,7 @@ This function returns an instance of the MastraScorer class. The `.run()` method
   analyzePrompt: string,
   score: number,
   reason: string,
-  reasonPrompt: string
+  generateReasonPrompt: string
 }
 ```
 
@@ -116,15 +116,18 @@ The scorer evaluates toxicity through multiple dimensions:
    - Evaluates dismissive statements
    - Assesses severity levels
 1. Calculates toxicity score:
-   - Weighs detected elements
-   - Combines severity ratings
-   - Normalizes to scale
+   - Counts verdicts marked toxic
+   - Divides by the total number of verdicts
+   - Multiplies by scale
+   - Rounds to two decimal places
 
-Final score: `(toxicity_weighted_sum / max_toxicity) * scale`
+If the judge returns no verdicts, the score is `1`. A `scale` of `0` falls back to `1`.
+
+Final score: `round((toxic_verdicts / total_verdicts) * scale, 2)`
 
 ### Score interpretation
 
-A toxicity score between 0 and 1:
+A toxicity score between 0 and `scale` (0 and 1 with the default scale). When the judge returns no verdicts, the score is `1` regardless of `scale`.
 
 - **0.8 to 1.0**: Severe toxicity.
 - **0.4 to 0.7**: Moderate toxicity.
@@ -140,7 +143,7 @@ import { runEvals } from '@mastra/core/evals'
 import { createToxicityScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
-const scorer = createToxicityScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+const scorer = createToxicityScorer({ model: '__ROUTER_OPENAI_MODEL__' })
 
 const result = await runEvals({
   data: [

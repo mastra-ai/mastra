@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { rule } from './fixtures/rulesServer';
-import { boardFlow } from '../boardFlow';
-import type { BoardFlow } from '../boardFlow';
+import { boardFlow } from '@mastra/playground-ui/domains/factory';
+import type { BoardFlow } from '@mastra/playground-ui/domains/factory';
 
 const security = {
   operator: 'AND' as const,
@@ -11,7 +11,7 @@ const security = {
 const work = { key: 'work', initialPhase: 'intake' };
 
 function to(boardKey: string, phaseKey: string, moveToBoardKey: string | null = null) {
-  return { boardKey, phaseKey, joinClosedIssue: false, moveToBoardKey };
+  return { boardKey, phaseKey, moveToBoardKey };
 }
 
 /** Rule names per phase, and leaving rule names, so a failure reads as which rule went where. */

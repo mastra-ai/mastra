@@ -4,14 +4,24 @@ import type { RecordNavigation } from '../context/record-navigation';
 import { AgentBadge } from './badges/agent-badge';
 import { CodeModeBadge } from './badges/code-mode-badge';
 import { FileTreeBadge } from './badges/file-tree-badge';
-import { KnowledgeToolBadge, knowledgeCard } from './badges/knowledge-tool-badge';
+import { knowledgeCard } from './badges/knowledge-card';
+import { KnowledgeToolBadge } from './badges/knowledge-tool-badge';
 import { ObservationMarkerBadge } from './badges/observation-marker-badge';
 import { getRecordedSubAgentMessages } from './badges/recorded-sub-agent-messages';
 import { SandboxExecutionBadge } from './badges/sandbox-execution-badge';
 import { ToolBadge } from './badges/tool-badge';
+import { credentialAnswerText } from './credential-request';
+import { CredentialAnswer } from './credential-request-tool';
 import { SubmitPlanTool } from './submit-plan-tool';
 import type { ToolCardProps } from './tool-card';
-import { badgeStatus, codeModeCall, isSettledState, toolCardKind, toolInteraction } from './tool-card-kind';
+import {
+  badgeStatus,
+  codeModeCall,
+  isSettledState,
+  ownSuspendPayload,
+  toolCardKind,
+  toolInteraction,
+} from './tool-card-kind';
 import { ToolResultMedia } from './tool-result-media';
 
 export interface RecordedToolCardProps extends ToolCardProps {
@@ -58,7 +68,7 @@ function RecordedCall({
     { toolName, toolCallId, input, output, state, backgroundTaskId, backgroundTaskStatus },
     { metadata, mcpAppTools },
   );
-  const { approval: toolApprovalMetadata } = toolInteraction(metadata, toolName, toolCallId);
+  const { approval: toolApprovalMetadata, suspended } = toolInteraction(metadata, toolName, toolCallId);
   // A record is settled: nothing of it is still running.
   const status = badgeStatus({ toolName, toolCallId, state }, dataParts, false);
   const isNetwork = metadata?.mode === 'network';
@@ -70,6 +80,11 @@ function RecordedCall({
       return null;
     case 'observation':
       return <ObservationMarkerBadge toolName={toolName} omData={output?.omData ?? input} />;
+    case 'credential_answer': {
+      const text = credentialAnswerText(input, output);
+      if (text) return <CredentialAnswer text={text} />;
+      break;
+    }
     case 'submit_plan':
       // Without the live chat's agent, only a plan its output holds is drawn.
       return <SubmitPlanTool toolName={toolName} toolCallId={toolCallId} output={output} metadata={metadata} />;
@@ -102,7 +117,18 @@ function RecordedCall({
       return <SandboxExecutionBadge {...shared} args={input} result={output} dataParts={dataParts} status={status} />;
     case 'code_mode': {
       const call = codeModeCall(input, output);
-      if (call) return <CodeModeBadge {...shared} code={call.code} result={call.result} />;
+      if (call) {
+        return (
+          <CodeModeBadge
+            {...shared}
+            code={call.code}
+            result={call.result}
+            progress={call.progress}
+            suspendPayload={ownSuspendPayload(suspended, toolCallId)}
+            status={status}
+          />
+        );
+      }
       break;
     }
     case 'knowledge': {

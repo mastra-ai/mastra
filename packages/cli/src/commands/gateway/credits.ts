@@ -38,7 +38,11 @@ export async function offerGatewayCredits({
 
   const url = creditsPageUrl(orgId);
   try {
-    openBrowser(url);
+    const opened = await openBrowser(url);
+    if (!opened) {
+      p.log.info(`Add credits in the Mastra dashboard:\n${color.cyan(url)}`);
+      return true;
+    }
     p.log.info(`Opened the Mastra dashboard. Add credits there. If it didn't open, go to:\n${color.cyan(url)}`);
   } catch {
     p.log.info(`Add credits in the Mastra dashboard:\n${color.cyan(url)}`);

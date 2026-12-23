@@ -4,9 +4,9 @@ import { convertArrayToReadableStream, mockValues, mockId } from '@internal/ai-s
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod/v4';
 
-import { Mastra } from '../..';
 import { MessageList } from '../../agent/message-list';
 import { EventEmitterPubSub } from '../../events';
+import { Mastra } from '../../index';
 import { loop } from '../../loop/loop';
 import { MastraLanguageModelV2Mock } from '../../loop/test-utils/MastraLanguageModelV2Mock';
 import { toolCallFilterProvider } from '../../processor-provider/providers';

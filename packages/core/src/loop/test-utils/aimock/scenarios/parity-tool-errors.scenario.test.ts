@@ -17,7 +17,7 @@
  * so it continues like the other green variants on every engine.
  *
  * `throws` diverges from plain on the wrapped engines, so it declares its
- * difference against COR-1390 (durable and evented re-serialise the failed
+ * difference (durable and evented re-serialise the failed
  * tool call). On durable and evented the `tool-error` chunk
  * carries the raw serialised error
  * (`{ toolCallId, toolName, args, error: { name, message, stack } }`) where
@@ -63,7 +63,7 @@ const TOOL_CALL_ID = 'parity-call-1';
 const VARIANTS = ['non-json', 'bad-args', 'undefined', 'throws', 'unknown'] as const;
 type Variant = (typeof VARIANTS)[number];
 
-/** Variants whose difference from plain is declared against COR-1390. */
+/** Variants whose difference from plain is declared below. */
 const HELD_VARIANTS = ['throws'] as const;
 type HeldVariant = (typeof HELD_VARIANTS)[number];
 
@@ -116,13 +116,13 @@ const HELD_CONTRACTS: Record<HeldVariant, { plain: Contract; wrapped: Contract }
 const UNKNOWN_CONTRACT = toolErrorContract('nonexistent');
 
 /**
- * COR-1390: durable and evented re-emit the thrown error as the raw serialised
+ * Durable and evented re-emit the thrown error as the raw serialised
  * error instead of plain's MastraError envelope. The helper removes the
  * checkout-specific stack, so the stable payload shape can be pinned exactly.
  */
 const THROWS_DIFFERENCE: EngineDifference = {
   reason:
-    "COR-1390: durable and evented re-emit a thrown tool error as the raw serialised error instead of plain's " +
+    "durable and evented re-emit a thrown tool error as the raw serialised error instead of plain's " +
     'MastraError envelope.',
   expect: plain => {
     const expected = structuredClone(plain);
@@ -295,7 +295,7 @@ describeParity('tool-errors parity', target => {
             toolName: 'misbehave',
             args: { n: 1 },
           });
-          // COR-1390's payload shapes. The two engines differ by the
+          // The expected payload shapes. The two engines differ by the
           // classification fields, not by the failure's name or message:
           // plain forwards the live `Error`, the wrappers serialise it.
           const error = toolErrorOf(turn);

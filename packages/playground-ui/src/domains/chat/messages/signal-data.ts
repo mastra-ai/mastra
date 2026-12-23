@@ -1,4 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import type { TaskItem } from '@mastra/core/signals';
 
 export type SignalData = {
   id?: string;
@@ -142,3 +143,30 @@ export const getNotificationMetadata = (signal: SignalData): NotificationSignalM
     pending: typeof notification.pending === 'number' ? notification.pending : undefined,
   };
 };
+
+function isTaskItemArray(value: unknown): value is TaskItem[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      item =>
+        isRecord(item) &&
+        typeof item.id === 'string' &&
+        typeof item.content === 'string' &&
+        (item.status === 'pending' || item.status === 'in_progress' || item.status === 'completed') &&
+        typeof item.activeForm === 'string',
+    )
+  );
+}
+
+export function getTaskSignalData(signal: SignalData): TaskItem[] | undefined {
+  const isTaskSignal =
+    signal.id === 'tasks' || signal.tagName === 'current-task-list' || signal.tagName === 'task-list-update';
+  if (!isTaskSignal) return undefined;
+
+  const metadata = signal.metadata;
+  const value = isRecord(metadata?.value) ? metadata.value : undefined;
+  const tasks = value?.tasks;
+  if (!isTaskItemArray(tasks)) return undefined;
+
+  return tasks;
+}

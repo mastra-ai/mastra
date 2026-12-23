@@ -5,7 +5,7 @@ import { Agent } from '../agent';
 import type { PublicSchema } from '../schema';
 import { InMemoryStore } from '../storage/mock';
 import { AgentController } from './agent-controller';
-import { createMockWorkspace } from './test-utils';
+import { createMockWorkspace, runStepRecorder } from './test-utils';
 import type { AgentControllerThinkingLevel } from './types';
 
 async function createSession(
@@ -617,6 +617,7 @@ describe('session.model.switch', () => {
     await session.model.switch('openai/gpt-4o', { thinkingLevel: 'low' });
     const memory = (await storage.getStore('memory'))!;
     const save = memory.saveThread.bind(memory);
+    const record = await runStepRecorder(session);
     let release = () => {};
     let entered = () => {};
     const saveStarted = new Promise<void>(resolve => {
@@ -631,9 +632,7 @@ describe('session.model.switch', () => {
       return save(args);
     });
     // The executing run records its step usage through the same metadata queue.
-    const persisting = session.machinery.buildSharedRunOptions().onStepFinish!({
-      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-    });
+    const persisting = record({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
     await saveStarted;
     const switching = session.model.switch('openai/gpt-5.5', { thinkingLevel: 'high' });
     try {
@@ -671,19 +670,14 @@ describe('session.model.displayName', () => {
     expect(session.model.displayName()).toBe('unknown');
   });
 
-  it('returns the last segment of a provider-prefixed model id', async () => {
+  it.each([
+    ['returns the last segment of a provider-prefixed model id', 'anthropic/claude-sonnet-4', 'claude-sonnet-4'],
+    ['returns the whole id when there is no provider prefix', 'gpt-4o', 'gpt-4o'],
+  ] as const)('%s', async (_title, input, expected) => {
     const { session } = await createSession();
 
-    await session.model.switch('anthropic/claude-sonnet-4');
+    await session.model.switch(input);
 
-    expect(session.model.displayName()).toBe('claude-sonnet-4');
-  });
-
-  it('returns the whole id when there is no provider prefix', async () => {
-    const { session } = await createSession();
-
-    await session.model.switch('gpt-4o');
-
-    expect(session.model.displayName()).toBe('gpt-4o');
+    expect(session.model.displayName()).toBe(expected);
   });
 });

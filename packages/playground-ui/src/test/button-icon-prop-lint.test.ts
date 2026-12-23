@@ -33,6 +33,14 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     },
     { name: 'allows the icon props', code: jsx('<Button icon={<IconPlusMedium />} iconEnd={<Trash2 />}>Add</Button>') },
     { name: 'allows a label alone', code: jsx('<Button>Add</Button>') },
+    {
+      name: 'leaves a loader held through a chain of constants to button-loading',
+      code: `${imports} const spinner = <Spinner />; const leadingIcon = spinner; const view = <Button>{leadingIcon} Save</Button>;`,
+    },
+    {
+      name: 'leaves a loader held in a constant to button-loading',
+      code: `${imports} const leadingIcon = <Spinner />; const view = <Button>{leadingIcon} Save</Button>;`,
+    },
     { name: 'allows an icon-only button', code: jsx('<Button size="icon-md"><IconPlusMedium /></Button>') },
     { name: 'leaves an icon with no label to icon-button-size', code: jsx('<Button><IconPlusMedium /></Button>') },
     {
@@ -50,6 +58,14 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     {
       name: 'allows a size that may be an icon size',
       code: jsx("<Button size={compact ? 'icon-sm' : 'sm'}><IconPlusMedium /> {label}</Button>"),
+    },
+    {
+      name: 'leaves a loader beside the label to button-loading',
+      code: jsx('<Button>{busy ? <Spinner /> : <IconPlusMedium />} Save {busy && <Spinner />}</Button>'),
+    },
+    {
+      name: 'leaves a wrapped loader to button-loading',
+      code: jsx('<Button><span><Spinner /></span> Save</Button>'),
     },
     { name: 'allows an avatar beside the label', code: jsx('<Button><Avatar name="Ada" /> Ada</Button>') },
     { name: 'allows a badge after the label', code: jsx('<Button>Runs <Badge>3</Badge></Button>') },
@@ -90,6 +106,11 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     },
   ],
   invalid: [
+    {
+      name: 'flags an icon held in a constant',
+      code: `${imports} const leadingIcon = <IconPlusMedium />; const view = <Button>{leadingIcon} Save</Button>;`,
+      errors: [error('icon')],
+    },
     { name: 'flags a leading icon', code: jsx('<Button><IconPlusMedium /> Add</Button>'), errors: [error('icon')] },
     { name: 'flags a trailing icon', code: jsx('<Button>Add <Trash2 /></Button>'), errors: [error('iconEnd')] },
     {
@@ -119,27 +140,27 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     },
     {
       name: 'flags an icon that renders on a condition',
-      code: jsx('<Button>{busy && <Spinner />} Save</Button>'),
+      code: jsx('<Button>{busy && <Trash2 />} Save</Button>'),
       errors: [error('icon')],
     },
     {
       name: 'flags an icon with an empty alternative',
-      code: jsx('<Button>{busy ? <Spinner /> : null} Save</Button>'),
+      code: jsx('<Button>{busy ? <Trash2 /> : null} Save</Button>'),
       errors: [error('icon')],
     },
     {
       name: 'flags one of two icons',
-      code: jsx('<Button>{busy ? <Spinner /> : <IconPlusMedium />} Save</Button>'),
+      code: jsx('<Button>{busy ? <Trash2 /> : <IconPlusMedium />} Save</Button>'),
       errors: [error('icon')],
     },
     {
       name: 'flags icons in the branches of a condition, each with its label',
-      code: jsx('<Button>{busy ? <><Spinner /> Saving</> : <><IconPlusMedium /> Save</>}</Button>'),
+      code: jsx('<Button>{busy ? <><Trash2 /> Saving</> : <><IconPlusMedium /> Save</>}</Button>'),
       errors: [error('icon'), error('icon')],
     },
     {
       name: 'flags an icon in one branch only',
-      code: jsx("<Button>{busy ? <><Spinner /> Saving</> : 'Save'}</Button>"),
+      code: jsx("<Button>{busy ? <><Trash2 /> Saving</> : 'Save'}</Button>"),
       errors: [error('icon')],
     },
     {

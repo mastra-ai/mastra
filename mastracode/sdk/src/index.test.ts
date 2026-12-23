@@ -83,6 +83,7 @@ vi.mock('@mastra/core/agent-controller', () => ({
       return {
         subscribe() {},
         thread: { getId: () => undefined },
+        identity: { getResourceId: () => args?.resourceId },
       };
     }
   },
@@ -91,6 +92,7 @@ vi.mock('@mastra/core/agent-controller', () => ({
 }));
 
 vi.mock('@mastra/core/processors', () => ({
+  AnthropicCacheProcessor: class {},
   AgentsMDInjector: class {},
   createBackgroundWorkSignalProcessor: () => ({}),
   CyberRefusalHandler: class {},
@@ -220,6 +222,7 @@ vi.mock('./tui/theme.js', () => ({ mastra: {} }));
 vi.mock('./utils/gateway-sync.js', () => ({ syncGateways: vi.fn() }));
 
 vi.mock('./utils/project.js', () => ({
+  getAppDataDir: vi.fn(() => '/mock-app-data'),
   detectProject: vi.fn((cwd?: string) => ({
     mode: 'none',
     rootPath: cwd ?? process.cwd(),

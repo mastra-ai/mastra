@@ -47,14 +47,14 @@ describe('getEffectiveOMRoleModelId', () => {
 
   it('reports the automatic model when the active route sets memory to Auto', () => {
     expect(getEffectiveOMRoleModelId(session('openai/gpt-5.4-mini', 'auto'), 'reflector')).toBe(
-      'anthropic/claude-haiku-4-5',
+      'anthropic/claude-haiku-5-5',
     );
   });
 
   it('reports Gemini Flash for Auto when Google is usable through any credential the runs accept', () => {
     usableProviders.add('google');
     expect(getEffectiveOMRoleModelId(session('openai/gpt-5.4-mini', 'auto'), 'observer')).toBe(
-      'google/gemini-3.5-flash',
+      'google/gemini-3.8-flash',
     );
   });
 });

@@ -12,29 +12,49 @@ Stores files in a Turso/SQLite database via the [AgentFS](https://github.com/nic
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/agentfs
+npm install @mastra/agentfs@latest
 ```
 
 ## Usage
 
-Add an `AgentFSFilesystem` to a workspace and assign it to an agent. You must provide at least one of `agentId`, `path`, or `agent` when instantiating the `AgentFSFilesystem` class.
+AgentFS needs no credentials or environment variables. It stores files in a local SQLite database. Pass at least one of `agentId`, `path`, or `agent` to `AgentFSFilesystem`. With `agentId`, the database is created at `.agentfs/<agentId>.db`.
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { AgentFSFilesystem } from '@mastra/agentfs'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new AgentFSFilesystem({
-    agentId: 'my-agent',
+    agentId: 'file-agent',
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -65,90 +85,113 @@ const filesystem = new AgentFSFilesystem({
 })
 ```
 
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check that the process can create and write to the `.agentfs` directory.
+
 ## Constructor parameters
 
 You must provide at least one of `agentId`, `path`, or `agent`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'agentId',
-    type: 'string',
-    description: 'Agent ID — creates database at `.agentfs/<agentId>.db`',
-    isOptional: true,
-  },
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Explicit database file path (alternative to agentId)',
-    isOptional: true,
-  },
-  {
-    name: 'agent',
-    type: 'AgentFS',
-    description: 'Pre-opened AgentFS instance. When provided, the caller manages the lifecycle (open/close).',
-    isOptional: true,
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this filesystem instance',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'displayName',
-    type: 'string',
-    description: 'Human-friendly display name for the UI',
-    isOptional: true,
-    defaultValue: "'AgentFS'",
-  },
-  {
-    name: 'icon',
-    type: 'FilesystemIcon',
-    description: 'Icon identifier for the UI',
-    isOptional: true,
-    defaultValue: "'database'",
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Short description of this filesystem for the UI',
-    isOptional: true,
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean',
-    description: 'When true, all write operations are blocked',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-]}
+    {
+      name: 'agentId',
+      type: 'string',
+      description: 'Agent ID — creates database at `.agentfs/<agentId>.db`',
+      isOptional: true,
+    },
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Explicit database file path (alternative to agentId)',
+      isOptional: true,
+    },
+    {
+      name: 'agent',
+      type: 'AgentFS',
+      description: 'Pre-opened AgentFS instance. When provided, the caller manages the lifecycle (open/close).',
+      isOptional: true,
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this filesystem instance',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'displayName',
+      type: 'string',
+      description: 'Human-friendly display name for the UI',
+      isOptional: true,
+      defaultValue: "'AgentFS'",
+    },
+    {
+      name: 'icon',
+      type: 'FilesystemIcon',
+      description: 'Icon identifier for the UI',
+      isOptional: true,
+      defaultValue: "'database'",
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Short description of this filesystem for the UI',
+      isOptional: true,
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean',
+      description: 'When true, all write operations are blocked',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Filesystem instance identifier',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('AgentFSFilesystem')",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('agentfs')",
-  },
-  {
-    name: 'readOnly',
-    type: 'boolean | undefined',
-    description: 'Whether the filesystem is in read-only mode',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Filesystem instance identifier',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('AgentFSFilesystem')",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('agentfs')",
+    },
+    {
+      name: 'readOnly',
+      type: 'boolean | undefined',
+      description: 'Whether the filesystem is in read-only mode',
+    },
+  ]}
 />

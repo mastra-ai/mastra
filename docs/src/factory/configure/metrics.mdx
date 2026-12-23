@@ -38,7 +38,7 @@ Factory sends records once per interval, every 60 seconds by default. The minimu
 
 - **Gauges**, such as pool size or memory, are sampled once per interval.
 - **Counters**, such as intake events, are summed over the interval and sent as one record per label combination.
-- **Timings**, such as sandbox phase durations, are sent as three records on the same metric, with a `stat` label: `avg`, `p95`, and `max`. A separate `<name>_count` metric, such as `session_ready_ms_count`, holds the number of timings in the interval, so a metric ending in `_ms` is always in milliseconds. `p95` is computed from up to 1,000 samples per interval.
+- **Timings**, such as sandbox phase durations, are sent as three records on the same metric, with a `stat` label: `avg`, `p95`, and `max`. A separate `<name>_count` metric, such as `sandbox_ready_ms_count`, holds the number of timings in the interval, so a metric ending in `_ms` is always in milliseconds. `p95` is computed from up to 1,000 samples per interval.
 
 Timing stats are per interval and per process. A `p95` can't be averaged across intervals or processes. Chart the worst `p95` per time bucket instead. For the worst single value use `max`, and weight averages by the `_count` metric.
 
@@ -67,7 +67,7 @@ Check the components in this order. All checks run inside the Factory process. A
 1. **Process.** If `mastra_factory_event_loop_utilization` is near 1 or `mastra_factory_event_loop_delay_ms{stat=p95}` is high, start here. Check GC pauses, memory against the heap limit, and CPU against the CPU limit.
 1. **Postgres.** If event-loop delay is low, look at failed and slow connection checks, pool `waiting`, and sessions waiting on locks.
 1. **Redis.** Look at failed and slow Redis checks, memory against `maxmemory`, evictions, and stream backlog.
-1. **Sandboxes.** Check `session_start_oldest_age_ms` for a start that's hung right now, then `session_ready_ms` for slow or failing starts. Then separate a slow or failing sandbox provider (`sandbox_start_*`) from slow or failing repository setup (`sandbox_phase_ms`, `sandbox_command_ms`).
+1. **Sandboxes.** Check `sandbox_start_oldest_age_ms` for a start that's hung right now, then `sandbox_ready_ms` for slow or failing starts. Then separate a slow or failing sandbox provider (`sandbox_start_*`) from slow or failing repository setup (`sandbox_phase_ms`, `sandbox_command_ms`).
 1. **Sessions.** If sandboxes are ready but agents are slow to respond, check `session_first_output_ms`.
 1. **Intake.** Look for replayed events, which are missed webhooks, and sweeps that stopped running.
 
@@ -132,10 +132,10 @@ Turned on with `sandbox`.
 
 | Metric | Unit | Labels | Meaning and what to watch |
 | - | - | - | - |
-| `session_ready_ms` | ms | `kind=first\|resume`, `outcome=ok\|error`, `stat` | Time for a session's sandbox to be ready: from the first request to start it to the end of Factory's setup, failures included. `first` is the session's first sandbox and `resume` any later start. This is the main start-up number. The rows below show which step was slow. |
-| `session_sandbox_wait_ms` | ms | `kind`, `outcome`, `stat` | How long the agent's first sandbox request waited for a sandbox that was still starting. With a lazy start, that's the whole start. With an eager start, it's only the part setup hadn't finished when the agent needed the sandbox. |
-| `sessions_starting` | starts | | Sandbox starts in progress in this process, sent every interval, 0 included. |
-| `session_start_oldest_age_ms` | ms | | Age of the oldest start in progress, or 0. A value that keeps growing means a start is hung, before it times out or fails. |
+| `sandbox_ready_ms` | ms | `kind=first\|resume`, `outcome=ok\|error`, `stat` | Time for a session's sandbox to be ready: from the first request to start it to the end of Factory's setup, failures included. `first` is the session's first sandbox and `resume` any later start. This is the main start-up number. The rows below show which step was slow. |
+| `sandbox_wait_ms` | ms | `kind`, `outcome`, `stat` | How long the agent's first sandbox request waited for a sandbox that was still starting. With a lazy start, that's the whole start. With an eager start, it's only the part setup hadn't finished when the agent needed the sandbox. |
+| `sandboxes_starting` | starts | | Sandbox starts in progress in this process, sent every interval, 0 included. |
+| `sandbox_start_oldest_age_ms` | ms | | Age of the oldest start in progress, or 0. A value that keeps growing means a start is hung, before it times out or fails. |
 | `sandbox_start_ms` | ms | `sandbox_provider`, `outcome=created\|connected\|unknown`, `stat` | How long the provider took to hand over a running sandbox, before Factory's own setup starts. `created` is a new sandbox and `connected` reattaches an existing one. |
 | `sandbox_start_failures_total` | starts | `sandbox_provider`, `cause=timeout\|error` | Sandbox starts that failed at the provider. A rise here with healthy setup phases points at the provider, not your repository. Sent as 0 once the first sandbox is created. |
 | `sandbox_phase_ms` | ms | `phase=materialize\|checkout\|setup\|setup_marker\|sync\|on_start`, `outcome=ok\|error`, `stat` | Factory's setup phases after the sandbox starts. `outcome=error` on `setup` or `checkout` points at the repository's setup command or Git access. |

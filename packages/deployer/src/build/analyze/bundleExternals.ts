@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { basename } from 'node:path/posix';
@@ -21,10 +22,12 @@ import { nodeGypDetector } from '../plugins/node-gyp-detector';
 import { protocolExternalResolver } from '../plugins/protocol-external-resolver';
 import { subpathExternalsResolver } from '../plugins/subpath-externals-resolver';
 import { tsConfigPaths } from '../plugins/tsconfig-paths';
+import { aliasValidationRuntime } from '../plugins/validation-runtime-alias';
 import type { DependencyMetadata } from '../types';
 import {
   getCompiledDepCachePath,
   getNodeResolveOptions,
+  getPackageName,
   isDependencyPartOfPackage,
   rollupSafeName,
   slash,
@@ -32,6 +35,15 @@ import {
 import type { BundlerPlatform } from '../utils';
 import { DEPS_TO_IGNORE } from './constants';
 import type { NormalizedExternals } from './externals';
+
+// Rollup's default `sanitizeFileName` set, minus `+`. Entry names are relative, so there is no drive letter to keep.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_FILE_NAME_CHARS = /[\u0000-\u001F"#$%&*,:;<=>?[\]^`{|}\u007F]/g;
+
+const isOutside = (rootDir: string, dir: string) => {
+  const relative = path.relative(rootDir, dir);
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+};
 
 type VirtualDependency = {
   name: string;
@@ -52,11 +64,13 @@ export function createVirtualDependencies(
     workspaceRoot,
     outputDir,
     bundlerOptions,
+    transpiledPackageRoots = new Map(),
   }: {
     workspaceRoot: string | null;
     projectRoot: string;
     outputDir: string;
     bundlerOptions?: { isDev?: boolean; externalsPreset?: boolean };
+    transpiledPackageRoots?: Map<string, string>;
   },
 ): {
   optimizedDependencyEntries: Map<string, VirtualDependency>;
@@ -103,11 +117,23 @@ export function createVirtualDependencies(
     });
   }
 
-  // For workspace packages, we still want the dependencies to be imported from the original path
+  // For workspace packages and listed transpilePackages, we still want the dependencies to be imported from the
+  // original path, so their own (possibly non-hoisted) dependencies resolve.
   // We rewrite the path to the original folder inside node_modules/.cache
   if (isDev || externalsPreset) {
-    for (const [dep, { isWorkspace, rootPath }] of depsToOptimize.entries()) {
-      if (!isWorkspace || !rootPath || !workspaceRoot) {
+    for (const [dep, metadata] of depsToOptimize.entries()) {
+      const rootPath = transpiledPackageRoots.get(dep) ?? metadata.rootPath;
+      if (!rootPath) {
+        continue;
+      }
+
+      if (transpiledPackageRoots.has(dep)) {
+        // Rollup writes relative to rootDir, so a package linked from outside it without a link inside rootDir
+        // stays in the output dir
+        if (isOutside(rootDir, rootPath)) {
+          continue;
+        }
+      } else if (!metadata.isWorkspace || !workspaceRoot) {
         continue;
       }
 
@@ -131,6 +157,35 @@ export function createVirtualDependencies(
 }
 
 /**
+ * Rollup only writes below rootDir. A package linked from outside it (npm `file:`, pnpm `link:`) is still reachable
+ * through its `node_modules` symlink, and Node follows that link back to the package, so its own dependencies resolve.
+ * Look for the link from the project root up to rootDir. Dev analyzes with the workspace root as project root, so the
+ * working directory is searched too.
+ */
+function getTranspiledPackageRoot(dep: string, rootPath: string, rootDir: string, projectRoot: string): string {
+  const pkgName = getPackageName(dep);
+  if (!pkgName || !isOutside(rootDir, rootPath)) {
+    return rootPath;
+  }
+
+  const realRoot = realpathSync(rootPath);
+  for (const start of [projectRoot, process.cwd()]) {
+    for (let dir = path.resolve(start); !isOutside(rootDir, dir); dir = path.dirname(dir)) {
+      const candidate = path.join(dir, 'node_modules', pkgName);
+      if (existsSync(candidate) && realpathSync(candidate) === realRoot) {
+        return slash(candidate);
+      }
+
+      if (dir === path.dirname(dir)) {
+        break;
+      }
+    }
+  }
+
+  return rootPath;
+}
+
+/**
  * Configures and returns Rollup plugins for bundling external dependencies.
  * Sets up virtual modules, TypeScript compilation, CommonJS transformation, and workspace resolution.
  */
@@ -138,6 +193,7 @@ async function getInputPlugins(
   virtualDependencies: Map<string, { name: string; virtual: string }>,
   {
     transpilePackages,
+    transpiledPackageRoots,
     workspaceMap,
     bundlerOptions,
     projectRoot,
@@ -147,6 +203,7 @@ async function getInputPlugins(
     alias,
   }: {
     transpilePackages: Set<string>;
+    transpiledPackageRoots: Map<string, string>;
     workspaceMap: Map<string, WorkspacePackageInfo>;
     bundlerOptions: { noBundling: boolean };
     projectRoot: string;
@@ -213,18 +270,22 @@ async function getInputPlugins(
             }
 
             const info = virtualDependencies.get(id)!;
-            // go from ./node_modules/.cache/index.js to ./pkg
-            const packageRootPath = path.join(rootDir, path.dirname(path.dirname(path.dirname(info.name))));
+            // go from ./node_modules/.cache/index.js to ./pkg. Listed non-workspace packages have no
+            // cache dir, so use the root they were resolved to.
+            const packageRootPath =
+              transpiledPackageRoots.get(id) ?? path.join(rootDir, path.dirname(path.dirname(path.dirname(info.name))));
             const pkgJsonBuffer = await readFile(path.join(packageRootPath, 'package.json'), 'utf-8');
             const pkgJson = JSON.parse(pkgJsonBuffer);
             if (!pkgJson) {
               return null;
             }
 
-            const pkgName = pkgJson.name || '';
-            let resolvedPath: string | undefined = resolve.exports(pkgJson, id.replace(pkgName, '.'))?.[0];
+            // Take the subpath from the import specifier: with an npm alias it differs from the manifest name
+            const subpath = `.${id.slice((getPackageName(id) ?? id).length)}`;
+            let resolvedPath: string | undefined = resolve.exports(pkgJson, subpath)?.[0];
             if (!resolvedPath) {
-              resolvedPath = pkgJson!.main ?? 'index.js';
+              // Without an exports map only the bare package name maps to `main`
+              resolvedPath = subpath === '.' ? (pkgJson.main ?? 'index.js') : subpath;
             }
 
             const resolved = await this.resolve(path.posix.join(packageRootPath, resolvedPath!), importer, options);
@@ -252,6 +313,7 @@ async function getInputPlugins(
     bundlerOptions.noBundling ? esmShim() : null,
     // hono is imported from deployer, so we need to resolve from here instead of the project root
     aliasHono(),
+    aliasValidationRuntime(),
     json(),
     nodeGypDetector(),
     moduleResolveMap(externals, rootDir),
@@ -303,6 +365,7 @@ async function buildExternalDependencies(
   {
     externals,
     packagesToTranspile,
+    transpiledPackageRoots,
     workspaceMap,
     projectRoot,
     rootDir,
@@ -313,6 +376,7 @@ async function buildExternalDependencies(
   }: {
     externals: string[];
     packagesToTranspile: Set<string>;
+    transpiledPackageRoots: Map<string, string>;
     workspaceMap: Map<string, WorkspacePackageInfo>;
     projectRoot: string;
     rootDir: string;
@@ -336,6 +400,7 @@ async function buildExternalDependencies(
 
   const plugins = await getInputPlugins(virtualDependencies, {
     transpilePackages: packagesToTranspile,
+    transpiledPackageRoots,
     workspaceMap,
     bundlerOptions: {
       noBundling,
@@ -363,6 +428,21 @@ async function buildExternalDependencies(
 
   const outputDirRelative = prepareEntryFileName(outputDir, rootDir);
 
+  // [package root (where `node_modules/.cache` lives), path prefix of its modules in rollup's module ids]
+  const packageLocations: [string, string][] = [];
+  for (const pkgInfo of workspaceMap.values()) {
+    packageLocations.push([pkgInfo.location, slash(pkgInfo.location)]);
+  }
+  for (const pkgRoot of new Set(transpiledPackageRoots.values())) {
+    // Same rule as createVirtualDependencies: packages outside rootDir keep their files in the output dir
+    if (!isOutside(rootDir, pkgRoot)) {
+      // Modules are reached through the node_modules link in dev and through the real path in build
+      packageLocations.push([pkgRoot, `${slash(pkgRoot)}/`], [pkgRoot, `${slash(realpathSync(pkgRoot))}/`]);
+    }
+  }
+  // Longest prefix first, so a transpiled package nested in a workspace's node_modules owns its own chunks
+  packageLocations.sort((a, b) => b[1].length - a[1].length);
+
   const { output } = await bundler.write({
     format: 'esm',
     dir: rootDir,
@@ -383,26 +463,27 @@ async function buildExternalDependencies(
 
         for (const moduleId of chunkInfo.moduleIds) {
           const normalized = slash(moduleId);
-          for (const [pkgName, pkgInfo] of workspaceMap.entries()) {
-            const location = slash(pkgInfo.location);
+          for (const [pkgRoot, location] of packageLocations) {
             if (normalized.startsWith(location)) {
-              importedFromPackages.add(pkgName);
+              importedFromPackages.add(pkgRoot);
               break;
             }
           }
         }
 
-        // A chunk spanning multiple workspace packages has no single owning cache dir, so it falls through to the output dir.
+        // A chunk spanning multiple packages has no single owning cache dir, so it falls through to the output dir.
         if (importedFromPackages.size === 1) {
-          const [pkgName] = importedFromPackages;
-          const workspaceLocation = workspaceMap.get(pkgName!)!.location;
-          return prepareEntryFileName(getCompiledDepCachePath(workspaceLocation, '[name].mjs'), rootDir);
+          const [pkgRoot] = importedFromPackages;
+          return prepareEntryFileName(getCompiledDepCachePath(pkgRoot!, '[name].mjs'), rootDir);
         }
       }
 
       return `${outputDirRelative}/[name].mjs`;
     },
     assetFileNames: `${outputDirRelative}/[name][extname]`,
+    // Rollup's default also replaces `+`, which pnpm uses in `node_modules/.pnpm` paths (`@scope+pkg@1.0.0`), and
+    // would write transpiled packages' `node_modules/.cache` files to a sibling directory that doesn't exist.
+    sanitizeFileName: name => name.replace(UNSAFE_FILE_NAME_CHARS, '_'),
     hoistTransitiveImports: false,
   });
 
@@ -483,8 +564,23 @@ export async function bundleExternals(
   } = options;
   const { externalsPreset, mergedExternals, transpilePackages = [], isDev = false, alias = {} } = bundlerOptions;
 
+  const rootDir = workspaceRoot || projectRoot;
   const workspacePackagesNames = Array.from(workspaceMap.keys());
   const packagesToTranspile = new Set([...transpilePackages, ...workspacePackagesNames]);
+
+  // Non-workspace dependencies the user listed in `transpilePackages`. They are bundled even when
+  // every other non-workspace dependency stays external (`externals: true`, `mastra dev`), since Node
+  // can't load the TypeScript they ship from node_modules (#19380).
+  const transpiledPackageRoots = new Map<string, string>();
+  for (const [dep, metadata] of depsToOptimize.entries()) {
+    if (
+      !metadata.isWorkspace &&
+      metadata.rootPath &&
+      transpilePackages.some(pkg => isDependencyPartOfPackage(dep, pkg))
+    ) {
+      transpiledPackageRoots.set(dep, getTranspiledPackageRoot(dep, metadata.rootPath, rootDir, projectRoot));
+    }
+  }
 
   /**
    * When externals: true, we need to extract non-workspace deps from depsToOptimize
@@ -493,7 +589,7 @@ export async function bundleExternals(
   const extractedExternals = new Map<string, string>();
   if (externalsPreset) {
     for (const [dep, metadata] of depsToOptimize.entries()) {
-      if (!metadata.isWorkspace) {
+      if (!metadata.isWorkspace && !transpiledPackageRoots.has(dep)) {
         // Add to extracted externals - use rootPath or fallback to package name
         extractedExternals.set(dep, metadata.rootPath ?? dep);
         // Remove from depsToOptimize so it won't be bundled
@@ -510,14 +606,16 @@ export async function bundleExternals(
       isDev,
       externalsPreset,
     },
+    transpiledPackageRoots,
   });
 
   const output = await buildExternalDependencies(optimizedDependencyEntries, {
     externals: mergedExternals,
     packagesToTranspile,
+    transpiledPackageRoots,
     workspaceMap,
     projectRoot,
-    rootDir: workspaceRoot || projectRoot,
+    rootDir,
     outputDir,
     bundlerOptions: {
       isDev,

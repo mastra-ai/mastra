@@ -34,7 +34,7 @@ describe('autoApprovePolicy', () => {
     });
   });
 
-  it('answers other suspensions with a best-judgment instruction', () => {
+  it('answers ask_user with a best-judgment instruction', () => {
     const outcome = autoApprovePolicy.onSuspension(suspension({ toolName: 'ask_user' }));
     expect(outcome).toEqual({ resumeData: 'Proceed with your best judgment. Do not ask further questions.' });
   });
@@ -42,6 +42,40 @@ describe('autoApprovePolicy', () => {
   it('tolerates a missing suspendPayload', () => {
     const outcome = autoApprovePolicy.onSuspension(suspension({ toolName: 'ask_user', suspendPayload: undefined }));
     expect(outcome).toEqual({ resumeData: 'Proceed with your best judgment. Do not ask further questions.' });
+  });
+
+  it('aborts on any other suspension, naming the tool', () => {
+    const outcome = autoApprovePolicy.onSuspension(
+      suspension({ toolName: 'confirm_deploy', suspendPayload: { message: 'Deploy?' }, resumeSchema: '{}' }),
+    );
+    expect(outcome).toEqual({
+      abort: true,
+      reason:
+        'confirm_deploy is waiting for input that headless mode cannot provide. Run it interactively to answer it.',
+    });
+    expect(
+      autoApprovePolicy.onSuspension(suspension({ toolName: 'confirm_deploy', suspendPayload: undefined })),
+    ).toEqual(expect.objectContaining({ abort: true }));
+  });
+
+  it('names the nested tool of a Code Mode suspension', () => {
+    const outcome = autoApprovePolicy.onSuspension(
+      suspension({
+        toolName: 'execute',
+        suspendPayload: {
+          type: 'code-mode-suspended',
+          checkpoint: 'cp',
+          call: { key: 'call-2', tool: 'askHuman' },
+          suspendPayload: { question: 'Pick a color' },
+          resumeSchema: { type: 'object', properties: { color: { type: 'string' } } },
+        },
+      }),
+    );
+    expect(outcome).toEqual({
+      abort: true,
+      reason:
+        'askHuman (called from execute) is waiting for input that headless mode cannot provide. Run it interactively to answer it.',
+    });
   });
 });
 

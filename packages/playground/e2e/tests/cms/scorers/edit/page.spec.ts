@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
+import { modelTrigger, pickModel } from '../../../__utils__/model-picker';
 import { resetStorage } from '../../../__utils__/reset-storage';
 import { expectCurrentBreadcrumb } from '../../../__utils__/route-header';
 
@@ -35,16 +36,8 @@ async function fillScorerFields(
     await descInput.fill(options.description);
   }
 
-  if (options.provider !== undefined) {
-    const providerCombobox = page.getByRole('combobox').nth(0);
-    await providerCombobox.click();
-    await page.getByRole('option', { name: options.provider }).click();
-  }
-
   if (options.model !== undefined) {
-    const modelCombobox = page.getByRole('combobox').nth(1);
-    await modelCombobox.click();
-    await page.getByRole('option', { name: options.model }).click();
+    await pickModel(page, options.provider ?? '', options.model);
   }
 
   if (options.scoreRangeMin !== undefined) {
@@ -162,8 +155,7 @@ test.describe('CMS edit scorer page', () => {
 
       await expect(page.getByRole('textbox', { name: /^Name/ })).toHaveValue(scorerName);
       await expect(page.getByRole('textbox', { name: /^Description/ })).toHaveValue(description);
-      await expect(page.getByRole('combobox').nth(1)).toHaveValue('OpenAI');
-      await expect(page.getByRole('combobox').nth(2)).toHaveValue('gpt-4o-mini');
+      await expect(modelTrigger(page)).toHaveAttribute('title', 'openai/gpt-4o-mini');
       await expect(page.getByPlaceholder('Min')).toHaveValue('1');
       await expect(page.getByPlaceholder('Max')).toHaveValue('5');
       await expect(page.getByRole('radio', { name: 'Ratio' })).toBeChecked();
@@ -218,8 +210,7 @@ test.describe('CMS edit scorer page', () => {
 
       await expect(page.getByRole('textbox', { name: /^Name/ })).toHaveValue(updatedName);
       await expect(page.getByRole('textbox', { name: /^Description/ })).toHaveValue(updatedDescription);
-      await expect(page.getByRole('combobox').nth(1)).toHaveValue('OpenAI');
-      await expect(page.getByRole('combobox').nth(2)).toHaveValue('gpt-4o-mini');
+      await expect(modelTrigger(page)).toHaveAttribute('title', 'openai/gpt-4o-mini');
       await expect(page.getByPlaceholder('Min')).toHaveValue('2');
       await expect(page.getByPlaceholder('Max')).toHaveValue('8');
       await expect(page.getByRole('radio', { name: 'Ratio' })).toBeChecked();
@@ -256,8 +247,7 @@ test.describe('CMS edit scorer page', () => {
       // Unchanged fields should remain the same
       await expect(page.getByRole('textbox', { name: /^Name/ })).toHaveValue(scorerName);
       await expect(page.getByPlaceholder('Min')).toHaveValue('0');
-      await expect(page.getByRole('combobox').nth(1)).toHaveValue('OpenAI');
-      await expect(page.getByRole('combobox').nth(2)).toHaveValue('gpt-4o-mini');
+      await expect(modelTrigger(page)).toHaveAttribute('title', 'openai/gpt-4o-mini');
     });
   });
 

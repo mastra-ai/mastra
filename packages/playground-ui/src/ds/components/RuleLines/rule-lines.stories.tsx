@@ -19,7 +19,7 @@ import { IconListAdd } from '@/ds/icons/central/IconListAdd';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 const meta: Meta<typeof RuleLines> = {
-  title: 'Elements/RuleLines',
+  title: 'Design System/Elements/RuleLines',
   component: RuleLines,
   parameters: {
     layout: 'padded',

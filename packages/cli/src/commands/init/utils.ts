@@ -105,15 +105,17 @@ export function areValidComponents(values: string[]): values is Component[] {
   return values.every(value => COMPONENTS.includes(value as Component));
 }
 
+// The mastra skill (mastra-ai/skills, scripts/provider-registry.mjs) mirrors the OpenAI, Anthropic and Google
+// defaults below as its recommended models. Update both together.
 export const getModelIdentifier = (llmProvider: LLMProvider): ModelRouterModelId => {
-  let model: ModelRouterModelId = 'openai/gpt-6.1-sol';
+  let model: ModelRouterModelId = 'openai/gpt-6.2-sol';
 
   if (llmProvider === 'anthropic') {
     model = 'anthropic/claude-sonnet-5-5';
   } else if (llmProvider === 'groq') {
     model = 'groq/llama-3.3-70b-versatile';
   } else if (llmProvider === 'google') {
-    model = 'google/gemini-3.8-flash';
+    model = 'google/gemini-4-neon';
   } else if (llmProvider === 'cerebras') {
     model = 'cerebras/llama-3.3-70b';
   } else if (llmProvider === 'mistral') {

@@ -1,5 +1,7 @@
 import { RequestContext } from '@mastra/core/request-context';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { fakeRouteAuth } from '../../routes/test-utils.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
@@ -137,6 +139,8 @@ describe('buildLinearAgentTools — exposure gating', () => {
     const tools = await buildLinearAgentTools({ linear, requestContext: boardRunRequestContext(PROJECT_ID) });
     expect(tools).toHaveProperty('linear_get_issue');
     expect(tools).toHaveProperty('linear_create_comment');
+    expect(tools).toHaveProperty('linear_list_issue_states');
+    expect(tools).toHaveProperty('linear_edit_issue');
   });
 
   it('resolves a session that runs under its Factory resource without caching its session id as a project', async () => {
@@ -230,6 +234,101 @@ describe('buildLinearAgentTools — exposure gating', () => {
 
     const tools = await buildLinearAgentTools({ linear, requestContext: requestContextFor(PROJECT_ID) });
     expect(tools).toHaveProperty('linear_get_issue');
+  });
+});
+
+describe('Linear issue editing with direct OAuth', () => {
+  it('lists states on an old grant, then updates only the state after a new grant', async () => {
+    await seedProject();
+    await seedConnection();
+    const patches: unknown[] = [];
+    const queries: string[] = [];
+    const server = setupServer(
+      http.post('https://api.linear.app/graphql', async ({ request }) => {
+        const { query, variables } = (await request.json()) as { query: string; variables: Record<string, unknown> };
+        queries.push(query);
+        expect(request.headers.get('authorization')).toBe('Bearer linear-token');
+        if (query.includes('query IssueDetail')) {
+          return HttpResponse.json({
+            data: {
+              issue:
+                variables.id === 'ENG-42'
+                  ? {
+                      id: 'uuid-1',
+                      identifier: 'ENG-42',
+                      team: { id: 'team-1' },
+                      labels: { nodes: [] },
+                      comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                    }
+                  : null,
+            },
+          });
+        }
+        if (query.includes('query TeamStates')) {
+          expect(variables.teamId).toBe('team-1');
+          return HttpResponse.json({
+            data: {
+              team: { states: { nodes: [{ id: 'state-1', name: 'In Progress', type: 'started', position: 1 }] } },
+            },
+          });
+        }
+        expect(query).toContain('mutation EditIssue');
+        patches.push(variables);
+        return HttpResponse.json({
+          data: {
+            issueUpdate: {
+              success: true,
+              issue: {
+                ...issueDetail,
+                state: { id: 'state-1', name: 'In Progress', type: 'started' },
+              },
+            },
+          },
+        });
+      }),
+    );
+    server.listen({ onUnhandledRequest: 'error' });
+    onTestFinished(() => server.close());
+    const tools = await linear.agentTools({ requestContext: boardRunRequestContext(PROJECT_ID) });
+    const edit = tools.linear_edit_issue!.execute!;
+    await expect(tools.linear_list_issue_states!.execute!({ issue: 'ENG-42' })).resolves.toEqual({
+      states: [{ id: 'state-1', name: 'In Progress', type: 'started' }],
+    });
+    expect(queries).toHaveLength(2);
+    await expect(edit({ issue: 'ENG-42', state: 'In Progress' })).resolves.toEqual({
+      error: 'Reconnect Linear in Settings to grant issue update permissions.',
+    });
+    expect(queries).toHaveLength(2);
+    await seedConnection({ scope: 'read, comments:create issues:create' });
+    for (const input of [
+      { issue: 'ENG-42' },
+      { issue: ' ', title: 'Name' },
+      { issue: 'ENG-42', state: ' ' },
+      { issue: 'ENG-42', title: ' ' },
+    ]) {
+      await expect(edit(input)).resolves.toMatchObject({ message: expect.stringContaining('validation') });
+    }
+    expect(queries).toHaveLength(2);
+    await expect(
+      edit({ issue: 'ENG-42', sourceId: 'different-project', title: 'No matching source' }),
+    ).resolves.toMatchObject({
+      error: expect.stringContaining('was not found'),
+    });
+    await expect(edit({ issue: 'ENG-999', title: 'No issue' })).resolves.toMatchObject({
+      error: expect.stringContaining('was not found'),
+    });
+    await expect(edit({ issue: ' ENG-42 ', state: ' in progress ' })).resolves.toEqual({
+      identifier: 'ENG-42',
+      url: issueDetail.url,
+      state: { id: 'state-1', name: 'In Progress', type: 'started' },
+    });
+    expect(patches).toEqual([{ id: 'uuid-1', input: { stateId: 'state-1' } }]);
+    await seedConnection({ scope: 'admin' });
+    await expect(edit({ issue: 'ENG-42', title: 'Renamed' })).resolves.toMatchObject({
+      identifier: 'ENG-42',
+      title: issueDetail.title,
+    });
+    expect(patches).toHaveLength(2);
   });
 });
 

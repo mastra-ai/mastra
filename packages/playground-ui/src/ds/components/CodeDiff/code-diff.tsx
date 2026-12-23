@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { Ref } from 'react';
 import { CodeDiffHeader } from './code-diff-header';
 import type { CodeDiffFileHeader } from './code-diff-header';
+import { CODE_DIFF_SYNTAX_THEME } from './code-diff-theme';
 import { useTheme } from '@/ds/components/ThemeProvider';
 import { cn } from '@/lib/utils';
 import './code-diff.css';
@@ -87,7 +88,7 @@ export function CodeDiff({ className, layout, overflow = 'wrap', header, ref, ..
   const isPatch = source.patch !== undefined;
   const hasDiff = isPatch || source.codeA !== undefined;
   const options: FileDiffOptions<undefined, undefined> = {
-    theme: { dark: 'pierre-dark', light: 'pierre-light' },
+    theme: CODE_DIFF_SYNTAX_THEME,
     themeType: resolvedTheme,
     diffStyle: layout ?? (isPatch ? 'unified' : 'split'),
     diffIndicators: 'classic',
@@ -100,7 +101,9 @@ export function CodeDiff({ className, layout, overflow = 'wrap', header, ref, ..
     <div
       ref={ref}
       data-header={header ? '' : undefined}
-      className={cn('code-diff min-w-0 overflow-clip rounded-md border border-border bg-card', className)}
+      // The same corner as every box inside a card (`CardInset`, `CodeBlock`). The diff keeps an opaque canvas and
+      // a rim: its line numbers stick to the left edge while long lines scroll beneath them.
+      className={cn('code-diff min-w-0 overflow-clip rounded-lg border border-border bg-card', className)}
     >
       {header ? (
         <CodeDiffHeader

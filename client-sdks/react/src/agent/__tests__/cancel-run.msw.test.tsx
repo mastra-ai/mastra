@@ -95,6 +95,48 @@ describe.each([undefined, 'thread-1'])('useChat Stop with thread %s (COR-1489)',
     }
   });
 
+  it('stops after one request when the run already finished', async () => {
+    let streamSignal: AbortSignal | undefined;
+    let sending: Promise<void> | undefined;
+    let abortAttempts = 0;
+    server.use(
+      http.post<never, StreamParams>(`${TEST_BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
+        streamSignal = request.signal;
+        const { runId } = await request.json();
+        return new HttpResponse(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              stream.enqueue(
+                new TextEncoder().encode(`data: ${JSON.stringify({ type: 'start', runId, payload: {} })}\n\n`),
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }),
+      // The run is already over, so the server answers every abort with the terminal marker.
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/${threadId ? 'threads/abort' : 'runs/:runId/abort'}`, async () => {
+        abortAttempts++;
+        return HttpResponse.json({ aborted: false, reason: 'finished' });
+      }),
+    );
+    const { result } = renderHookWithProviders(() =>
+      useChat({ agentId: 'agent-1', resourceId: 'resource-1', threadId }),
+    );
+    act(() => {
+      sending = result.current.sendMessage({ message: 'Stop a finished run', threadId }).catch(() => {});
+    });
+    await waitFor(() => expect(streamSignal).toBeDefined());
+    await act(async () => {
+      await result.current.cancelRun();
+    });
+    // A finished run is terminal: one abort request, then the loop stops instead of retrying for 10s.
+    expect(abortAttempts).toBe(1);
+    expect(streamSignal?.aborted).toBe(true);
+    expect(result.current.isRunning).toBe(false);
+    await sending;
+  });
+
   it('keeps cancelling when the observer ends without acknowledgement', async () => {
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
     let sending: Promise<void> | undefined;

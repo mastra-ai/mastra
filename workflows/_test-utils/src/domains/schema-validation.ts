@@ -295,6 +295,7 @@ export function createSchemaValidationWorkflows(ctx: WorkflowCreatorContext) {
     workflow
       .then(step1)
       .map(async ({ inputData }) => ({ start: inputData.start }))
+      // @ts-expect-error - step2 deliberately expects a string so runtime validation rejects the number
       .then(step2)
       .commit();
 

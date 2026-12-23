@@ -91,7 +91,7 @@ You can also register classifiers on the `Mastra` instance, which shares them ac
 
 ## Choosing a decision model
 
-The examples on this page use the TypeSafe AI provider. Other AI SDK providers, including OpenAI, Anthropic, and Google, expose `decisionModel()` factories as well. Each provider declares which question types its models support. For the full list of providers and model IDs, see [Decision models](/reference/classifier/classifier#decision-models).
+The examples on this page use the TypeSafe AI provider. Other AI SDK providers, including OpenAI, Anthropic, and Google, expose `decisionModel()` factories as well. Each provider declares which question types its models support. For the full list of providers and model IDs, see [Decision models](/reference/classifier/classifier#decision-models). To send requests to a different endpoint, set `baseURL` on the provider factory as described in [Custom base URL](/models#custom-base-url), then call `.decisionModel()` on the provider.
 
 If provider output needs normalization before the classifier validates it, wrap the decision model in [`MastraDecisionModel`](/reference/classifier/classifier#customize-provider-responses). The classifier wraps a raw AI SDK decision model in `MastraDecisionModel` automatically.
 

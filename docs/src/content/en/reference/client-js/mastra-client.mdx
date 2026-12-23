@@ -46,187 +46,187 @@ You can also pass `requestContext` as a `Record<string, any>`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description: 'The base URL for the Mastra API. All requests will be sent relative to this URL.',
-    isOptional: false,
-  },
-  {
-    name: 'retries',
-    type: 'number',
-    description:
-      "The number of times a request will be retried on failure before throwing an error. Retries apply to read requests (GET, HEAD, OPTIONS) by default, and to the observability queries that read server state even though they are sent as POST (aggregateTraces, aggregateSpans, queryTraceThreads, querySpans). Write requests (POST, PUT, PATCH, DELETE) are sent once unless you set `retries` here, so a server error can't repeat a state-changing request. Methods that accept request options, such as `createFeedback()` and `replaceFeedback()`, can also set `retries` per call, and that count takes precedence over this one. This count covers transport retries only: `createScore()`, `createFeedback()`, and `replaceFeedback()` also retry missing-trace and missing-span responses for up to 30 seconds unless you pass `anchorRetryTimeoutMs: 0`, as described in the observability reference under Signal write options.",
-    isOptional: true,
-    defaultValue: '3 for read requests, 0 for write requests',
-  },
-  {
-    name: 'backoffMs',
-    type: 'number',
-    description:
-      'The initial delay in milliseconds before retrying a failed request. This value is doubled with each retry (exponential backoff).',
-    isOptional: true,
-    defaultValue: '300',
-  },
-  {
-    name: 'maxBackoffMs',
-    type: 'number',
-    description: 'The maximum backoff time in milliseconds. Prevents retries from waiting too long between attempts.',
-    isOptional: true,
-    defaultValue: '5000',
-  },
-  {
-    name: 'headers',
-    type: 'Record<string, string>',
-    description: 'An object containing custom HTTP headers to include with every request.',
-    isOptional: true,
-  },
-  {
-    name: 'credentials',
-    type: '"omit" | "same-origin" | "include"',
-    description:
-      'Credentials mode for requests. See https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials for more info.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description: 'The base URL for the Mastra API. All requests will be sent relative to this URL.',
+      isOptional: false,
+    },
+    {
+      name: 'retries',
+      type: 'number',
+      description:
+        "The number of times a request will be retried on failure before throwing an error. Retries apply to read requests (GET, HEAD, OPTIONS) by default, and to the observability queries that read server state even though they are sent as POST (aggregateTraces, aggregateSpans, queryTraceThreads, querySpans). Write requests (POST, PUT, PATCH, DELETE) are sent once unless you set `retries` here, so a server error can't repeat a state-changing request. Methods that accept request options, such as `createFeedback()` and `replaceFeedback()`, can also set `retries` per call, and that count takes precedence over this one. This count covers transport retries only: `createScore()`, `createFeedback()`, and `replaceFeedback()` also retry missing-trace and missing-span responses for up to 30 seconds unless you pass `anchorRetryTimeoutMs: 0`, as described in the observability reference under Signal write options.",
+      isOptional: true,
+      defaultValue: '3 for read requests, 0 for write requests',
+    },
+    {
+      name: 'backoffMs',
+      type: 'number',
+      description:
+        'The initial delay in milliseconds before retrying a failed request. This value is doubled with each retry (exponential backoff).',
+      isOptional: true,
+      defaultValue: '100',
+    },
+    {
+      name: 'maxBackoffMs',
+      type: 'number',
+      description: 'The maximum backoff time in milliseconds. Prevents retries from waiting too long between attempts.',
+      isOptional: true,
+      defaultValue: '1000',
+    },
+    {
+      name: 'headers',
+      type: 'Record<string, string>',
+      description: 'An object containing custom HTTP headers to include with every request.',
+      isOptional: true,
+    },
+    {
+      name: 'credentials',
+      type: '"omit" | "same-origin" | "include"',
+      description:
+        'Credentials mode for requests. See https://developer.mozilla.org/en-US/docs/Web/API/Request/credentials for more info.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Methods
 
 <PropertiesTable
   content={[
-  {
-    name: 'listAgents()',
-    type: 'Promise<Record<string, GetAgentResponse>>',
-    description: 'Returns all available agent instances.',
-  },
-  {
-    name: 'getAgent(agentId)',
-    type: 'Agent',
-    description: 'Retrieves a specific agent instance by ID.',
-  },
-  {
-    name: 'listAgentControllers()',
-    type: 'Promise<AgentControllerInfo[]>',
-    description:
-      "Returns the agent controllers hosted on the connected Mastra instance. Each entry's `id` is the key the controller is registered under in `new Mastra({ agentControllers })`.",
-  },
-  {
-    name: 'getAgentController(controllerId)',
-    type: 'AgentController',
-    description:
-      'Retrieves a specific agent controller by the key it is registered under in `new Mastra({ agentControllers })`, which can differ from the controller `id`. `.session(sessionId)` returns a session client; call `await session.create()` to create or resume the server session.',
-  },
-  {
-    name: 'listMemoryThreads(params)',
-    type: 'Promise<StorageThreadType[]>',
-    description:
-      'Retrieves memory threads for the specified resource and agent. Requires a `resourceId` and an `agentId`.',
-  },
-  {
-    name: 'createMemoryThread(params)',
-    type: 'Promise<MemoryThread>',
-    description: 'Creates a new memory thread with the given parameters.',
-  },
-  {
-    name: 'getMemoryThread({ threadId, agentId })',
-    type: 'MemoryThread',
-    description: 'Fetches a specific memory thread by ID.',
-  },
-  {
-    name: 'saveMessageToMemory(params)',
-    type: 'Promise<{ messages: (MastraMessageV1 | MastraDBMessage)[] }>',
-    description: 'Saves one or more messages to the memory system. Returns the saved messages.',
-  },
-  {
-    name: 'getMemoryStatus()',
-    type: 'Promise<MemoryStatus>',
-    description: 'Returns the current status of the memory system.',
-  },
-  {
-    name: 'listTools()',
-    type: 'Record<string, Tool>',
-    description: 'Returns all available tools.',
-  },
-  {
-    name: 'getTool(toolId)',
-    type: 'Tool',
-    description: 'Retrieves a specific tool instance by ID.',
-  },
-  {
-    name: 'listWorkflows()',
-    type: 'Record<string, Workflow>',
-    description: 'Returns all available workflow instances.',
-  },
-  {
-    name: 'getWorkflow(workflowId)',
-    type: 'Workflow',
-    description: 'Retrieves a specific workflow instance by ID.',
-  },
-  {
-    name: 'getAgentBuilderActions()',
-    type: 'Promise<GetAgentBuilderActionsResponse>',
-    description:
-      'Returns all available Agent Builder actions. See [Agent Builder API](https://agent-builder.mastra.ai/reference/client).',
-  },
-  {
-    name: 'getAgentBuilderAction(actionId)',
-    type: 'AgentBuilder',
-    description:
-      'Retrieves an Agent Builder action by ID. See [Agent Builder API](https://agent-builder.mastra.ai/reference/client).',
-  },
-  {
-    name: 'responses',
-    type: 'Responses',
-    description:
-      'Provides OpenAI-style Responses API helpers with `create()`, `retrieve()`, `stream()`, and `delete()`.',
-  },
-  {
-    name: 'conversations',
-    type: 'Conversations',
-    description: 'Provides conversation helpers with `create()`, `retrieve()`, `delete()`, and `items.list()`.',
-  },
-  {
-    name: 'resumeBackgroundTask(backgroundTaskId, resumeData, options?)',
-    type: 'Promise<BackgroundTaskResponse>',
-    description:
-      "Answers a suspended [background task](/docs/harness/background-tasks#answer-a-suspended-task-from-a-client) with `resumeData` and returns the task. Pass `options.suspendedAt` (a `Date`, ISO string, or epoch milliseconds) from the task you read; the server rejects the answer with `409` if the task has resumed or suspended again since. Also rejects with `409` when the task isn't suspended or no concurrency slot is free, and `404` when the task doesn't exist or belongs to another resource.",
-  },
-  {
-    name: 'getVector(vectorName)',
-    type: 'MastraVector',
-    description: 'Returns a vector store instance by name.',
-  },
-  {
-    name: 'listLogs(params)',
-    type: 'Promise<LogEntry[]>',
-    description: 'Fetches system logs matching the provided filters.',
-  },
-  {
-    name: 'getLog(params)',
-    type: 'Promise<LogEntry>',
-    description: 'Retrieves a specific log entry by ID or filter.',
-  },
-  {
-    name: 'listLogTransports()',
-    type: 'string[]',
-    description: 'Returns the list of configured log transport types.',
-  },
-  {
-    name: 'getTrace(traceId)',
-    type: 'Promise<TraceRecord>',
-    description: 'Retrieves a specific trace by ID, including all its spans and details.',
-  },
-  {
-    name: 'getTraces(params)',
-    type: 'Promise<GetTracesResponse>',
-    description:
-      'Retrieves paginated list of trace root spans with optional filtering. Use getTrace() to get complete traces with all spans.',
-  },
-  {
-    name: 'deleteTraces(params)',
-    type: 'Promise<{ success: true }>',
-    description: 'Deletes traces by ID and cascades deletion to their trace-linked observability signals.',
-  },
-]}
+    {
+      name: 'listAgents()',
+      type: 'Promise<Record<string, GetAgentResponse>>',
+      description: 'Returns all available agent instances.',
+    },
+    {
+      name: 'getAgent(agentId)',
+      type: 'Agent',
+      description: 'Retrieves a specific agent instance by ID.',
+    },
+    {
+      name: 'listAgentControllers()',
+      type: 'Promise<AgentControllerInfo[]>',
+      description:
+        "Returns the agent controllers hosted on the connected Mastra instance. Each entry's `id` is the key the controller is registered under in `new Mastra({ agentControllers })`.",
+    },
+    {
+      name: 'getAgentController(controllerId)',
+      type: 'AgentController',
+      description:
+        'Retrieves a specific agent controller by the key it is registered under in `new Mastra({ agentControllers })`, which can differ from the controller `id`. `.session(sessionId)` returns a session client; call `await session.create()` to create or resume the server session.',
+    },
+    {
+      name: 'listMemoryThreads(params)',
+      type: 'Promise<ListMemoryThreadsResponse>',
+      description:
+        'Retrieves memory threads with pagination information. `params` is optional; `resourceId` and `agentId` are optional filters.',
+    },
+    {
+      name: 'createMemoryThread(params)',
+      type: 'Promise<MemoryThread>',
+      description: 'Creates a new memory thread with the given parameters.',
+    },
+    {
+      name: 'getMemoryThread({ threadId, agentId })',
+      type: 'MemoryThread',
+      description: 'Fetches a specific memory thread by ID.',
+    },
+    {
+      name: 'saveMessageToMemory(params)',
+      type: 'Promise<{ messages: (MastraMessageV1 | MastraDBMessage)[] }>',
+      description: 'Saves one or more messages to the memory system. Returns the saved messages.',
+    },
+    {
+      name: 'getMemoryStatus(agentId, requestContext?, opts?)',
+      type: 'Promise<MemoryStatus>',
+      description: 'Returns the current status of the memory system for the given agent. `agentId` is required.',
+    },
+    {
+      name: 'listTools()',
+      type: 'Record<string, Tool>',
+      description: 'Returns all available tools.',
+    },
+    {
+      name: 'getTool(toolId)',
+      type: 'Tool',
+      description: 'Retrieves a specific tool instance by ID.',
+    },
+    {
+      name: 'listWorkflows()',
+      type: 'Record<string, Workflow>',
+      description: 'Returns all available workflow instances.',
+    },
+    {
+      name: 'getWorkflow(workflowId)',
+      type: 'Workflow',
+      description: 'Retrieves a specific workflow instance by ID.',
+    },
+    {
+      name: 'getAgentBuilderActions()',
+      type: 'Promise<GetAgentBuilderActionsResponse>',
+      description:
+        'Returns all available Agent Builder actions. See [Agent Builder API](https://agent-builder.mastra.ai/reference/client).',
+    },
+    {
+      name: 'getAgentBuilderAction(actionId)',
+      type: 'AgentBuilder',
+      description:
+        'Retrieves an Agent Builder action by ID. See [Agent Builder API](https://agent-builder.mastra.ai/reference/client).',
+    },
+    {
+      name: 'responses',
+      type: 'Responses',
+      description:
+        'Provides OpenAI-style Responses API helpers with `create()`, `retrieve()`, `stream()`, and `delete()`.',
+    },
+    {
+      name: 'conversations',
+      type: 'Conversations',
+      description: 'Provides conversation helpers with `create()`, `retrieve()`, `delete()`, and `items.list()`.',
+    },
+    {
+      name: 'resumeBackgroundTask(backgroundTaskId, resumeData, options?)',
+      type: 'Promise<BackgroundTaskResponse>',
+      description:
+        "Answers a suspended [background task](/docs/harness/background-tasks#answer-a-suspended-task-from-a-client) with `resumeData` and returns the task. Pass `options.suspendedAt` (a `Date`, ISO string, or epoch milliseconds) from the task you read; the server rejects the answer with `409` if the task has resumed or suspended again since. Also rejects with `409` when the task isn't suspended or no concurrency slot is free, and `404` when the task doesn't exist or belongs to another resource.",
+    },
+    {
+      name: 'getVector(vectorName)',
+      type: 'MastraVector',
+      description: 'Returns a vector store instance by name.',
+    },
+    {
+      name: 'listLogs(params)',
+      type: 'Promise<LogEntry[]>',
+      description: 'Fetches system logs matching the provided filters.',
+    },
+    {
+      name: 'getLog(params)',
+      type: 'Promise<LogEntry>',
+      description: 'Retrieves a specific log entry by ID or filter.',
+    },
+    {
+      name: 'listLogTransports()',
+      type: 'string[]',
+      description: 'Returns the list of configured log transport types.',
+    },
+    {
+      name: 'getTrace(traceId)',
+      type: 'Promise<TraceRecord>',
+      description: 'Retrieves a specific trace by ID, including all its spans and details.',
+    },
+    {
+      name: 'getTraces(params)',
+      type: 'Promise<GetTracesResponse>',
+      description:
+        'Retrieves paginated list of trace root spans with optional filtering. Use getTrace() to get complete traces with all spans.',
+    },
+    {
+      name: 'deleteTraces(params)',
+      type: 'Promise<{ success: true }>',
+      description: 'Deletes traces by ID and cascades deletion to their trace-linked observability signals.',
+    },
+  ]}
 />

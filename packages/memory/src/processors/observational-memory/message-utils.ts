@@ -1,6 +1,59 @@
 import type { MastraDBMessage, MessageList } from '@mastra/core/agent';
 import type { BufferedObservationChunk, ObservationalMemoryRecord } from '@mastra/core/storage';
 
+const OBSERVATION_CURSOR_METADATA_KEY = '__mastra_observation_cursor';
+
+type DurableObservationCursor = { lastObservedAt: string; messageIds: string[] };
+
+function parseDurableObservationCursor(record: ObservationalMemoryRecord): DurableObservationCursor | undefined {
+  const value = record.metadata?.[OBSERVATION_CURSOR_METADATA_KEY];
+  if (!value || typeof value !== 'object') return undefined;
+  const cursor = value as Partial<DurableObservationCursor>;
+  if (typeof cursor.lastObservedAt !== 'string' || !Array.isArray(cursor.messageIds)) return undefined;
+  if (!cursor.messageIds.every(id => typeof id === 'string')) return undefined;
+  return { lastObservedAt: cursor.lastObservedAt, messageIds: cursor.messageIds };
+}
+
+export function getDurableObservedMessageIds(record: ObservationalMemoryRecord): string[] {
+  const cursor = parseDurableObservationCursor(record);
+  if (!cursor || !record.lastObservedAt) return [];
+  return cursor.lastObservedAt === new Date(record.lastObservedAt).toISOString() ? cursor.messageIds : [];
+}
+
+export function withDurableObservationCursor(record: ObservationalMemoryRecord): ObservationalMemoryRecord {
+  if (!record.lastObservedAt) return record;
+  const lastObservedAt = new Date(record.lastObservedAt).toISOString();
+  const existing = parseDurableObservationCursor(record);
+  const messageIds = [
+    ...new Set([
+      ...(existing?.lastObservedAt === lastObservedAt ? existing.messageIds : []),
+      ...(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []),
+    ]),
+  ];
+  return {
+    ...record,
+    metadata: {
+      ...(record.metadata ?? {}),
+      [OBSERVATION_CURSOR_METADATA_KEY]: { lastObservedAt, messageIds },
+    },
+  };
+}
+
+export function remapDurableObservedMessageIds(
+  record: ObservationalMemoryRecord,
+  messageIdMap: Record<string, string>,
+): void {
+  const cursor = parseDurableObservationCursor(record);
+  if (!cursor) return;
+  record.metadata = {
+    ...(record.metadata ?? {}),
+    [OBSERVATION_CURSOR_METADATA_KEY]: {
+      ...cursor,
+      messageIds: cursor.messageIds.map(id => messageIdMap[id]).filter((id): id is string => Boolean(id)),
+    },
+  };
+}
+
 /**
  * Find the index of the last completed observation boundary (end marker) in a message's parts.
  * Returns -1 if no completed observation is found.
@@ -56,23 +109,24 @@ export function hasUnobservedParts(message: MastraDBMessage): boolean {
 }
 
 /**
- * Compute a cursor pointing at the latest message by createdAt.
- * Used to derive a stable observation boundary for replay pruning.
- */
-/**
  * Whether the observation boundary is identified by something other than its timestamp, so a message in the
  * boundary's own millisecond can be decided by id: the record lists observed ids (an id it does not list is
  * unobserved), or the thread cursor sits exactly on the boundary.
  */
 export function isBoundaryMessageKnown(
-  record: { lastObservedAt?: Date; observedMessageIds?: string[] },
+  record: ObservationalMemoryRecord,
   cursor?: { createdAt: string; id: string },
 ): boolean {
   if (!record.lastObservedAt) return false;
   if (Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0) return true;
+  if (getDurableObservedMessageIds(record).length > 0) return true;
   return cursor?.createdAt === new Date(record.lastObservedAt).toISOString();
 }
 
+/**
+ * Compute a cursor pointing at the latest message by createdAt.
+ * Used to derive a stable observation boundary for replay pruning.
+ */
 export function getLastObservedMessageCursor(
   messages: MastraDBMessage[],
 ): { createdAt: string; id: string } | undefined {
@@ -295,7 +349,10 @@ export function filterObservedMessages(opts: {
   const allMessages = getObservableMessages(messageList);
   const useMarkerBoundaryPruning = opts.useMarkerBoundaryPruning ?? true;
   const preserveMessageIds = opts.preserveMessageIds ?? new Set<string>();
-  const observedIds = new Set<string>(Array.isArray(record?.observedMessageIds) ? record.observedMessageIds : []);
+  const observedIds = new Set<string>([
+    ...(Array.isArray(record?.observedMessageIds) ? record.observedMessageIds : []),
+    ...(record ? getDurableObservedMessageIds(record) : []),
+  ]);
 
   let markerMessageIndex = -1;
   let markerMessage: MastraDBMessage | null = null;
@@ -363,12 +420,10 @@ export function filterObservedMessages(opts: {
 
       if (lastObservedAt && msg.createdAt) {
         const msgTime = new Date(msg.createdAt).getTime();
-        const boundaryTime = lastObservedAt.getTime();
-        // A message in the boundary's own millisecond is decided by id when the boundary message is known
-        // (the cursor path above already did that); only with no boundary message to compare against does
-        // the timestamp alone stand in for it.
-        const tiedWithKnownBoundary = msgTime === boundaryTime && isBoundaryMessageKnown(record, derivedCursor);
-        if (msgTime < boundaryTime || (msgTime === boundaryTime && !tiedWithKnownBoundary)) {
+        const boundaryTime = new Date(lastObservedAt).getTime();
+        // The ids and cursor above already dropped the observed messages in the boundary's own millisecond.
+        // The timestamp decides only when neither identifies the boundary.
+        if (msgTime < boundaryTime || (msgTime === boundaryTime && !isBoundaryMessageKnown(record, derivedCursor))) {
           if (hasPendingPair) continue;
           messagesToRemove.push(msg.id);
         }

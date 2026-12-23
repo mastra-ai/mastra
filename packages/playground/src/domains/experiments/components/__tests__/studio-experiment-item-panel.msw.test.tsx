@@ -1,4 +1,5 @@
 import type { DatasetExperimentResult } from '@mastra/client-js';
+import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
@@ -63,9 +64,9 @@ function renderItemPage(results: DatasetExperimentResult[]) {
               datasetId="ds-1"
               experimentStatus="completed"
               results={results}
-              isLoadingResults={false}
             >
               <StudioExperimentItemPanel withFeedback />
+              <Toaster />
             </ExperimentRouteItemPanelProvider>
           }
         />
@@ -98,5 +99,23 @@ describe('StudioExperimentItemPanel — request review', () => {
     await waitFor(() => expect(patchCalls).toHaveLength(1));
     expect(patchCalls[0].url).toBe('/api/datasets/ds-1/experiments/exp-1/results/result-1');
     expect(patchCalls[0].body).toMatchObject({ status: 'complete' });
+  });
+
+  describe('when flagging the result fails', () => {
+    it('says so in a toast and lets the user try again', async () => {
+      server.use(
+        http.patch(`${TEST_BASE_URL}/api/datasets/:datasetId/experiments/:experimentId/results/:resultId`, () =>
+          HttpResponse.json({ error: 'Storage offline' }, { status: 500 }),
+        ),
+      );
+      renderItemPage([buildResult('pending')]);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Request review' }));
+
+      expect(await screen.findByText('Failed to flag result for review')).toBeTruthy();
+      await waitFor(() =>
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Request review' }).disabled).toBe(false),
+      );
+    });
   });
 });

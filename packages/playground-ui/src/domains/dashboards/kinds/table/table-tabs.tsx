@@ -42,6 +42,7 @@ export function TableTabs({ page, blocked, ...props }: Props & { page: Dashboard
             .columns.filter(isValueColumn)
             .map(c => ({ label: c.label, value: c.options.value })),
         },
+    menu.name,
   );
   const heading = withAction(
     {

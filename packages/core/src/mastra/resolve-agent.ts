@@ -1,5 +1,5 @@
 import type { Agent } from '../agent';
-import type { Mastra } from '.';
+import type { Mastra } from './index';
 
 /**
  * Outcome of a registry-then-editor agent lookup.

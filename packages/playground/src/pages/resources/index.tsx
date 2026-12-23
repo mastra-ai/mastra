@@ -70,9 +70,9 @@ export default function Resources() {
               key={resource.href}
               href={resource.href}
               {...(resource.external ? { target: '_blank', rel: 'noreferrer' } : {})}
-              className="group flex flex-col gap-3 rounded-lg border border-border bg-background state-layer p-5 hover:border-border-strong"
+              className="group flex flex-col gap-3 rounded-lg border border-border bg-background state-layer p-3 hover:border-border-strong"
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-1.5">
                 <resource.icon
                   className={cn(
                     'h-5 w-5 text-muted-foreground group-hover:text-info-indicator',
@@ -83,7 +83,10 @@ export default function Resources() {
                   {resource.title}
                 </Txt>
                 {resource.external && (
-                  <IconSquareArrowTopRight className="ml-auto size-icon-sm text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                  // Revealed on hover.
+                  <span className="ml-auto flex opacity-0 transition-opacity group-hover:opacity-100">
+                    <IconSquareArrowTopRight tone="muted" className="size-icon-sm" />
+                  </span>
                 )}
               </div>
               <Txt variant="caption" tone="muted">

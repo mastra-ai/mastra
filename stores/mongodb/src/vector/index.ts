@@ -1,4 +1,3 @@
-import { v4 as uuidv4 } from '@lukeed/uuid';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createVectorErrorId } from '@mastra/core/storage';
 import { MastraVector, validateUpsertInput, validateVectorValues } from '@mastra/core/vector';
@@ -32,6 +31,7 @@ import { idFor, owns, planDeleteCleanup } from './ownership';
 import type { DeleteCleanupPlan, OwnershipView } from './ownership';
 import {
   CREATE_TIMEOUT_MS,
+  DROP_WAIT_MS,
   ID_TIMESTAMP_MARGIN_MS,
   LEASE_MS,
   RECONCILE_BATCH,
@@ -39,6 +39,7 @@ import {
   idTimestampMs,
   isLiveRow,
   isNewerId,
+  isNotPermitted,
   p4OutcomeOf,
   planOrphanCleanup,
   resolveCreating,
@@ -395,7 +396,10 @@ function indexIdsWith(name: string, id: string): Document {
 }
 
 /** Pipeline `$set` fields every mutating registry write carries: backfilled generation, `rev + 1`, a fresh token. */
-function mutationFields(claimToken: string = uuidv4(), generation: string = uuidv4()): Document {
+function mutationFields(
+  claimToken: string = globalThis.crypto.randomUUID(),
+  generation: string = globalThis.crypto.randomUUID(),
+): Document {
   return {
     generation: { $ifNull: ['$generation', { $literal: generation }] },
     rev: { $add: [{ $ifNull: ['$rev', 0] }, 1] },
@@ -538,13 +542,15 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     createSearchIndexesCommand?: (command: Document, run: () => Promise<Document>) => Promise<Document>;
     beforeDecisivePreList?: (indexName: string, name: string) => Promise<void>;
     /** Replaces a listing's result for a phase; undefined means the real listing. May throw. */
-    listSearchIndexesStub?: (name: string, phase: ListPhase) => SearchIndexRow[] | undefined;
+    listSearchIndexesStub?: (name: string | undefined, phase: ListPhase) => SearchIndexRow[] | undefined;
     /** Called right after the P2 intent insert. */
     afterProvisionIntent?: (indexName: string, name: string) => Promise<void>;
     /** Called after the decisive pre-list found the name absent, right before the P3b fence and the create. */
     beforeAtlasCreate?: (indexName: string, name: string) => Promise<void>;
     /** Called after a proven verdict, right before the P6 proof write. */
     beforeProof?: (indexName: string, name: string) => Promise<void>;
+    /** Overrides the wait for dropped search indexes (DROP_WAIT_MS). */
+    dropWaitMs?: number;
     /** Overrides the journal lease (LEASE_MS). */
     leaseMs?: number;
     /** Called after the create returned or failed. May throw. */
@@ -953,26 +959,27 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
   }
 
   /**
-   * List the search indexes named `name` on the primary with `readConcern: local` (I7a). The driver's
-   * listing cursor ignores the handle's and the client's settings, and takes a read preference only
-   * as a `ReadPreference` instance, so both are passed per call. A missing collection has none.
+   * List the search indexes named `name`, or all of them without one, on the primary with
+   * `readConcern: local` (I7a). The driver's listing cursor ignores the handle's and the client's
+   * settings, and takes a read preference only as a `ReadPreference` instance, so both are passed
+   * per call. A missing collection has none.
    */
   private async listSearchIndexRows(
     collection: Collection<MongoDBDocument>,
-    name: string,
+    name: string | undefined,
     phase: ListPhase,
   ): Promise<SearchIndexRow[]> {
     const stubbed = this.testHooks?.listSearchIndexesStub?.(name, phase);
     if (stubbed) return stubbed;
+    // The driver's type omits readConcern, but the cursor sends it; without it a client with
+    // readConcernLevel=majority would send none.
+    const options = {
+      readPreference: ReadPreference.primary,
+      readConcern: { level: 'local' },
+    } as ListSearchIndexesOptions;
+    const cursor = name ? collection.listSearchIndexes(name, options) : collection.listSearchIndexes(options);
     try {
-      return (await collection
-        // The driver's type omits readConcern, but the cursor sends it; without it a client with
-        // readConcernLevel=majority would send none.
-        .listSearchIndexes(name, {
-          readPreference: ReadPreference.primary,
-          readConcern: { level: 'local' },
-        } as ListSearchIndexesOptions)
-        .toArray()) as SearchIndexRow[];
+      return (await cursor.toArray()) as SearchIndexRow[];
     } catch (err: any) {
       if (err?.codeName === 'NamespaceNotFound' || err?.code === 26) return [];
       throw err;
@@ -1012,7 +1019,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         const id = await this.liveIdOf(collection, name, 'tofu');
         if (!id) continue;
         await this.testHooks?.beforeTofuWrite?.(indexName, name);
-        const claimToken = uuidv4();
+        const claimToken = globalThis.crypto.randomUUID();
         const written = await this.registry().updateOne(
           {
             _id: indexName,
@@ -1063,7 +1070,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     upsert = true,
     expressions: Document = {},
   ): Promise<P0Result | null> {
-    const { claimToken = uuidv4(), ...fields } = entry;
+    const { claimToken = globalThis.crypto.randomUUID(), ...fields } = entry;
     return this.p0Write(
       { _id: indexName, ...claim },
       mutation => [{ $set: { ...literals({ indexName, ...fields }), ...expressions, ...mutation } }],
@@ -1084,7 +1091,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     claimToken: string,
     upsert: boolean,
   ): Promise<P0Result | null> {
-    const generation = uuidv4();
+    const generation = globalThis.crypto.randomUUID();
     const result = await this.registry().findOneAndUpdate(filter, update(mutationFields(claimToken, generation)), {
       upsert,
       returnDocument: 'before',
@@ -1443,7 +1450,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       };
       if (!restore) return (await registry.deleteOne(filter)).deletedCount === 1;
       await registry.updateOne(filter, {
-        $set: { ...restore.$set, rev: pin.rev + 1, claimToken: uuidv4() },
+        $set: { ...restore.$set, rev: pin.rev + 1, claimToken: globalThis.crypto.randomUUID() },
         ...(Object.keys(restore.$unset).length ? { $unset: restore.$unset } : {}),
       });
     } catch {
@@ -1617,7 +1624,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
           await registry.deleteOne({ _id: indexName }, { session });
           return 'handed-off' as const;
         }
-        const deleteToken = uuidv4();
+        const deleteToken = globalThis.crypto.randomUUID();
         await registry.updateOne(
           { _id: indexName },
           {
@@ -2058,7 +2065,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
 
   /**
    * Delete a managed registration with recorded ownership (`ownsCollection: true`) by dropping
-   * its collection, which removes every search index on it. Refuses with `IN_USE` while any other
+   * its search indexes and then its collection. Refuses with `IN_USE` while any other
    * registration points at the collection. Same token protocol as `deleteKeepCollection`.
    */
   private async deleteManagedCollection(entry: RegistryDoc): Promise<void> {
@@ -2066,13 +2073,13 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     const collectionName = entry.collectionName;
     const registry = this.registry();
     const othersFilter = { collectionName, _id: { $ne: indexName } };
-    const inUse = (others: RegistryDoc[]) =>
+    const inUse = (others: RegistryDoc[], dropped = 'Nothing was dropped.') =>
       new MastraError({
         id: createVectorErrorId('MONGODB', 'DELETE_INDEX', 'IN_USE'),
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
         details: { indexName, collectionName, usedBy: others.map(o => o._id).join(', ') },
-        text: `Collection "${collectionName}" of index "${indexName}" is still used by ${others.map(o => `"${o._id}"`).join(', ')}. Nothing was dropped. Delete those indexes first, then retry deleteIndex({ indexName: "${indexName}" }).`,
+        text: `Collection "${collectionName}" of index "${indexName}" is still used by ${others.map(o => `"${o._id}"`).join(', ')}. ${dropped} Delete those indexes first, then retry deleteIndex({ indexName: "${indexName}" }).`,
       });
     let deleteToken = entry.deleting ? entry.deleteToken : undefined;
     if (!deleteToken) {
@@ -2088,7 +2095,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         const others = await registry.find(othersFilter, { session }).toArray();
         await this.testHooks?.insideDeleteTransaction?.(indexName, attempt);
         if (others.length) throw inUse(others);
-        const token = uuidv4();
+        const token = globalThis.crypto.randomUUID();
         await registry.updateOne(
           { _id: indexName },
           { $set: { deleting: true, deleteToken: token }, $inc: { rev: 1 } },
@@ -2102,12 +2109,23 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
 
     await this.testHooks?.afterDeleteStep1?.(indexName);
     await this.testHooks?.beforeDeleteDrop?.(indexName, collectionName);
-    // Re-check on every attempt: a resumed delete may run long after T1, once someone else has
-    // attached to the collection. The entry stays `deleting`, so a later retry can finish.
-    const others = await registry.find(othersFilter).toArray();
-    // Another call finished this attempt, and the collection may have been recreated since: leave it.
-    if (!(await registry.findOne({ _id: indexName, deleting: true, deleteToken }))) return;
-    if (others.length) throw inUse(others);
+    // Re-check before each drop: a resumed delete may run long after T1, and the wait below takes
+    // time, so someone else may have attached to the collection. The entry stays `deleting`, so a
+    // later retry can finish.
+    const stillOurs = async (dropped?: string) => {
+      const others = await registry.find(othersFilter).toArray();
+      // Another call finished this attempt, and the collection may have been recreated since: leave it.
+      if (!(await registry.findOne({ _id: indexName, deleting: true, deleteToken }))) return false;
+      if (others.length) throw inUse(others, dropped);
+      return true;
+    };
+    // List before the check: once another call finishes this delete, the name can be created again,
+    // and a later listing would return the new index's search indexes.
+    const rows = await this.searchIndexesToDrop(collectionName);
+    if (!(await stillOurs())) return;
+    const dropped = await this.dropListedSearchIndexes(collectionName, rows);
+    if (!(await stillOurs(dropped ? 'Its search indexes were dropped, but its documents were not.' : undefined)))
+      return;
     try {
       await this.db.collection(collectionName).drop();
     } catch (err: any) {
@@ -2519,7 +2537,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         textSearchIndexName: { $ne: targetSearchIndex },
         retiredTextIndexNames: { $ne: targetSearchIndex },
       };
-      const claimToken = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
       // A managed index adopts an existing collection when one already has its name; record
       // whether this call created it so deleteIndex never drops a collection it found.
       const ownsCollection = existingEntry ? existingEntry.ownsCollection : collectionCreated;
@@ -2828,6 +2846,59 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     }
   }
 
+  /** Every search index on a collection that `deleteIndex` is about to drop; undefined if the user may not list them. */
+  private async searchIndexesToDrop(collectionName: string): Promise<SearchIndexRow[] | undefined> {
+    try {
+      return await this.listSearchIndexRows(this.db.collection(collectionName), undefined, 'delete');
+    } catch (err: any) {
+      // A server without search (MongoDB 8 and 7 answer with different codes) has no search indexes.
+      if (err?.code === 31082 || err?.code === 6047401) return [];
+      if (isNotPermitted(err)) return undefined;
+      throw err;
+    }
+  }
+
+  /**
+   * Drop the listed search indexes of a collection that is about to be dropped, and wait until they
+   * are gone. A collection dropped with its search indexes leaves them behind for a while: a new
+   * collection with the same name gets them back, and then loses them. Returns whether it dropped any.
+   */
+  private async dropListedSearchIndexes(collectionName: string, rows: SearchIndexRow[] | undefined): Promise<boolean> {
+    const warnLeft = (reason: string) =>
+      this.logger.warn(
+        `dropping collection "${collectionName}" with its search indexes, because ${reason}. An index created under the same name now may lose its search indexes.`,
+      );
+    if (!rows) {
+      warnLeft('the user is not allowed to list them');
+      return false;
+    }
+    const ids = new Set<string>();
+    try {
+      for (const { name, id } of rows) {
+        if (!id) continue;
+        await this.dropSearchIndexById(collectionName, name, id);
+        ids.add(id);
+      }
+    } catch (err) {
+      if (!isNotPermitted(err)) throw err;
+      warnLeft('the user is not allowed to drop them');
+      return ids.size > 0;
+    }
+    const collection = this.db.collection<MongoDBDocument>(collectionName);
+    const deadline = Date.now() + (this.testHooks?.dropWaitMs ?? DROP_WAIT_MS);
+    while (ids.size) {
+      const left = (await this.listSearchIndexRows(collection, undefined, 'delete')).filter(r => r.id && ids.has(r.id));
+      if (!left.length) return true;
+      if (Date.now() >= deadline) {
+        const names = left.map(r => `"${r.name}"`).join(', ');
+        warnLeft(`${names} are still being removed`);
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return false;
+  }
+
   /**
    * Drop `name` by its recorded `id`. A legacy name with none is listed and dropped by the observed
    * id (§3.7, delete-time TOFU); absent means done. Residual X2: an external drop and recreate
@@ -2934,7 +3005,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     // Judged on `previous`, the document the registry write below is conditioned on.
     const sameName = !!previous && name === previous.textSearchIndexName;
     await this.testHooks?.afterCreateSearchIndexRead?.(indexName);
-    const claimToken = uuidv4();
+    const claimToken = globalThis.crypto.randomUUID();
     const textFields = { textSearchIndexName: name, ...(sameName ? {} : { ownsTextIndex: false }) };
     let provisioned = false;
     let p0: P0Result | null = null;
@@ -3671,7 +3742,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       const rowCount = (autoEmbed ? documents : vectors)?.length ?? 0;
 
       // Generate IDs if not provided
-      const generatedIds = ids || Array.from({ length: rowCount }, () => uuidv4());
+      const generatedIds = ids || Array.from({ length: rowCount }, () => globalThis.crypto.randomUUID());
 
       const operations = Array.from({ length: rowCount }, (_unused, idx) => {
         const vector = vectors?.[idx];
@@ -4311,9 +4382,9 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       const names = [searchIndexName, ...(textSearchIndexName ? [textSearchIndexName] : [])];
       // TOFU (Q5): the listing before the write; an id is recorded only for an owned name with none.
       const listed = await listIds(collectionName, names);
-      const claimToken = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
       // Chosen here, so the claim knows the generation it leaves without reading the entry back.
-      const backfill = uuidv4();
+      const backfill = globalThis.crypto.randomUUID();
       const before = await registry.findOneAndUpdate(
         {
           _id: indexName,
@@ -4436,8 +4507,8 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       if (before.length) throw inUse(before);
 
       const names = searchIndexes;
-      const claimToken = uuidv4();
-      const generation = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
+      const generation = globalThis.crypto.randomUUID();
       await this.testHooks?.beforeClaimInsert?.(indexName);
       try {
         // insertOne, never an upsert: a registration written meanwhile must win, not be overwritten.

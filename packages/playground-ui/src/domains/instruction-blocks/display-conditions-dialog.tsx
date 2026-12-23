@@ -1,3 +1,4 @@
+import { canSetDisplayConditions } from './can-set-display-conditions';
 import { Button } from '@/ds/components/Button';
 import {
   Dialog,
@@ -19,32 +20,42 @@ interface DisplayConditionsDialogProps {
   schema?: JsonSchema;
   rules?: RuleGroup;
   onRulesChange: (rules: RuleGroup | undefined) => void;
+  /** Set to open it from elsewhere, such as a menu item; it then renders no button of its own. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
-export function DisplayConditionsDialog({ entityName, schema, rules, onRulesChange }: DisplayConditionsDialogProps) {
-  const hasVariables = Object.keys(schema?.properties ?? {}).length > 0;
-
-  if (!schema || !hasVariables) {
+export function DisplayConditionsDialog({
+  entityName,
+  schema,
+  rules,
+  onRulesChange,
+  open,
+  onOpenChange,
+}: DisplayConditionsDialogProps) {
+  if (!schema || !canSetDisplayConditions(schema)) {
     return null;
   }
 
   const ruleCount = countLeafRules(rules);
 
   return (
-    <Dialog>
-      <DialogTrigger
-        render={
-          <Button
-            tooltip={ruleCount > 0 ? `${ruleCount} rules` : 'Display Conditions'}
-            size="icon-sm"
-            variant="ghost"
-            className="relative"
-          >
-            <IconRuler />
-            {ruleCount > 0 && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-foreground" />}
-          </Button>
-        }
-      />
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {open === undefined && (
+        <DialogTrigger
+          render={
+            <Button
+              tooltip={ruleCount > 0 ? `${ruleCount} rules` : 'Display Conditions'}
+              size="icon-sm"
+              variant="ghost"
+              className="relative"
+            >
+              <IconRuler />
+              {ruleCount > 0 && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-foreground" />}
+            </Button>
+          }
+        />
+      )}
       <DialogContent size="xl">
         <DialogHeader>
           <DialogTitle>Display Conditions for {entityName}</DialogTitle>

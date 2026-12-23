@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Ref } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/ds/components/InputGroup';
 import type { InputGroupInputProps, InputGroupProps } from '@/ds/components/InputGroup';
@@ -21,6 +21,8 @@ type SearchInputBaseProps = Omit<
   /** Shows a Close button that clears the text and calls this, e.g. to collapse the search. */
   onClose?: () => void;
   size?: InputGroupProps['size'];
+  /** A control at the end of the field that narrows the search, such as a filter menu. Pass an `InputGroupButton`. */
+  action?: ReactNode;
   className?: string;
   ref?: Ref<HTMLInputElement>;
 };
@@ -36,8 +38,8 @@ export type SearchInputProps = SearchInputBaseProps &
   };
 
 /**
- * Typed text waiting on the debounce, the parent's value it was typed over, and the search this
- * field had already sent then (the parent may still be applying it, e.g. through the URL).
+ * Typed text, the parent's value it was typed over, and the search this field had already sent
+ * then (the parent may still be applying it, e.g. through the URL).
  */
 type Draft = { text: string; over: string; sent?: string };
 
@@ -61,14 +63,14 @@ export function SearchInput({
   shortcut = false,
   onClose,
   size,
+  action,
   className,
   ref,
   ...inputProps
 }: SearchInputProps) {
   const [ownText, setOwnText] = useState(defaultValue);
-  // Typed text waiting on the debounce, and the parent's value it was typed over. It shows only
-  // while its search is still pending and that value hasn't moved: once the search is applied,
-  // cancelled, or the parent changes the value some other way, the field follows the parent.
+  // Kept after the debounce fires: a router can apply the sent search renders later, and until
+  // then the field must keep the typed text instead of flashing back to the old value.
   const [draft, setDraft] = useState<Draft>();
   // The last search this field sent and the parent hasn't applied yet.
   const sentRef = useRef<string>(undefined);
@@ -76,11 +78,8 @@ export function SearchInput({
     sentRef.current = next;
     onValueChange(next);
   };
-  const debouncedChange = useDebouncedCallback((next: string) => {
-    setDraft(undefined);
-    report(next);
-  }, debounceMs);
-  const text = shownText({ value, ownText, draft: debouncedChange.isPending() ? draft : undefined });
+  const debouncedChange = useDebouncedCallback(report, debounceMs);
+  const text = shownText({ value, ownText, draft });
   const editable = !inputProps.disabled && !inputProps.readOnly;
   const hasButton = Boolean(onClose || (text && editable));
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,14 +96,17 @@ export function SearchInput({
 
   useEffect(() => () => debouncedChange.cancel(), [debouncedChange]);
 
-  // When the parent's value moves, a search still waiting on the debounce is stale (a Reset or URL
-  // change replaced the text) unless the parent is only applying what this field already sent.
+  // When the parent's value moves, the draft and any search still waiting on the debounce are stale
+  // (a Reset or URL change replaced the text) unless the parent is only applying what this field
+  // already sent; then only text typed since is still a draft, now over the applied value.
   useEffect(() => {
     if (value !== undefined && value === sentRef.current) {
       sentRef.current = undefined;
+      setDraft(d => (!d || d.text === value ? undefined : { ...d, over: value }));
       return;
     }
     sentRef.current = undefined;
+    setDraft(undefined);
     debouncedChange.cancel();
   }, [value, debouncedChange]);
 
@@ -150,6 +152,7 @@ export function SearchInput({
           <IconCrossMedium />
         </InputGroupButton>
       </InputGroupAddon>
+      {action ? <InputGroupAddon align="inline-end">{action}</InputGroupAddon> : null}
     </InputGroup>
   );
 }

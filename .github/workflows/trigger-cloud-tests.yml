@@ -10,16 +10,39 @@ on:
       - main
       - 0.x
 
+# Only the newest commit on a branch needs a cloud test run.
+concurrency:
+  # Only push runs share a group (pushes only fire for fixed branch names). Manual runs get their own,
+  # since group names are compared case-insensitively and a dispatch from e.g. `MAIN` would collide with `main`.
+  group: ${{ github.event_name == 'push' && format('{0}-{1}', github.workflow, github.ref) || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   trigger:
     # Only run on the main repository, not on forks
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
     steps:
+      # The branch tip, not the event's commit: if runs arrive out of order and an older one survives,
+      # it still sends the newest commit.
+      - name: Resolve branch tip
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          # Encode the ref so characters like # or ? in a branch name stay part of the path.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(jq -rn --arg ref "$REF" '$ref | @uri')" --jq .sha)
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve the tip of $REF (got '$sha')"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Trigger mastra-cloud integration tests
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         with:
           token: ${{ secrets.MASTRA_CLOUD_PAT }}
           repository: mastra-ai/mastra-cloud
           event-type: test-mastra-branch
-          client-payload: '{"branch": "${{ github.ref_name }}", "sha": "${{ github.sha }}"}'
+          client-payload: '{"branch": "${{ github.ref_name }}", "sha": "${{ steps.tip.outputs.sha }}"}'

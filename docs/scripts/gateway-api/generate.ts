@@ -1,24 +1,25 @@
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
 import fs from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
 import { isDirectRun } from '../is-direct-run'
-import { API_HOST, DOCS_ROOT, PAGES_DIR, PLUGIN_ID, SPEC_OUTPUT, SPEC_URL } from './constants'
+import { API_HOST, DOCS_ROOT, PAGES_DIR, PLUGIN_ID, SPEC_OUTPUT } from './constants'
 import { GATEWAY_API_PAGES } from './pages'
 
 /**
- * Generates the Gateway API reference pages from the live OpenAPI document.
+ * Generates the Gateway API reference pages from the committed OpenAPI snapshot.
  *
- * 1. Fetches the spec (override with GATEWAY_OPENAPI_SPEC, a URL or a local file path).
- *    If the fetch fails, it falls back to `openapi.snapshot.json`. Refresh the snapshot (from `docs/`) with:
- *    curl -fsS https://gateway-api.mastra.ai/openapi.json -o /tmp/gateway-openapi.json \
- *      && node -e "if (!JSON.parse(require('fs').readFileSync('/tmp/gateway-openapi.json', 'utf8')).paths) process.exit(1)" \
- *      && mv /tmp/gateway-openapi.json scripts/gateway-api/openapi.snapshot.json
+ * 1. Reads `openapi.snapshot.json` by default. Set GATEWAY_OPENAPI_SPEC to a URL or local file to use another
+ *    document. Refresh the snapshot from the live API with `pnpm refresh:gateway-api-snapshot`; the scheduled
+ *    refresh-gateway-api-snapshot workflow runs it daily and opens a PR when the snapshot changes.
  * 2. Drops infrastructure operations and points `servers` at the public API host.
  * 3. Runs the `docusaurus-plugin-openapi-docs` CLI, which writes one `*.api.mdx` page per operation.
  *    `markdown.ts` gives each page its slug, title, and guide from `pages.ts`.
  *
  * Generated files are gitignored. `pnpm build`, `pnpm dev`, and `pnpm check` run this first.
+ * When the spec and the generator inputs are unchanged, the existing pages are kept. Rewriting them makes a
+ * running dev server reload once per page.
  *
  * Usage:
  *   pnpm generate:gateway-api
@@ -26,11 +27,24 @@ import { GATEWAY_API_PAGES } from './pages'
 
 const execFileAsync = promisify(execFile)
 
-/** Used when the live spec can't be fetched. */
-const SNAPSHOT_PATH = path.join(DOCS_ROOT, 'scripts/gateway-api/openapi.snapshot.json')
+export const SNAPSHOT_PATH = path.join(DOCS_ROOT, 'scripts/gateway-api/openapi.snapshot.json')
 
-/** Operations that don't belong in the API reference. */
-const EXCLUDED_OPERATIONS = new Set(['getOpenApi', 'getHealth', 'getReadiness'])
+/**
+ * Operations that don't belong in the API reference. `createPrediction` serves custom models, which are
+ * only enabled for some organizations behind the `gateway-open-weights` flag; document it when they launch.
+ */
+const EXCLUDED_OPERATIONS = new Set(['getOpenApi', 'getHealth', 'getReadiness', 'createPrediction'])
+
+/** Generator inputs besides the spec that change what the pages contain. */
+const FINGERPRINT_INPUTS = [
+  'scripts/gateway-api/constants.ts',
+  'scripts/gateway-api/generate.ts',
+  'scripts/gateway-api/markdown.ts',
+  'scripts/gateway-api/pages.ts',
+  'scripts/gateway-api/template.mustache',
+  'docusaurus.config.ts',
+  'node_modules/docusaurus-plugin-openapi-docs/package.json',
+]
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']
 
@@ -53,26 +67,37 @@ interface OpenApiDocument {
   [key: string]: unknown
 }
 
-export async function loadSpec(source = process.env.GATEWAY_OPENAPI_SPEC ?? SPEC_URL): Promise<OpenApiDocument> {
-  if (!/^https?:\/\//.test(source)) {
-    return JSON.parse(await fs.readFile(path.resolve(source), 'utf-8')) as OpenApiDocument
-  }
+/** Fetches an OpenAPI document over HTTP, retrying transient failures. */
+export async function fetchSpec(source: string): Promise<OpenApiDocument> {
   let lastError: unknown
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const response = await fetch(source, { signal: AbortSignal.timeout(15_000) })
       if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
-      return (await response.json()) as OpenApiDocument
+      const spec = (await response.json()) as OpenApiDocument
+      if (!spec.paths || typeof spec.paths !== 'object') throw new Error('OpenAPI document has no paths')
+      return spec
     } catch (error) {
       lastError = error
       if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 2000))
     }
   }
-  // Slightly stale reference pages are better than a failed docs build or deploy.
-  console.warn(
-    `[gateway-api] Could not fetch the Gateway OpenAPI document from ${source} (${String(lastError)}). Using ${SNAPSHOT_PATH}.`,
-  )
-  return JSON.parse(await fs.readFile(SNAPSHOT_PATH, 'utf-8')) as OpenApiDocument
+  throw lastError
+}
+
+export async function loadSpec(source = process.env.GATEWAY_OPENAPI_SPEC || SNAPSHOT_PATH): Promise<OpenApiDocument> {
+  if (!/^https?:\/\//.test(source)) {
+    return JSON.parse(await fs.readFile(path.resolve(source), 'utf-8')) as OpenApiDocument
+  }
+  try {
+    return await fetchSpec(source)
+  } catch (error) {
+    // An explicit override that can't be fetched shouldn't break the build; the snapshot is a safe fallback.
+    console.warn(
+      `[gateway-api] Could not fetch the Gateway OpenAPI document from ${source} (${String(error)}). Using ${SNAPSHOT_PATH}.`,
+    )
+    return JSON.parse(await fs.readFile(SNAPSHOT_PATH, 'utf-8')) as OpenApiDocument
+  }
 }
 
 export interface TransformResult {
@@ -169,9 +194,24 @@ export async function generate(): Promise<void> {
     )
   }
 
+  const specJson = `${JSON.stringify(spec, null, 2)}\n`
+  const operationCount = Object.values(spec.paths).reduce(
+    (count, pathItem) => count + Object.keys(pathItem).filter(key => HTTP_METHODS.includes(key)).length,
+    0,
+  )
+  const pagesDir = path.join(DOCS_ROOT, PAGES_DIR)
+  const fingerprintPath = path.join(DOCS_ROOT, path.dirname(SPEC_OUTPUT), 'fingerprint')
+  const fingerprint = await generationFingerprint(specJson)
+
+  if ((await readOptional(fingerprintPath)) === fingerprint && (await countPages(pagesDir)) === operationCount) {
+    console.log(`[gateway-api] ${operationCount} pages in ${PAGES_DIR} are up to date`)
+    return
+  }
+
   const specPath = path.join(DOCS_ROOT, SPEC_OUTPUT)
   await fs.mkdir(path.dirname(specPath), { recursive: true })
-  await fs.writeFile(specPath, `${JSON.stringify(spec, null, 2)}\n`)
+  await fs.rm(fingerprintPath, { force: true })
+  await fs.writeFile(specPath, specJson)
 
   // Like generation, cleanup logs failures instead of exiting non-zero, and the plugin skips pages that already exist.
   const cleanup = await runPluginCli('clean-api-docs')
@@ -180,20 +220,40 @@ export async function generate(): Promise<void> {
 
   // The plugin logs write failures instead of exiting non-zero, so check its output and the files it wrote.
   if (/Failed to (write|create)/.test(output)) throw new Error(`gen-api-docs reported failures:\n${output}`)
-  const pagesDir = path.join(DOCS_ROOT, PAGES_DIR)
   // The plugin always writes an overview page for the spec's `info`; the hand-written overview covers it.
   for (const file of await fs.readdir(pagesDir)) {
     if (file.endsWith('.info.mdx')) await fs.unlink(path.join(pagesDir, file))
   }
-  const pages = (await fs.readdir(pagesDir)).filter(file => file.endsWith('.api.mdx'))
-  const operationCount = Object.values(spec.paths).reduce(
-    (count, pathItem) => count + Object.keys(pathItem).filter(key => HTTP_METHODS.includes(key)).length,
-    0,
-  )
-  if (pages.length !== operationCount) {
-    throw new Error(`Expected ${operationCount} generated pages in ${PAGES_DIR}, found ${pages.length}`)
+  const pageCount = await countPages(pagesDir)
+  if (pageCount !== operationCount) {
+    throw new Error(`Expected ${operationCount} generated pages in ${PAGES_DIR}, found ${pageCount}`)
   }
-  console.log(`[gateway-api] Generated ${pages.length} pages in ${PAGES_DIR}`)
+  await fs.writeFile(fingerprintPath, fingerprint)
+  console.log(`[gateway-api] Generated ${pageCount} pages in ${PAGES_DIR}`)
+}
+
+async function generationFingerprint(specJson: string): Promise<string> {
+  const hash = createHash('sha256').update(specJson)
+  for (const input of FINGERPRINT_INPUTS) {
+    hash.update(`\0${input}\0${(await readOptional(path.join(DOCS_ROOT, input))) ?? ''}`)
+  }
+  return hash.digest('hex')
+}
+
+async function readOptional(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, 'utf-8')
+  } catch {
+    return undefined
+  }
+}
+
+async function countPages(pagesDir: string): Promise<number> {
+  try {
+    return (await fs.readdir(pagesDir)).filter(file => file.endsWith('.api.mdx')).length
+  } catch {
+    return 0
+  }
 }
 
 if (isDirectRun(import.meta.url)) {

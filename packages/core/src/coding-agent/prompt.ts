@@ -9,6 +9,7 @@
 export interface PromptContext {
   projectPath: string;
   projectName: string;
+  /** Current branch. An empty string means the project is not a git repository; omit it to leave the line out. */
   gitBranch?: string;
   platform: string;
   commonBinaries?: { name: string; path: string | null }[];
@@ -43,8 +44,7 @@ export function buildBasePrompt(ctx: PromptContext): string {
 
 # Environment
 Working directory: ${ctx.projectPath}
-Project: ${ctx.projectName}
-${ctx.gitBranch ? `Git branch: ${ctx.gitBranch}` : 'Not a git repository'}
+Project: ${ctx.projectName}${ctx.gitBranch === undefined ? '' : `\n${ctx.gitBranch ? `Git branch: ${ctx.gitBranch}` : 'Not a git repository'}`}
 Platform: ${ctx.platform}${commonBinaries ? `\nCommon binaries: ${commonBinaries}` : ''}
 Date: ${ctx.date}
 Current mode: ${ctx.mode}

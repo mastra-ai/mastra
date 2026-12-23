@@ -168,6 +168,8 @@ export class MastraLLMVNext extends MastraBase {
     workspace,
     agentRunSpan,
     agent,
+    resultType,
+    snapshotMastra,
     ...rest
   }: ModelLoopStreamArgs<Tools, OUTPUT>): MastraModelOutput<OUTPUT> {
     const observabilityContext = resolveObservabilityContext(rest);
@@ -212,6 +214,7 @@ export class MastraLLMVNext extends MastraBase {
         streaming: true,
         parameters: modelSettings,
         ...(toolDefinitions ? { tools: toolDefinitions } : {}),
+        ...(resultType ? { resultType } : {}),
       },
       metadata: {
         runId,
@@ -244,6 +247,7 @@ export class MastraLLMVNext extends MastraBase {
     try {
       const loopOptions: LoopOptions<Tools, OUTPUT> = {
         mastra: this.#mastra,
+        snapshotMastra,
         tracingScope,
         onTracingTerminalError: error => {
           try {

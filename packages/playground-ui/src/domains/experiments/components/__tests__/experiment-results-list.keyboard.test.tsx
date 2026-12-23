@@ -3,7 +3,8 @@ import type { DatasetExperimentResult } from '@mastra/client-js';
 import { fireEvent } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentResultsList } from '../experiment-results-list';
+import { ExperimentResultsList, itemIdColumn } from '../experiment-results-list';
+import type { ExperimentResultsListSelection } from '../experiment-results-list';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { renderWithProviders } from '@/test/render';
 
@@ -28,18 +29,14 @@ const makeResult = (id: string): DatasetExperimentResult => ({
 
 const results = [makeResult('r-1'), makeResult('r-2'), makeResult('r-3')];
 
-const columns = [{ name: 'id', label: 'Item', size: '1fr' }];
+type ListOptions = { selection?: ExperimentResultsListSelection; onResultClick?: (result: { id: string }) => void };
 
-const renderList = (props?: Partial<Parameters<typeof ExperimentResultsList>[0]>) =>
+const renderList = ({ selection, onResultClick = () => {} }: ListOptions = {}) =>
   renderWithProviders(
-    <ExperimentResultsList
-      results={results}
-      isLoading={false}
-      featuredResultId={null}
-      onResultClick={() => {}}
-      columns={columns}
-      {...props}
-    />,
+    <ExperimentResultsList results={results} columns={[itemIdColumn()]} selection={selection}>
+      <ExperimentResultsList.Header />
+      <ExperimentResultsList.Rows onResultClick={onResultClick} />
+    </ExperimentResultsList>,
   );
 
 describe('ExperimentResultsList keyboard navigation', () => {
@@ -61,7 +58,7 @@ describe('ExperimentResultsList keyboard navigation', () => {
 
   describe('when selection mode is active', () => {
     it('keeps keyboard navigation on the inner row buttons', () => {
-      renderList({ selectedIds: new Set<string>(), onToggleSelect: () => {} });
+      renderList({ selection: { selectedIds: new Set<string>(), onToggle: () => {} } });
       const rows = interactiveRows();
       expect(rows).toHaveLength(3);
       expectArrowNavigation(rows);
@@ -69,16 +66,17 @@ describe('ExperimentResultsList keyboard navigation', () => {
   });
 
   describe('when activating a focused row', () => {
-    it('clicking a row still triggers onResultClick', () => {
+    it('reports the clicked row', () => {
       const onResultClick = vi.fn();
       renderList({ onResultClick });
 
-      const rows = interactiveRows();
-      fireEvent.focus(rows[0]);
-      fireEvent.keyDown(rows[0], { key: 'End' });
-      fireEvent.click(rows[2]);
+      const [first, , third] = interactiveRows();
+      if (!first || !third) throw new Error('Expected three result rows');
+      fireEvent.focus(first);
+      fireEvent.keyDown(first, { key: 'End' });
+      fireEvent.click(third);
 
-      expect(onResultClick).toHaveBeenCalledWith('r-3');
+      expect(onResultClick).toHaveBeenCalledWith(expect.objectContaining({ id: 'r-3' }));
     });
   });
 });

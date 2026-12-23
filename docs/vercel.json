@@ -238,6 +238,11 @@
       "permanent": true
     },
     {
+      "source": "/models/providers/cloudflare-ai-gateway",
+      "destination": "/models/gateways/cloudflare-ai-gateway",
+      "permanent": true
+    },
+    {
       "source": "/models/providers/requesty",
       "destination": "/models/gateways/requesty",
       "permanent": true
@@ -2438,6 +2443,11 @@
       "permanent": true
     },
     {
+      "source": "/docs/mastra-platform/alerts",
+      "destination": "/docs/mastra-platform/observability/alerts",
+      "permanent": true
+    },
+    {
       "source": "/docs/agents/workspace",
       "destination": "/docs/sandbox/overview",
       "permanent": true
@@ -2495,6 +2505,16 @@
     {
       "source": "/docs/use-cases/software-factories",
       "destination": "https://factory.mastra.ai/",
+      "permanent": true
+    },
+    {
+      "source": "/docs/agents/psychoscript-code-mode",
+      "destination": "/docs/agents/code-mode-psychoscript",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode",
+      "destination": "/reference/tools/code-mode-psychoscript",
       "permanent": true
     },
     {
@@ -2650,6 +2670,11 @@
     {
       "source": "/models/providers/merge-gateway/llms.txt",
       "destination": "/models/gateways/merge-gateway/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/models/providers/cloudflare-ai-gateway/llms.txt",
+      "destination": "/models/gateways/cloudflare-ai-gateway/llms.txt",
       "permanent": true
     },
     {
@@ -4518,6 +4543,11 @@
       "permanent": true
     },
     {
+      "source": "/docs/mastra-platform/alerts/llms.txt",
+      "destination": "/docs/mastra-platform/observability/alerts/llms.txt",
+      "permanent": true
+    },
+    {
       "source": "/docs/agents/workspace/llms.txt",
       "destination": "/docs/sandbox/overview/llms.txt",
       "permanent": true
@@ -4570,6 +4600,16 @@
     {
       "source": "/reference/cli/dev/llms.txt",
       "destination": "/reference/cli/mastra/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/docs/agents/psychoscript-code-mode/llms.txt",
+      "destination": "/docs/agents/code-mode-psychoscript/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/reference/tools/psychoscript-code-mode/llms.txt",
+      "destination": "/reference/tools/code-mode-psychoscript/llms.txt",
       "permanent": true
     },
     {

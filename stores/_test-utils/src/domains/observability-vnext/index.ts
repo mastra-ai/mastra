@@ -2672,6 +2672,46 @@ export function createObservabilityVNextTests(options: CreateObservabilityVNextT
         const fromCanonical = await storage.getStructure({ traceId: 't1' });
         expect(fromAlias).toEqual(fromCanonical);
       });
+
+      // Technical: a guardrail tripwire ends the run without an error, so a trace view that reads
+      // only the light spans showed a blocked run as a success. How the run ended must reach them. (OBS-974)
+      it('shows that a guardrail blocked the run, in the trace structure and the light trace list (OBS-974)', async () => {
+        const blocked = {
+          outcome: 'blocked',
+          stopReason: 'guardrail',
+          stopReasonContext: { processorId: 'prompt-injection-detector' },
+        };
+        await storage.createSpan({
+          span: {
+            traceId: 't-blocked',
+            spanId: 'blocked-root',
+            parentSpanId: null,
+            name: 'agent run',
+            spanType: SpanType.AGENT_RUN,
+            isEvent: false,
+            entityName: 'docs-agent',
+            startedAt: new Date('2026-01-02T12:00:02.000Z'),
+            endedAt: new Date('2026-01-02T12:00:03.000Z'),
+            ...blocked,
+          },
+        });
+        if (flushPendingMerges) await flushPendingMerges(storage);
+
+        const structure = await storage.getStructure({ traceId: 't-blocked' });
+        expect(structure!.spans).toEqual([expect.objectContaining(blocked)]);
+
+        // Trace roots can fill asynchronously (ClickHouse materialized views).
+        const list = await waitFor(
+          () => storage.listTracesLight({}),
+          page => ['t-blocked', 't1'].every(traceId => page.spans.some(span => span.traceId === traceId)),
+        );
+        const byTrace = Object.fromEntries(list.spans.map(span => [span.traceId, span]));
+        expect(byTrace['t-blocked']).toMatchObject(blocked);
+        // A run that recorded no outcome still reads as none, not as a success.
+        expect(byTrace.t1).toBeDefined();
+        expect(byTrace.t1!.outcome ?? null).toBeNull();
+        expect((await storage.getStructure({ traceId: 't1' }))!.spans[0]!.outcome ?? null).toBeNull();
+      });
     });
 
     describe('listTraces', () => {
@@ -3571,6 +3611,101 @@ export function createObservabilityVNextTests(options: CreateObservabilityVNextT
         });
 
         expect(result.value).toBe(2);
+      });
+
+      it('count_distinct on userId counts active users per organization', async () => {
+        const users = [
+          { userId: 'user-a', organizationId: 'org-1' },
+          { userId: 'user-a', organizationId: 'org-1' },
+          { userId: 'user-b', organizationId: 'org-1' },
+          { userId: 'user-c', organizationId: 'org-2' },
+        ];
+        await storage.batchCreateMetrics({
+          metrics: users.map((user, i) => ({
+            metricId: `metric-active-user-${i}`,
+            timestamp: new Date('2026-01-01T00:00:00Z'),
+            name: 'mastra_active_user_probe',
+            value: 1,
+            labels: {},
+            ...user,
+          })),
+        });
+
+        const scoped = await storage.getMetricAggregate({
+          name: ['mastra_active_user_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'userId',
+          filters: { organizationId: 'org-1' },
+        });
+        expect(scoped.value).toBe(2);
+
+        const breakdown = await storage.getMetricBreakdown({
+          name: ['mastra_active_user_probe'],
+          groupBy: ['organizationId'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'userId',
+        });
+        const byOrg = Object.fromEntries(breakdown.groups.map(g => [g.dimensions.organizationId, g.value]));
+        expect(byOrg).toEqual({ 'org-1': 2, 'org-2': 1 });
+      });
+
+      it('count_distinct on organizationId and sessionId counts active organizations and sessions', async () => {
+        const rows = [
+          { organizationId: 'org-1', sessionId: 'session-a' },
+          { organizationId: 'org-1', sessionId: 'session-a' },
+          { organizationId: 'org-1', sessionId: 'session-b' },
+          { organizationId: 'org-2', sessionId: 'session-c' },
+        ];
+        await storage.batchCreateMetrics({
+          metrics: rows.map((row, i) => ({
+            metricId: `metric-active-scope-${i}`,
+            timestamp: new Date('2026-01-01T00:00:00Z'),
+            name: 'mastra_active_scope_probe',
+            value: 1,
+            labels: {},
+            ...row,
+          })),
+        });
+
+        const organizations = await storage.getMetricAggregate({
+          name: ['mastra_active_scope_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'organizationId',
+        });
+        expect(organizations.value).toBe(2);
+
+        const sessions = await storage.getMetricAggregate({
+          name: ['mastra_active_scope_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'sessionId',
+        });
+        expect(sessions.value).toBe(3);
+      });
+
+      it('count_distinct on userId is not capped at 1000 users', async () => {
+        const userCount = 1500;
+        await storage.batchCreateMetrics({
+          metrics: Array.from({ length: userCount }, (_, i) => ({
+            metricId: `metric-many-users-${i}`,
+            timestamp: new Date('2026-01-01T00:00:00Z'),
+            name: 'mastra_many_users_probe',
+            value: 1,
+            labels: {},
+            userId: `user-${i}`,
+            organizationId: 'org-large',
+          })),
+        });
+
+        const result = await storage.getMetricAggregate({
+          name: ['mastra_many_users_probe'],
+          aggregation: 'count_distinct',
+          distinctColumn: 'userId',
+          filters: { organizationId: 'org-large' },
+        });
+
+        // Some backends count approximately, so allow a small margin around the true count.
+        expect(result.value).toBeGreaterThan(userCount * 0.95);
+        expect(result.value).toBeLessThan(userCount * 1.05);
       });
 
       it('listMetrics returns paginated metric records with shared filters', async () => {

@@ -4,6 +4,7 @@ import type {
   GetObservationalMemoryResponse,
   ListMemoryThreadMessagesResponse,
 } from '@mastra/client-js';
+import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -140,7 +141,10 @@ describe('useMemoryThreadMessages', () => {
           requestedAgents.push(agentId);
           return HttpResponse.json({
             ...threadMessagesResponse,
-            messages: threadMessagesResponse.messages.map(message => ({ ...message, id: `message-for-${agentId}` })),
+            messages: threadMessagesResponse.messages.map((message: MastraDBMessage) => ({
+              ...message,
+              id: `message-for-${agentId}`,
+            })),
           } satisfies ListMemoryThreadMessagesResponse);
         }),
       );

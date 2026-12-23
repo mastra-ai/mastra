@@ -1,9 +1,4 @@
-import { closedByRoutes } from '../../rules/event-rules.js';
-import type {
-  FactoryDependabotEventName,
-  FactoryDependabotRuleContext,
-  FactoryRuleHandler,
-} from '../../rules/types.js';
+import type { FactoryDependabotEventName, FactoryDependabotRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
 
 export type DependabotEventRules = Readonly<
   Record<FactoryDependabotEventName, FactoryRuleHandler<FactoryDependabotRuleContext> | null>
@@ -49,25 +44,7 @@ function dependabotAlertObserved(context: FactoryDependabotRuleContext) {
   } as const;
 }
 
-function dependabotAlertClosed(context: FactoryDependabotRuleContext) {
-  if (!context.item || context.item.source !== 'github-dependabot-alert') return;
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  if (!isClosedDependabotState(context.alert.state)) return;
-  // A fix completes the card; any dismissal cancels it.
-  const canceled = context.alert.state !== 'fixed';
-  const target = canceled ? closure.canceled : closure.completed;
-  return closedByRoutes(canceled, {
-    idempotencyKey: `${context.ingress.id}:alert-closed`,
-    board: context.board,
-    stage: target.phase,
-    message: {
-      text: `Dependabot alert ${context.alert.repository}#${context.alert.number} was ${context.alert.state.replace('_', ' ')}; this ${closure.boardTitle} card was moved to ${target.title}.`,
-    },
-  });
-}
-
 export const defaultDependabotRules = Object.freeze({
   alertObserved: dependabotAlertObserved,
-  alertClosed: dependabotAlertClosed,
+  alertClosed: null,
 } satisfies DependabotEventRules);

@@ -1,6 +1,7 @@
 import type {
   ListStoredAgentsResponse,
   ListStoredPromptBlocksResponse,
+  StoredAgentResponse,
   StoredPromptBlockResponse,
 } from '@mastra/client-js';
 
@@ -37,3 +38,33 @@ export const emptyStoredAgents: ListStoredAgentsResponse = {
   perPage: 100,
   hasMore: false,
 };
+
+const storedAgent = (agent: Pick<StoredAgentResponse, 'id' | 'name' | 'instructions'>): StoredAgentResponse => ({
+  status: 'published',
+  createdAt: '2026-06-16T00:00:00.000Z',
+  updatedAt: '2026-06-16T00:00:00.000Z',
+  model: { provider: 'openai', name: 'gpt-4o-mini' },
+  ...agent,
+});
+
+/** Triage bot's instructions reference the "tone" prompt block. */
+export const agentsUsingTone: ListStoredAgentsResponse = {
+  ...emptyStoredAgents,
+  agents: [storedAgent({ id: 'triage', name: 'Triage bot', instructions: [{ type: 'prompt_block_ref', id: 'tone' }] })],
+  total: 1,
+};
+
+/** A first page of agents that don't use the Tone prompt, with more to come: `agentsUsingTone` as page 1 follows it. */
+export const agentsBeforeTone: ListStoredAgentsResponse = {
+  ...emptyStoredAgents,
+  agents: [storedAgent({ id: 'billing', name: 'Billing bot', instructions: 'Answer billing questions.' })],
+  total: 2,
+  hasMore: true,
+};
+
+/** The prompt block the server makes from the "Answer questions about orders." text block. */
+export const ordersPromptBlock: StoredPromptBlockResponse = promptBlock({
+  id: 'orders',
+  name: 'Orders',
+  content: 'Answer questions about orders.',
+});

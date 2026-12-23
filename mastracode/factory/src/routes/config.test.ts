@@ -1,4 +1,7 @@
 import { promises as fs } from 'node:fs';
+import { createServer } from 'node:http';
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,6 +45,7 @@ function makeAuthStorage(opts: { loggedIn?: string[]; storedKeys?: string[] }): 
     get: (provider: string) => (loggedIn.has(provider) ? { type: 'oauth', refresh: 'r', access: 'a' } : undefined),
     isLoggedIn: (provider: string) => loggedIn.has(provider),
     hasStoredApiKey: (provider: string) => storedKeys.has(provider),
+    listAccounts: () => [],
   } as unknown as AuthStorage;
 }
 
@@ -180,6 +184,29 @@ describe('listProviders', () => {
     });
 
     expect(list[0]?.source).toBe('none');
+  });
+
+  it('lists each Claude subscription signed in on this machine, in the order calls move through them', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'factory-local-accounts-'));
+    try {
+      const auth = new AuthStorage(join(dir, 'auth.json'));
+      const expires = Date.now() + 3_600_000;
+      await auth.addAccount('anthropic', { access: 'a-work', refresh: 'r-work', expires }, { label: 'work' });
+      await auth.addAccount('anthropic', { access: 'a-home', refresh: 'r-home', expires }, { label: 'home' });
+
+      const [anthropic] = await listProviders({
+        controller: makeAgentController([{ provider: 'anthropic', hasApiKey: false }]),
+        authStorage: auth,
+      });
+
+      expect(anthropic?.accounts).toEqual([
+        { id: expect.any(String), label: 'work' },
+        { id: expect.any(String), label: 'home' },
+      ]);
+      expect(JSON.stringify(anthropic)).not.toContain('a-work');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('advertises web OAuth capability for supported providers only', async () => {
@@ -581,6 +608,83 @@ describe('provider key routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'anthropic')).toBeDefined();
   });
 
+  describe('with several Claude subscriptions', () => {
+    const expires = Date.now() + 3_600_000;
+    const listedAccounts = async (user: typeof userA) =>
+      (await (await buildApp(user).request('/web/config/providers')).json()).providers.find(
+        (p: { provider: string }) => p.provider === 'anthropic',
+      )?.accounts;
+
+    beforeEach(async () => {
+      const mine = { orgId: 'org1', userId: 'user-a' };
+      await seed.credentials.addAccount(
+        mine,
+        'anthropic',
+        { type: 'oauth', access: 'a-work', refresh: 'r-work', expires, email: 'work@example.com' },
+        { label: 'work@example.com' },
+      );
+      await seed.credentials.addAccount(mine, 'anthropic', {
+        type: 'oauth',
+        access: 'a-home',
+        refresh: 'r-home',
+        expires,
+      });
+      await seed.credentials.addAccount(
+        { orgId: 'org1' },
+        'anthropic',
+        { type: 'oauth', access: 'a-team', refresh: 'r-team', expires, email: 'lead@example.com' },
+        { label: 'Team' },
+      );
+    });
+
+    it("lists the caller's subscriptions, then the org's, without their tokens", async () => {
+      const accounts = await listedAccounts(userA);
+
+      expect(accounts).toEqual([
+        { id: expect.any(String), scope: 'user', label: 'work@example.com', owner: 'work@example.com' },
+        { id: expect.any(String), scope: 'user' },
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
+      ]);
+      expect(JSON.stringify(accounts)).not.toMatch(/a-work|r-work/);
+    });
+
+    it('reads the keys and the subscriptions in one read, so they come from the same write', async () => {
+      const keysOnly = vi.spyOn(seed.credentials, 'listCredentials');
+      const combined = vi.spyOn(seed.credentials, 'listCredentialsWithAccounts');
+
+      await listedAccounts(userA);
+
+      expect(keysOnly).not.toHaveBeenCalled();
+      expect(combined).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows another member only the org's subscription, by the name an admin gave it", async () => {
+      isOrganizationAdmin.mockResolvedValue(false);
+
+      expect(await listedAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it("answers a write with the org subscription's owner for an admin, and without it for a member", async () => {
+      const writtenAccounts = async (user: typeof userA) =>
+        (await (await putKey(buildApp(user), { key: 'sk-mine' })).json()).provider.accounts;
+
+      expect(await writtenAccounts(userA)).toEqual([
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
+      ]);
+
+      isOrganizationAdmin.mockResolvedValue(false);
+      expect(await writtenAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it('still saves a personal key when the admin check fails, and hides the org owner', async () => {
+      isOrganizationAdmin.mockRejectedValue(new Error('identity provider unavailable'));
+      const res = await putKey(buildApp(userA), { key: 'sk-mine' });
+
+      expect(res.status).toBe(200);
+      expect((await res.json()).provider.accounts).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+  });
+
   it("GET /web/config/providers reflects the caller's own view", async () => {
     await putKey(buildApp(userA), { key: 'sk-mine' });
 
@@ -617,6 +721,33 @@ describe('provider key routes with a tenant', () => {
 
     it('shows as expired instead of signed in', async () => {
       expect(await listedAnthropic()).toMatchObject({ userCredential: 'oauth', userCredentialExpired: true });
+    });
+
+    it('still shows as expired in the answer to a write in another scope', async () => {
+      const res = await putKey(buildApp(userA), { key: 'sk-shared', scope: 'org' });
+
+      expect((await res.json()).provider).toMatchObject({ userCredentialExpired: true });
+    });
+
+    it('marks the subscription that must be signed in again', async () => {
+      expect((await listedAnthropic()).accounts).toEqual([{ id: expect.any(String), scope: 'user', expired: true }]);
+    });
+
+    it('does not show as expired while another subscription still serves requests', async () => {
+      await seed.credentials.addAccount(tenant, 'anthropic', {
+        type: 'oauth',
+        access: 'a-second',
+        refresh: 'r-second',
+        expires: Date.now() + 3_600_000,
+      });
+
+      const listed = await listedAnthropic();
+
+      expect(listed).not.toHaveProperty('userCredentialExpired');
+      expect(listed.accounts).toEqual([
+        { id: expect.any(String), scope: 'user', expired: true },
+        { id: expect.any(String), scope: 'user' },
+      ]);
     });
 
     it('stops showing as expired once the user signs in again', async () => {
@@ -788,6 +919,7 @@ describe('Mastra Gateway routes with a tenant', () => {
         controller,
         modelCredentials: seed.credentials,
         memorySettings: seed.memorySettings,
+        factoryProjects: seed.projects,
       }).routes(),
     );
     return app;
@@ -834,8 +966,13 @@ describe('Mastra Gateway routes with a tenant', () => {
       type: 'api_key',
       key: 'msk_factory',
     });
-    const { models } = (await (await app.request('/web/config/models')).json()) as { models: Array<{ id: string }> };
-    expect(models.map(m => m.id)).toContain('mastra/anthropic/claude-opus-5.5');
+    const { models } = (await (await app.request('/web/config/models')).json()) as {
+      models: Array<{ id: string; deprecated?: true }>;
+    };
+    const deprecatedById = new Map(models.map(m => [m.id, m.deprecated]));
+    expect(deprecatedById.has('mastra/anthropic/claude-opus-5.5')).toBe(true);
+    expect(deprecatedById.get('mastra/anthropic/claude-opus-5.5')).toBeUndefined();
+    expect(deprecatedById.get('mastra/anthropic/claude-opus-4.1')).toBe(true);
   });
 
   it('reuses the key the scope already has', async () => {
@@ -948,7 +1085,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'mastra-gateway')).toBeUndefined();
   });
 
-  it('reports the remaining gateway credits and where to add more', async () => {
+  it('reads the balance from Mastra billing when the gateway cannot answer for the key (v1)', async () => {
     const platform = fakePlatform({
       'GET /billing/customer': () =>
         Response.json({
@@ -964,8 +1101,156 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await res.json()).toEqual({
       remaining: 0,
       unlimited: false,
+      outOfCredits: true,
       canAddCredits: true,
       addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+    });
+  });
+
+  describe('with a v2 gateway key, the gateway answers for it', () => {
+    const emptyBalance = {
+      'GET /billing/customer': () =>
+        Response.json({
+          customer: { balances: { gateway_credits: { featureId: 'gateway_credits', granted: 5, usage: 5 } } },
+        }),
+    };
+    function gatewayAnswers(body: unknown) {
+      const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(body));
+      vi.stubGlobal('fetch', fetch);
+      return fetch;
+    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it("is not out of credits at $0 when the key routes through the organization's own provider keys", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: true,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toEqual({
+        remaining: 0,
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: true,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      expect(fetch.mock.calls[0]?.[0]).toMatch(/\/v1\/credits$/);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-factory' });
+    });
+
+    it("leaves a v2 key's credits unknown, not out of credits from billing, when the gateway doesn't answer", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('unavailable', { status: 503 })),
+      );
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      const credits = await res.json();
+      expect(credits).toMatchObject({ outOfCredits: false });
+      expect(credits).not.toHaveProperty('remaining');
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+    });
+
+    it("reads the caller's own key before the organization's", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toMatchObject({ outOfCredits: true });
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-mine' });
+    });
+
+    it("reads the organization's key before the server's, as its runs use it", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
+    });
+
+    it("leaves credits unknown for runs on the server's key, never reading its balance or the organization's billing", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 40,
+        byok: false,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_deploy',
+      });
+
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      const credits = await res.json();
+      expect(credits).toMatchObject({
+        outOfCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+      });
+      expect(credits).not.toHaveProperty('remaining');
+    });
+
+    it.each([
+      ['factory', 'msk-gateway-org'],
+      ['hybrid', 'msk-gateway-org'],
+      ['user', 'msk-gateway-mine'],
+    ] as const)("reads the key a %s-scoped Factory's runs use", async (modelScope, key) => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const project = await seed.projects.create({
+        orgId: 'org1',
+        userId: 'user-a',
+        input: { name: 'Factory', modelScope },
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request(
+        `/web/config/providers/mastra/credits?factoryId=${project.id}`,
+      );
+
+      expect(res.status).toBe(200);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: `Bearer ${key}` });
     });
   });
 
@@ -1039,6 +1324,14 @@ describe('GET /web/config/models', () => {
           hasApiKey: true,
           releaseDate: '2026-09-29',
         },
+        // Flagged rather than dropped: sessions already on it keep running.
+        {
+          id: 'anthropic/claude-opus-4-5',
+          modelName: 'claude-opus-4-5',
+          provider: 'anthropic',
+          hasApiKey: true,
+          deprecated: true as const,
+        },
         { id: 'openai/gpt-5.6', modelName: 'gpt-5.6', provider: 'openai', hasApiKey: false },
         { modelName: 'gemini', provider: 'google', hasApiKey: true }, // no id — dropped
       ],
@@ -1057,6 +1350,13 @@ describe('GET /web/config/models', () => {
           releaseDate: '2026-09-29',
           hasApiKey: true,
           reasoningOptions: fableReasoning,
+        },
+        {
+          id: 'anthropic/claude-opus-4-5',
+          provider: 'anthropic',
+          modelName: 'claude-opus-4-5',
+          deprecated: true,
+          hasApiKey: true,
         },
       ],
     });
@@ -1489,8 +1789,15 @@ describe('default model routes with a tenant', () => {
   const controller = makeAgentController([]);
   const userA = { workosId: 'user-a', organizationId: 'org1' };
   const userB = { workosId: 'user-b', organizationId: 'org1' };
+  const unset = { modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null };
+  const singleModelDefaults = (modelId: string, thinkingLevel: string) => ({
+    modelId,
+    thinkingLevel,
+    modelPacks: [{ id: 'default', name: 'Default', models: [{ modelId, thinkingLevel }] }],
+    defaultModelPackId: 'default',
+  });
 
-  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true) {
+  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true, signIn = true) {
     const app = new Hono();
     app.use('*', async (c, next) => {
       if (user) c.set('factoryAuthUser' as never, user as never);
@@ -1499,7 +1806,7 @@ describe('default model routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth(),
+        auth: fakeRouteAuth({ enabled: signIn }),
         controller,
         modelDefaults: includeStorage ? seed.modelDefaults : undefined,
       }).routes(),
@@ -1527,6 +1834,16 @@ describe('default model routes with a tenant', () => {
     expect(res.status).toBe(401);
   });
 
+  it('keeps one local default model when sign-in is off', async () => {
+    const saved = await putDefault(buildApp(null, true, false), { modelId: 'openai/gpt-5.6' });
+    expect(saved.status).toBe(200);
+    expect(await seed.modelDefaults.get({ orgId: 'local', userId: 'local' })).toMatchObject({
+      modelId: 'openai/gpt-5.6',
+    });
+    const read = await buildApp(null, true, false).request('/web/config/default-model');
+    expect(await read.json()).toEqual(singleModelDefaults('openai/gpt-5.6', 'medium'));
+  });
+
   it('returns 503 when default-model storage is unavailable', async () => {
     const res = await buildApp(userA, false).request('/web/config/default-model');
     expect(res.status).toBe(503);
@@ -1536,7 +1853,7 @@ describe('default model routes with a tenant', () => {
   it('returns null when the user has no default model', async () => {
     const res = await buildApp(userA).request('/web/config/default-model');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ modelId: null, thinkingLevel: null });
+    expect(await res.json()).toEqual(unset);
   });
 
   it('validates and persists a default model per user', async () => {
@@ -1545,11 +1862,14 @@ describe('default model routes with a tenant', () => {
 
     const nullBody = await putDefault(buildApp(userA), null);
     expect(nullBody.status).toBe(400);
-    expect(await nullBody.json()).toEqual({ error: 'Missing required field: modelId' });
+    expect(await nullBody.json()).toEqual({ error: 'Invalid modelId' });
 
-    const oversized = await putDefault(buildApp(userA), { modelId: 'm'.repeat(257) });
+    const oversized = await putDefault(buildApp(userA), { modelId: `openai/${'m'.repeat(250)}` });
     expect(oversized.status).toBe(400);
-    expect(await oversized.json()).toEqual({ error: 'Missing required field: modelId' });
+    expect(await oversized.json()).toEqual({ error: 'Invalid modelId' });
+
+    const searchText = await putDefault(buildApp(userA), { modelId: 'sonnet 5.5' });
+    expect(searchText.status).toBe(400);
 
     const saved = await putDefault(buildApp(userA), { modelId: ' openai/gpt-5.6 ' });
     expect(saved.status).toBe(200);
@@ -1560,97 +1880,64 @@ describe('default model routes with a tenant', () => {
 
     const userAResponse = await buildApp(userA).request('/web/config/default-model');
     const userBResponse = await buildApp(userB).request('/web/config/default-model');
-    expect(await userAResponse.json()).toEqual({ modelId: 'openai/gpt-5.6', thinkingLevel: null });
-    expect(await userBResponse.json()).toEqual({ modelId: null, thinkingLevel: null });
+    expect(await userAResponse.json()).toEqual(singleModelDefaults('openai/gpt-5.6', 'medium'));
+    expect(await userBResponse.json()).toEqual(unset);
   });
 
-  it('saves a personal thinking level only next to a personal default model', async () => {
-    const putThinking = (body: unknown) =>
-      buildApp(userA).request('/web/config/default-model/thinking', {
+  it('replaces the caller’s model packs and keeps the default model on the default pack', async () => {
+    const putPacks = (body: unknown) =>
+      buildApp(userA).request('/web/config/model-packs', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
     const getDefaults = async (user: typeof userA) =>
       (await buildApp(user).request('/web/config/default-model')).json();
+    const build = {
+      id: 'build',
+      name: 'Build',
+      models: [
+        { modelId: 'anthropic/claude-opus-5.5', thinkingLevel: 'high' },
+        { modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'medium' },
+      ],
+    };
+    const quick = { id: 'quick', name: 'Quick', models: [{ modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'low' }] };
 
-    const withoutModel = await putThinking({ thinkingLevel: 'high' });
-    expect(withoutModel.status).toBe(400);
-    expect(await withoutModel.json()).toEqual({ error: 'default_model_not_set' });
+    for (const invalid of [
+      { modelPacks: [build] },
+      { modelPacks: [build], defaultModelPackId: 'missing' },
+      { modelPacks: [build, { ...quick, name: 'build' }], defaultModelPackId: 'build' },
+      { modelPacks: [{ ...build, models: [...build.models, build.models[0]] }], defaultModelPackId: 'build' },
+    ]) {
+      const rejected = await putPacks(invalid);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: 'invalid_model_packs' });
+    }
+    expect(await getDefaults(userA)).toEqual(unset);
 
-    await putDefault(buildApp(userA), { modelId: 'openai/gpt-5.6' });
-    const saved = await putThinking({ thinkingLevel: 'high' });
+    const saved = await putPacks({ modelPacks: [build, quick], defaultModelPackId: 'quick' });
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ ok: true, thinkingLevel: 'high' });
-    expect(await getDefaults(userA)).toEqual({ modelId: 'openai/gpt-5.6', thinkingLevel: 'high' });
-    expect(await getDefaults(userB)).toEqual({ modelId: null, thinkingLevel: null });
+    const quickDefaults = {
+      modelId: 'openai/gpt-5.6-sol',
+      thinkingLevel: 'low',
+      modelPacks: [build, quick],
+      defaultModelPackId: 'quick',
+    };
+    expect(await saved.json()).toEqual(quickDefaults);
+    expect(await getDefaults(userA)).toEqual(quickDefaults);
+    expect(await getDefaults(userB)).toEqual(unset);
 
-    const invalid = await putThinking({ thinkingLevel: 'enormous' });
-    expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toEqual({ error: 'Invalid thinkingLevel' });
-    expect(await getDefaults(userA)).toEqual({ modelId: 'openai/gpt-5.6', thinkingLevel: 'high' });
-
-    const reset = await putThinking({ thinkingLevel: null });
-    expect(reset.status).toBe(200);
-    expect(await reset.json()).toEqual({ ok: true, thinkingLevel: null });
-    expect(await getDefaults(userA)).toEqual({ modelId: 'openai/gpt-5.6', thinkingLevel: null });
-  });
-
-  it('clears a personal default model', async () => {
-    await putDefault(buildApp(userA), { modelId: 'openai/gpt-5.6' });
-    const cleared = await buildApp(userA).request('/web/config/default-model', { method: 'DELETE' });
-    expect(cleared.status).toBe(200);
-    expect(await cleared.json()).toEqual({ ok: true, modelId: null });
-    expect(await seed.modelDefaults.get({ orgId: 'org1', userId: 'user-a' })).toBeNull();
-  });
-
-  it('switches only the caller’s live user sessions without starting dormant sessions', async () => {
-    await seed.projects.create({ orgId: 'org1', userId: 'user-a', input: { name: 'Team' } });
-    await putDefault(buildApp(userA), { modelId: 'openai/gpt-5.6' });
-    const settings = new Map<string, string>();
-    const rows = [
-      { sessionId: 'live', userId: 'user-a', originSessionId: null },
-      { sessionId: 'dormant', userId: 'user-a', originSessionId: null },
-      { sessionId: 'other-user', userId: 'user-b', originSessionId: null },
-      { sessionId: 'side-session', userId: 'user-a', originSessionId: 'live' },
-    ];
-    const app = new Hono();
-    app.use('*', async (c, next) => {
-      c.set('factoryAuthUser' as never, userA as never);
-      await next();
+    await putDefault(buildApp(userA), { modelId: 'google/gemini-3.8-flash' });
+    expect(await getDefaults(userA)).toEqual({
+      ...quickDefaults,
+      modelId: 'google/gemini-3.8-flash',
+      modelPacks: [build, { ...quick, models: [{ modelId: 'google/gemini-3.8-flash', thinkingLevel: 'low' }] }],
     });
-    mountApiRoutes(
-      app as never,
-      new ConfigRoutes({
-        auth: fakeRouteAuth(),
-        modelDefaults: seed.modelDefaults,
-        factoryProjects: seed.projects,
-        workItems: seed.workItems,
-        sourceControls: [{ sessions: { listByProject: async () => rows } }] as never,
-        controller: {
-          ...controller,
-          getSession: async (id: string) =>
-            id === 'live'
-              ? {
-                  model: {
-                    get: () => settings.get('currentModelId') ?? '',
-                    switch: async (modelId: string) => void settings.set('currentModelId', modelId),
-                  },
-                  thread: { getId: () => 'thread-live' },
-                }
-              : undefined,
-        },
-      }).routes(),
-    );
 
-    const response = await app.request('/web/config/default-model/apply', { method: 'POST' });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      modelId: 'openai/gpt-5.6',
-      applied: ['live'],
-      skipped: [{ sessionId: 'dormant', reason: 'not-running' }],
-    });
-    expect(settings.get('currentModelId')).toBe('openai/gpt-5.6');
+    const emptied = await putPacks({ modelPacks: [], defaultModelPackId: null });
+    expect(emptied.status).toBe(200);
+    expect(await emptied.json()).toEqual(unset);
+    expect(await getDefaults(userA)).toEqual(unset);
   });
 
   it('uses the local sentinel org and user when auth is disabled', async () => {
@@ -1738,6 +2025,7 @@ describe('OM routes with a tenant', () => {
       sourceSessions?: Record<string, Record<string, unknown>>;
       /** A run binding for any thread, mirroring a work-item thread's durable scope. */
       runBinding?: Record<string, unknown> | null;
+      isOrganizationAdmin?: (organizationId: string, userId: string) => Promise<boolean>;
     } = {},
   ) {
     const controller = {
@@ -1756,7 +2044,10 @@ describe('OM routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth({ enabled: opts.authEnabled !== false }),
+        auth: fakeRouteAuth({
+          enabled: opts.authEnabled !== false,
+          ...(opts.isOrganizationAdmin ? { isOrganizationAdmin: opts.isOrganizationAdmin } : {}),
+        }),
         controller,
         modelCredentials: seed.credentials,
         ...(opts.withStorage === false ? {} : { memorySettings: seed.memorySettings, factoryProjects: seed.projects }),
@@ -2000,6 +2291,22 @@ describe('OM routes with a tenant', () => {
     });
   });
 
+  it('rejects a reflection threshold that rounds to no tokens', async () => {
+    const app = buildApp(makeOmSession());
+
+    const rejected = await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.4 });
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toBe('reflectionThreshold must be at least 1 token');
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toBeNull();
+
+    expect(
+      (await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.6 })).status,
+    ).toBe(200);
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      reflectionThreshold: 1,
+    });
+  });
+
   it('reports a stored threshold below the floor as the one the observer runs with', async () => {
     // Rows written before the route enforced the floor still exist. Showing the
     // stored number would name a value that takes the process down on the next
@@ -2035,13 +2342,13 @@ describe('OM routes with a tenant', () => {
     expect((await res.json()).config).toMatchObject({
       observer: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
         providerStatus: 'available',
       },
       reflector: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
       },
     });
@@ -2057,7 +2364,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2069,7 +2376,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2080,7 +2387,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'unavailable',
     });
   });
@@ -2110,6 +2417,44 @@ describe('OM routes with a tenant', () => {
       model: 'acme/fast-1',
       effectiveModelId: 'acme/fast-1',
       providerStatus: 'available',
+    });
+  });
+
+  it("lets only organization admins change a Factory's memory settings, and everyone change their own", async () => {
+    const factory = await seed.projects.create({ orgId: 'org1', userId: 'user-a', input: { name: 'Shared' } });
+    const factoryRow = { orgId: 'org1', userId: factoryProjectSettingsUserId(factory.id) };
+    const member = buildApp(makeOmSession(), { isOrganizationAdmin: async () => false });
+    const factoryWrites = [
+      ['/web/config/om/observer/model', { modelId: 'anthropic/claude-fable-5' }],
+      ['/web/config/om/thresholds', { observationThreshold: 40_000 }],
+      ['/web/config/om/observe-attachments', { value: false }],
+    ] as const;
+
+    for (const [path, body] of factoryWrites) {
+      const refused = await putJson(member, path, { ...body, factoryId: factory.id });
+      expect(refused.status, path).toBe(403);
+      await expect(refused.json()).resolves.toMatchObject({ error: 'organization_admin_required' });
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toBeNull();
+    // A member still reads the Factory's settings, and changes their own.
+    expect((await member.request(`/web/config/om?factoryId=${factory.id}`)).status).toBe(200);
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(member, path, body)).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
+    });
+
+    const admin = buildApp(makeOmSession(), { isOrganizationAdmin: async () => true });
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(admin, path, { ...body, factoryId: factory.id })).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
     });
   });
 
@@ -2393,8 +2738,14 @@ describe('custom provider routes', () => {
     seed.customProviders.list({ orgId: user.organizationId ?? `user:${user.workosId}`, userId: user.workosId });
 
   beforeEach(async () => {
+    // A deployment id in the developer's shell would refuse the local test endpoints.
+    vi.stubEnv('MASTRA_DEPLOYMENT_ID', '');
     seed = await createFactoryStorageForTests();
     onCustomProvidersChanged.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('rejects unauthenticated access when web auth is enabled', async () => {
@@ -2726,5 +3077,212 @@ describe('custom provider routes', () => {
   it('validates the payload', async () => {
     expect((await postProvider(buildApp(userA), { url: 'https://x.example' })).status).toBe(400);
     expect((await postProvider(buildApp(userA), { name: 'x', url: 'ftp://bad' })).status).toBe(400);
+    // `/models` is appended as text, so it would land inside the query string.
+    const withQuery = await postProvider(buildApp(userA), { ...providerBody, url: 'https://llm.example.com/v1?a=1' });
+    expect(withQuery.status).toBe(400);
+  });
+
+  // Without a scheme the edit keeps x-api-key, under which Authorization is an ordinary header.
+  it('accepts an Authorization header on an edit that keeps a saved x-api-key scheme', async () => {
+    const app = buildApp(userA);
+    const headers = [{ name: 'Authorization', value: 'Basic gateway-user' }];
+    const { provider } = await (await postProvider(app, { ...providerBody, authScheme: 'x-api-key', headers })).json();
+
+    const edited = await postProvider(app, { ...providerBody, headers, previousId: provider.id });
+
+    expect(edited.status).toBe(200);
+  });
+
+  describe('checks against a real endpoint', () => {
+    type Respond = (path: string, res: ServerResponse) => void;
+    const closers: Array<() => Promise<void>> = [];
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await Promise.all(closers.splice(0).map(close => close()));
+    });
+
+    /** A local endpoint that records the headers of every request it answers. */
+    async function startEndpoint(respond: Respond) {
+      const requests: Array<{ path: string; headers: IncomingHttpHeaders }> = [];
+      const server = createServer((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          requests.push({ path: req.url ?? '', headers: req.headers });
+          respond(req.url ?? '', res);
+        });
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      closers.push(() => {
+        server.closeAllConnections();
+        return new Promise(resolve => server.close(() => resolve()));
+      });
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, requests };
+    }
+
+    /** Lists `m1` and answers "yes" to a streamed chat completion. */
+    const openAiCompatible: Respond = (path, res) => {
+      if (path.endsWith('/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'm1' }] }));
+        return;
+      }
+      const chunk = (delta: unknown, finish: string | null) => {
+        const choices = [{ index: 0, delta, finish_reason: finish }];
+        return `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'm1', choices })}\n\n`;
+      };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(`${chunk({ role: 'assistant', content: 'yes' }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`);
+    };
+
+    /** Refuses every call with an error that echoes the request headers, as some gateways do. */
+    const echoingRefusal: Respond = (_path, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: `Invalid credentials: ${JSON.stringify(res.req.headers)}` } }));
+    };
+
+    const postCheck = (app: Hono, body: unknown) =>
+      app.request('/web/config/custom-providers/check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const connection = (url: string) => ({
+      name: 'My LLM',
+      url,
+      apiKey: 'sk-saved-key',
+      authScheme: 'x-api-key',
+      headers: [
+        { name: 'X-Tenant', value: 'tenant-secret-value' },
+        { name: 'X-Region', value: 'eu-west', secret: false },
+      ],
+      models: ['m1'],
+    });
+
+    it('lists the models of a draft and sends it the test message, storing nothing', async () => {
+      const endpoint = await startEndpoint(openAiCompatible);
+
+      const res = await postCheck(buildApp(userA), { ...connection(endpoint.url), model: 'm1' });
+
+      expect((await res.json()).check).toEqual({
+        models: { ok: true, models: ['m1'], latencyMs: expect.any(Number) },
+        reply: { ok: true, reply: 'yes', finishReason: 'stop', latencyMs: expect.any(Number) },
+      });
+      expect(endpoint.requests.map(request => request.path).sort()).toEqual(['/v1/chat/completions', '/v1/models']);
+      expect(await ownList(userA)).toEqual([]);
+    });
+
+    it('records the result of checking a saved provider', async () => {
+      const endpoint = await startEndpoint(openAiCompatible);
+      const app = buildApp(userA);
+      const { provider } = await (await postProvider(app, connection(endpoint.url))).json();
+
+      const body = await (await postCheck(app, { previousId: provider.id })).json();
+
+      expect(body.provider.lastCheck).toEqual({ at: expect.any(String), ok: true });
+      expect((await ownList(userA))[0]!.lastCheck).toEqual(body.provider.lastCheck);
+
+      // A row saved before query strings were refused is never called.
+      const calls = endpoint.requests.length;
+      await seed.storage.ops.updateMany(
+        'user_custom_providers',
+        { provider_id: provider.id },
+        { url: `${endpoint.url}?a=1` },
+      );
+      expect((await postCheck(app, { previousId: provider.id })).status).toBe(400);
+      expect(endpoint.requests).toHaveLength(calls);
+    });
+
+    it('reuses the saved key and secret headers for a draft on the same origin', async () => {
+      const endpoint = await startEndpoint(openAiCompatible);
+      const app = buildApp(userA);
+      const { provider } = await (await postProvider(app, connection(endpoint.url))).json();
+
+      await postCheck(app, { previousId: provider.id, url: `${endpoint.url}/`, headers: [{ name: 'X-Tenant' }] });
+
+      expect(endpoint.requests[0]!.headers).toMatchObject({
+        'x-api-key': 'sk-saved-key',
+        'x-tenant': 'tenant-secret-value',
+      });
+    });
+
+    // Reusing a saved secret elsewhere would let whoever edits the provider send it to their own server.
+    it('refuses a draft on another origin that would reuse the saved key, before calling it', async () => {
+      const saved = await startEndpoint(openAiCompatible);
+      const other = await startEndpoint(openAiCompatible);
+      const app = buildApp(userA);
+      const { provider } = await (await postProvider(app, connection(saved.url))).json();
+
+      const res = await postCheck(app, { previousId: provider.id, url: other.url });
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe('api_key_required');
+      expect(other.requests).toEqual([]);
+    });
+
+    it("refuses a member's check of an organization provider", async () => {
+      const endpoint = await startEndpoint(openAiCompatible);
+      const { provider } = await (
+        await postProvider(buildApp(admin), { ...connection(endpoint.url), scope: 'org' })
+      ).json();
+
+      const res = await postCheck(buildApp(userA), { previousId: provider.id, scope: 'org' });
+
+      expect(res.status).toBe(403);
+      expect(endpoint.requests).toEqual([]);
+    });
+
+    it('refuses a private address on a hosted Factory before calling it', async () => {
+      const endpoint = await startEndpoint(openAiCompatible);
+      vi.stubEnv('MASTRA_DEPLOYMENT_ID', 'deploy-1');
+
+      const res = await postCheck(buildApp(userA), { url: endpoint.url });
+
+      expect((await res.json()).error).toBe('custom_endpoint_url_refused');
+      expect(endpoint.requests).toEqual([]);
+    });
+
+    it('saves with check: true only when the connection test passes', async () => {
+      const passing = await startEndpoint(openAiCompatible);
+      const failing = await startEndpoint(echoingRefusal);
+      const app = buildApp(userA);
+
+      const refused = await postProvider(app, { ...connection(failing.url), check: true });
+      expect(refused.status).toBe(422);
+      expect((await refused.json()).failure).toMatchObject({ kind: 'http', status: 401 });
+      expect(await ownList(userA)).toEqual([]);
+
+      const saved = await postProvider(app, { ...connection(passing.url), check: true });
+      expect((await saved.json()).provider.lastCheck).toEqual({ at: expect.any(String), ok: true });
+      expect(await ownList(userA)).toHaveLength(1);
+    });
+
+    it('never returns a secret header value or the key, and returns plain header values', async () => {
+      const endpoint = await startEndpoint(echoingRefusal);
+      const app = buildApp(userA);
+      const created = await postProvider(app, connection(endpoint.url));
+      const { provider } = await created.clone().json();
+
+      const texts = await Promise.all(
+        [
+          created,
+          await app.request('/web/config/custom-providers'),
+          await postCheck(app, { previousId: provider.id, model: 'm1' }),
+          await postProvider(app, { ...connection(endpoint.url), previousId: provider.id, check: true }),
+        ].map(res => res.text()),
+      );
+
+      // The endpoint echoed both secrets back in every error body.
+      expect(texts.join('\n')).toContain('[redacted]');
+      for (const text of texts) {
+        expect(text).not.toContain('tenant-secret-value');
+        expect(text).not.toContain('sk-saved-key');
+      }
+      expect(JSON.parse(texts[1]!).providers[0].headers).toEqual([
+        { name: 'X-Tenant', secret: true },
+        { name: 'X-Region', secret: false, value: 'eu-west' },
+      ]);
+    });
   });
 });

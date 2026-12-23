@@ -37,7 +37,8 @@ export class MastraRouteGuard implements CanActivate {
       return true;
     }
 
-    if (this.authService.isEnabled()) {
+    // Routes the framework declares public (`requiresAuth: false`) skip auth, as on the other adapters.
+    if (matchResult.route.requiresAuth !== false && this.authService.isEnabled()) {
       const user = await this.authService.authenticate(request, {
         requestContext: this.requestContext.requestContext,
         bearerOnly: matchResult.route.authTransport === 'bearer',

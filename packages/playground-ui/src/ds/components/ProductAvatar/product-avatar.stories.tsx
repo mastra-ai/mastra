@@ -9,7 +9,7 @@ const products: Product[] = ['studio', 'server', 'observability', 'factory', 'wo
 const sizes: AvatarSize[] = ['xs', 'inline', 'sm', 'md', 'lg', 'control'];
 
 const meta = {
-  title: 'Elements/Products/ProductAvatar',
+  title: 'Design System/Elements/Products/ProductAvatar',
   component: ProductAvatar,
   args: { product: 'studio' },
   argTypes: { product: { control: 'select', options: products } },
@@ -56,39 +56,45 @@ export const InGroup: Story = {
 
 export const InGroupWithCount: Story = {
   render: () => (
-    <Avatar.Group size="md" className="p-4">
-      <ProductAvatar product="studio" />
-      <ProductAvatar product="server" />
-      <ProductAvatar product="observability" />
-      <Avatar.GroupCount>+3</Avatar.GroupCount>
-    </Avatar.Group>
+    <div className="p-4">
+      <Avatar.Group size="md">
+        <ProductAvatar product="studio" />
+        <ProductAvatar product="server" />
+        <ProductAvatar product="observability" />
+        <Avatar.GroupCount>+3</Avatar.GroupCount>
+      </Avatar.Group>
+    </div>
   ),
 };
 
 export const MixedWithAvatars: Story = {
   render: () => (
-    <Avatar.Group size="md" className="p-4">
-      <Avatar name="Jane Smith" />
-      <ProductAvatar product="studio" />
-      <Avatar name="Sam Lee" />
-      <ProductAvatar product="observability" />
-      <Avatar.GroupCount>+2</Avatar.GroupCount>
-    </Avatar.Group>
+    <div className="p-4">
+      <Avatar.Group size="md">
+        <Avatar name="Jane Smith" />
+        <ProductAvatar product="studio" />
+        <Avatar name="Sam Lee" />
+        <ProductAvatar product="observability" />
+        <Avatar.GroupCount>+2</Avatar.GroupCount>
+      </Avatar.Group>
+    </div>
   ),
 };
 
 export const InGroupWithTooltips: Story = {
   render: () => (
     <TooltipProvider>
-      <Avatar.Group size="md" className="p-4">
-        {products.slice(0, 3).map(product => (
-          <Tooltip key={product}>
-            <TooltipTrigger render={<ProductAvatar product={product} />} />
-            <TooltipContent side="top">{product}</TooltipContent>
-          </Tooltip>
-        ))}
-        <Avatar.GroupCount>+3</Avatar.GroupCount>
-      </Avatar.Group>
+      <div className="p-4">
+        <Avatar.Group size="md">
+          {products.slice(0, 3).map(product => (
+            <Tooltip key={product}>
+              <TooltipTrigger render={<ProductAvatar product={product} />} />
+              <TooltipContent side="top">{product}</TooltipContent>
+            </Tooltip>
+          ))}
+          <Avatar.GroupCount>+3</Avatar.GroupCount>
+        </Avatar.Group>
+      </div>
     </TooltipProvider>
   ),
 };

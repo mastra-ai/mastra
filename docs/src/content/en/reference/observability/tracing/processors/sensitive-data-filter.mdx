@@ -62,30 +62,30 @@ new SensitiveDataFilter(options?: SensitiveDataFilterOptions)
 
 <PropertiesTable
   content={[
-  {
-    name: 'sensitiveFields',
-    type: 'string[]',
-    description:
-      'Complete list of field names to redact. Matching is case-insensitive and ignores separators. Replaces the default list when provided.',
-    isOptional: true,
-    defaultValue:
-      "['password', 'token', 'secret', 'key', 'apikey', 'auth', 'authorization', 'bearer', 'bearertoken', 'jwt', 'credential', 'clientsecret', 'privatekey', 'refresh', 'ssn']",
-  },
-  {
-    name: 'redactionToken',
-    type: 'string',
-    description: 'Replacement value used for full redaction and short values under partial redaction.',
-    isOptional: true,
-    defaultValue: "'[REDACTED]'",
-  },
-  {
-    name: 'redactionStyle',
-    type: "'full' | 'partial' | 'indexed'",
-    description: 'Controls how matched values are redacted.',
-    isOptional: true,
-    defaultValue: "'full'",
-  },
-]}
+    {
+      name: 'sensitiveFields',
+      type: 'string[]',
+      description:
+        'Complete list of field names to redact. Matching is case-insensitive and ignores separators. Replaces the default list when provided.',
+      isOptional: true,
+      defaultValue:
+        "['password', 'token', 'secret', 'apikey', 'secretkey', 'accesskey', 'auth', 'authorization', 'bearer', 'bearertoken', 'jwt', 'credential', 'clientsecret', 'privatekey', 'refresh', 'ssn']",
+    },
+    {
+      name: 'redactionToken',
+      type: 'string',
+      description: 'Replacement value used for full redaction and short values under partial redaction.',
+      isOptional: true,
+      defaultValue: "'[REDACTED]'",
+    },
+    {
+      name: 'redactionStyle',
+      type: "'full' | 'partial' | 'indexed'",
+      description: 'Controls how matched values are redacted.',
+      isOptional: true,
+      defaultValue: "'full'",
+    },
+  ]}
 />
 
 ```typescript
@@ -160,6 +160,7 @@ Field names are lowercased and stripped of non-alphanumeric characters before co
 
 - `api-key`, `api_key`, `Api Key`, and `apiKey` normalize to `apikey`.
 - Matching is exact after normalization. `token` matches `Token`, but doesn't match `promptTokens`, `tokenCount`, or `authToken`.
+- A field named only `key` isn't in the default list, because it usually holds data such as a cache key or an item key. To redact it, pass a `sensitiveFields` list that includes `key`. This list replaces the defaults. Also include each default name you still want redacted.
 
 When a matched field contains an object or array, the filter traverses that value and redacts sensitive fields within it rather than replacing the complete structure.
 
@@ -213,12 +214,12 @@ export function redactSpan(span: AnySpan): AnySpan {
 
 <PropertiesTable
   content={[
-  {
-    name: 'span',
-    type: 'AnySpan',
-    description: 'Span whose attributes, metadata, input, output, error information, and request context are filtered.',
-  },
-]}
+    {
+      name: 'span',
+      type: 'AnySpan',
+      description: 'Span whose attributes, metadata, input, output, error information, and request context are filtered.',
+    },
+  ]}
 />
 
 Returns: `AnySpan`
@@ -239,11 +240,11 @@ Returns: `Promise<void>`
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    description: 'Processor identifier.',
-    defaultValue: "'sensitive-data-filter'",
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      description: 'Processor identifier.',
+      defaultValue: "'sensitive-data-filter'",
+    },
+  ]}
 />

@@ -19,7 +19,7 @@ export const FieldWrapper: React.FC<FieldWrapperProps> = ({ label, children, fie
 
   if (field.type === 'record') {
     return (
-      <Fieldset className="gap-2 pb-4 last:pb-0">
+      <Fieldset className="mb-4 last:mb-0">
         <FieldsetLegend required={field.required}>{label}</FieldsetLegend>
         {children}
         <GroupFooter description={description} error={error} />
@@ -39,7 +39,7 @@ export const FieldWrapper: React.FC<FieldWrapperProps> = ({ label, children, fie
   const rendersOwnLabel = field.type === 'boolean';
 
   return (
-    <Field invalid={Boolean(error)} className="pb-4 last:pb-0">
+    <Field invalid={Boolean(error)} className="mb-4 last:mb-0">
       {!rendersOwnLabel && (
         // A block label keeps the required asterisk right after the text when a long label wraps.
         <FieldLabel required={field.required} className="block">

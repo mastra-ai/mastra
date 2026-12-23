@@ -1,55 +1,38 @@
 'use client';
 
-import { useDatasetVersions } from '@mastra/react/hooks/datasets';
-import { useEffect } from 'react';
+import type { DatasetVersion } from '@mastra/react/hooks/datasets';
+import type { PickerTriggerProps } from './picker-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
-import type { ComboboxProps } from '@/ds/components/Combobox';
 import { formatDate } from '@/utils/date-format';
 
-export interface DatasetVersionsProps {
-  datasetId: string;
-  value: number | null;
-  onValueChange: (version: number | null) => void;
+export interface DatasetVersionsProps extends PickerTriggerProps {
+  /** The dataset's versions, newest first, as the host loaded them (e.g. with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`). */
+  versions: DatasetVersion[];
+  /** The pinned version; undefined means the latest. */
+  value?: number;
+  /** Called with the picked version, or undefined when the latest is picked. */
+  onValueChange: (version: number | undefined) => void;
+  /** The dataset's own version, offered as the latest while it has no version record yet (v0). */
   currentVersion?: number;
-  /** Creation date of the dataset, shown for the latest version when the dataset has no version records yet (v0). */
+  /** Creation date of the dataset, shown for that latest version. */
   datasetCreatedAt?: string | Date;
-  className?: string;
-  container?: ComboboxProps['container'];
-  variant?: ComboboxProps['variant'];
-  size?: ComboboxProps['size'];
-  popupWidth?: ComboboxProps['popupWidth'];
-  align?: ComboboxProps['align'];
-  'aria-label'?: string;
 }
 
+function describeCreatedAt(createdAt: string | Date | undefined) {
+  const formatted = createdAt ? formatDate(createdAt, 'date-time') : undefined;
+  return formatted ? `Created ${formatted}` : undefined;
+}
+
+/** Picks a version of a dataset among the ones the host loaded. */
 export function DatasetVersions({
-  datasetId,
+  versions,
   value,
   onValueChange,
   currentVersion,
   datasetCreatedAt,
-  className,
-  container,
-  variant,
   size = 'md',
-  popupWidth,
-  align,
-  'aria-label': ariaLabel,
+  ...trigger
 }: DatasetVersionsProps) {
-  const {
-    data: versions = [],
-    isLoading,
-    hasNextPage,
-    fetchNextPage,
-    isFetchingNextPage,
-  } = useDatasetVersions({ datasetId: datasetId, queryOptions: { enabled: Boolean(datasetId) } });
-
-  useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage) {
-      void fetchNextPage();
-    }
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
-
   const latestVersion = versions.find(version => version.isCurrent)?.version ?? currentVersion;
   const options = versions.map(version => ({
     label: version.isCurrent ? `Latest (v${version.version})` : `v${version.version}`,
@@ -57,7 +40,7 @@ export function DatasetVersions({
     description: describeCreatedAt(version.createdAt),
   }));
 
-  if (versions.length === 0 && latestVersion != null) {
+  if (versions.length === 0 && latestVersion !== undefined) {
     options.push({
       label: `Latest (v${latestVersion})`,
       value: String(latestVersion),
@@ -67,28 +50,18 @@ export function DatasetVersions({
 
   return (
     <Combobox
+      {...trigger}
+      size={size}
       options={options}
       value={String(value ?? latestVersion ?? '')}
       onValueChange={nextValue => {
         const nextVersion = Number(nextValue);
-        onValueChange(nextVersion === latestVersion ? null : nextVersion);
+        onValueChange(nextVersion === latestVersion ? undefined : nextVersion);
       }}
-      placeholder={isLoading ? 'Loading versions...' : 'Select version'}
+      placeholder="Select version"
       searchPlaceholder="Search versions"
       emptyText="No versions found."
-      className={className}
-      disabled={isLoading || options.length === 0}
-      variant={variant}
-      size={size}
-      popupWidth={popupWidth}
-      align={align}
-      container={container}
-      aria-label={ariaLabel}
+      disabled={options.length === 0}
     />
   );
-}
-
-function describeCreatedAt(createdAt: string | Date | undefined) {
-  const formatted = createdAt ? formatDate(createdAt, 'date-time') : undefined;
-  return formatted ? `Created ${formatted}` : undefined;
 }

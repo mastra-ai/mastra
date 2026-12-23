@@ -2,10 +2,13 @@ import type { User, IUserProvider } from '@internal/auth';
 import { MastraAuthProvider, jwtAudienceIncludes, normalizeMastraUser, withSubjectAsId } from '@internal/auth/provider';
 import type { MastraAuthOAuthMetadata, MastraAuthProviderOptions } from '@internal/auth/provider';
 
-import jwt from 'jsonwebtoken';
-import jwksClient from 'jwks-rsa';
+import { createRemoteJWKSet, customFetch, errors, jwtVerify } from 'jose';
+import type { JWTVerifyGetKey } from 'jose';
 
-type JwtUser = jwt.JwtPayload;
+import { verifyHmac } from './utils';
+import type { JwtPayload } from './utils';
+
+type JwtUser = JwtPayload;
 
 interface MastraJwtAuthOptions extends MastraAuthProviderOptions<JwtUser> {
   /** Shared secret for HMAC-signed tokens. Defaults to `JWT_AUTH_SECRET`. Not used when `jwksUri` is set. */
@@ -41,10 +44,46 @@ function defaultMapUser(payload: JwtUser): User | null {
   };
 }
 
+const JWKS_COOLDOWN_MS = 6_000;
+
+/** Mirrors jose's key set check, so a 200 response jose will reject still counts as a failure. */
+async function isJwkSet(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.json()) as { keys?: unknown } | null;
+    return (
+      Array.isArray(body?.keys) &&
+      body.keys.every((key: unknown) => key !== null && typeof key === 'object' && !Array.isArray(key))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * jose only starts its cooldown after a successful fetch, so an unreachable or failing
+ * JWKS endpoint would be hit once per request. Refuse to refetch until the cooldown passes.
+ */
+function failureCooldownFetch(): typeof fetch {
+  let failedAt = -Infinity;
+  return async (input, init) => {
+    if (Date.now() - failedAt < JWKS_COOLDOWN_MS) {
+      throw new errors.JOSEError('JWKS endpoint failed recently; waiting before fetching it again');
+    }
+    try {
+      const response = await fetch(input, init);
+      if (response.status !== 200 || !(await isJwkSet(response.clone()))) failedAt = Date.now();
+      return response;
+    } catch (error) {
+      failedAt = Date.now();
+      throw error;
+    }
+  };
+}
+
 export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserProvider {
   protected secret: string;
   protected issuer?: string;
-  private jwks?: jwksClient.JwksClient;
+  private jwks?: JWTVerifyGetKey;
   private mapUser: (payload: JwtUser) => User | null;
 
   constructor(options?: MastraJwtAuthOptions) {
@@ -63,8 +102,12 @@ export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserP
     }
 
     if (jwksUri) {
-      // Rate-limit and time out key fetches so tokens with random `kid`s cannot hammer the JWKS endpoint.
-      this.jwks = jwksClient({ jwksUri, cache: true, rateLimit: true, jwksRequestsPerMinute: 10, timeout: 10_000 });
+      // Cache keys, wait between refetches and time out so tokens with random `kid`s cannot hammer the JWKS endpoint.
+      this.jwks = createRemoteJWKSet(new URL(jwksUri), {
+        cooldownDuration: JWKS_COOLDOWN_MS,
+        timeoutDuration: 10_000,
+        [customFetch]: failureCooldownFetch(),
+      });
     }
     this.issuer = options?.issuer ?? process.env.JWT_AUTH_ISSUER;
     this.mapUser = options?.mapUser ?? defaultMapUser;
@@ -72,25 +115,13 @@ export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserP
   }
 
   async authenticateToken(token: string): Promise<JwtUser> {
-    const verifyOptions: jwt.VerifyOptions = this.issuer ? { issuer: this.issuer } : {};
-    const jwks = this.jwks;
-    if (!jwks) {
-      return withSubjectAsId(jwt.verify(token, this.secret, verifyOptions) as JwtUser);
+    const verifyOptions = this.issuer ? { issuer: this.issuer } : {};
+    if (!this.jwks) {
+      return withSubjectAsId(await verifyHmac(token, this.secret, verifyOptions));
     }
-    // A public key restricts the accepted algorithms to its key type, so HMAC tokens can't be passed off as RS*.
-    return new Promise((resolve, reject) => {
-      jwt.verify(
-        token,
-        (header, callback) => {
-          jwks.getSigningKey(header.kid).then(
-            key => callback(null, key.getPublicKey()),
-            error => callback(error),
-          );
-        },
-        verifyOptions,
-        (error, payload) => (error ? reject(error) : resolve(withSubjectAsId(payload as JwtUser))),
-      );
-    });
+    // The key set only holds public keys, so HMAC tokens can't be passed off as RS*.
+    const { payload } = await jwtVerify(token, this.jwks, verifyOptions);
+    return withSubjectAsId(payload as JwtUser);
   }
 
   async authorizeUser(user: JwtUser) {

@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import AgentPlayground from '..';
+import AgentPlayground from '../index';
 import {
   AGENT_ID,
   codeAgent,
@@ -16,6 +16,7 @@ import {
   LATEST_DRAFT_VERSION_ID,
   PUBLISHED_VERSION_ID,
 } from './fixtures/agent-version-id-regression';
+import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -59,7 +60,7 @@ const registerBaselineHandlers = () => {
     http.get(`${BASE_URL}/api/auth/capabilities`, () => HttpResponse.json({ enabled: false, login: null })),
     http.post(`${BASE_URL}/api/agents/${AGENT_ID}/threads/subscribe`, () => HttpResponse.json({ ok: true })),
     http.get(`${BASE_URL}/api/tools`, () => HttpResponse.json({ tools: {} })),
-    http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json({ datasets: [], total: 0, page: 1, perPage: 50 })),
+    http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([]))),
     http.get(`${BASE_URL}/api/mcp/servers`, () => HttpResponse.json({ servers: {} })),
   );
 };

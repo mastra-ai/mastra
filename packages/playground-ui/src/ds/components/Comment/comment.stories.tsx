@@ -27,7 +27,7 @@ import { IconOpenQuote1 } from '@/ds/icons/central/IconOpenQuote1';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 
 const meta: Meta<typeof Comment> = {
-  title: 'Elements/Comment',
+  title: 'Design System/Elements/Comment',
   component: Comment,
   parameters: {
     layout: 'padded',

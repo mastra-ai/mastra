@@ -7,6 +7,7 @@ import type {
   IndexStats,
   UpdateVectorParams,
   DeleteVectorParams,
+  DeleteVectorsParams,
   DescribeIndexParams,
   DeleteIndexParams,
 } from '@mastra/core/vector';
@@ -45,6 +46,10 @@ export class BenchmarkVectorStore extends MastraVector {
       throw new Error(`Index ${indexName} not found`);
     }
 
+    if (!queryVector) {
+      throw new Error('BenchmarkVectorStore requires a query vector');
+    }
+
     const results = await db.query(queryVector, topK);
     return results.map((r: any) => ({
       id: r.document.id,
@@ -62,12 +67,12 @@ export class BenchmarkVectorStore extends MastraVector {
       throw new Error(`Index ${indexName} not found`);
     }
 
-    const vectorIds = ids || vectors.map(() => crypto.randomUUID());
+    const vectorIds = vectors.map((_, i) => ids?.[i] ?? crypto.randomUUID());
 
-    for (let i = 0; i < vectors.length; i++) {
+    for (const [i, embedding] of vectors.entries()) {
       const doc: Document = {
-        id: vectorIds[i],
-        embedding: vectors[i],
+        id: vectorIds[i]!,
+        embedding,
         metadata: metadata?.[i] || {},
       };
 
@@ -115,6 +120,9 @@ export class BenchmarkVectorStore extends MastraVector {
 
   async updateVector({ indexName, id, update }: UpdateVectorParams): Promise<void> {
     if (this.mode === 'read') return;
+    if (id === undefined) {
+      throw new Error('BenchmarkVectorStore only updates vectors by id');
+    }
     const db = this.indexes.get(indexName);
     const docsStore = this.documentsStore.get(indexName);
 
@@ -157,6 +165,16 @@ export class BenchmarkVectorStore extends MastraVector {
     if (doc) {
       db.del(doc);
       docsStore.delete(id);
+    }
+  }
+
+  async deleteVectors({ indexName, ids, filter }: DeleteVectorsParams): Promise<void> {
+    if (this.mode === 'read') return;
+    if (filter || !ids) {
+      throw new Error('BenchmarkVectorStore only deletes vectors by id');
+    }
+    for (const id of ids) {
+      await this.deleteVector({ indexName, id });
     }
   }
 

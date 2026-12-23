@@ -26,22 +26,23 @@ const promptBlockFormResolver: Resolver<PromptBlockFormValues> = async values =>
   };
 };
 
+const EMPTY_FORM: PromptBlockFormValues = { name: '', description: '', content: '' };
+
 export interface UsePromptBlockEditFormOptions {
-  initialValues?: Partial<PromptBlockFormValues>;
+  /**
+   * The block's values as the host has them now. When they change, the fields the person hasn't touched take them,
+   * and the ones they changed stay as typed. Leave them out to start an empty form.
+   */
+  values?: PromptBlockFormValues;
 }
 
-export function usePromptBlockEditForm(options: UsePromptBlockEditFormOptions = {}) {
-  const { initialValues } = options;
-
+export function usePromptBlockEditForm({ values }: UsePromptBlockEditFormOptions = {}) {
   const form = useForm<PromptBlockFormValues>({
     resolver: promptBlockFormResolver,
-    defaultValues: {
-      name: initialValues?.name ?? '',
-      description: initialValues?.description ?? '',
-      content: initialValues?.content ?? '',
-      rules: initialValues?.rules,
-      variables: initialValues?.variables,
-    },
+    defaultValues: values ?? EMPTY_FORM,
+    values,
+    // `keepDirty` too: a reset that keeps the dirty values would otherwise count the form as unchanged.
+    resetOptions: { keepDirtyValues: true, keepDirty: true },
   });
 
   return { form };

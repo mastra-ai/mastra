@@ -1,4 +1,5 @@
 import type { StepResult, StepSuccess, WorkflowRunState } from '../../../workflows';
+import type { UpdateWorkflowStateOptions } from '../../types';
 import { applyStatePatch, patchState } from './state-patch';
 import type { StatePatchOp } from './state-patch';
 
@@ -107,12 +108,37 @@ export type StoredWorkflowRun = StoredWorkflowRunHeader & {
  * The header fields of `appendWorkflowRunEntries`. With `header`, the append writes it (with
  * `resourceId` and `threadId`), creating the run if it isn't stored. Without, the append keeps the
  * stored header, only bumping `updatedAt` and shallow-merging `requestContext` into the header's
- * `requestContext`, and writes nothing when the run isn't stored.
+ * `requestContext`, and writes nothing when the run isn't stored. `headerPatch` only applies to
+ * the stored header, so it goes without `header` (see `appendWorkflowRunEntries`).
  * @experimental
  */
 export type WorkflowRunAppendHeader =
-  | { header: WorkflowRunHeader; resourceId?: string; threadId?: string; requestContext?: undefined }
-  | { header?: undefined; resourceId?: undefined; threadId?: undefined; requestContext?: Record<string, any> };
+  | {
+      header: WorkflowRunHeader;
+      resourceId?: string;
+      threadId?: string;
+      requestContext?: undefined;
+      headerPatch?: undefined;
+    }
+  | {
+      header?: undefined;
+      resourceId?: undefined;
+      threadId?: undefined;
+      requestContext?: Record<string, any>;
+      headerPatch?: UpdateWorkflowStateOptions;
+    };
+
+/**
+ * What `appendWorkflowRunEntries` returns: the run's `lastSeq` (and `runToken`). With a
+ * `headerPatch`, also whether it was applied and the run's header as stored after the write.
+ * @experimental
+ */
+export type WorkflowRunAppendResult = {
+  lastSeq: number;
+  runToken?: string;
+  headerApplied?: boolean;
+  header?: WorkflowRunHeader;
+};
 
 /**
  * The fields of a successful step result that its summary keeps. Exported for adapters that

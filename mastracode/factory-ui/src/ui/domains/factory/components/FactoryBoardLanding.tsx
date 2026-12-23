@@ -1,18 +1,18 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { ReactNode } from 'react';
 import { Navigate } from 'react-router';
 
-import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
 import { LoadErrorState } from '../../../ui/LoadErrorState';
 import { useSidebarHeaderSlots } from '../../chat/components/useSidebarHeaderSlots';
-import { orderedBoards } from '../boardCatalog';
+import { defaultBoard } from '@mastra/playground-ui/domains/factory';
 import { rememberedBoardPath } from '../services/boardViews';
 import { BoardLoadingSkeleton } from './BoardLoadingSkeleton';
 
 export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefined }) {
   const catalog = useBoardCatalog(factoryId);
-  const first = catalog.isSuccess ? orderedBoards(catalog.data)[0] : undefined;
+  const first = catalog.isSuccess ? defaultBoard(catalog.data) : undefined;
   if (first && factoryId) return <Navigate to={rememberedBoardPath(factoryId, first.id)} replace />;
 
   return (

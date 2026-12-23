@@ -103,9 +103,8 @@
  *     }
  *
  * A declared difference that no longer reproduces fails the test, so fixed
- * bugs force their override to be removed. Differences every scenario hits
- * (see `KNOWN_CHUNK_DIFFERENCES` and `KNOWN_TURN_DIFFERENCES`) are declared
- * once here, under the same rule.
+ * bugs force their override to be removed. Shared chunk differences are declared
+ * once in `KNOWN_CHUNK_DIFFERENCES`, under the same rule.
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2Content } from '@ai-sdk/provider-v5';
@@ -1132,13 +1131,8 @@ export async function runOnEngine(engine: ParityEngine, scenario: EngineParitySc
  * `VOLATILE_PAYLOAD_KEYS`. `staleKnownDifferences` fails as soon as a declared
  * path matches on both sides, a wrapped engine starts emitting a declared
  * missing key, or the declared difference stops reproducing at all.
- *
- * Differences in a turn's assembled output rather than in a chunk are declared
- * in `KNOWN_TURN_DIFFERENCES` below, under the same rules.
  */
 interface KnownChunkDifference {
-  /** Ticket tracking the divergence. */
-  ticket: string;
   /** Why the wrapped engines legitimately differ here. */
   reason: string;
   /** Chunk `type` in the `fullStream` sequence. */
@@ -1156,7 +1150,6 @@ interface KnownChunkDifference {
 
 const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
   {
-    ticket: 'COR-1390',
     reason:
       'Durable and evented omit the finish envelope keys plain emits, and structure `output` differently ' +
       '(plain keeps `steps[].content`/`response`; they emit slimmer steps plus `warnings`/`totalUsage`).',
@@ -1168,7 +1161,6 @@ const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
     paths: ['messageId', 'metadata', 'processorRetryCount', 'response', 'output'],
   },
   {
-    ticket: 'COR-1390',
     reason:
       'After a resume plain rebuilds its message list with no new input, so its finish `messages.user` is empty; ' +
       "durable and evented restore the suspended run's list, which still marks the original prompt as input.",
@@ -1180,20 +1172,17 @@ const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
     },
   },
   {
-    ticket: 'COR-1390',
     reason: 'Durable and evented structure the successful finish step result differently from plain.',
     chunkType: 'finish',
     paths: ['stepResult'],
     appliesTo: plainPayload => getAtPath(plainPayload, 'stepResult.reason') !== 'error',
   },
   {
-    ticket: 'COR-1390',
     reason: 'Durable and evented add the workflow step id to the step-start chunk payload.',
     chunkType: 'step-start',
     paths: ['stepId'],
   },
   {
-    ticket: 'COR-1390',
     reason:
       "Plain forwards a failed run as the live `Error` under `type: 'error'`; durable and evented forward the " +
       'serialised error alone.',
@@ -1201,7 +1190,6 @@ const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
     paths: ['type'],
   },
   {
-    ticket: 'COR-1390',
     reason:
       'Durable and evented re-emit the loop step-finish payload as the serialised workflow step envelope: extra ' +
       '`type`/`_durableStepContent`, no `messages` envelope at all, `metadata` without model metadata, a slim ' +
@@ -1233,29 +1221,6 @@ const KNOWN_CHUNK_DIFFERENCES: readonly KnownChunkDifference[] = [
     ],
   },
 ];
-
-/**
- * Documented differences in a turn's assembled output rather than in one chunk.
- *
- * Same rule as `KNOWN_CHUNK_DIFFERENCES`: each entry names the turns and the
- * exact shape it was filed for, so a different value in the same field is still
- * a failure, and `staleKnownDifferences` fails once the difference stops
- * reproducing.
- */
-interface KnownTurnDifference {
-  /** Ticket tracking the divergence. */
-  ticket: string;
-  /** Why the wrapped engines legitimately differ here. */
-  reason: string;
-  /** The `ParitySnapshot` field the wrapped engines differ in. */
-  field: keyof ParitySnapshot;
-  /** Turns the divergence applies to. */
-  appliesTo: (turn: ParitySnapshot) => boolean;
-  /** The shape that was filed; any other value in that field still fails. */
-  matches: (wrapped: unknown, plain: unknown) => boolean;
-}
-
-const KNOWN_TURN_DIFFERENCES: readonly KnownTurnDifference[] = [];
 
 function declaredMissingKeysFor(chunkType: string): string[] {
   return KNOWN_CHUNK_DIFFERENCES.filter(d => d.chunkType === chunkType).flatMap(d => [...(d.missingKeys ?? [])]);
@@ -1304,49 +1269,22 @@ function withoutDeclaredPayloadDifferences(chunkType: string, payload: unknown):
   return copy;
 }
 
-/**
- * Aligns the output-level declared differences with the reference, so a wrapped
- * engine's field is not compared. Applied to the wrapped side only, because the
- * declared shape names what the wrapped engine does.
- */
-function withoutKnownTurnDifferences(reference: ParitySnapshot | undefined, turn: ParitySnapshot): ParitySnapshot {
-  if (!reference) return turn;
-  let stripped = turn;
-  for (const declared of KNOWN_TURN_DIFFERENCES) {
-    if (!declared.appliesTo(turn) || !declared.appliesTo(reference)) continue;
-    if (!declared.matches(turn[declared.field], reference[declared.field])) continue;
-    stripped = { ...stripped, [declared.field]: reference[declared.field] };
-  }
-  return stripped;
-}
-
-/**
- * Removes the declared differences from an observation. `side` says whose
- * observation this is: chunk-level declarations apply to both sides equally,
- * while output-level ones only ever describe the wrapped side.
- */
-function withoutKnownEngineDifferences(
-  reference: EngineObservation,
-  observation: EngineObservation,
-  side: 'plain' | 'wrapped',
-): EngineObservation {
+/** Removes the declared chunk differences from an observation before comparison. */
+function withoutKnownEngineDifferences(observation: EngineObservation): EngineObservation {
   return {
     ...observation,
-    turns: observation.turns.map((turn, index) => {
-      const stripped: ParitySnapshot = {
-        ...turn,
-        chunkPayloads: turn.chunkPayloads.map((payload, i) =>
-          withoutDeclaredPayloadDifferences(turn.chunkTypes[i] ?? '', payload),
-        ),
-        // The finish chunk is compared twice: as `finishChunk` and in `chunkPayloads`.
-        finishChunk: {
-          ...turn.finishChunk,
-          payloadKeys: turn.finishChunk.payloadKeys.filter(k => !declaredMissingKeysFor('finish').includes(k)),
-          payload: withoutDeclaredPayloadDifferences('finish', turn.finishChunk.payload),
-        },
-      };
-      return side === 'wrapped' ? withoutKnownTurnDifferences(reference.turns[index], stripped) : stripped;
-    }),
+    turns: observation.turns.map(turn => ({
+      ...turn,
+      chunkPayloads: turn.chunkPayloads.map((payload, i) =>
+        withoutDeclaredPayloadDifferences(turn.chunkTypes[i] ?? '', payload),
+      ),
+      // The finish chunk is compared twice: as `finishChunk` and in `chunkPayloads`.
+      finishChunk: {
+        ...turn.finishChunk,
+        payloadKeys: turn.finishChunk.payloadKeys.filter(k => !declaredMissingKeysFor('finish').includes(k)),
+        payload: withoutDeclaredPayloadDifferences('finish', turn.finishChunk.payload),
+      },
+    })),
   };
 }
 
@@ -1423,7 +1361,7 @@ export function staleKnownDifferences(engine: string, plain: EngineObservation, 
         if (isEmptyValue(plainValue) || isEmptyValue(wrappedValue)) continue;
         failures.push(
           `${engine}: turns[${pair.turn}] ${declared.chunkType} payload '${path}' no longer differs from plain; ` +
-            `remove it from KNOWN_CHUNK_DIFFERENCES (${declared.ticket})`,
+            `remove it from KNOWN_CHUNK_DIFFERENCES`,
         );
       }
 
@@ -1431,7 +1369,7 @@ export function staleKnownDifferences(engine: string, plain: EngineObservation, 
         if (wrappedHas) {
           failures.push(
             `${engine}: turns[${pair.turn}] ${declared.chunkType} payload now includes '${key}'; ` +
-              `remove it from KNOWN_CHUNK_DIFFERENCES (${declared.ticket})`,
+              `remove it from KNOWN_CHUNK_DIFFERENCES`,
           );
         }
       }
@@ -1439,23 +1377,9 @@ export function staleKnownDifferences(engine: string, plain: EngineObservation, 
       if (!hasObservedDifference) {
         failures.push(
           `${engine}: the declared ${declared.chunkType} chunk difference no longer reproduces; ` +
-            `remove it from KNOWN_CHUNK_DIFFERENCES (${declared.ticket})`,
+            `remove it from KNOWN_CHUNK_DIFFERENCES`,
         );
       }
-    }
-  }
-
-  for (const declared of KNOWN_TURN_DIFFERENCES) {
-    const reproduced = plain.turns.some((turn, i) => {
-      if (!declared.appliesTo(turn)) return false;
-      const wrapped = actual.turns[i];
-      return !!wrapped && declared.matches(wrapped[declared.field], turn[declared.field]);
-    });
-    if (!reproduced && plain.turns.some(declared.appliesTo)) {
-      failures.push(
-        `${engine}: the declared ${declared.field} difference no longer reproduces; ` +
-          `remove it from KNOWN_TURN_DIFFERENCES (${declared.ticket})`,
-      );
     }
   }
   return failures;
@@ -1470,8 +1394,8 @@ function checkEngine(
   const stale = staleKnownDifferences(engine, reference, actual);
   if (stale.length > 0) return stale;
 
-  const plain = withoutKnownEngineDifferences(reference, reference, 'plain');
-  const observed = withoutKnownEngineDifferences(reference, actual, 'wrapped');
+  const plain = withoutKnownEngineDifferences(reference);
+  const observed = withoutKnownEngineDifferences(actual);
   const difference = scenario.differences?.[engine];
   const raw = compareObservations(plain, observed, new Set());
 

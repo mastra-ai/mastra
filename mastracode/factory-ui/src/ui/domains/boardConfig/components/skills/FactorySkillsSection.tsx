@@ -1,83 +1,62 @@
-import { Badge } from '@mastra/playground-ui/components/Badge';
-import { CardContent, CardLink } from '@mastra/playground-ui/components/Card';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconChevronRightMedium } from '@mastra/playground-ui/icons/central/IconChevronRightMedium';
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import { FactorySettingsHostContext, SkillsSection, skillUses } from '@mastra/playground-ui/domains/factory';
+import type { SettingsSkills } from '@mastra/playground-ui/domains/factory';
+import { useMemo } from 'react';
+import type { AnchorHTMLAttributes } from 'react';
+import { Link } from 'react-router';
 
-import type { FactorySkillInfo, InstalledBoardInfo } from '../../../../../api/types';
-import { useBoardCatalog } from '../../../../../hooks/useBoardCatalog';
 import { useFactorySkillsQuery } from '../../../../../hooks/useFactorySkills';
-import { HrefLink } from '../../../../ui/HrefLink';
-import { orderedBoards } from '../../../factory/boardCatalog';
-import { boardSkillPath } from '../../boardConfigPaths';
-import { SkillBadges } from './SkillBadges';
+import { useSettingsLinkState } from '../../../settings/hooks/useSettingsOpen';
+import { newSkillPath, skillPath } from '../../../settings/settingsSections';
+import { boardConfigPath } from '../../boardConfigPaths';
 
-/** Skills some board's settings already show: the ones its phases run. None while the boards are unknown. */
-function boardSkillNames(boards: InstalledBoardInfo[] | undefined): Set<string> {
-  return new Set((boards ?? []).flatMap(board => board.phases.flatMap(phase => (phase.skill ? [phase.skill] : []))));
+/** Skill and new-skill links carry the settings state so closing the skill returns to this page. */
+function settingsLink(state: unknown) {
+  return function SettingsLink({ href = '', ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+    return <Link to={href} state={state} {...props} />;
+  };
 }
 
-function SkillCard({ skill, href }: { skill: FactorySkillInfo; href: string }) {
-  return (
-    <CardLink elevation="flat" href={href} LinkComponent={HrefLink}>
-      <CardContent className="flex items-center gap-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex items-center gap-2">
-            <Txt tone="ink" as="span" variant="body">
-              {skill.name}
-            </Txt>
-            {skill.error && <Badge variant="destructive">Failed to load</Badge>}
-            <SkillBadges skill={skill} />
-          </span>
-          {skill.error ? (
-            <Txt as="span" variant="caption" className="text-destructive-foreground whitespace-pre-wrap">
-              Agents cannot load this skill: {skill.error}
-            </Txt>
-          ) : (
-            <Txt tone="muted" as="span" variant="caption">
-              {skill.description}
-            </Txt>
-          )}
-        </div>
-        <IconChevronRightMedium aria-hidden className="text-muted-foreground size-icon-md shrink-0" />
-      </CardContent>
-    </CardLink>
-  );
-}
-
-export function FactorySkillsSection({ factoryId, boardId }: { factoryId: string; boardId: string }) {
+/**
+ * Every skill in the factory, each with the board phases that run it. Agents load any of them when they need it; a
+ * phase runs the one picked for it on its board's canvas.
+ */
+export function FactorySkillsSection({ factoryId }: { factoryId: string }) {
   const skillsQuery = useFactorySkillsQuery(factoryId);
   const catalog = useBoardCatalog(factoryId);
-  const boards = catalog.data === undefined ? undefined : orderedBoards(catalog.data);
-  const shownOnBoards = boardSkillNames(boards);
-  const skills = (skillsQuery.data?.skills ?? []).filter(skill => !shownOnBoards.has(skill.name));
-  const loading = skillsQuery.isPending || catalog.isLoading;
+  const linkState = useSettingsLinkState();
+  // A stable component type, so a render mid-click doesn't remount the links.
+  const LinkComponent = useMemo(() => settingsLink(linkState), [linkState]);
+  const uses =
+    catalog.data === undefined
+      ? undefined
+      : skillUses(catalog.data, (boardId, phaseId) => boardConfigPath(factoryId, boardId, phaseId));
+
+  const skills: SettingsSkills = skillsQuery.isPending
+    ? { status: 'pending' }
+    : skillsQuery.isError
+      ? { status: 'error', message: skillsQuery.error.message }
+      : {
+          status: 'success',
+          skills: skillsQuery.data.skills.map(skill => ({
+            skill,
+            href: skillPath(factoryId, skill.name),
+            uses: uses && (uses.get(skill.name) ?? []),
+          })),
+        };
 
   return (
-    <div className="flex flex-col gap-3">
-      {loading && (
-        <Txt tone="muted" as="p" variant="caption" role="status">
-          Loading skills…
-        </Txt>
-      )}
-      {skillsQuery.error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground">
-          {skillsQuery.error instanceof Error ? skillsQuery.error.message : 'Failed to load skills'}
-        </Txt>
-      )}
-      {catalog.error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground">
-          Installed boards could not be loaded, so some of these skills may run in a board phase.
-        </Txt>
-      )}
-      {!loading && skillsQuery.isSuccess && skills.length === 0 && (
-        <Txt tone="muted" as="p" variant="caption">
-          Every skill runs in a board phase.
-        </Txt>
-      )}
-      {!loading &&
-        skills.map(skill => (
-          <SkillCard key={skill.name} skill={skill} href={boardSkillPath(factoryId, boardId, skill.name)} />
-        ))}
-    </div>
+    <FactorySettingsHostContext.Provider
+      value={{
+        skills: {
+          skills,
+          newSkillHref: skillsQuery.data?.canEdit ? newSkillPath(factoryId) : undefined,
+          boardsFailed: catalog.isError,
+          LinkComponent,
+        },
+      }}
+    >
+      <SkillsSection />
+    </FactorySettingsHostContext.Provider>
   );
 }

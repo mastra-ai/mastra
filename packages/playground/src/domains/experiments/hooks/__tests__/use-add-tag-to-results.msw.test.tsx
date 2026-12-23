@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useAddTagToResults } from '../use-add-tag-to-results';
 import { server } from '@/test/msw-server';
@@ -40,7 +40,13 @@ const makeResult = (id: string, tags: string[] | null): DatasetExperimentResult 
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 });
 
-afterEach(() => cleanup());
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }));
+vi.mock('@mastra/playground-ui/utils/toast', () => ({ toast }));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 describe('useAddTagToResults', () => {
   const patches: Array<{ resultId: string; body: unknown }> = [];
@@ -132,6 +138,20 @@ describe('useAddTagToResults', () => {
       // The client retries failed requests, so only assert which results were targeted.
       expect([...new Set(patches.map(p => p.resultId))]).toEqual(['res-1', 'res-2']);
       await waitFor(() => expect(result.current.isPending).toBe(false));
+    });
+  });
+
+  describe('given some of the updates fail', () => {
+    it('says which part of the selection it could not tag', async () => {
+      setupPatchHandler('res-1');
+      const { result } = renderTagHook();
+
+      await act(async () => {
+        await result.current.addTag('beta', [makeResult('res-1', null), makeResult('res-2', null)]);
+      });
+
+      expect(toast).toHaveBeenCalledWith('Tag "beta" added to 1 result');
+      expect(toast.error).toHaveBeenCalledWith('Could not add tag "beta" to 1 result');
     });
   });
 

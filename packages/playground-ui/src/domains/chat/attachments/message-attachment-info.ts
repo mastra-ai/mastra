@@ -4,7 +4,7 @@ import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconImages1 } from '@/ds/icons/central/IconImages1';
 import { IconTable } from '@/ds/icons/central/IconTable';
 import { IconVideoClip } from '@/ds/icons/central/IconVideoClip';
-import { isRemoteUrl } from '@/lib/file';
+import { isRemoteUrl } from '@/lib/file/schemes';
 
 export function attachmentName(name: string | undefined, src: string | undefined, fallback: string) {
   const value = name || src;

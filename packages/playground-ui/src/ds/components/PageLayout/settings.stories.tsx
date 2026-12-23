@@ -55,7 +55,7 @@ const sections = (
 );
 
 const meta = {
-  title: 'Layout/PageLayout/Settings',
+  title: 'Design System/Layout/PageLayout/Settings',
   component: PageLayout,
   tags: ['autodocs'],
   parameters: {

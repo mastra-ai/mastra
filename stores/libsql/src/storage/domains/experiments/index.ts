@@ -135,6 +135,7 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
         'variantId',
         'trialIndex',
         'scorerIds',
+        'scorerVersions',
       ],
     });
     await this.#db.alterTable({
@@ -269,6 +270,7 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
       targetType: (row.targetType as Experiment['targetType']) ?? null,
       targetId: (row.targetId as string | null) ?? null,
       scorerIds: row.scorerIds ? safelyParseJSON(row.scorerIds) : null,
+      scorerVersions: row.scorerVersions ? safelyParseJSON(row.scorerVersions) : null,
       name: (row.name as string) ?? undefined,
       description: (row.description as string) ?? undefined,
       metadata: row.metadata ? safelyParseJSON(row.metadata as string) : undefined,
@@ -336,6 +338,7 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
           targetType: input.targetType ?? null,
           targetId: input.targetId ?? null,
           scorerIds: input.scorerIds ?? null,
+          scorerVersions: input.scorerVersions ?? null,
           name: input.name ?? null,
           description: input.description ?? null,
           metadata: input.metadata ?? null,
@@ -367,6 +370,7 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
         targetType: input.targetType ?? null,
         targetId: input.targetId ?? null,
         scorerIds: input.scorerIds ?? null,
+        scorerVersions: input.scorerVersions ?? null,
         name: input.name,
         description: input.description,
         metadata: input.metadata,
@@ -457,10 +461,12 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
 
       values.push(input.id);
 
-      await this.#client.execute({
-        sql: `UPDATE ${TABLE_EXPERIMENTS} SET ${updates.join(', ')} WHERE id = ?`,
-        args: values,
-      });
+      await withClientWriteLock(this.#client, () =>
+        this.#client.execute({
+          sql: `UPDATE ${TABLE_EXPERIMENTS} SET ${updates.join(', ')} WHERE id = ?`,
+          args: values,
+        }),
+      );
 
       // Re-SELECT to get all fields correctly transformed (F2 fix)
       const updated = await this.getExperimentById({ id: input.id });
@@ -616,12 +622,14 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
         : `experimentId = ?`;
       const cascadeArgs = conditions.length ? [args.id, ...params] : [args.id];
 
-      await this.#client.batch(
-        [
-          { sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE ${cascadeWhere}`, args: cascadeArgs },
-          { sql: `DELETE FROM ${TABLE_EXPERIMENTS} WHERE ${parentScoped.sql}`, args: parentScoped.args },
-        ],
-        'write',
+      await withClientWriteLock(this.#client, () =>
+        this.#client.batch(
+          [
+            { sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE ${cascadeWhere}`, args: cascadeArgs },
+            { sql: `DELETE FROM ${TABLE_EXPERIMENTS} WHERE ${parentScoped.sql}`, args: parentScoped.args },
+          ],
+          'write',
+        ),
       );
     } catch (error) {
       throw new MastraError(
@@ -961,18 +969,14 @@ export class ExperimentsLibSQL extends ExperimentsStorage {
       // Tenancy predicate folded into the DELETE via a scoped parent subquery.
       // Silent no-op on mismatch.
       const { conditions, params } = tenancyWhere(args.filters);
-      if (conditions.length) {
-        await this.#client.execute({
-          sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE experimentId IN (SELECT id FROM ${TABLE_EXPERIMENTS} WHERE ${['id = ?', ...conditions].join(' AND ')})`,
-          args: [args.experimentId, ...params],
-        });
-        return;
-      }
+      const statement = conditions.length
+        ? {
+            sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE experimentId IN (SELECT id FROM ${TABLE_EXPERIMENTS} WHERE ${['id = ?', ...conditions].join(' AND ')})`,
+            args: [args.experimentId, ...params],
+          }
+        : { sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE experimentId = ?`, args: [args.experimentId] };
 
-      await this.#client.execute({
-        sql: `DELETE FROM ${TABLE_EXPERIMENT_RESULTS} WHERE experimentId = ?`,
-        args: [args.experimentId],
-      });
+      await withClientWriteLock(this.#client, () => this.#client.execute(statement));
     } catch (error) {
       throw new MastraError(
         {

@@ -41,8 +41,8 @@ describe('SettingsNavigation', () => {
         .getAllByRole('link')
         .map(link => link.textContent);
     expect(linksIn('Account')).toEqual(['My account', 'Connections']);
-    expect(linksIn('Agent')).toEqual(['Models', 'Memory', 'Tools', 'Behavior']);
-    expect(linksIn('Factory')).toEqual(['Repositories', 'Work Intake', 'Manage Factory', 'Debug']);
+    expect(linksIn('Agent')).toEqual(['Models', 'Memory', 'Tools', 'Skills', 'Behavior']);
+    expect(linksIn('Factory')).toEqual(['Repositories', 'Intake', 'Manage Factory', 'Debug']);
     expect(screen.getByRole('link', { name: 'Models' })).toHaveAttribute('href', '/factories/fp-1/settings/models');
     expect(screen.getByRole('link', { name: 'Memory' })).toHaveAttribute('href', '/factories/fp-1/settings/memory');
   });
@@ -54,7 +54,7 @@ describe('SettingsNavigation', () => {
     await user.type(screen.getByRole('searchbox', { name: 'Search settings' }), 'source control');
 
     expect(screen.getByRole('link', { name: 'Repositories' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Work Intake' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Intake' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Account' })).not.toBeInTheDocument();
   });
 

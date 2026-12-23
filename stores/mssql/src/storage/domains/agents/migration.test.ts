@@ -2,7 +2,7 @@ import { AGENT_VERSIONS_SCHEMA, TABLE_AGENT_VERSIONS } from '@mastra/core/storag
 import type sql from 'mssql';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MssqlDB } from '../../db';
-import { AgentsMSSQL } from '.';
+import { AgentsMSSQL } from './index';
 
 describe('AgentsMSSQL migrations', () => {
   afterEach(() => vi.restoreAllMocks());

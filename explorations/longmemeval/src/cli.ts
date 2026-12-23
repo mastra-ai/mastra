@@ -1230,7 +1230,7 @@ async function ensureDatasetExists(dataset: string) {
     console.log(chalk.cyan('   export HF_TOKEN=your_token_here\n'));
     console.log(chalk.gray('3. Run the benchmark again\n'));
     console.log(chalk.blue('Alternative: Download manually from Google Drive'));
-    console.log(chalk.gray('See DOWNLOAD_GUIDE.md for instructions'));
+    console.log(chalk.gray('See DATA_DOWNLOAD_GUIDE.md for instructions'));
     process.exit(1);
   }
 
@@ -1249,7 +1249,7 @@ async function ensureDatasetExists(dataset: string) {
   } catch (error) {
     console.error(chalk.red('\nError downloading dataset:'), error);
     console.log(chalk.yellow('\nPlease download the dataset manually.'));
-    console.log(chalk.gray('See DOWNLOAD_GUIDE.md for instructions'));
+    console.log(chalk.gray('See DATA_DOWNLOAD_GUIDE.md for instructions'));
     process.exit(1);
   }
 }

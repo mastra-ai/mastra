@@ -77,7 +77,7 @@ export type ExecuteFunctionParams<
   bail<T>(
     result: T extends Workflow<any, any, any, any, any, infer TWorkflowOutput, any, any> ? TWorkflowOutput : T,
   ): InnerOutput;
-  abort(): void;
+  abort(): InnerOutput;
   resume?: {
     steps: string[];
     resumePayload: TResume;
@@ -195,6 +195,8 @@ export interface Step<
   retries?: number;
   component?: string;
   metadata?: StepMetadata;
+  /** For a step created from a processor, the processor's own id. Kept when the step id is changed. */
+  processorId?: string;
 }
 
 export const getStepResult = (stepResults: Record<string, StepResult<any, any, any, any>>, step: any) => {

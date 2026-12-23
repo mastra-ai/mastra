@@ -25,6 +25,7 @@ import { InfoTooltip } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
+import { SettingsContainer, SettingsEmptyRow } from '@/ds/new/settings';
 import { formatRelativeTime } from '@/utils/relative-time';
 
 export type SandboxEnvAppliesTo = 'build' | 'runtime' | 'both';
@@ -121,9 +122,9 @@ export function SandboxEnvList({
         </Notice>
       )}
       {envs.length === 0 ? (
-        <Txt as="p" variant="body-sm" tone="muted">
-          No variables yet.
-        </Txt>
+        <SettingsContainer>
+          <SettingsEmptyRow>No variables yet.</SettingsEmptyRow>
+        </SettingsContainer>
       ) : (
         <Table variant="inset" aria-label="Environment variables">
           <Table.Header>

@@ -1,6 +1,6 @@
 {
   "name": "@internal/auth",
-  "version": "0.0.40",
+  "version": "0.0.45",
   "description": "Internal Mastra auth primitives and utilities",
   "private": true,
   "type": "module",
@@ -70,6 +70,16 @@
         "default": "./dist/ee/capabilities.cjs"
       }
     },
+    "./identity": {
+      "import": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.js"
+      },
+      "require": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -88,10 +98,10 @@
     "@internal/lint": "workspace:*",
     "@internal/test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"

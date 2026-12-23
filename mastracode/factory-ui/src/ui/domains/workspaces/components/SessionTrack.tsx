@@ -4,18 +4,17 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 
-import type { BoardInfo } from '../../factory/boardFlow';
-import { phaseLabel } from '../../factory/boardStages';
-import { elapsedLabel } from '../../factory/cardStageBar';
+import type { BoardInfo, TrackLayout, TrackPin, TrackSpan, TrackStage } from '@mastra/playground-ui/domains/factory';
 import {
-  boardPhaseIconKind,
-  stageStrongTintClass,
-  stageTintClass,
+  phaseLabel,
+  phaseLookOf,
+  phasePaint,
   unfocusedStageClass,
-} from '../../factory/components/BoardIcons';
+  elapsedLabel,
+  trackMomentLabel,
+  trackStartLabel,
+} from '@mastra/playground-ui/domains/factory';
 import type { TrailPerson } from '../hooks/useSessionTrail';
-import { trackMomentLabel, trackStartLabel } from '../services/sessionTrack';
-import type { TrackLayout, TrackPin, TrackSpan, TrackStage } from '../services/sessionTrack';
 
 const MIN_LABELLED_STAGE_PERCENT = 16;
 const MIN_HIT_WIDTH = '8px';
@@ -141,19 +140,20 @@ export function SessionTrack({
         )}
       </div>
       <div aria-hidden className="relative h-2.5" onPointerLeave={() => setFocus(undefined)}>
-        {layout.stages.map(stage => (
-          <span
-            key={stageKey(stage)}
-            className={cn(
-              'pointer-events-none absolute inset-y-0 rounded-[3px]',
-              focus?.key === stageKey(stage)
-                ? stageStrongTintClass(stage.stage, boardPhaseIconKind(board, stage.stage))
-                : stageTintClass(stage.stage, boardPhaseIconKind(board, stage.stage)),
-              fadedUnlessFocused(stageKey(stage)),
-            )}
-            style={{ left: `${stage.left}%`, width: `max(calc(${stage.width}% - 2px), 2px)` }}
-          />
-        ))}
+        {layout.stages.map(stage => {
+          const paint = phasePaint(phaseLookOf(board, stage.stage));
+          return (
+            <span
+              key={stageKey(stage)}
+              className={cn(
+                'pointer-events-none absolute inset-y-0 rounded-[3px]',
+                focus?.key === stageKey(stage) ? paint.strongTile : paint.tile,
+                fadedUnlessFocused(stageKey(stage)),
+              )}
+              style={{ ...paint.style, left: `${stage.left}%`, width: `max(calc(${stage.width}% - 2px), 2px)` }}
+            />
+          );
+        })}
         {layout.runs.map(run => (
           <span
             key={runKey(run)}

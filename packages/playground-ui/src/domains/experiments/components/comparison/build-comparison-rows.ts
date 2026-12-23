@@ -1,9 +1,13 @@
 import type { ClientScoreRowData, CompareExperimentsResponse, DatasetExperimentResult } from '@mastra/client-js';
 import type { ExperimentItemUsage, ExperimentUsage } from '@mastra/react/hooks/experiments';
+import { scorerNamesById } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { totalTokens } from '@/domains/experiments/components/comparison/comparison-metric-format';
 
 export interface ComparisonScore {
   scorerId: string;
+  /** Undefined until the experiments' scores load, or when they don't have this scorer. */
+  scorerName?: string;
   value: number | null;
   reason: string | null;
 }
@@ -56,7 +60,7 @@ export interface ComparisonRow {
  * Scorer runs grouped by dataset item id, as `useScoresByExperimentId` returns them.
  * Structurally narrowed to what the join needs, so `ClientScoreRowData[]` fits.
  */
-export type ScoresByItemId = Record<string, Array<Pick<ClientScoreRowData, 'scorerId' | 'reason'>>>;
+export type ScoresByItemId = Record<string, Array<ScorerOfScore & Pick<ClientScoreRowData, 'reason'>>>;
 
 export interface BuildComparisonRowsParams {
   comparison: CompareExperimentsResponse | undefined;
@@ -66,6 +70,10 @@ export interface BuildComparisonRowsParams {
   scoresById?: Record<string, ScoresByItemId | undefined>;
   usageById?: Record<string, ExperimentUsage | undefined>;
 }
+
+/** Names come from every compared experiment, so a scorer reads the same in each column. */
+export const comparedScorerNames = (scoresById: BuildComparisonRowsParams['scoresById'] = {}) =>
+  scorerNamesById(Object.values(scoresById).flatMap(byItem => Object.values(byItem ?? {}).flat()));
 
 const absentSide: ComparisonSide = {
   present: false,
@@ -97,6 +105,7 @@ const buildSide = (
   detail: DatasetExperimentResult | undefined,
   itemScores: ScoresByItemId[string] | undefined,
   usageByTraceId: ExperimentUsage['traces'] | undefined,
+  scorerNames: Map<string, string>,
 ): ComparisonSide => {
   if (!comparisonResult) return absentSide;
 
@@ -116,7 +125,12 @@ const buildSide = (
     startedAt: toIsoString(detail?.startedAt),
     completedAt: toIsoString(detail?.completedAt),
     scores: Object.entries(comparisonResult.scores)
-      .map(([scorerId, value]) => ({ scorerId, value, reason: reasonByScorerId.get(scorerId) ?? null }))
+      .map(([scorerId, value]) => ({
+        scorerId,
+        scorerName: scorerNames.get(scorerId),
+        value,
+        reason: reasonByScorerId.get(scorerId) ?? null,
+      }))
       .sort((a, b) => a.scorerId.localeCompare(b.scorerId)),
     traceId: detail?.traceId ?? undefined,
     usage: detail?.traceId ? usageByTraceId?.[detail.traceId] : undefined,
@@ -189,6 +203,7 @@ export const buildComparisonRows = ({
   if (!comparison) return [];
 
   const indexes = new Map(experimentIds.map(id => [id, indexByItemId(resultsById?.[id])]));
+  const scorerNames = comparedScorerNames(scoresById);
 
   return comparison.items.map(item => {
     const sides = experimentIds.map(experimentId => ({
@@ -198,6 +213,7 @@ export const buildComparisonRows = ({
         indexes.get(experimentId)?.get(item.itemId),
         scoresById?.[experimentId]?.[item.itemId],
         usageById?.[experimentId]?.traces,
+        scorerNames,
       ),
     }));
     const [baseline] = sides;

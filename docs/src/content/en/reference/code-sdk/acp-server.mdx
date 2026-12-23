@@ -62,21 +62,21 @@ await acpMain()
 
 <PropertiesTable
   content={[
-  {
-    name: 'dangerousAutoApprove',
-    type: 'boolean',
-    description:
-      'Approve supported tool permission requests without asking the client. Leave this disabled when the client should control approval.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'coAuthor',
-    type: '{ name?: string; email?: string }',
-    description: 'Commit attribution used by each session. Omitted fields use the Code SDK defaults.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'dangerousAutoApprove',
+      type: 'boolean',
+      description:
+        'Approve supported tool permission requests without asking the client. Leave this disabled when the client should control approval.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'coAuthor',
+      type: '{ name?: string; email?: string }',
+      description: 'Commit attribution used by each session. Omitted fields use the Code SDK defaults.',
+      isOptional: true,
+    },
+  ]}
 />
 
 Returns `Promise<void>`. This entry point owns the process's standard streams and signal handlers. Closing standard input releases the sessions. `SIGINT` and `SIGTERM` wait up to ten seconds for cleanup before exiting. A cleanup timeout or fatal server failure exits with status `1`.

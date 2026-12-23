@@ -4,8 +4,8 @@ import {
   isObservabilityUnavailableError,
   isUnsupportedObservabilityOperationError,
 } from '@mastra/react/hooks/query';
+import type { ReactNode } from 'react';
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
-import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { EmptyState } from '@/ds/components/EmptyState';
 
 export interface LogsErrorContentProps {
@@ -15,15 +15,20 @@ export interface LogsErrorContentProps {
   resource: string;
   /** Title shown on the generic error fallback. */
   errorTitle: string;
+  /**
+   * Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`.
+   * Without it, the error reads as any other failure.
+   */
+  sessionExpired?: ReactNode;
 }
 
 /**
  * Renders the appropriate fallback content for a logs-related query error:
- * `<SessionExpired />` for 401, `<PermissionDenied />` for 403, otherwise `<EmptyState tone="error" />`.
+ * the host's `sessionExpired` for 401, `<PermissionDenied />` for 403, otherwise `<EmptyState tone="error" />`.
  * Mirror of `TracesErrorContent` for the logs domain.
  */
-export function LogsErrorContent({ error, resource, errorTitle }: LogsErrorContentProps) {
-  if (is401UnauthorizedError(error)) return <SessionExpired />;
+export function LogsErrorContent({ error, resource, errorTitle, sessionExpired }: LogsErrorContentProps) {
+  if (sessionExpired && is401UnauthorizedError(error)) return sessionExpired;
   if (is403ForbiddenError(error)) return <PermissionDenied resource={resource} />;
   if (isObservabilityUnavailableError(error)) {
     return (

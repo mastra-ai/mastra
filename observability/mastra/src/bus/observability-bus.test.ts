@@ -472,6 +472,28 @@ describe('ObservabilityBus', () => {
     });
   });
 
+  describe('span_filtered event routing', () => {
+    it('delivers the event after the exporter has handled the earlier events of that span', async () => {
+      const order: string[] = [];
+      const exporter = createMockExporter({
+        exportTracingEvent: async event => {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          order.push(`${event.type} handled`);
+        },
+        onSpanFilteredEvent: () => void order.push('span_filtered'),
+      });
+      bus.registerExporter(exporter);
+
+      // The span starts, updates and ends in the same tick, and only its end is dropped
+      bus.emit(createTracingEvent(TracingEventType.SPAN_STARTED));
+      bus.emit(createTracingEvent(TracingEventType.SPAN_UPDATED));
+      bus.emitSpanFilteredEvent({ type: 'span_filtered', traceId: 'trace-1', spanId: 'span-1', endTime: new Date() });
+      await bus.flush();
+
+      expect(order).toEqual(['span_started handled', 'span_updated handled', 'span_filtered']);
+    });
+  });
+
   describe('selective signal support', () => {
     it('should only route events to exporters that implement the handler', () => {
       const tracingHandler = vi.fn();

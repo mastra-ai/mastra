@@ -106,6 +106,10 @@ export class AgentBrowserThreadManager extends ThreadManager<BrowserManager> {
       }
 
       if (!launchOptions.cdpUrl) {
+        const launchArgs = [...(launchOptions.args ?? []), ...(this.browserConfig.args ?? [])];
+        if (launchArgs.length) {
+          launchOptions.args = launchArgs;
+        }
         await this.beforeLaunch?.(threadId);
       }
 

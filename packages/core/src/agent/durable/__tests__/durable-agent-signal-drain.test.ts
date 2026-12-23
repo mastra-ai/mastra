@@ -188,6 +188,36 @@ describe.each([false, true])('DurableAgent signal drain (excluded: %s)', exclude
         expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['echo one', 'echo two']);
       },
     );
+
+    it('echoes the input signal when the first step runs on a process that did not prepare the run', async () => {
+      const agent = new Agent({
+        id: 'signal-echo-claimer-agent',
+        name: 'signal-echo-claimer-agent',
+        instructions: 'You are helpful.',
+        model: makeSimpleTextModel() as LanguageModelV2,
+      });
+      const durableAgent = createDurableAgent({ agent, pubsub });
+      const kickoff = createTestSignal('start the next stage');
+
+      // A claiming process rebuilds its registry entry without the echoes preparation computed elsewhere.
+      const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
+      vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
+        const entry = originalGet(runId);
+        if (entry?.initialSignalEchoes?.length) delete entry.initialSignalEchoes;
+        return entry;
+      });
+
+      const { fullStream, cleanup } = await durableAgent.stream([kickoff.toDBMessage()], {
+        maxSteps: 3,
+        hideSignals: excluded ? ['user'] : undefined,
+      });
+      const chunks: any[] = [];
+      for await (const chunk of fullStream) chunks.push(chunk);
+      await cleanup?.();
+
+      const signalChunks = chunks.filter((c: any) => c.type === 'data-signal' || c.type === 'data-user-message');
+      expect(signalChunks.map(chunk => chunk.data.contents)).toEqual(excluded ? [] : ['start the next stage']);
+    });
   });
 
   describe('pre-run signal drain', () => {
@@ -501,6 +531,7 @@ describe('EventedAgent inter-iteration signal drain', () => {
       name: 'evented-inter-iter-drain-agent',
       instructions: 'You are helpful.',
       model,
+      memory: new MockMemory(),
       tools: {
         myTool: {
           description: 'A tool',
@@ -516,34 +547,35 @@ describe('EventedAgent inter-iteration signal drain', () => {
       pubsub,
       agents: { 'evented-inter-iter-drain-agent': eventedAgent as any },
     });
-
-    const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
-    let drainCallCount = 0;
-    let installedDrain = false;
-    vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
-      const entry = originalGet(runId);
-      if (entry && !installedDrain) {
-        installedDrain = true;
-        const originalDrain = entry.drainPendingSignals;
-        entry.drainPendingSignals = (scope?: 'pending' | 'pre-run') => {
-          // The second pending drain is the loop predicate's, after the first iteration.
-          if ((scope ?? 'pending') === 'pending' && ++drainCallCount === 2) {
-            return [createTestSignal('inter-iter signal')];
-          }
-          return originalDrain?.(scope) ?? [];
-        };
+    const scope = { threadId: 'evented-inter-iter-thread', resourceId: 'evented-inter-iter-resource' };
+    // The run's signals are stored in its memory storage. The send lands right before the third claim, which is
+    // the loop predicate's after the first iteration (the first is the first model request's, the second the
+    // signal-drain step's).
+    const memoryStore = (await (await agent.getMemory())!.storage.getStore('memory'))!;
+    const claim = memoryStore.claimPendingSignals.bind(memoryStore);
+    let claims = 0;
+    let sent = false;
+    vi.spyOn(memoryStore, 'claimPendingSignals').mockImplementation(async args => {
+      if (++claims === 3) {
+        const result = eventedAgent.sendSignal({ type: 'user', contents: 'inter-iter signal' }, scope);
+        await expect(result.accepted).resolves.toMatchObject({ action: 'deliver' });
+        sent = true;
       }
-      return entry;
+      return claim(args);
     });
 
     try {
-      const { fullStream, cleanup } = await eventedAgent.stream('Hello', { maxSteps: 5 });
+      const { fullStream, cleanup } = await eventedAgent.stream('Hello', {
+        maxSteps: 5,
+        memory: { thread: scope.threadId, resource: scope.resourceId },
+      });
       for await (const _chunk of fullStream) {
         // drain
       }
       cleanup?.();
 
-      expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain('inter-iter signal');
+      expect(sent).toBe(true);
+      expect(JSON.stringify(model.doStreamCalls[1]?.prompt).split('inter-iter signal')).toHaveLength(2);
     } finally {
       await mastra.stopWorkers();
       await pubsub.close();

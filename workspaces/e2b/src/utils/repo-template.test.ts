@@ -2,6 +2,8 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -587,27 +589,33 @@ describe('createRepoTemplate with repos', () => {
     expect(createRepoTemplate({ repos: [] })).toBeUndefined();
   });
 
-  it('lays out public repositories before private ones, each after its own pin, then the workspace steps', async () => {
+  it('clones every repository, then checks each out, public before private, before any setup, then the workspace steps', async () => {
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
     const start = steps.indexOf('mkdir -p "/workspace"');
-    const guard = (dir: string, command: string) =>
-      `( cd "${dir}" && sh -c '${command}' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- '${dir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' '${dir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`;
-    const auth = `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN_0" | base64 -w0)"`;
+    const repo = (dir: string, cloneUrl: string, sha: string, setup: string[], tokenEnv?: string) =>
+      guardedRepoSteps({
+        repoDir: dir,
+        cloneUrl,
+        sha,
+        ...(tokenEnv ? { tokenEnv } : {}),
+        setupCommands: setup,
+        marker: { path: repoSetupMarkerPath(dir), content: setupMarkerContent(setup) },
+        continueOnFailure: true,
+      });
+    const hello = repo('hello', 'https://github.com/octocat/hello', SHA, ['pnpm i', 'pnpm build']);
+    const widgets = repo('widgets', 'https://github.com/acme/widgets', PRIVATE_SHA, ['npm ci'], 'GH_TOKEN_0');
     expect(steps.slice(start + 1)).toEqual([
-      "git clone --depth=1 --single-branch 'https://github.com/octocat/hello' 'hello'",
-      `git -C "hello" fetch origin ${SHA}`,
-      `git -C "hello" checkout ${SHA}`,
-      guard('hello', 'pnpm i'),
-      guard('hello', 'pnpm build'),
-      markerStep(repoSetupMarkerPath('hello'), 'pnpm i', 'pnpm build'),
-      `git ${auth} clone --depth=1 --single-branch 'https://github.com/acme/widgets' 'widgets'`,
-      `git -C "widgets" ${auth} fetch origin ${PRIVATE_SHA}`,
-      `git -C "widgets" checkout ${PRIVATE_SHA}`,
-      guard('widgets', 'npm ci'),
-      markerStep(repoSetupMarkerPath('widgets'), 'npm ci'),
-      'touch .ready',
-      markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
+      // The helper is installed once, then each repository's steps call it.
+      repoHelperInstallCommand(),
+      ...hello.clone,
+      ...widgets.clone,
+      ...hello.checkout,
+      ...widgets.checkout,
+      ...hello.setup,
+      ...widgets.setup,
+      // The last workspace command writes the workspace marker first, so there is no separate marker step.
+      `${markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready')} && touch .ready`,
     ]);
   });
 
@@ -626,9 +634,9 @@ describe('createRepoTemplate with repos', () => {
     expect(steps.join('\n')).not.toContain('setup-failed');
   });
 
-  it('writes the workspace marker even without a workspace command', async () => {
+  it('adds no workspace step without a workspace command', async () => {
     const steps = runSteps(await serializedSteps(await resolve({ ...listOptions, workspaceSetupCommand: undefined })));
-    expect(steps.at(-1)).toBe(markerStep(WORKSPACE_SETUP_MARKER_PATH));
+    expect(steps.some(step => step.includes(WORKSPACE_SETUP_MARKER_PATH))).toBe(false);
   });
 
   it('names the list template apart from the single form of its first repo and tags it over every sha', async () => {
@@ -655,8 +663,8 @@ describe('createRepoTemplate with repos', () => {
     mockHeads({ 'acme/widgets': PRIVATE_SHA });
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
-    expect(steps).toContain(`git -C "widgets" checkout ${PRIVATE_SHA}`);
-    expect(steps.some(step => step.includes('git -C "hello" checkout'))).toBe(false);
+    expect(steps.some(step => step.includes('checkout widgets') && step.includes(`'${PRIVATE_SHA}'`))).toBe(true);
+    expect(steps.some(step => step.includes('checkout hello'))).toBe(false);
     expect(spec.ref.endsWith(':current')).toBe(true);
   });
 

@@ -1,4 +1,4 @@
-import { resolveBoardClosure, workItemPhaseSemantics } from '../../boards/index.js';
+import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { PullRequest } from '../../capabilities/version-control.js';
 import type { FactoryProject } from '../../storage/domains/projects/base.js';
@@ -296,14 +296,8 @@ export function attachGitLabMergeRequestReconciler(
                 });
               }
             }
-            // The phase the card's board closes merged (or abandoned) merge requests into; a board
-            // that names none only needs the card to have finished.
-            const closure = resolveBoardClosure(toBoardSource(boards).forProject(item), item);
-            const closedPhase = closure ? closure[pullRequest.merged ? 'completed' : 'canceled'].phase : undefined;
             const terminalTransition =
-              current.state !== 'closed' ||
-              current.merged !== pullRequest.merged ||
-              (closedPhase ? !item.stages.includes(closedPhase) : !terminal);
+              current.state !== 'closed' || current.merged !== pullRequest.merged || !terminal;
             if (terminalTransition) {
               await ingest(terminalEvent(item, pullRequest, identity));
               // The webhook path retires thread subscriptions itself; a missed

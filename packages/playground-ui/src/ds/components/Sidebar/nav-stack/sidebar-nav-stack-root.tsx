@@ -9,12 +9,18 @@ export type SidebarNavStackProps = ComponentPropsWithoutRef<'div'> & {
   value: string;
   rootValue?: string;
   onValueChange: (value: string) => void;
+  /**
+   * The view a link's pathname leads to. It receives no query or hash, so it can share its rule with the one that
+   * picks `value` from the current pathname. `opensView` on a link overrides it.
+   */
+  viewForUrl?: (pathname: string) => string | undefined;
 };
 
 export function SidebarNavStackRoot({
   value,
   rootValue = 'root',
   onValueChange,
+  viewForUrl,
   children,
   className,
   ...props
@@ -30,7 +36,7 @@ export function SidebarNavStackRoot({
   }
 
   return (
-    <SidebarNavStackContext.Provider value={{ activeValue: value, rootValue, closeView }}>
+    <SidebarNavStackContext.Provider value={{ activeValue: value, rootValue, closeView, viewForUrl }}>
       {/* The collapsed rail always shows the root page's icons. */}
       <Tabs.Root
         value={state === 'collapsed' ? rootValue : value}

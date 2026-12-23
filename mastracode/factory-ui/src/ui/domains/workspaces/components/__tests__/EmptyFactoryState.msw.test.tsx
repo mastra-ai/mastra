@@ -69,18 +69,22 @@ async function findActiveSection(name: 'Codebase' | 'Work' | 'Accounts' | 'Model
   return within(screen.getByRole('region', { name }));
 }
 
-function registerSetup(failure?: 'connection' | 'intake' | 'model') {
+function registerSetup(failure?: 'connection' | 'intake' | 'personal-model') {
   const writes: { path: string; body: unknown }[] = [];
   let project: FactoryProjectPayload | undefined;
   let failed = false;
   server.use(
     // A connected personal lane starts on the caller's saved default model, when there is one.
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-      HttpResponse.json({ modelId: null, thinkingLevel: null }),
+      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
     ),
     http.put(`${TEST_BASE_URL}/web/config/default-model`, async ({ request }) => {
       const body = await request.json();
       writes.push({ path: 'personal-model', body });
+      if (failure === 'personal-model' && !failed) {
+        failed = true;
+        return new HttpResponse(null, { status: 502 });
+      }
       return HttpResponse.json({ ok: true });
     }),
     http.get(`${TEST_BASE_URL}/auth/me`, () =>
@@ -176,11 +180,7 @@ function registerSetup(failure?: 'connection' | 'intake' | 'model') {
       return HttpResponse.json({ bindings: [] });
     }),
     http.patch(`${TEST_BASE_URL}/web/factory/projects/fp-1`, async ({ request }) => {
-      writes.push({ path: 'model', body: await request.json() });
-      if (failure === 'model' && !failed) {
-        failed = true;
-        return HttpResponse.json({ error: 'unavailable' }, { status: 502 });
-      }
+      writes.push({ path: 'update', body: await request.json() });
       return HttpResponse.json({ project });
     }),
     http.post(`${TEST_BASE_URL}/web/config/om/provider-defaults`, async ({ request }) => {
@@ -235,12 +235,12 @@ describe('Draft Factory onboarding', () => {
 
     expect(await screen.findByRole('radio', { name: 'GitHub' })).toBeChecked();
     await user.click(screen.getByRole('radio', { name: 'GitLab' }));
-    await user.click(await screen.findByRole('radio', { name: 'team/backend' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'team/backend' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await findActiveSection('Work');
 
     await user.click(screen.getByRole('button', { name: 'Change codebase' }));
-    expect(await screen.findByRole('radio', { name: 'team/backend' })).toBeChecked();
+    expect(await screen.findByRole('checkbox', { name: 'team/backend' })).toBeChecked();
     expect(screen.getByRole('radio', { name: 'GitLab' })).toBeChecked();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
   });
@@ -250,15 +250,15 @@ describe('Draft Factory onboarding', () => {
     const writes = registerSetup();
     const user = userEvent.setup();
     renderOnboarding();
-    await user.hover(await screen.findByRole('radio', { name: 'octo/hello' }));
+    await user.hover(await screen.findByRole('checkbox', { name: 'octo/hello' }));
     expect(within(screen.getByLabelText('Codebase preview')).getByText('octo/hello')).toBeInTheDocument();
-    await user.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    await user.click(screen.getByRole('checkbox', { name: 'octo/hello' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await findActiveSection('Work');
 
     await user.click(screen.getByRole('button', { name: 'Change codebase' }));
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeChecked();
-    await user.click(screen.getByRole('radio', { name: 'octo/other' }));
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: 'octo/other' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     const work = await findActiveSection('Work');
     // The picked repository is a source on its own, so Work offers Continue without any tracker.
@@ -274,7 +274,7 @@ describe('Draft Factory onboarding', () => {
 
     await user.click(screen.getByRole('button', { name: 'Change codebase' }));
     await user.click(await screen.findByRole('radio', { name: 'GitLab' }));
-    await user.click(await screen.findByRole('radio', { name: 'team/backend' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'team/backend' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     const reopened = await findActiveSection('Model');
     const codebase = within(screen.getByRole('region', { name: 'Codebase' }));
@@ -289,7 +289,7 @@ describe('Draft Factory onboarding', () => {
     await user.click(screen.getByRole('button', { name: 'Create factory' }));
     expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
     expect(writes.filter(item => item.path === 'create')).toEqual([
-      { path: 'create', body: { name: 'backend', modelScope: 'factory' } },
+      { path: 'create', body: { name: 'backend', modelScope: 'factory', defaultModelId: 'anthropic/claude-fable-5' } },
     ]);
     expect(writes.find(item => item.path === 'registration')?.body).toEqual({ sourceId: 'gitlab-source' });
     expect(writes.find(item => item.path === 'connection')?.body).toEqual({
@@ -300,7 +300,6 @@ describe('Draft Factory onboarding', () => {
       repository: { externalId: '42', slug: 'team/backend' },
       branch: 'develop',
     });
-    expect(writes.find(item => item.path === 'model')?.body).toEqual({ defaultModelId: 'anthropic/claude-fable-5' });
     // A GitLab project only feeds the board once it is routed to the Factory it was picked for.
     expect(writes.find(item => item.path === 'routing')?.body).toEqual({
       integrationId: 'gitlab',
@@ -314,7 +313,7 @@ describe('Draft Factory onboarding', () => {
   it('selects the codebase repository on the way in when the Work step switch is on', async () => {
     registerSetup();
     registerIntake();
-    seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     const user = userEvent.setup();
     renderOnboarding();
     await user.click(await enabledCreateButton());
@@ -323,13 +322,52 @@ describe('Draft Factory onboarding', () => {
     expect((await fetchIntakeConfig(TEST_BASE_URL)).github.sourceIds).toEqual(['octo/hello']);
   });
 
+  it('links every picked repository in order and syncs issues from all of them', async () => {
+    const writes = registerSetup();
+    const links: string[] = [];
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/web/factory/projects/fp-1/source-control-connections/conn-1/repositories`,
+        async ({ request }) => {
+          const body = z
+            .object({ repository: z.object({ slug: z.string(), externalId: z.string() }), selectIntake: z.boolean() })
+            .parse(await request.json());
+          writes.push({ path: 'repository', body });
+          links.push(body.repository.slug);
+          return HttpResponse.json({
+            projectRepository: {
+              id: `link-${body.repository.externalId}`,
+              branch: 'main',
+              repository: { ...body.repository, defaultBranch: 'main' },
+            },
+          });
+        },
+      ),
+    );
+    registerIntake();
+    seedOnboarding('model', { modelScope: 'factory', repositories: [otherRepo, repo], workConfirmed: true, model });
+    const user = userEvent.setup();
+    renderOnboarding();
+    const codebase = within(await screen.findByRole('region', { name: 'Codebase' }));
+    expect(await codebase.findByText('octo/other, octo/hello')).toBeInTheDocument();
+    expect(codebase.getByText('2 repositories')).toBeInTheDocument();
+
+    await user.click(await enabledCreateButton());
+    expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+    expect(writes.filter(item => item.path === 'create')).toEqual([
+      { path: 'create', body: { name: 'octo', modelScope: 'factory', defaultModelId: model.modelId } },
+    ]);
+    expect(links).toEqual(['octo/other', 'octo/hello']);
+    expect((await fetchIntakeConfig(TEST_BASE_URL)).github.sourceIds).toEqual(['octo/other', 'octo/hello']);
+  });
+
   it('leaves an already-syncing repository selected when the Work step switch is off', async () => {
     registerSetup();
     // The organization's selection before onboarding already holds the repository this setup links.
     const intake = registerIntake({ github: { enabled: true, sourceIds: ['octo/hello', 'octo/teammate'] } });
     seedOnboarding('model', {
       modelScope: 'factory',
-      repository: repo,
+      repositories: [repo],
       workConfirmed: true,
       codeHostSync: false,
       model,
@@ -351,7 +389,7 @@ describe('Draft Factory onboarding', () => {
     const intake = registerIntake();
     seedOnboarding('model', {
       modelScope: 'factory',
-      repository: repo,
+      repositories: [repo],
       workConfirmed: true,
       codeHostSync: false,
       model,
@@ -378,7 +416,7 @@ describe('Draft Factory onboarding', () => {
     );
     seedOnboarding('model', {
       modelScope: 'factory',
-      repository: host === 'GitLab' ? gitLabProjectRepository(gitlabProject)! : repo,
+      repositories: [host === 'GitLab' ? gitLabProjectRepository(gitlabProject)! : repo],
       workConfirmed: true,
       model,
     });
@@ -393,36 +431,37 @@ describe('Draft Factory onboarding', () => {
 
   it('restores repository and model choices after a redirect or reload without writing them', async () => {
     const writes = registerSetup();
-    seedOnboarding('model', { modelScope: 'factory', repository: otherRepo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [otherRepo], workConfirmed: true, model });
     const view = renderOnboarding();
     const modelSection = await findActiveSection('Model');
     expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
     view.unmount();
     persistOnboardingStep('vcs');
     renderOnboarding();
-    expect(await screen.findByRole('radio', { name: 'octo/other' })).toBeChecked();
+    expect(await screen.findByRole('checkbox', { name: 'octo/other' })).toBeChecked();
     expect(writes).toEqual([]);
   });
 
   it('returns to Model after a reopened codebase is finished across a reload', async () => {
     const writes = registerSetup();
-    seedOnboarding('vcs', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('vcs', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     const user = userEvent.setup();
     const view = renderOnboarding();
     await findActiveSection('Codebase');
     view.unmount();
     renderOnboarding();
-    await user.click(await screen.findByRole('radio', { name: 'octo/other' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'octo/hello' }));
+    await user.click(screen.getByRole('checkbox', { name: 'octo/other' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await findActiveSection('Model');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled());
-    expect(readOnboardingDraft().repository?.fullName).toBe('octo/other');
+    expect(readOnboardingDraft().repositories?.map(item => item.fullName)).toEqual(['octo/other']);
     expect(writes).toEqual([]);
   });
 
   it('reopens a finished section from its summary and returns to Model once it is settled again', async () => {
     const writes = registerSetup();
-    seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     const user = userEvent.setup();
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
@@ -450,7 +489,7 @@ describe('Draft Factory onboarding', () => {
     registerSetup();
     seedOnboarding('model', {
       modelScope: 'hybrid',
-      repository: repo,
+      repositories: [repo],
       workConfirmed: true,
       model,
       personal: personalModel,
@@ -474,7 +513,7 @@ describe('Draft Factory onboarding', () => {
         HttpResponse.json({ error: 'Temporary outage' }, { status: 503 }),
       ),
     );
-    seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     renderOnboarding();
 
     const work = within(await screen.findByRole('region', { name: 'Work' }));
@@ -484,7 +523,7 @@ describe('Draft Factory onboarding', () => {
 
   it('moves keyboard focus to the section that opens instead of dropping it', async () => {
     registerSetup();
-    seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     const user = userEvent.setup();
     renderOnboarding();
     await findActiveSection('Model');
@@ -497,11 +536,11 @@ describe('Draft Factory onboarding', () => {
     expect(await screen.findByRole('heading', { name: 'Accounts', level: 2 })).toHaveFocus();
   });
 
-  it.each(['connection', 'model'] as const)(
+  it.each(['connection', 'personal-model'] as const)(
     'reuses the pending Factory after a failed final %s save and reload',
     async failure => {
       const writes = registerSetup(failure);
-      seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+      seedOnboarding('model', { modelScope: 'user', repositories: [repo], workConfirmed: true, personal: model });
       const user = userEvent.setup();
       const view = renderOnboarding();
       await user.click(await enabledCreateButton());
@@ -518,11 +557,12 @@ describe('Draft Factory onboarding', () => {
   it.each(['factory', 'user', 'hybrid'] as const)(
     'recreates a pending Factory when a failed setup is retried in %s scope',
     async desiredScope => {
-      const writes = registerSetup('model');
+      const writes = registerSetup('personal-model');
+      const firstScope = desiredScope === 'user' ? 'hybrid' : 'user';
       seedOnboarding('model', {
-        repository: repo,
+        repositories: [repo],
         workConfirmed: true,
-        modelScope: desiredScope === 'factory' ? 'user' : 'factory',
+        modelScope: firstScope,
         model,
         personal: model,
       });
@@ -533,7 +573,7 @@ describe('Draft Factory onboarding', () => {
       expect(sessionStorage.getItem(ONBOARDING_FACTORY_KEY)).toBe('fp-1');
       view.unmount();
       persistOnboardingDraft({
-        repository: repo,
+        repositories: [repo],
         workConfirmed: true,
         modelScope: desiredScope,
         model,
@@ -544,14 +584,9 @@ describe('Draft Factory onboarding', () => {
       expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
       expect(writes.filter(item => item.path === 'delete')).toEqual([{ path: 'delete', body: { id: 'fp-1' } }]);
       expect(writes.filter(item => item.path === 'create')).toEqual([
-        { path: 'create', body: { name: 'hello', modelScope: desiredScope === 'factory' ? 'user' : 'factory' } },
-        { path: 'create', body: { name: 'hello', modelScope: desiredScope } },
+        { path: 'create', body: { name: 'hello', modelScope: firstScope, defaultModelId: model.modelId } },
+        { path: 'create', body: { name: 'hello', modelScope: desiredScope, defaultModelId: model.modelId } },
       ]);
-      expect(
-        writes
-          .filter(item => item.path === 'model')
-          .every(item => !z.object({ modelScope: z.unknown().optional() }).parse(item.body).modelScope),
-      ).toBe(true);
     },
   );
 
@@ -562,7 +597,7 @@ describe('Draft Factory onboarding', () => {
         HttpResponse.json({ error: 'forbidden' }, { status: 403 }),
       ),
     );
-    seedOnboarding('model', { modelScope: 'factory', repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { modelScope: 'factory', repositories: [repo], workConfirmed: true, model });
     persistOnboardingFactory('fp-gone');
     const user = userEvent.setup();
     renderOnboarding();
@@ -571,63 +606,64 @@ describe('Draft Factory onboarding', () => {
     expect(writes.filter(item => item.path === 'create')).toHaveLength(1);
   });
 
-  it.each(['model'] as const)(
-    'replaces only its own repository link when the codebase changes after a failed %s save',
-    async failure => {
-      const writes = registerSetup(failure);
-      const links: { id: string; repository: { slug: string; externalId: string; defaultBranch: string } }[] = [];
-      server.use(
-        http.post(
-          `${TEST_BASE_URL}/web/factory/projects/fp-1/source-control-connections/conn-1/repositories`,
-          async ({ request }) => {
-            const body = z
-              .object({ repository: z.object({ slug: z.string(), externalId: z.string() }) })
-              .parse(await request.json());
-            const link = {
-              id: `link-${body.repository.externalId}`,
-              repository: { ...body.repository, defaultBranch: 'main' },
-            };
-            if (!links.some(existing => existing.id === link.id)) links.push(link);
-            return HttpResponse.json({ projectRepository: { ...link, branch: 'main' } });
-          },
-        ),
-        http.delete(`${TEST_BASE_URL}/web/factory/projects/fp-1/repositories/:linkId`, ({ params }) => {
-          writes.push({ path: 'unlink', body: params.linkId });
-          links.splice(
-            links.findIndex(link => link.id === params.linkId),
-            1,
-          );
-          return HttpResponse.json({ ok: true });
-        }),
-      );
-      persistOnboardingDraft({ modelScope: 'factory', repository: repo, workConfirmed: true, model });
-      persistOnboardingStep('model');
-      const user = userEvent.setup();
-      renderOnboarding();
-      await user.click(await enabledCreateButton());
-      expect(await screen.findByRole('alert')).toBeInTheDocument();
+  it('replaces only its own repository link when the codebase changes after a failed personal model save', async () => {
+    const writes = registerSetup('personal-model');
+    const links: { id: string; repository: { slug: string; externalId: string; defaultBranch: string } }[] = [];
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/web/factory/projects/fp-1/source-control-connections/conn-1/repositories`,
+        async ({ request }) => {
+          const body = z
+            .object({ repository: z.object({ slug: z.string(), externalId: z.string() }) })
+            .parse(await request.json());
+          const link = {
+            id: `link-${body.repository.externalId}`,
+            repository: { ...body.repository, defaultBranch: 'main' },
+          };
+          if (!links.some(existing => existing.id === link.id)) links.push(link);
+          return HttpResponse.json({ projectRepository: { ...link, branch: 'main' } });
+        },
+      ),
+      http.delete(`${TEST_BASE_URL}/web/factory/projects/fp-1/repositories/:linkId`, ({ params }) => {
+        writes.push({ path: 'unlink', body: params.linkId });
+        links.splice(
+          links.findIndex(link => link.id === params.linkId),
+          1,
+        );
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    persistOnboardingDraft({ modelScope: 'user', repositories: [repo], workConfirmed: true, personal: model });
+    persistOnboardingStep('model');
+    const user = userEvent.setup();
+    renderOnboarding();
+    await user.click(await enabledCreateButton());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
 
-      links.push({
-        id: 'link-teammate',
-        repository: { slug: 'octo/teammate', externalId: '7', defaultBranch: 'main' },
-      });
-      await user.click(screen.getByRole('button', { name: 'Change codebase' }));
-      await user.click(await screen.findByRole('radio', { name: 'octo/other' }));
-      await user.click(screen.getByRole('button', { name: 'Continue' }));
-      await user.click(await enabledCreateButton());
+    links.push({
+      id: 'link-teammate',
+      repository: { slug: 'octo/teammate', externalId: '7', defaultBranch: 'main' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Change codebase' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'octo/hello' }));
+    await user.click(screen.getByRole('checkbox', { name: 'octo/other' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await enabledCreateButton());
 
-      expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
-      expect(writes.filter(item => item.path === 'create')).toHaveLength(1);
-      expect(writes.filter(item => item.path === 'unlink')).toEqual([{ path: 'unlink', body: 'link-99' }]);
-      expect(writes.filter(item => item.path === 'model').map(item => item.body)).toContainEqual({ name: 'other' });
-      expect(links.map(link => link.repository.slug)).toEqual(['octo/teammate', 'octo/other']);
-    },
-  );
+    expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+    expect(writes.filter(item => item.path === 'create')).toHaveLength(1);
+    expect(writes.filter(item => item.path === 'unlink')).toEqual([{ path: 'unlink', body: 'link-99' }]);
+    expect(writes.filter(item => item.path === 'update').map(item => item.body)).toContainEqual({
+      name: 'other',
+      defaultModelId: model.modelId,
+    });
+    expect(links.map(link => link.repository.slug)).toEqual(['octo/teammate', 'octo/other']);
+  });
 
   it.each([thirdRepo, repo])(
     'removes superseded links after a failed cleanup, reload, and change to $fullName',
     async finalRepo => {
-      const writes = registerSetup('model');
+      const writes = registerSetup('personal-model');
       const repositories = [repo, otherRepo, thirdRepo];
       const teammateRepo: GithubRepo = { ...repo, id: 7, name: 'teammate', fullName: 'octo/teammate' };
       const links = new Map<string, GithubRepo>([['link-teammate', teammateRepo]]);
@@ -665,7 +701,7 @@ describe('Draft Factory onboarding', () => {
           return HttpResponse.json({ ok: true });
         }),
       );
-      persistOnboardingDraft({ modelScope: 'factory', repository: repo, workConfirmed: true, model });
+      persistOnboardingDraft({ modelScope: 'user', repositories: [repo], workConfirmed: true, personal: model });
       persistOnboardingStep('model');
       const user = userEvent.setup();
       const view = renderOnboarding();
@@ -673,7 +709,8 @@ describe('Draft Factory onboarding', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('502');
 
       await user.click(screen.getByRole('button', { name: 'Change codebase' }));
-      await user.click(await screen.findByRole('radio', { name: otherRepo.fullName }));
+      await user.click(await screen.findByRole('checkbox', { name: repo.fullName }));
+      await user.click(screen.getByRole('checkbox', { name: otherRepo.fullName }));
       await user.click(screen.getByRole('button', { name: 'Continue' }));
       await user.click(await enabledCreateButton());
       expect(await screen.findByRole('alert')).toHaveTextContent('Failed to unlink repository (502)');
@@ -682,7 +719,8 @@ describe('Draft Factory onboarding', () => {
       view.unmount();
       renderOnboarding();
       await user.click(await screen.findByRole('button', { name: 'Change codebase' }));
-      await user.click(await screen.findByRole('radio', { name: finalRepo.fullName }));
+      await user.click(await screen.findByRole('checkbox', { name: otherRepo.fullName }));
+      await user.click(screen.getByRole('checkbox', { name: finalRepo.fullName }));
       await user.click(screen.getByRole('button', { name: 'Continue' }));
       await user.click(await enabledCreateButton());
       expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
@@ -703,7 +741,7 @@ describe('Personal Factory model', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true });
     const user = userEvent.setup();
     renderOnboarding();
     const accounts = await findActiveSection('Accounts');
@@ -716,8 +754,11 @@ describe('Personal Factory model', () => {
     expect(writes).toEqual([]);
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
-    expect(writes.find(item => item.path === 'create')?.body).toEqual({ name: repo.name, modelScope: 'user' });
-    expect(writes.find(item => item.path === 'model')?.body).toEqual({ defaultModelId: 'anthropic/claude-fable-5' });
+    expect(writes.find(item => item.path === 'create')?.body).toEqual({
+      name: repo.name,
+      modelScope: 'user',
+      defaultModelId: 'anthropic/claude-fable-5',
+    });
     expect(writes.find(item => item.path === 'personal-model')?.body).toEqual({
       modelId: 'anthropic/claude-fable-5',
     });
@@ -725,13 +766,13 @@ describe('Personal Factory model', () => {
 
   it('treats a draft without a scope as the company account', async () => {
     const writes = registerSetup();
-    seedOnboarding('model', { repository: repo, workConfirmed: true, model });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, model });
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
     const accounts = await findActiveSection('Accounts');
     expect(await accounts.findByRole('radio', { name: 'Company account' })).toBeChecked();
     expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
-    expect(readOnboardingDraft().repository).toEqual(repo);
+    expect(readOnboardingDraft().repositories).toEqual([repo]);
     expect(writes).toEqual([]);
   });
 });
@@ -769,7 +810,7 @@ describe('Account presets', () => {
           return HttpResponse.json({ ok: true });
         }),
       );
-      seedOnboarding('model', { repository: repo, workConfirmed: true });
+      seedOnboarding('model', { repositories: [repo], workConfirmed: true });
       const user = userEvent.setup();
       renderOnboarding();
       const accounts = await findActiveSection('Accounts');
@@ -806,8 +847,9 @@ describe('Account presets', () => {
       expect(writes).toEqual([]);
       await user.click(await enabledCreateButton());
       await screen.findByRole('heading', { name: 'Factory ready' });
-      expect(writes.find(item => item.path === 'create')?.body).toEqual({ name: repo.name, modelScope: scope });
-      expect(writes.find(item => item.path === 'model')?.body).toEqual({
+      expect(writes.find(item => item.path === 'create')?.body).toEqual({
+        name: repo.name,
+        modelScope: scope,
         defaultModelId: scope === 'user' ? personalModel.modelId : model.modelId,
       });
       expect(writes.filter(item => item.path === 'personal-model')).toEqual(
@@ -850,7 +892,7 @@ describe('Account presets', () => {
         return HttpResponse.json({ status: 'complete' });
       }),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'hybrid', model });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'hybrid', model });
     const user = userEvent.setup();
     renderOnboarding();
     const sessions = within(await screen.findByRole('group', { name: 'Your sessions' }));
@@ -862,7 +904,11 @@ describe('Account presets', () => {
     expect(signInStarts).toEqual([{ mode: 'paste-code', scope: 'user' }]);
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
-    expect(writes.find(item => item.path === 'create')?.body).toEqual({ name: repo.name, modelScope: 'hybrid' });
+    expect(writes.find(item => item.path === 'create')?.body).toEqual({
+      name: repo.name,
+      modelScope: 'hybrid',
+      defaultModelId: model.modelId,
+    });
     expect(writes.find(item => item.path === 'personal-model')?.body).toEqual({ modelId: personalModel.modelId });
   });
 
@@ -879,7 +925,7 @@ describe('Account presets', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'hybrid', model });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'hybrid', model });
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
     expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
@@ -901,7 +947,7 @@ describe('Account presets', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'factory', model });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'factory', model });
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
     expect(await modelSection.findByText('No models are available for this connection yet.')).toBeInTheDocument();
@@ -913,7 +959,14 @@ describe('Account presets', () => {
     const writes = registerSetup();
     server.use(
       http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-        HttpResponse.json({ modelId: 'openai/gpt-6.1-sol', thinkingLevel: null }),
+        HttpResponse.json({
+          modelId: 'openai/gpt-6.1-sol',
+          thinkingLevel: null,
+          modelPacks: [
+            { id: 'personal', name: 'Personal', models: [{ modelId: 'openai/gpt-6.1-sol', thinkingLevel: 'medium' }] },
+          ],
+          defaultModelPackId: 'personal',
+        }),
       ),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
@@ -924,7 +977,7 @@ describe('Account presets', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'user' });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'user' });
     const user = userEvent.setup();
     renderOnboarding();
     const account = within(await screen.findByRole('group', { name: 'Your account' }));
@@ -944,7 +997,14 @@ describe('Account presets', () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/config/default-model`, async () => {
         await defaultAnswered;
-        return HttpResponse.json({ modelId: 'openai/gpt-6.1-sol', thinkingLevel: null });
+        return HttpResponse.json({
+          modelId: 'openai/gpt-6.1-sol',
+          thinkingLevel: null,
+          modelPacks: [
+            { id: 'personal', name: 'Personal', models: [{ modelId: 'openai/gpt-6.1-sol', thinkingLevel: 'medium' }] },
+          ],
+          defaultModelPackId: 'personal',
+        });
       }),
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
@@ -955,7 +1015,7 @@ describe('Account presets', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'user' });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'user' });
     const user = userEvent.setup();
     const { client } = renderOnboarding();
     const account = within(await screen.findByRole('group', { name: 'Your account' }));
@@ -975,7 +1035,7 @@ describe('Account presets', () => {
   it('preserves cached choices but never applies unused personal defaults', async () => {
     const writes = registerSetup();
     seedOnboarding('model', {
-      repository: repo,
+      repositories: [repo],
       workConfirmed: true,
       modelScope: 'hybrid',
       model,
@@ -1000,7 +1060,7 @@ describe('Account presets', () => {
   it('skips policy selection for local single-user setups', async () => {
     const writes = registerSetup();
     server.use(http.get(`${TEST_BASE_URL}/auth/me`, () => new HttpResponse(null, { status: 404 })));
-    seedOnboarding('project-management', { repository: repo });
+    seedOnboarding('project-management', { repositories: [repo] });
     const user = userEvent.setup();
     renderOnboarding();
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
@@ -1012,7 +1072,11 @@ describe('Account presets', () => {
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
     expect(writes.filter(item => item.path === 'personal-model')).toEqual([]);
-    expect(writes.find(item => item.path === 'create')?.body).toEqual({ name: repo.name, modelScope: 'factory' });
+    expect(writes.find(item => item.path === 'create')?.body).toEqual({
+      name: repo.name,
+      modelScope: 'factory',
+      defaultModelId: model.modelId,
+    });
   });
 
   it('lets a local setup without an account switch the theme', async () => {
@@ -1053,7 +1117,7 @@ describe('Account presets', () => {
         }),
       ),
     );
-    seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'factory', model });
+    seedOnboarding('model', { repositories: [repo], workConfirmed: true, modelScope: 'factory', model });
     const user = userEvent.setup();
     renderOnboarding();
     await findActiveSection('Model');
@@ -1069,7 +1133,42 @@ describe('Account presets', () => {
     releaseCreate();
     expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
     expect(writes.filter(item => item.path === 'create')).toEqual([
-      { path: 'create', body: { name: repo.name, modelScope: 'factory' } },
+      { path: 'create', body: { name: repo.name, modelScope: 'factory', defaultModelId: model.modelId } },
+    ]);
+  });
+
+  it('creates the factory with a custom name entered in onboarding instead of the repository name', async () => {
+    const writes = registerSetup();
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    const codebase = await findActiveSection('Codebase');
+    await user.click(await codebase.findByRole('checkbox', { name: 'octo/hello' }));
+    const nameInput = codebase.getByRole('textbox', { name: 'Factory name' });
+    expect(nameInput).toHaveValue('hello');
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Core Engineering');
+    const preview = within(screen.getByLabelText('Codebase preview'));
+    expect(preview.getByText('Core Engineering')).toBeInTheDocument();
+
+    await user.click(codebase.getByRole('button', { name: 'Continue' }));
+    const codebaseRow = screen.getByRole('button', { name: 'Change codebase' }).closest('section, div');
+    expect(codebaseRow).toHaveTextContent('Core Engineering · octo/hello');
+
+    const work = await findActiveSection('Work');
+    await user.click(await work.findByRole('button', { name: 'Continue' }));
+
+    const modelSection = await findActiveSection('Model');
+    await chooseProvider(user, 'OpenAI', modelSection);
+    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    await user.click(await enabledCreateButton());
+    expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+    expect(writes.filter(item => item.path === 'create')).toEqual([
+      {
+        path: 'create',
+        body: { name: 'Core Engineering', modelScope: 'factory', defaultModelId: 'openai/gpt-5.6-sol' },
+      },
     ]);
   });
 });

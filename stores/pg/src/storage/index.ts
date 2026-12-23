@@ -29,6 +29,7 @@ import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
 import { FavoritesPG } from './domains/favorites';
 import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './domains/knowledge';
+import { admitLegacyLayout, KnowledgeCompatibilityError } from './domains/knowledge/link-indexes';
 import { MCPClientsPG } from './domains/mcp-clients';
 import { MCPServersPG } from './domains/mcp-servers';
 import { MemoryPG } from './domains/memory';
@@ -43,6 +44,7 @@ import { ScoresPG } from './domains/scores';
 import { SkillsPG } from './domains/skills';
 import { ThreadStatePG } from './domains/thread-state';
 import { ToolProviderConnectionsPG } from './domains/tool-provider-connections';
+import { VaultPG } from './domains/vault';
 import { WorkflowDefinitionsPG } from './domains/workflow-definitions';
 import { WorkflowsPG } from './domains/workflows';
 import { WorkspacesPG } from './domains/workspaces';
@@ -70,16 +72,20 @@ type HostPoolConfig = {
   idleTimeoutMillis?: number;
 };
 
-function createConnectionStringPool(config: ConnectionStringPoolConfig): Pool {
-  return new Pool(
-    buildConnectionStringPoolConfig(config, {
+// `pipeline` is an argument, not read from the config, so a config spread into the observability
+// pool's settings cannot turn it on there.
+function createConnectionStringPool(config: ConnectionStringPoolConfig, pipeline?: boolean): Pool {
+  return new Pool({
+    ...buildConnectionStringPoolConfig(config, {
       max: DEFAULT_MAX_CONNECTIONS,
       idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MS,
     }),
-  );
+    // Not in the shared helper: `PgVector` builds its pools with it and does not take this option.
+    pipeline,
+  });
 }
 
-function createHostPool(config: HostPoolConfig): Pool {
+function createHostPool(config: HostPoolConfig, pipeline?: boolean): Pool {
   return new Pool({
     host: config.host,
     port: config.port,
@@ -89,6 +95,7 @@ function createHostPool(config: HostPoolConfig): Pool {
     ssl: config.ssl,
     max: config.max ?? DEFAULT_MAX_CONNECTIONS,
     idleTimeoutMillis: config.idleTimeoutMillis ?? DEFAULT_IDLE_TIMEOUT_MS,
+    pipeline,
   });
 }
 
@@ -111,6 +118,7 @@ const ALL_DOMAINS = [
   SkillsPG,
   BlobsPG,
   ToolProviderConnectionsPG,
+  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   DatasetsPG,
@@ -143,7 +151,8 @@ export function exportSchemas(schemaName?: string): string {
   return statements.join('\n');
 }
 // Export domain classes for direct use with MastraStorage composition
-export { pgKnowledgeTransactionClient };
+export { PgKnowledgeSetupLockTimeoutError } from './domains/knowledge/setup';
+export { pgKnowledgeTransactionClient, KnowledgeCompatibilityError };
 export type { TxClient as PgKnowledgeTransactionClient } from './client';
 export {
   AgentsPG,
@@ -167,13 +176,23 @@ export {
   FavoritesPG,
   ThreadStatePG,
   ToolProviderConnectionsPG,
+  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   WorkspacesPG,
 };
 export type { VNextPostgresObservabilityConfig };
 export { PoolAdapter } from './client';
-export type { DbClient, TxClient, QueryValues, Pool, PoolClient, QueryResult } from './client';
+export type {
+  DbClient,
+  TxClient,
+  FlightOptions,
+  FlightResults,
+  QueryValues,
+  Pool,
+  PoolClient,
+  QueryResult,
+} from './client';
 export type { PgDomainConfig, PgDomainClientConfig, PgDomainPoolConfig, PgDomainRestConfig } from './db';
 export { PgFactoryStorage, type PgFactoryStorageConfig } from './factory-storage';
 
@@ -214,6 +233,7 @@ export class PostgresStore extends MastraCompositeStore {
   // Caches the in-flight init() so concurrent callers share one initialization
   // instead of each acquiring + pinning a client. See init() / issue #18282.
   #initPromise: Promise<void> | null = null;
+  #knowledgeSetupLockTimeoutMs?: number;
 
   stores: StorageDomains;
 
@@ -239,8 +259,10 @@ export class PostgresStore extends MastraCompositeStore {
       // Wrap the writer adapter in a routing client so init() can temporarily
       // pin all DDL traffic to a single PoolClient. See PostgresStore.init().
       const onRollbackError = (error: unknown) => this.logger?.error?.('Transaction rollback failed', { error });
-      this.#db = new RoutingDbClient(new PoolAdapter(this.#writePool, onRollbackError));
-      this.#readDb = this.#readPool === this.#writePool ? this.#db : new PoolAdapter(this.#readPool, onRollbackError);
+      const timeouts = { timeoutHeadroomMs: config.transactionTimeoutHeadroomMs };
+      this.#db = new RoutingDbClient(new PoolAdapter(this.#writePool, onRollbackError, timeouts));
+      this.#readDb =
+        this.#readPool === this.#writePool ? this.#db : new PoolAdapter(this.#readPool, onRollbackError, timeouts);
 
       const domainConfig: PgDomainClientConfig = {
         client: this.#db,
@@ -250,12 +272,16 @@ export class PostgresStore extends MastraCompositeStore {
         indexes: config.indexes,
       };
 
+      this.#knowledgeSetupLockTimeoutMs = config.knowledgeSetupLockTimeoutMs;
       this.stores = {
         scores: new ScoresPG(domainConfig),
         workflows: new WorkflowsPG(domainConfig),
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
         knowledge: new KnowledgePG({
+          knowledgeSetupLockTimeoutMs: config.knowledgeSetupLockTimeoutMs,
+          knowledgeLinkIndexBuild: config.knowledgeLinkIndexBuild,
+          autoMigrateKnowledgeLinkIndexes: config.autoMigrateKnowledgeLinkIndexes,
           ...domainConfig,
           storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config),
         }),
@@ -277,6 +303,7 @@ export class PostgresStore extends MastraCompositeStore {
         channels: new ChannelsPG(domainConfig),
         schedules: new SchedulesPG(domainConfig),
         threadState: new ThreadStatePG(domainConfig),
+        vault: new VaultPG(domainConfig),
       };
     } catch (e) {
       throw new MastraError(
@@ -288,6 +315,12 @@ export class PostgresStore extends MastraCompositeStore {
         e,
       );
     }
+  }
+
+  override async initKnowledge(): Promise<void> {
+    // Core runs general store DDL before domain initialization.
+    await admitLegacyLayout(this.#db, this.schema, this.#knowledgeSetupLockTimeoutMs);
+    await super.initKnowledge();
   }
 
   private createPool(config: PostgresStoreConfig): Pool {
@@ -315,11 +348,11 @@ export class PostgresStore extends MastraCompositeStore {
 
   #buildPool(config: PostgresStoreConfig): Pool {
     if (isConnectionStringConfig(config)) {
-      return createConnectionStringPool(config);
+      return createConnectionStringPool(config, config.pipeline);
     }
 
     if (isHostConfig(config)) {
-      return createHostPool(config);
+      return createHostPool(config, config.pipeline);
     }
 
     if (isCloudSqlConfig(config)) {

@@ -1,16 +1,16 @@
 import { useId, useState } from 'react';
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
 import { Badge } from '@/ds/components/Badge';
 import { Button, buttonVariants } from '@/ds/components/Button';
 import { CommittedInput } from '@/ds/components/CommittedInput';
 import { ContentBlock, ContentBlocks } from '@/ds/components/ContentBlocks';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Notice } from '@/ds/components/Notice';
 import { Switch } from '@/ds/components/Switch';
 import { InfoTooltip, Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconBrokenChainLink3 } from '@/ds/icons/central/IconBrokenChainLink3';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { GitlabIcon } from '@/ds/icons/GitlabIcon';
@@ -33,6 +33,8 @@ export interface RepositoryListItem {
   teardownCommand?: string | null;
   lastBuildFailed?: boolean;
   lastBuildError?: string | null;
+  /** Shown under the last build's error, e.g. a link to the build's log. */
+  lastBuildErrorLink?: ReactNode;
 }
 
 export type RepositoryCommands = { setupCommand?: string | null; teardownCommand?: string | null };
@@ -80,7 +82,7 @@ export function RepositoryList({
             if (disabled || order(next) === order(live)) return;
             onReorder([...next, ...dead].map(repository => repository.id));
           }}
-          className="flex min-w-0 flex-col divide-y divide-border *:py-3.25 *:first:pt-0 *:last:pb-0"
+          className="min-w-0 divide-y divide-border *:py-3 *:first:pt-0 *:last:pb-0"
         >
           {live.map((repository, index) => (
             <ContentBlock key={repository.id} draggableId={repository.id} index={index}>
@@ -203,7 +205,7 @@ function RepositoryRow({
                     {...dragHandleProps}
                     className={cn(
                       buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                      'shrink-0',
+                      '-mr-2 shrink-0',
                       disabled && 'pointer-events-none',
                     )}
                     aria-label={`Drag ${label}`}
@@ -237,7 +239,7 @@ function RepositoryRow({
             <span className="min-w-0 truncate" title={label}>
               {label}
             </span>
-            <IconChevronDownMedium aria-hidden className={cn('size-icon-md shrink-0', expanded && 'rotate-180')} />
+            <DisclosureChevron open={expanded} className="size-icon-md" />
           </button>
         }
         description={repository.preClone ? undefined : 'Skipped'}
@@ -263,7 +265,7 @@ function RepositoryRow({
       {expanded && (
         <div
           id={detailsId}
-          className="mt-1.25 flex flex-col divide-y divide-border border-t border-border *:py-3.25 *:last:pb-0"
+          className="mt-1 flex flex-col divide-y divide-border border-t border-border *:py-3 *:last:pb-0"
         >
           <SettingsRow
             label={
@@ -287,7 +289,7 @@ function RepositoryRow({
             {repository.defaultBranch ?? 'Unknown'}
           </SettingsRow>
           {repository.lastBuildFailed && repository.lastBuildError && (
-            <Notice variant="destructive">
+            <Notice variant="destructive" action={repository.lastBuildErrorLink}>
               <pre className="wrap-anywhere whitespace-pre-wrap">{repository.lastBuildError}</pre>
             </Notice>
           )}

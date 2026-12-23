@@ -244,6 +244,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-2',
           labels: null,
           createdAt: expect.any(Date),
+          approvedAt: null,
         },
       ]);
       expect(await storage.listBoundSourceIds({ ...binding, factoryProjectId: 'proj-1' })).toEqual([]);
@@ -260,6 +261,7 @@ describe('IntakeStorage', () => {
         factoryProjectId: 'proj-1',
         labels: null,
         createdAt: expect.any(Date),
+        approvedAt: null,
       });
 
       expect(await storage.clearBinding(binding)).toBeNull();
@@ -315,6 +317,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-1',
           labels: null,
           createdAt: expect.any(Date),
+          approvedAt: null,
         },
       ]);
     });
@@ -373,6 +376,42 @@ describe('IntakeStorage', () => {
         // Trimmed and de-duplicated case-insensitively, keeping the spelling the user typed first.
         { factoryProjectId: 'B', labels: ['Payments'] },
         { factoryProjectId: 'C', labels: ['mobile', 'ios'] },
+      ]);
+    });
+
+    it("records an admin's save as approval and keeps it through a later save that isn't one", async () => {
+      const storage = await makeStorage(undefined, { org1: ['A', 'B'] });
+      const alerts = { orgId: 'org1', integrationId: 'mastra-alerts', sourceId: 'org1' };
+      await storage.setSharedBinding({ ...alerts, factoryProjectId: 'A', labels: null, userId: 'member' });
+      await storage.setSharedBinding({
+        ...alerts,
+        factoryProjectId: 'B',
+        labels: ['x'],
+        userId: 'admin',
+        adminApproved: true,
+      });
+      const approval = async () =>
+        (await storage.listBindings({ orgId: 'org1', integrationId: 'mastra-alerts' })).map(b => [
+          b.factoryProjectId,
+          b.approvedAt instanceof Date,
+        ]);
+      expect(await approval()).toEqual([
+        ['A', false],
+        ['B', true],
+      ]);
+
+      // An admin saving the stored binding again approves it; a save that isn't an admin's revokes nothing.
+      await storage.setSharedBinding({
+        ...alerts,
+        factoryProjectId: 'A',
+        labels: null,
+        userId: 'admin',
+        adminApproved: true,
+      });
+      await storage.setSharedBinding({ ...alerts, factoryProjectId: 'B', labels: ['y'], userId: 'member' });
+      expect(await approval()).toEqual([
+        ['A', true],
+        ['B', true],
       ]);
     });
 
@@ -507,6 +546,8 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-1',
           labels: null,
           createdAt: legacyCreatedAt,
+          // Saved before approval existed: inert for an integration whose bindings need an admin.
+          approvedAt: null,
         },
         {
           integrationId: 'linear',
@@ -514,6 +555,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-2',
           labels: null,
           createdAt: legacyCreatedAt,
+          approvedAt: null,
         },
       ]);
     });

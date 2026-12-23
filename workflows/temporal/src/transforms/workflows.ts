@@ -102,6 +102,61 @@ function findStaticProperty(object: t.ObjectExpression, name: string): StaticPro
   return found;
 }
 
+function getStaticString(node: t.Node | undefined): string | undefined {
+  if (t.isStringLiteral(node)) {
+    return node.value;
+  }
+
+  if (t.isTemplateLiteral(node) && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? undefined;
+  }
+
+  return undefined;
+}
+
+/**
+ * Reads a `.sleep()`/`.sleepUntil()` options id at build time, from an object literal or a local
+ * `const` holding one. The runtime only uses the id, and forwarding the options expression could
+ * reference bindings the generated module does not keep (such as imports from other modules), so
+ * an id that cannot be read here falls back to the generated id.
+ */
+function getStaticTimerId(node: t.Node | undefined, timerIdBindings: Map<string, string>): string | undefined {
+  if (t.isIdentifier(node)) {
+    return timerIdBindings.get(node.name);
+  }
+
+  if (!t.isObjectExpression(node)) {
+    return undefined;
+  }
+
+  const id = findStaticProperty(node, 'id');
+  return id.readable ? getStaticString(id.value) : undefined;
+}
+
+function collectTimerIdBindings(program: t.Program): Map<string, string> {
+  const timerIdBindings = new Map<string, string>();
+
+  for (const statement of program.body) {
+    const declarationStatement = getVariableDeclarationFromStatement(statement);
+    if (declarationStatement?.kind !== 'const') {
+      continue;
+    }
+
+    for (const declaration of declarationStatement.declarations) {
+      if (!t.isIdentifier(declaration.id) || !t.isObjectExpression(declaration.init)) {
+        continue;
+      }
+
+      const id = getStaticTimerId(declaration.init, timerIdBindings);
+      if (id !== undefined) {
+        timerIdBindings.set(declaration.id.name, id);
+      }
+    }
+  }
+
+  return timerIdBindings;
+}
+
 /**
  * Read at build time so runs started outside `TemporalRun` (Schedules, the Temporal CLI) use the
  * workflow's setting too. `TemporalRun` also sends the setting, which covers `options` the build
@@ -364,9 +419,19 @@ function rewriteChainMethod(
   mappingOrdinal: number,
   stepBindings: Map<string, string>,
   workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
 ): { name: string; args: t.Expression[] } {
   const argNode = (index: number): t.Node | undefined => method.args[index];
   const rewritten = (args: t.Expression[], name = method.name) => ({ name, args });
+  // Appends `{ id }` when the builder options name a static id, so the runtime keeps it.
+  const withOptions = (first: t.Expression) => {
+    const id = getStaticTimerId(method.args[1], timerIdBindings);
+    return rewritten(
+      id === undefined
+        ? [first]
+        : [first, t.objectExpression([t.objectProperty(t.identifier('id'), t.stringLiteral(id))])],
+    );
+  };
 
   // Each case translates an AST representation of a builder call into the exact
   // argument list expected by our lightweight runtime helper.
@@ -395,22 +460,22 @@ function rewriteChainMethod(
     case 'sleep': {
       const arg = argNode(0);
       if (t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
         throw new Error(`.sleep() in ${workflowName} (${filePath}) must be a numeric literal or an identifier`);
       }
-      return rewritten([t.stringLiteral(name)]);
+      return withOptions(t.stringLiteral(name));
     }
 
     case 'sleepUntil': {
       const arg = argNode(0);
       if (t.isNewExpression(arg) && t.isIdentifier(arg.callee) && arg.callee.name === 'Date') {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       if (t.isStringLiteral(arg) || t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
@@ -418,7 +483,10 @@ function rewriteChainMethod(
           `.sleepUntil() in ${workflowName} (${filePath}) must be a Date, string/number literal, or an identifier`,
         );
       }
-      return rewritten([t.stringLiteral(name)]);
+      // A bare identifier is emitted as `{ fn: name }` so the runtime invokes it as a deadline
+      // activity. Emitting the bare name broke identifiers whose value parses as a date (e.g.
+      // "jan1"): the runtime read them as a literal deadline instead of an activity.
+      return withOptions(t.objectExpression([t.objectProperty(t.identifier('fn'), t.stringLiteral(name))]));
     }
 
     case 'parallel': {
@@ -548,6 +616,7 @@ function createTemporalWorkflowStatements(
   includeCommit: boolean,
   stepBindings: Map<string, string>,
   workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
   runtimeOptions?: t.ObjectExpression,
   validateInputs?: boolean,
 ): t.Statement[] {
@@ -576,6 +645,7 @@ function createTemporalWorkflowStatements(
       mappingOrdinal,
       stepBindings,
       workflowBindings,
+      timerIdBindings,
     );
     if (method.name === 'map') {
       mappingOrdinal += 1;
@@ -687,6 +757,7 @@ interface WorkflowTransformState {
   strippedNames: Set<string>;
   stepBindings: Map<string, string>;
   workflowBindings: Map<string, WorkflowBinding>;
+  timerIdBindings: Map<string, string>;
   workflowExports: TemporalWorkflowExport[];
   runtimeOptions?: t.ObjectExpression;
 }
@@ -700,6 +771,7 @@ function createWorkflowTransformState(program: t.Program, filePath: string): Wor
     strippedNames: new Set<string>(),
     stepBindings: collectStepBindings(program),
     workflowBindings: collectWorkflowBindings(program, filePath),
+    timerIdBindings: collectTimerIdBindings(program),
     workflowExports: [],
     runtimeOptions: getTemporalWorkflowRuntimeOptions(program),
   };
@@ -887,6 +959,7 @@ function rewriteWorkflowVariableDeclaration(
         state.committedWorkflowNames.has(declaration.id.name),
         state.stepBindings,
         state.workflowBindings,
+        state.timerIdBindings,
         state.runtimeOptions,
         getWorkflowValidateInputs(workflowConfig, declaration.id.name, filePath),
       ),

@@ -36,6 +36,7 @@ import type {
   StartSpanOptions,
   TracingContext,
   TracingEvent,
+  SpanFilteredEvent,
 } from './tracing';
 
 // ============================================================================
@@ -325,6 +326,35 @@ export interface ObservabilityInstance {
 }
 
 // ============================================================================
+// ObservabilityReader
+// ============================================================================
+
+/**
+ * Answers the app's observability reads from somewhere other than its own storage, such as a
+ * hosted Mastra Platform project. The server calls it from its observability read routes after auth
+ * and permission checks, so it only sees requests the caller was allowed to make. It never receives
+ * writes: adding scores and feedback runs the app's own route, which writes to the app's observability
+ * store and hands the record to its exporters. Deletes, trace scoring, replacing feedback and updating
+ * its review status answer 501.
+ */
+export interface ObservabilityReader {
+  /**
+   * Answer one observability read.
+   *
+   * @param request Rebuilt by the server from the route's validated params only: the route's method and path; the
+   *   query params the route declares; on other methods than GET, the validated fields its body schema declares, as
+   *   JSON with `content-type: application/json`. Of the caller's headers, only `accept` is sent. Anything else in
+   *   the caller's query string is dropped. Not called for callers without a signed-in user when the app has auth
+   *   (they get 403), or for requests scoped by the reserved `organizationId` request-context key: those answer 501 with code
+   *   `OBSERVABILITY_READER_UNSUPPORTED`, since the reader's source covers the whole project and can't filter by
+   *   the app's tenants.
+   * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
+   * @param context.environment The app's environment (`mastra.getEnvironment()`).
+   */
+  handle(request: Request, context: { path: string; environment?: string }): Promise<Response>;
+}
+
+// ============================================================================
 // ObservabilityEntrypoint
 // ============================================================================
 
@@ -402,6 +432,9 @@ export interface ObservabilityEntrypoint {
    */
   getClientObservabilityProxy?(): ClientObservabilityProxy | undefined;
 
+  /** The reader that answers the app's observability API, when one is configured. */
+  getReader?(): ObservabilityReader | undefined;
+
   // Registry management methods
   registerInstance(name: string, instance: ObservabilityInstance, isDefault?: boolean): void;
   getInstance(name: string): ObservabilityInstance | undefined;
@@ -428,13 +461,14 @@ export enum SamplingStrategyType {
 }
 
 /**
- * Sampling strategy configuration
+ * Sampling strategy configuration.
+ * `type` accepts the `SamplingStrategyType` enum or its string value, for example `'ratio'`.
  */
 export type SamplingStrategy =
-  | { type: SamplingStrategyType.ALWAYS }
-  | { type: SamplingStrategyType.NEVER }
-  | { type: SamplingStrategyType.RATIO; probability: number }
-  | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
 
 /**
  * Options passed when using a custom sampler strategy
@@ -520,8 +554,8 @@ export interface ObservabilityInstanceConfig {
    * spanFilter: (span) => {
    *   // Drop all model chunks
    *   if (span.type === SpanType.MODEL_CHUNK) return false;
-   *   // Only keep tool calls that failed
-   *   if (span.type === SpanType.TOOL_CALL && span.attributes?.success) return false;
+   *   // Drop the calls of one tool
+   *   if (span.type === SpanType.TOOL_CALL && span.entityId === 'get-time') return false;
    *   return true;
    * }
    * ```
@@ -552,6 +586,8 @@ export interface ObservabilityRegistryConfig {
   configs?: Record<string, Omit<ObservabilityInstanceConfig, 'name'> | ObservabilityInstance>;
   /** Optional selector function to choose which tracing instance to use */
   configSelector?: ConfigSelector;
+  /** Answers the app's observability API from somewhere other than its own storage. */
+  reader?: ObservabilityReader;
 }
 
 // ============================================================================
@@ -629,8 +665,23 @@ export interface ObservabilityExporter extends ObservabilityEvents {
   /** Exporter name */
   name: string;
 
+  /**
+   * Close a span whose start was exported and whose end was dropped. Exporters
+   * that only act on span ends skip it. Bridges get `releaseSpan` instead.
+   */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>;
+
   /** Initialize exporter with tracing configuration and/or access to Mastra */
   init?(options: InitExporterOptions): void;
+
+  /**
+   * A span was rebuilt from a snapshot (`rebuildSpan`). It started elsewhere, usually in another
+   * process, so this exporter never saw its `span_started`. Exporters that track parents in memory
+   * register it here so the spans created under it in this process attach to it. The span itself
+   * is never started, ended or aborted through this exporter. Called at the rebuild and again
+   * before each span created under the rebuilt span, so an exporter may forget it in between.
+   */
+  onSpanRebuilt?(span: AnyExportedSpan): void | Promise<void>;
 
   /** Sets logger instance on the exporter.  */
   __setLogger?(logger: IMastraLogger): void;

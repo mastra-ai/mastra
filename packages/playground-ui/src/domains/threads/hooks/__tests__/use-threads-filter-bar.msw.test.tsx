@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useEntityNames, useEnvironments } from '@mastra/react/hooks/traces';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -30,8 +32,16 @@ const setDiscoveryHandlers = () =>
     ),
   );
 
+/** The fields as a host loads them: the store's capabilities and the discovered suggestions. */
+function useHostedThreadsFilterBarFields() {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  return useThreadsFilterBarFields({ capabilities, entityNames, environments });
+}
+
 const renderFields = async () => {
-  const result = renderHookWithProviders(() => useThreadsFilterBarFields());
+  const result = renderHookWithProviders(() => useHostedThreadsFilterBarFields());
   await waitFor(() => expect(result.queryClient.isFetching()).toBe(0));
   return result;
 };

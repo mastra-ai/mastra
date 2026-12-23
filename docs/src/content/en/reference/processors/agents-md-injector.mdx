@@ -21,63 +21,63 @@ Add the processor to an agent's `inputProcessors`. Each invocation injects at mo
 
 <PropertiesTable
   content={[
-  {
-    name: 'maxTokens',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1000',
-    description: 'Approximate token limit for each instruction file.',
-  },
-  {
-    name: 'reminderText',
-    type: 'string',
-    isOptional: true,
-    description: 'Fallback text when a discovered instruction file is empty or cannot be read.',
-  },
-  {
-    name: 'pathExists',
-    type: '(path: string) => boolean',
-    isOptional: true,
-    description: 'Override file and directory existence checks. Defaults to the local filesystem.',
-  },
-  {
-    name: 'isDirectory',
-    type: '(path: string) => boolean',
-    isOptional: true,
-    description: 'Override directory checks. Defaults to the local filesystem.',
-  },
-  {
-    name: 'readFile',
-    type: '(path: string) => string',
-    isOptional: true,
-    description: 'Override instruction reads. Defaults to UTF-8 local file reads.',
-  },
-  {
-    name: 'getIgnoredInstructionPaths',
-    type: '(args: ProcessInputStepArgs) => string[]',
-    isOptional: true,
-    description: 'Return paths already included in static instructions so they are not injected again.',
-  },
-  {
-    name: 'isEnabled',
-    type: '(args: ProcessInputStepArgs) => boolean',
-    isOptional: true,
-    description: 'Return false to disable instruction discovery for this request.',
-  },
-  {
-    name: 'getReader',
-    type: '(args: ProcessInputStepArgs) => ReminderFileReader | undefined',
-    isOptional: true,
-    description: 'Select a reader for this request. Returning undefined keeps the instance defaults.',
-  },
-  {
-    name: 'getBasePath',
-    type: '(args: ProcessInputStepArgs) => string | undefined',
-    isOptional: true,
-    description:
-      'Return the project root for this request. Relative tool paths resolve against it instead of `process.cwd()`, and instruction files outside it are never loaded. Returning undefined keeps `process.cwd()` resolution with no boundary.',
-  },
-]}
+    {
+      name: 'maxTokens',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '1000',
+      description: 'Approximate token limit for each instruction file.',
+    },
+    {
+      name: 'reminderText',
+      type: 'string',
+      isOptional: true,
+      description: 'Fallback text when a discovered instruction file is empty or cannot be read.',
+    },
+    {
+      name: 'pathExists',
+      type: '(path: string) => boolean',
+      isOptional: true,
+      description: 'Override file and directory existence checks. Defaults to the local filesystem.',
+    },
+    {
+      name: 'isDirectory',
+      type: '(path: string) => boolean',
+      isOptional: true,
+      description: 'Override directory checks. Defaults to the local filesystem.',
+    },
+    {
+      name: 'readFile',
+      type: '(path: string) => string',
+      isOptional: true,
+      description: 'Override instruction reads. Defaults to UTF-8 local file reads.',
+    },
+    {
+      name: 'getIgnoredInstructionPaths',
+      type: '(args: ProcessInputStepArgs) => string[]',
+      isOptional: true,
+      description: 'Return paths already included in static instructions so they are not injected again.',
+    },
+    {
+      name: 'isEnabled',
+      type: '(args: ProcessInputStepArgs) => boolean',
+      isOptional: true,
+      description: 'Return false to disable instruction discovery for this request.',
+    },
+    {
+      name: 'getReader',
+      type: '(args: ProcessInputStepArgs) => ReminderFileReader | undefined',
+      isOptional: true,
+      description: 'Select a reader for this request. Returning undefined keeps the instance defaults.',
+    },
+    {
+      name: 'getBasePath',
+      type: '(args: ProcessInputStepArgs) => string | undefined',
+      isOptional: true,
+      description:
+        'Return the project root for this request. Relative tool paths resolve against it instead of `process.cwd()`, and instruction files outside it are never loaded. Returning undefined keeps `process.cwd()` resolution with no boundary.',
+    },
+  ]}
 />
 
 ## `ReminderFileReader`
@@ -86,25 +86,25 @@ A reader controls both file access and optional path identity. Return one from `
 
 <PropertiesTable
   content={[
-  {
-    name: 'pathExists',
-    type: '(path: string) => boolean',
-    description: 'Whether the addressed file or directory exists in this reader.',
-  },
-  {
-    name: 'isDirectory',
-    type: '(path: string) => boolean',
-    description: 'Whether the addressed path is a directory in this reader.',
-  },
-  { name: 'readFile', type: '(path: string) => string', description: 'Read instruction content from this reader.' },
-  {
-    name: 'getPathIdentity',
-    type: '(path: string) => string',
-    isOptional: true,
-    description:
-      'Return a stable comparison key for instruction paths. Equal keys identify the same instructions; distinct files must have distinct keys. Defaults to normalized absolute paths for custom readers.',
-  },
-]}
+    {
+      name: 'pathExists',
+      type: '(path: string) => boolean',
+      description: 'Whether the addressed file or directory exists in this reader.',
+    },
+    {
+      name: 'isDirectory',
+      type: '(path: string) => boolean',
+      description: 'Whether the addressed path is a directory in this reader.',
+    },
+    { name: 'readFile', type: '(path: string) => string', description: 'Read instruction content from this reader.' },
+    {
+      name: 'getPathIdentity',
+      type: '(path: string) => string',
+      isOptional: true,
+      description:
+        'Return a stable comparison key for instruction paths. Equal keys identify the same instructions; distinct files must have distinct keys. Defaults to normalized absolute paths for custom readers.',
+    },
+  ]}
 />
 
 `getPathIdentity` applies to in-search deduplication, ignored static paths, and paths in persisted reminder metadata or markup. It doesn't rewrite read addresses, emitted paths, instruction content, or storage. It must accept paths from previous reminders as well as current tool calls, including files that no longer exist in the current checkout.

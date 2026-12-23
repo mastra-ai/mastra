@@ -13,7 +13,7 @@ import { IconTag } from '@/ds/icons/central/IconTag';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 const meta: Meta<typeof SideDialog> = {
-  title: 'Layout/SideDialog',
+  title: 'Design System/Layout/SideDialog',
   component: SideDialog,
   parameters: {
     layout: 'fullscreen',

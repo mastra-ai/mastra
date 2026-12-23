@@ -3,9 +3,8 @@ import { createGlobalPatchScope } from './global-patches.js';
 import type { McE2eInProcessApp, McE2eScenario } from './types.js';
 
 // Regression scenario for #21139: a plan approval arriving while the /models
-// overlay is open must not steal focus from the overlay (symptom 1) and must
-// not deadlock it (symptom 2). The overlay stays operable, Escape closes it,
-// and the pending approval then receives focus so Enter approves the plan.
+// menu is open must not deadlock it. The approval's choices open in the prompt
+// slot on top of the menu; once answered, the menu is back and still operable.
 //
 // Determinism: the second model turn (the one whose tool result belongs to the
 // plan write_file call, i.e. the turn that emits submit_plan) is held behind a
@@ -100,37 +99,19 @@ export const approvalOverlayFocusScenario = {
 
     releaseSubmitPlanTurn();
 
-    // Let the approval arrive behind the overlay, then confirm the overlay is
-    // still on screen (it must not be dismissed or repainted away).
-    await runtime.sleep(3_000);
-    const withApproval = stripAnsi(terminal.serialize().view);
-    if (!/Switch model pack/i.test(withApproval)) {
-      throw new Error(`Expected the /models overlay to remain open when the approval arrived:\n${withApproval}`);
-    }
-
-    // Symptom 1: arrow keys must still drive the overlay's selection, not the
-    // hidden approval underneath it. Pre-fix, focus was stolen by the approval
-    // so the selector highlight never moved.
-    // First pin the starting highlight so the "gone" check below cannot pass
-    // vacuously. Note this makes the scenario row-sensitive: in the harness
-    // environment no provider pack precedes Custom, so Custom is row one; a
-    // local run with provider keys detected would fail loudly here rather
-    // than pass vacuously below.
-    await runtime.waitForScreenText(/→\s+Custom\s/i, terminal, 5_000);
-    terminal.write('\u001b[B');
-    // Assert the highlight left the first row rather than naming the landing
-    // row.
-    await waitForScreenGone(terminal, /→\s+Custom\s/i, 5_000);
-
-    // Escape must close the overlay. Pre-fix, focus was stolen by the hidden
-    // approval, so Escape never reaches the overlay and it stays up (deadlock).
-    terminal.write('\u001b');
-    await waitForScreenGone(terminal, /Switch model pack/i, 5_000);
-
-    // With the overlay gone the pending approval takes focus; Enter approves.
+    // The approval's choices open in the prompt slot on top of the menu (like a submenu): they take the keys
+    // right away, and the menu underneath stays open for after.
     await runtime.waitForScreenText(/Approve\s+switch to Build mode and pursue this plan as a goal/i, terminal, 10_000);
     terminal.write('\r');
     await runtime.waitForScreenText(/✓\s+Approved/i, terminal, 10_000);
+
+    // The /models menu comes back and still works: arrow keys move its selection and Escape closes it
+    // (pre-#21139 the approval stole focus and deadlocked the menu).
+    await runtime.waitForScreenText(/→\s+Custom\s/i, terminal, 10_000);
+    terminal.write('\u001b[B');
+    await waitForScreenGone(terminal, /→\s+Custom\s/i, 5_000);
+    terminal.write('\u001b');
+    await waitForScreenGone(terminal, /Switch model pack/i, 5_000);
 
     await runtime.sleep(500);
     terminal.keyCtrlC();

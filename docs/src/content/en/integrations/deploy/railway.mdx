@@ -1,0 +1,78 @@
+---
+title: "Railway | Deploy"
+description: "Deploy a Mastra server on Railway, keep agent memory in PostgreSQL, and run command tools in Railway Sandboxes."
+packages:
+  - "@mastra/deployer"
+  - "@mastra/pg"
+  - "@mastra/railway"
+---
+
+# Railway
+
+You can deploy Mastra's standalone Node.js server as a Railway service. Add PostgreSQL in the same environment to keep conversation history across redeploys, and use Railway Sandboxes when agent tools need to run shell commands or work with files. See the [Mastra server guide](/docs/deployment/mastra-server).
+
+## Deploy the server
+
+Start with a Mastra project in a GitHub repository. Add these scripts to its `package.json`:
+
+```json title="package.json"
+{
+  "scripts": {
+    "build": "mastra build",
+    "start": "node .mastra/output/index.mjs"
+  }
+}
+```
+
+1. Create a [Railway service from the repository](https://docs.railway.com/quick-start?utm_medium=integration\&utm_source=docs\&utm_campaign=mastra). If the Mastra app is in a subdirectory, set the service's root directory to the folder containing its `package.json`. Railpack uses the project's scripts to build and start the server.
+1. Set your model provider credentials in the service's **Variables** tab. The Mastra server reads Railway's `PORT` environment variable and listens on all interfaces by default. A `server.port` in your Mastra config takes precedence over `PORT` and a `server.host` changes the bind address, so remove both or set `port: Number(process.env.PORT)`. Also don't set `MASTRA_HOST` to `localhost`.
+1. Set the health check path to `/health`. If clients outside Railway need to call the API, configure [Mastra authentication](/docs/auth/overview) and generate a public domain in the service's networking settings.
+
+## Verify the deployment
+
+Railway marks a deployment active only after `/health` returns `200`, so an active deployment in the dashboard confirms that the server started. See [Railway's health check documentation](https://docs.railway.com/deployments/healthchecks?utm_medium=integration\&utm_source=docs\&utm_campaign=mastra).
+
+If the service has a public domain, call the health check and the agents endpoint:
+
+```bash
+curl https://<your-domain>/health
+curl https://<your-domain>/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID, one entry for each agent registered on your `Mastra` instance. If you configured authentication, add your credentials to the second request, for example an `Authorization: Bearer <token>` header.
+
+## Store agent memory in PostgreSQL
+
+Add [PostgreSQL](https://docs.railway.com/databases/postgresql?utm_medium=integration\&utm_source=docs\&utm_campaign=mastra) to the same Railway environment. Set `DATABASE_URL` on the Mastra service to `${{Postgres.DATABASE_URL}}`, using the database service's actual name. Install `@mastra/pg` and register a `PostgresStore` on your `Mastra` instance with that connection string:
+
+```bash npm2yarn
+npm install @mastra/pg
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
+
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+})
+```
+
+To verify persistence, send the agent a message, redeploy the service, and continue the conversation with the same thread and resource IDs. See [Mastra memory](/docs/memory/overview).
+
+For semantic recall, use the [pgvector template](https://railway.com/deploy/pgvector-postgresql?utm_medium=integration\&utm_source=docs\&utm_campaign=mastra). Reference its `DATABASE_URL_PRIVATE` variable and run `CREATE EXTENSION IF NOT EXISTS vector;` in the application database. Configure `PgVector` and an embedding model alongside `PostgresStore` so Mastra can retrieve older messages by meaning. See [semantic recall](/docs/memory/semantic-recall).
+
+## Run agent tools in a sandbox
+
+Install `@mastra/railway`:
+
+```bash npm2yarn
+npm install @mastra/railway
+```
+
+Configure a Mastra `Workspace` with `RailwaySandbox`. Create a Railway project token scoped to the environment that will run the sandboxes and set it as `RAILWAY_TOKEN` on the Mastra service. Set `RAILWAY_ENVIRONMENT_ID` to the ID of that environment. Leave `RAILWAY_API_TOKEN` unset and don't pass `token` to the `RailwaySandbox` constructor, because those take an account or workspace token.
+
+For example, a support tool can parse a ticket export in its own VM, return grouped issues and ticket IDs to the agent, and destroy the workspace after returning the result. Keep any report your application needs before cleanup. See the [Railway sandbox integration](/integrations/sandboxes/railway) for setup and lifecycle options.

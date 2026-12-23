@@ -1,26 +1,20 @@
 // @vitest-environment jsdom
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { AgentRunsCard } from '../agent-runs-card';
+import { AgentRuns } from './fixtures/hosts/agent-runs';
 import { pendingMetrics, pickView, renderInMetrics, seedMetrics } from './metrics-msw';
 
 describe('AgentRunsCard', () => {
   it('shows its title while the data loads', () => {
     pendingMetrics();
-    renderInMetrics(<AgentRunsCard />);
+    renderInMetrics(<AgentRuns />);
     expect(screen.getByText('Agent runs')).toBeDefined();
     expect(screen.queryByText('10')).toBeNull();
   });
 
-  it('shows the run count once loaded', async () => {
-    seedMetrics();
-    renderInMetrics(<AgentRunsCard />);
-    expect(await screen.findByText('10')).toBeDefined();
-  });
-
   it('switches to the share of runs that failed from its title', async () => {
     seedMetrics();
-    renderInMetrics(<AgentRunsCard />);
+    renderInMetrics(<AgentRuns />);
     expect(await screen.findByText('10')).toBeDefined();
     await pickView('Agent runs', 'Failure rate');
     // 2 of 10 runs, one `error` and one `failed`.

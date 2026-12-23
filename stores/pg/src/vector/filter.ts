@@ -61,7 +61,8 @@ export class PGFilterTranslator extends BaseFilterTranslator<PGVectorFilter> {
     const withPath = (result: any) => (currentPath ? { [currentPath]: result } : result);
 
     // Handle primitives
-    if (this.isPrimitive(node)) {
+    // A Date has no own keys, so the object branch below would drop it from the filter.
+    if (this.isPrimitive(node) || node instanceof Date) {
       return withPath({ $eq: this.normalizeComparisonValue(node) });
     }
 
@@ -102,9 +103,10 @@ export class PGFilterTranslator extends BaseFilterTranslator<PGVectorFilter> {
       } else if (this.isOperator(key)) {
         if (this.isArrayOperator(key) && !Array.isArray(value) && key !== '$elemMatch') {
           result[key] = [value];
-        } else if (this.isBasicOperator(key) && Array.isArray(value)) {
-          result[key] = JSON.stringify(value);
         } else {
+          // Arrays/objects are passed through untouched so the SQL layer can
+          // compare them as JSONB (deep equality). Stringifying here would make
+          // `$eq: [1, 2]` match the text `'[1,2]'` instead of the array value.
           result[key] = value;
         }
       } else if (typeof value === 'object' && value !== null) {

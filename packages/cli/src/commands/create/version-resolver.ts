@@ -31,11 +31,23 @@ export async function resolveMastraPackageVersions(
 
 const NPM_VIEW_TIMEOUT_MS = 15_000;
 
+function npmRegistryEnv(): NodeJS.ProcessEnv | undefined {
+  const pnpmRegistry = process.env.pnpm_config_registry || process.env.PNPM_CONFIG_REGISTRY;
+  if (!pnpmRegistry) return undefined;
+  return {
+    ...process.env,
+    npm_config_registry: pnpmRegistry,
+    NPM_CONFIG_REGISTRY: pnpmRegistry,
+  };
+}
+
 async function resolveSinglePackageVersion(packageName: string, versionTag: string): Promise<string | undefined> {
   let stdout: string;
+  const env = npmRegistryEnv();
   try {
     const { stdout: output } = await execa('npm', ['view', packageName, `dist-tags.${versionTag}`], {
       timeout: NPM_VIEW_TIMEOUT_MS,
+      ...(env ? { env } : {}),
     });
     stdout = output;
   } catch {

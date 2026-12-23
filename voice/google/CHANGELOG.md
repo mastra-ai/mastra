@@ -1,5 +1,19 @@
 # @mastra/voice-google
 
+## 0.14.7
+
+### Patch Changes
+
+- dependencies updates: ([#29115](https://github.com/mastra-ai/mastra/pull/29115))
+  - Updated dependency [`@google-cloud/speech@^8.2.1` ↗︎](https://www.npmjs.com/package/@google-cloud/speech/v/8.2.1) (from `^7.5.0`, in `dependencies`)
+
+## 0.14.7-alpha.0
+
+### Patch Changes
+
+- dependencies updates: ([#29115](https://github.com/mastra-ai/mastra/pull/29115))
+  - Updated dependency [`@google-cloud/speech@^8.2.1` ↗︎](https://www.npmjs.com/package/@google-cloud/speech/v/8.2.1) (from `^7.5.0`, in `dependencies`)
+
 ## 0.14.6
 
 ### Patch Changes

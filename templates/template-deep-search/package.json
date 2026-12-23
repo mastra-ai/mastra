@@ -24,7 +24,7 @@
     "@mastra/memory": "latest",
     "@mastra/observability": "latest",
     "exa-js": "^2.0.12",
-    "zod": "^4.3.5"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.7",

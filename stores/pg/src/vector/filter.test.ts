@@ -70,12 +70,29 @@ describe('PGFilterTranslator', () => {
       });
     });
 
-    it('translates arrays to JSON for basic operators', () => {
+    it('preserves arrays for basic operators as JSONB operands', () => {
+      // Arrays/objects must stay structured so the SQL layer can compare them
+      // against JSONB with the correct type instead of stringifying them.
       expect(translator.translate({ field: { $eq: ['a', 'b'] } })).toEqual({
-        field: { $eq: JSON.stringify(['a', 'b']) },
+        field: { $eq: ['a', 'b'] },
       });
       expect(translator.translate({ field: { $ne: ['a', 'b'] } })).toEqual({
-        field: { $ne: JSON.stringify(['a', 'b']) },
+        field: { $ne: ['a', 'b'] },
+      });
+    });
+
+    it('preserves empty objects and mixed membership operands as structured values', () => {
+      // `$eq` only accepts the empty object at the type level (`EmptyObject`),
+      // and the SQL layer compares it with JSONB deep equality, so it must not be
+      // stringified during translation.
+      expect(translator.translate({ field: { $eq: {} } })).toEqual({
+        field: { $eq: {} },
+      });
+      expect(translator.translate({ field: { $in: ['a', 1, {}] } })).toEqual({
+        field: { $in: ['a', 1, {}] },
+      });
+      expect(translator.translate({ field: { $nin: [false, 'false'] } })).toEqual({
+        field: { $nin: [false, 'false'] },
       });
     });
 
@@ -962,6 +979,22 @@ describe('PGFilterTranslator', () => {
           field: { $options: 'i' },
         }),
       ).toThrow();
+    });
+  });
+
+  describe('a Date given directly as the value (#33839)', () => {
+    const date = new Date('2024-01-02T03:04:05.000Z');
+    const iso = '2024-01-02T03:04:05.000Z';
+
+    it('keeps the date condition', () => {
+      expect(translator.translate({ createdAt: date })).toEqual({ createdAt: { $eq: iso } });
+    });
+
+    it('keeps the date condition next to other conditions', () => {
+      expect(translator.translate({ createdAt: date, k: 1 })).toEqual({
+        createdAt: { $eq: iso },
+        k: { $eq: 1 },
+      });
     });
   });
 });

@@ -178,7 +178,7 @@ export class PrecomputeEmbeddingsCommand {
           spinner.text = `${progress} ${questionId}: embedding batch ${batchNum}/${totalBatches} (${batch.length} items)`;
 
           const { embeddings } = await embedMany({
-            model: fastembed.small,
+            model: fastembed.smallV2,
             values: batch.map(l => l.line),
           });
 
@@ -226,7 +226,7 @@ export class PrecomputeEmbeddingsCommand {
             } else {
               // Embed the question
               const { embeddings } = await embedMany({
-                model: fastembed.small,
+                model: fastembed.smallV2,
                 values: [q],
               });
               try {

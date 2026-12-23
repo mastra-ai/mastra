@@ -18,7 +18,8 @@ import {
 
 /**
  * The fields the trace filter bar offers: time range, trace fields, and discovered metadata. The
- * suggestions come from the host (Studio: `useTracesFilterSuggestionsQuery`). A list the host leaves
+ * suggestions come from the host (`useTraceFilterSuggestions` from `@mastra/react/hooks/traces`, with
+ * `useTracesFilterSuggestionsRequest(…)`). A list the host leaves
  * out makes its field take free text (`Primitive name`, `Environment`); without `resolveValues`, the
  * span, score and feedback fields take free text too.
  */

@@ -38,24 +38,49 @@ function asToken(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+/** The PAT configured for `kind`, or null when the settings row is absent or
+ * carries no token. `reviewer` falls back to the worker token so review
+ * sessions still authenticate when no dedicated reviewer token is configured.
+ * A storage failure propagates to the caller. */
+async function readGithubPat(
+  getStorage: () => GithubSubscriptionStorage,
+  orgId: string,
+  kind: GithubPatKind,
+): Promise<string | null> {
+  const settings = (await getStorage().settings.get(orgId, PAT_SETTINGS_USER_ID)) as GithubOrgSettings | null;
+  if (!settings) return null;
+  if (kind === 'reviewer') return asToken(settings.reviewerPat) ?? asToken(settings.pat);
+  return asToken(settings.pat);
+}
+
 /** The PAT to install for `kind`, or null. `reviewer` falls back to the
  * worker token so review sessions still authenticate when no dedicated
  * reviewer token is configured. Fail-soft: storage errors (e.g. integration
  * storage not initialized in a partial test harness) read as "no PAT
- * configured" so token minting still works. */
+ * configured" so token minting still works. Callers that must not fall back
+ * to a different credential use `getGithubPatStrict` instead. */
 export async function getGithubPat(
   getStorage: () => GithubSubscriptionStorage,
   orgId: string,
   kind: GithubPatKind = 'default',
 ): Promise<string | null> {
   try {
-    const settings = (await getStorage().settings.get(orgId, PAT_SETTINGS_USER_ID)) as GithubOrgSettings | null;
-    if (!settings) return null;
-    if (kind === 'reviewer') return asToken(settings.reviewerPat) ?? asToken(settings.pat);
-    return asToken(settings.pat);
+    return await readGithubPat(getStorage, orgId, kind);
   } catch {
     return null;
   }
+}
+
+/** The same PAT selection as `getGithubPat`, but strict: a storage failure
+ * rejects instead of reading as "no PAT configured". For callers where a
+ * failed read must not silently fall back to another credential — the
+ * brokered review verdict, which would otherwise be published as the App. */
+export async function getGithubPatStrict(
+  getStorage: () => GithubSubscriptionStorage,
+  orgId: string,
+  kind: GithubPatKind = 'default',
+): Promise<string | null> {
+  return readGithubPat(getStorage, orgId, kind);
 }
 
 /** Which tokens are configured, without fallback semantics — feeds the

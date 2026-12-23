@@ -1,8 +1,8 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
+
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -20,6 +20,7 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
@@ -34,8 +35,8 @@ import {
   GitLabApiError,
 } from './api.js';
 import type { GitLabIssue, GitLabMergeRequest, GitLabNote, GitLabProject } from './api.js';
-import { resolveGitLabRules } from './default-rules.js';
-import type { GitLabEventRules, GitLabRuleOverrides } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
+import type { GitLabEventRules } from './default-rules.js';
 import { gitlabIntakeLookup } from './intake-lookup.js';
 import { attachGitLabReconciler } from './reconciler.js';
 import { gitlabReconciliationInterval } from './reconciliation-config.js';
@@ -121,8 +122,8 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   readonly #currentUsernames = new Map<string, Promise<string>>();
   readonly rules: GitLabEventRules;
 
-  constructor(rules?: GitLabRuleOverrides) {
-    this.rules = resolveGitLabRules(rules);
+  constructor() {
+    this.rules = defaultGitLabRules;
   }
 
   readonly intake: Intake = {
@@ -745,7 +746,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
 export type GitLabAccessTokenType = 'personal' | 'group';
 
 export interface GitLabIntegrationConfig {
-  rules?: GitLabRuleOverrides;
   accessToken?: string;
   /** Defaults to `personal`; both token types authenticate identically but have different resource reach. */
   accessTokenType?: GitLabAccessTokenType;
@@ -764,7 +764,8 @@ export class GitLabIntegration extends GitLabIntegrationBase {
   readonly #context: GitLabConnectionContext;
 
   constructor(config: GitLabIntegrationConfig = {}) {
-    super(config.rules);
+    assertNoRuleOverrides('GitLabIntegration', config);
+    super();
     const accessToken = config.accessToken?.trim() || process.env.GITLAB_ACCESS_TOKEN?.trim();
     if (!accessToken) {
       throw new Error('GitLabIntegration: missing required GITLAB_ACCESS_TOKEN.');

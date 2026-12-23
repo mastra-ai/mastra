@@ -71,6 +71,11 @@ export interface ThreadListItemProps {
   deleteLabel?: string;
   /** Trailing controls (e.g. a menu trigger) shown on hover/focus, and kept visible while a popup they own is open. */
   actions?: ReactNode;
+  /**
+   * The item stacks more than one line (a name over its status and time): it grows with its content instead of
+   * keeping the one-line control height.
+   */
+  multiline?: boolean;
   className?: string;
   children: ReactNode;
 }
@@ -84,6 +89,7 @@ export const ThreadListItem = ({
   onDelete,
   deleteLabel = 'delete',
   actions,
+  multiline,
   className,
   children,
 }: ThreadListItemProps) => {
@@ -95,8 +101,10 @@ export const ThreadListItem = ({
         variant="ghost"
         className={cn(
           'w-full min-w-0 justify-start rounded-xl px-3 text-left',
-          (onDelete || actions) && 'pr-9',
+          // Room for the trailing button: its 28px with 4px on each side.
+          (onDelete || actions) && 'pr-[calc(var(--spacing-control-sm)+--spacing(2))]',
           isActive && 'bg-fill-hover text-foreground',
+          multiline && 'h-auto min-h-0 items-stretch py-1',
           className,
         )}
       >

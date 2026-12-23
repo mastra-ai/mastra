@@ -58,6 +58,14 @@ export class ObservationTurn {
    */
   drainedPartKeys = new Map<string, Set<string>>();
 
+  /**
+   * Observed messages post-observation cleanup kept in the prompt to honour the retention floor,
+   * with the record's `lastObservedAt` at that time. Later steps keep them until something new is
+   * observed; until then the observed cursor would otherwise remove them.
+   * @internal
+   */
+  floorRetained?: { ids: string[]; lastObservedAt?: number };
+
   /** Memory context provider — set via start(). Used by steps for beforeBuffer persistence. */
   memory?: MemoryContextProvider;
 
@@ -90,7 +98,8 @@ export class ObservationTurn {
   /** Processor-provided hooks for turn/step lifecycle integration. */
   readonly hooks: ObservationTurnHooks;
 
-  readonly abortSignal?: AbortSignal;
+  /** The current call's abort signal. A durable resume continues the turn under a new call, so the processor updates it before each step. */
+  abortSignal?: AbortSignal;
 
   constructor(opts: {
     abortSignal?: AbortSignal;
@@ -242,6 +251,7 @@ export class ObservationTurn {
         this.threadId,
         this.resourceId,
         idsMarkedForResave(messageList, [...unsavedInput, ...unsavedOutput]),
+        unsavedOutput.map(message => message.id),
       );
     }
 

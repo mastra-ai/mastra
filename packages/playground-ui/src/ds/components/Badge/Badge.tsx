@@ -1,14 +1,15 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 
 import { Icon } from '../../icons/Icon';
 import { productColors, productSubtleColors } from '../ProductAvatar/product-identity';
 import { transitions } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
-export type BadgeEmphasis = 'strong' | 'subtle';
+export type BadgeEmphasis = 'strong' | 'subtle' | 'outline';
 export type BadgeIndicator = 'dot' | 'pulse';
+export type BadgeShape = 'rounded' | 'pill';
 
-type BadgeToneStyles = Record<BadgeEmphasis, string> & { indicator: string };
+type BadgeToneStyles = Record<Exclude<BadgeEmphasis, 'outline'>, string> & { indicator: string };
 
 const green = {
   strong: 'bg-badge-green-strong text-badge-green-foreground',
@@ -107,21 +108,41 @@ const badgeToneStyles = {
 
 export type BadgeVariant = keyof typeof badgeToneStyles;
 
+/**
+ * `outline` has no fill: a hairline rim around the tone's ink, for quiet metadata beside filled badges (a card's
+ * labels, the other places it sits). A neutral one takes the muted ink, like the text around it.
+ */
+function emphasisStyle(variant: BadgeVariant, emphasis: BadgeEmphasis): string {
+  if (emphasis !== 'outline') return cn('shadow-inset', badgeToneStyles[variant][emphasis]);
+  return cn(
+    variant === 'neutral' ? 'text-muted-foreground' : badgeToneStyles[variant].subtle,
+    'border border-border bg-transparent',
+  );
+}
+
+const shapeStyles = {
+  rounded: 'rounded-[7px]',
+  pill: 'rounded-full',
+} satisfies Record<BadgeShape, string>;
+
 const badgeSizeStyles = {
   xs: {
     badge: 'h-[18px] gap-0.5 text-meta',
+    wrapped: 'h-auto min-h-[18px]',
     withoutLeadingVisual: 'px-1.5',
     withLeadingVisual: 'pl-1 pr-1.5',
     indicator: 'size-1',
   },
   sm: {
     badge: 'h-5 gap-1 text-meta',
+    wrapped: 'h-auto min-h-5',
     withoutLeadingVisual: 'px-1.5',
     withLeadingVisual: 'px-1.5',
     indicator: 'size-1',
   },
   md: {
     badge: 'h-5 gap-1 text-column tracking-normal',
+    wrapped: 'h-auto min-h-5',
     withoutLeadingVisual: 'px-2',
     withLeadingVisual: 'pl-1.5 pr-2',
     indicator: 'size-1.5',
@@ -137,6 +158,19 @@ export type BadgeProps = HTMLAttributes<HTMLSpanElement> &
     variant?: BadgeVariant;
     emphasis?: BadgeEmphasis;
     size?: BadgeSize;
+    /** `rounded` (default) is a tag; `pill` has round ends, for a count, a place or a label chip. */
+    shape?: BadgeShape;
+    /**
+     * Colour of the `indicator` dot when it isn't the tone's: a user-defined label's own colour, any CSS colour.
+     * Sets the badge's `--badge-dot`, which the dot paints with.
+     */
+    dotColor?: string;
+    /** Gives every digit the same width, so a count or a version holds still as it changes. */
+    numeric?: boolean;
+    /** Lets a long value break onto more lines, the badge growing to fit it, instead of running past its row. */
+    wrap?: boolean;
+    /** The badge is the face of a control around it (a copy chip): it tints while hovered, like a button. */
+    interactive?: boolean;
     children?: ReactNode;
   };
 
@@ -146,7 +180,13 @@ export const Badge = ({
   variant = 'neutral',
   emphasis = 'strong',
   size = 'md',
+  shape = 'rounded',
+  dotColor,
+  numeric,
+  wrap,
+  interactive,
   className,
+  style,
   children,
   ...props
 }: BadgeProps) => {
@@ -158,14 +198,19 @@ export const Badge = ({
   return (
     <span
       className={cn(
-        'inline-flex w-fit max-w-full shrink-0 items-center rounded-[7px]',
-        'shadow-inset',
-        badgeToneStyles[variant][emphasis],
+        // A badge keeps the case it was written in, also inside an uppercase heading.
+        'inline-flex w-fit max-w-full shrink-0 items-center normal-case',
+        shapeStyles[shape],
+        emphasisStyle(variant, emphasis),
         sizeStyles.badge,
         paddingClass,
         transitions.colors,
+        numeric && 'tabular-nums',
+        wrap && cn(sizeStyles.wrapped, 'wrap-anywhere whitespace-normal'),
+        interactive && 'state-layer',
         className,
       )}
+      style={dotColor ? ({ ...style, '--badge-dot': dotColor } as CSSProperties) : style}
       {...props}
     >
       {indicator !== undefined ? (
@@ -173,7 +218,7 @@ export const Badge = ({
           aria-hidden="true"
           className={cn(
             'shrink-0 rounded-full',
-            badgeToneStyles[variant].indicator,
+            dotColor ? 'bg-(--badge-dot)' : badgeToneStyles[variant].indicator,
             sizeStyles.indicator,
             indicator === 'pulse' && 'motion-safe:animate-pulse motion-reduce:animate-none',
           )}

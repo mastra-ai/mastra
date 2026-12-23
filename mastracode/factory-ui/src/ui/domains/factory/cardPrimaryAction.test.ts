@@ -5,11 +5,15 @@ import {
   shipBoard,
   workBoardInfo as work,
 } from '../../../../e2e/ui/board-catalog';
-import { boardCardState } from './boardCardState';
-import { cardActions, cardMoves, cardPrimaryAction, resumeStage } from './cardPrimaryAction';
-import type { CardAction, CardMove } from './cardPrimaryAction';
-import type { WorkItem, WorkItemSessionRef } from './services/workItems';
-import type { WorkItemSourceRow } from '@mastra/factory/storage/domains/work-items/work-item-schema';
+import {
+  boardCardState,
+  cardActions,
+  cardMoves,
+  cardPrimaryAction,
+  resumeStage,
+} from '@mastra/playground-ui/domains/factory';
+import type { CardAction, CardMove } from '@mastra/playground-ui/domains/factory';
+import type { WorkItem, WorkItemSessionRef, WorkItemSourceRow } from '@internal/factory-contract';
 
 const investigate: CardMove = { label: 'Investigate', role: 'triage', stage: 'triage' };
 const plan: CardMove = { label: 'Plan', role: 'work', stage: 'planning' };

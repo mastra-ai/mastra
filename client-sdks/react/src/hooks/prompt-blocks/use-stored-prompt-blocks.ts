@@ -10,6 +10,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraMutationOptions, MastraQueryOptions } from '../shared/query-options';
+import { promptBlockWriteKey } from './use-prompt-block-write-pending';
 
 export const useStoredPromptBlocks = <TData = ListStoredPromptBlocksResponse>({
   requestContext,
@@ -79,6 +80,7 @@ export const useStoredPromptBlockMutations = ({
   });
 
   const updateMutation = useMutation({
+    mutationKey: promptBlockWriteKey(blockId),
     mutationFn: (params: UpdateStoredPromptBlockParams) => {
       if (!blockId) throw new Error('blockId is required for update');
       return client.getStoredPromptBlock(blockId).update(params, requestContext);

@@ -9,7 +9,6 @@ import {
 } from '../../components/__tests__/fixtures/experiment-results';
 import {
   getMissingTextNotice,
-  getOptionalResultColumns,
   getResultErrorMessage,
   getResultOutputPreview,
   getResultOutputText,
@@ -20,6 +19,14 @@ describe('getResultOutputText', () => {
   describe('when the result is an agent result with text', () => {
     it('returns the text', () => {
       expect(getResultOutputText(agentMarkdownResult)).toBe('# Title\n\n**bold**');
+    });
+  });
+
+  describe('when the result is an agent-controller result', () => {
+    it('returns the session text, in the list too', () => {
+      const result = { targetType: 'agent-controller' as const, output: { text: 'Fixed it.' } };
+      expect(getResultOutputText(result)).toBe('Fixed it.');
+      expect(getResultOutputPreview(result)).toBe('Fixed it.');
     });
   });
 
@@ -64,23 +71,6 @@ describe('getResultErrorMessage', () => {
   describe('when the result succeeded', () => {
     it('returns undefined', () => {
       expect(getResultErrorMessage(agentMarkdownResult)).toBeUndefined();
-    });
-  });
-});
-
-describe('getOptionalResultColumns', () => {
-  describe('when results include agent text and errors', () => {
-    it('returns output and error columns', () => {
-      expect(getOptionalResultColumns([agentMarkdownResult, agentFailedResult]).map(c => c.name)).toEqual([
-        'output',
-        'error',
-      ]);
-    });
-  });
-
-  describe('when no result has output text or errors', () => {
-    it('returns no columns', () => {
-      expect(getOptionalResultColumns([workflowResult])).toEqual([]);
     });
   });
 });

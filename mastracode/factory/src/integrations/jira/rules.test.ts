@@ -1,13 +1,13 @@
+import { FACTORY_JIRA_EVENTS } from '@internal/factory-contract';
+import type { FactoryJiraEventName, FactoryJiraRuleContext, FactoryRuleItemContext } from '@internal/factory-contract';
 import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../boards/index.js';
 import { createTestBoard } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import { FACTORY_JIRA_EVENTS } from '../../rules/types.js';
-import type { FactoryJiraEventName, FactoryJiraRuleContext, FactoryRuleItemContext } from '../../rules/types.js';
 import { createFactoryStorageForTests, demoteCardsToLegacyForTests } from '../../storage/test-utils.js';
-import { resolveJiraRules } from './default-rules.js';
-import type { JiraRuleOverrides } from './default-rules.js';
+import { defaultJiraRules } from './default-rules.js';
+import type { JiraEventRules } from './default-rules.js';
 import { JiraRules } from './rules.js';
 
 const issue = {
@@ -27,7 +27,7 @@ const issue = {
   updatedAt: '2026-07-02T00:00:00Z',
 };
 
-async function setup(overrides?: JiraRuleOverrides, boards = createBoardRegistry()) {
+async function setup(overrides?: Partial<JiraEventRules>, boards = createBoardRegistry()) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({
     orgId: 'org-1',
@@ -40,7 +40,7 @@ async function setup(overrides?: JiraRuleOverrides, boards = createBoardRegistry
     storage: seeded.workItems,
     configVersion: 'factory-config-v1',
     boards,
-    jiraRules: resolveJiraRules(overrides),
+    jiraRules: { ...defaultJiraRules, ...overrides },
   });
   const dispatcher = new FactoryDecisionDispatcher({
     controller: {} as never,
@@ -315,7 +315,7 @@ describe('JiraRules', () => {
     });
   });
 
-  it.each(['completed', 'canceled'])('closes linked issues in state %s', async stateType => {
+  it.each(['completed', 'canceled'])("hands linked issues closed in state %s to the project's routes", async stateType => {
     const { project, service, workItems } = await setup();
     await workItems.upsert({
       orgId: 'org-1',
@@ -341,7 +341,7 @@ describe('JiraRules', () => {
       }),
     );
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { type: 'transition', stage: stateType === 'completed' ? 'done' : 'canceled' } },
+      { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: stateType } } },
     ]);
   });
 
@@ -448,10 +448,10 @@ describe('JiraRules and the shared board list', () => {
     ];
 
     for (const [event, delivery] of deliveries) {
-      const before = structuredClone(await workItems.listShared(scope));
       await service.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, issues: [delivery] });
       const after = await workItems.listShared(scope);
-      expect(after, `${event} wrote to the cached board list`).toEqual(before);
+      // Factory's own bookkeeping may update the card; the handler's edits to its copy never land.
+      expect(JSON.stringify(after), `${event} wrote to the cached board list`).not.toContain('mutated');
       const cached = new Set<unknown>(after);
       expect((seen.get(event) ?? []).some(item => cached.has(item.workItem))).toBe(false);
     }

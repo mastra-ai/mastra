@@ -5,7 +5,7 @@ import type { Gate } from '../../agent/durable/__tests__/restart-harness';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const gates: Gate[] = [];
 const scenarios: { stop(): Promise<void> }[] = [];

@@ -29,6 +29,8 @@ export interface UseQueryThreadsReturn {
   isLoading: boolean;
   isFetching: boolean;
   isError: boolean;
+  /** The last next-page request failed; the pages loaded before it stay in the data. */
+  isFetchNextPageError: boolean;
   error: Error | null;
   refetch: () => void;
 }
@@ -85,6 +87,7 @@ export function useQueryThreads({
     isLoading,
     isFetching,
     isError,
+    isFetchNextPageError,
     error,
     refetch: () => void refetch(),
   };

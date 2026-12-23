@@ -3,6 +3,7 @@ import type {
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
   KnowledgeImporterPage,
+  KnowledgeImporterRefusalRecord,
   KnowledgeImporterRunChangeRecord,
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStartResult,
@@ -22,6 +23,7 @@ interface State {
   runs: Map<string, KnowledgeImporterRunRecord>;
   flushes: Map<string, KnowledgeImporterFlushRecord>;
   changes: Map<string, { order: number; change: KnowledgeImporterRunChangeRecord }>;
+  refusals: Map<string, KnowledgeImporterRefusalRecord>;
   guard: KnowledgeImporterWriterGuard;
   order: number;
 }
@@ -33,6 +35,7 @@ const empty = (): State => ({
   runs: new Map(),
   flushes: new Map(),
   changes: new Map(),
+  refusals: new Map(),
   guard: { activePath: 'new', generation: 1, firstWriteAt: null },
   order: 0,
 });
@@ -123,6 +126,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     }
     for (const [k, flush] of this.#s.flushes) if (runs.has(flush.runId)) this.#s.flushes.delete(k);
     for (const [k, { change }] of this.#s.changes) if (runs.has(change.runId)) this.#s.changes.delete(k);
+    for (const [k, refusal] of this.#s.refusals) if (refusal.bindingId === id) this.#s.refusals.delete(k);
   }
 
   async startRun(input: {
@@ -233,19 +237,67 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const node = this.#s.nodes.get(key(bindingId, sourceId));
     return node ? structuredClone(node) : null;
   }
+  async getNodes(bindingId: string, sourceIds: string[]) {
+    return [...new Set(sourceIds)].flatMap(sourceId => {
+      const node = this.#s.nodes.get(key(bindingId, sourceId));
+      return node ? [structuredClone(node)] : [];
+    });
+  }
   async getNodeByPage(pageId: string) {
     const node = [...this.#s.nodes.values()].find(n => n.pageId === pageId);
     return node ? structuredClone(node) : null;
+  }
+  async getNodesByPages(pageIds: string[]) {
+    const pages = new Set(pageIds);
+    return [...this.#s.nodes.values()].filter(n => pages.has(n.pageId)).map(n => structuredClone(n));
   }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     const owner = [...this.#s.nodes.values()].find(n => n.pageId === node.pageId);
     if (owner && (owner.bindingId !== node.bindingId || owner.sourceId !== node.sourceId)) {
       throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`);
     }
-    this.#s.nodes.set(key(node.bindingId, node.sourceId), structuredClone({ ...node, updatedAt: new Date() }));
+    this.#s.nodes.set(
+      key(node.bindingId, node.sourceId),
+      structuredClone({
+        ...node,
+        template: node.template ?? null,
+        fingerprint: node.fingerprint ?? null,
+        bodyHash: node.bodyHash ?? null,
+        updatedAt: new Date(),
+      }),
+    );
   }
   async deleteNode(bindingId: string, sourceId: string) {
     this.#s.nodes.delete(key(bindingId, sourceId));
+  }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    const next = new Map(this.#s.nodes);
+    for (const d of input.deletes) next.delete(key(d.bindingId, d.sourceId));
+    const updatedAt = new Date();
+    for (const node of input.saves) {
+      next.set(
+        key(node.bindingId, node.sourceId),
+        structuredClone({
+          ...node,
+          template: node.template ?? null,
+          fingerprint: node.fingerprint ?? null,
+          bodyHash: node.bodyHash ?? null,
+          updatedAt,
+        }),
+      );
+    }
+    const byPage = new Map<string, string>();
+    for (const [k, node] of next) {
+      const other = byPage.get(node.pageId);
+      if (other !== undefined && other !== k) {
+        throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`);
+      }
+      byPage.set(node.pageId, k);
+    }
+    this.#s.nodes = next;
   }
   async listNodes(
     bindingId: string,
@@ -307,6 +359,56 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     const id = key(change.runId, change.sourceId);
     const order = this.#s.changes.get(id)?.order ?? ++this.#s.order;
     this.#s.changes.set(id, { order, change: structuredClone(change) });
+  }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    for (const change of changes) await this.recordRunChange(change);
+  }
+  async recordRefusals(input: Parameters<NonNullable<KnowledgeImportersStorage['recordRefusals']>>[0]) {
+    const at = new Date();
+    const refusalKey = (sourceId: string, externalId: string | null) =>
+      key(input.bindingId, sourceId, externalId ?? '');
+    const refused = new Set(input.refused.map(r => refusalKey(r.sourceId, r.externalId)));
+    for (const r of input.refused) {
+      const k = refusalKey(r.sourceId, r.externalId);
+      const prior = this.#s.refusals.get(k);
+      this.#s.refusals.set(k, {
+        bindingId: input.bindingId,
+        importer: input.importer,
+        runId: input.runId,
+        sourceId: r.sourceId,
+        externalId: r.externalId,
+        reason: r.reason,
+        field: prior?.field === 'sequence' ? prior.field : r.field,
+        firstRefusedAt: prior?.firstRefusedAt ?? at,
+        refusedAt: at,
+      });
+    }
+    for (const a of input.accepted) {
+      const k = refusalKey(a.sourceId, a.externalId);
+      if (a.externalId === null && !a.declared && !a.removed && this.#s.refusals.get(k)?.field === 'sequence') continue;
+      if (!refused.has(k)) this.#s.refusals.delete(k);
+    }
+  }
+  async listRefusals(
+    bindingId: string,
+    options: Parameters<NonNullable<KnowledgeImportersStorage['listRefusals']>>[1] = {},
+  ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>> {
+    const limit = options.limit ?? 100;
+    const after = options.after === undefined ? undefined : (JSON.parse(options.after) as [string, string]);
+    const compare = (a: [string, string], b: [string, string]) => byteOrder(a[0], b[0]) || byteOrder(a[1], b[1]);
+    const at = (r: KnowledgeImporterRefusalRecord): [string, string] => [r.sourceId, r.externalId ?? ''];
+    const rows = [...this.#s.refusals.values()]
+      .filter(
+        r =>
+          r.bindingId === bindingId &&
+          (!options.runId || r.runId === options.runId) &&
+          (!options.reason || r.reason === options.reason) &&
+          (!after || compare(at(r), after) > 0),
+      )
+      .sort((a, b) => compare(at(a), at(b)));
+    const items = rows.slice(0, limit).map(r => structuredClone(r));
+    const last = items[limit - 1];
+    return { items, next: rows.length > limit && last ? JSON.stringify(at(last)) : null };
   }
   async listRunChanges(
     runId: string,

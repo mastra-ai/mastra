@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraReactProvider } from '../../../mastra-react-provider';
 
 import { server } from '../../../test/msw-server';
@@ -19,6 +19,8 @@ import {
   experiment,
   manyResults,
   resultsResponse,
+  scoreRow,
+  scoresResponse,
   updatedResultResponse,
 } from './fixtures/dataset-review-items';
 
@@ -32,6 +34,10 @@ const makeWrapper = () => {
     </MastraReactProvider>
   );
 };
+
+beforeEach(() => {
+  server.use(http.get(`${BASE_URL}/api/scores/run/:experimentId`, () => HttpResponse.json(scoresResponse([]))));
+});
 
 afterEach(() => {
   cleanup();
@@ -188,6 +194,32 @@ describe('useReviewItems', () => {
       expect(item.id).toBe(RESULT_ID);
       expect(item.datasetId).toBe(DATASET_ID);
       expect(item.tags).toEqual(['hallucination']);
+    });
+  });
+
+  describe('when the experiment has scores', () => {
+    const itemScores = scoresResponse([scoreRow('accuracy', 0.5), scoreRow('tone', 1)]);
+
+    it('shows each review item the scores of its dataset item', async () => {
+      setupHandlers();
+      server.use(http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(itemScores)));
+
+      const { result } = renderHook(() => useReviewItems({ experimentId: EXPERIMENT_ID }), { wrapper: makeWrapper() });
+
+      await waitFor(() => expect(result.current.data).toHaveLength(1));
+      expect(result.current.data![0].scores).toEqual({ accuracy: 0.5, tone: 1 });
+    });
+
+    it('shows the scores on the pages of the review queue too', async () => {
+      servePagedResults({ [EXPERIMENT_ID]: manyResults(2, [0, 1]) });
+      server.use(http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(itemScores)));
+
+      const { result } = renderHook(() => useInfiniteReviewItems({ experiments: [experiment] }), {
+        wrapper: makeWrapper(),
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(result.current.data?.map(item => item.scores)).toEqual([{}, { accuracy: 0.5, tone: 1 }]);
     });
   });
 

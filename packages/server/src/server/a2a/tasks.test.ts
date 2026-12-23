@@ -1,8 +1,8 @@
-import type { Message, Task } from '@mastra/core/a2a';
+import type { Artifact, Message, Task, TaskArtifactUpdateEvent } from '@mastra/core/a2a';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryTaskStore } from './store';
-import { loadOrCreateTask } from './tasks';
+import { applyUpdateToTask, loadOrCreateTask } from './tasks';
 
 function createMessage(messageId: string, text: string): Message {
   return {
@@ -111,5 +111,107 @@ describe('loadOrCreateTask', () => {
 
     expect(task.history?.map(message => message.messageId)).toEqual(['message-1', 'message-2', 'message-3']);
     expect(taskStore.getVersion({ agentId, taskId })).toBe(3);
+  });
+});
+
+function createArtifact(overrides: Partial<Artifact> = {}): Artifact {
+  return {
+    name: 'response',
+    artifactId: 'response',
+    parts: [{ kind: 'text', text: 'initial' }],
+    ...overrides,
+  };
+}
+
+function appendUpdate(artifact: Artifact): TaskArtifactUpdateEvent {
+  return {
+    taskId: 'task-append',
+    contextId: 'context-append',
+    kind: 'artifact-update',
+    append: true,
+    artifact,
+  };
+}
+
+describe('applyUpdateToTask', () => {
+  it('appends parts, merges metadata, and preserves earlier snapshots', () => {
+    const task: Task = {
+      id: 'task-append',
+      contextId: 'context-append',
+      kind: 'task',
+      status: { state: 'working' },
+      artifacts: [
+        createArtifact({
+          description: 'initial',
+          metadata: { keep: 'yes', shared: 'old' },
+          parts: [{ kind: 'text', text: 'a' }],
+        }),
+      ],
+    };
+    const originalSnapshot = structuredClone(task);
+
+    const first = applyUpdateToTask(
+      task,
+      appendUpdate({
+        name: 'response',
+        artifactId: 'response',
+        description: 'first description',
+        metadata: { shared: 'new', added: 'first' },
+        parts: [{ kind: 'text', text: 'b' }],
+      }),
+    );
+    const firstSnapshot = structuredClone(first);
+
+    const second = applyUpdateToTask(
+      first,
+      appendUpdate({
+        name: 'response',
+        artifactId: 'response',
+        metadata: { later: 'second' },
+        parts: [{ kind: 'text', text: 'c' }],
+      }),
+    );
+
+    const [firstArtifact] = first.artifacts ?? [];
+    expect(firstArtifact.parts.map(part => (part.kind === 'text' ? part.text : part.kind))).toEqual(['a', 'b']);
+    expect(firstArtifact.metadata).toEqual({ keep: 'yes', shared: 'new', added: 'first' });
+    expect(firstArtifact.description).toBe('first description');
+
+    const [secondArtifact] = second.artifacts ?? [];
+    expect(secondArtifact.parts.map(part => (part.kind === 'text' ? part.text : part.kind))).toEqual(['a', 'b', 'c']);
+    expect(secondArtifact.metadata).toEqual({ keep: 'yes', shared: 'new', added: 'first', later: 'second' });
+    expect(secondArtifact.description).toBe('first description');
+
+    expect(task).toEqual(originalSnapshot);
+    expect(first).toEqual(firstSnapshot);
+  });
+
+  it('reuses the artifact already cloned with the task instead of re-serializing it', () => {
+    const task: Task = {
+      id: 'task-append',
+      contextId: 'context-append',
+      kind: 'task',
+      status: { state: 'working' },
+      artifacts: [createArtifact({ parts: [{ kind: 'text', text: 'a' }] })],
+    };
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let updated = task;
+    let stringifyCalls = 0;
+    let parseCalls = 0;
+    try {
+      updated = applyUpdateToTask(updated, appendUpdate(createArtifact({ parts: [{ kind: 'text', text: 'b' }] })));
+      updated = applyUpdateToTask(updated, appendUpdate(createArtifact({ parts: [{ kind: 'text', text: 'c' }] })));
+      stringifyCalls = stringifySpy.mock.calls.length;
+      parseCalls = parseSpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+      parseSpy.mockRestore();
+    }
+
+    expect(updated.artifacts?.[0].parts).toHaveLength(3);
+    expect(stringifyCalls).toBe(0);
+    expect(parseCalls).toBe(0);
   });
 });

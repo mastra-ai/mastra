@@ -12,7 +12,7 @@ import {
 import type { ControlSize } from '@/ds/primitives/control-size';
 
 const meta: Meta<typeof InputNumber> = {
-  title: 'Composite/InputNumber',
+  title: 'Design System/Composite/InputNumber',
   component: InputNumber,
   parameters: {
     layout: 'centered',

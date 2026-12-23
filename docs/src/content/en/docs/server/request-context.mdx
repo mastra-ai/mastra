@@ -187,7 +187,7 @@ export const supportAgent = new Agent({
       ? `You are helping ${user.name ?? user.id}. Be personable.`
       : 'You are a helpful assistant.',
   model: ({ user }) =>
-    user?.role === 'admin' ? '__GATEWAY_OPENAI_MODEL__' : '__GATEWAY_OPENAI_MODEL_MINI__',
+    user?.role === 'admin' ? '__ROUTER_OPENAI_MODEL__' : '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: ({ user }) => (user ? { accountTool } : {}),
 })
 ```
@@ -224,7 +224,7 @@ export const dynamicAgent = new Agent({
 
     return `${basePrompt} ${localeInstructions}`.trim()
   },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -251,7 +251,7 @@ export const registryAgent = new Agent({
 
     return prompt.content
   },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -436,7 +436,7 @@ export const validatedAgent = new Agent({
 
     return `You are helping user ${userId}`
   },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 

@@ -90,11 +90,7 @@ export async function completeAnthropicLogin(input: string, verifier: string): P
     throw new Error(`Token exchange failed: ${tokenResponse.status}`);
   }
 
-  const tokenData = (await tokenResponse.json()) as {
-    access_token: string;
-    refresh_token: string;
-    expires_in: number;
-  };
+  const tokenData = (await tokenResponse.json()) as AnthropicTokenResponse;
 
   // Calculate expiry time (current time + expires_in seconds - 5 min buffer)
   const expiresAt = Date.now() + tokenData.expires_in * 1000 - 5 * 60 * 1000;
@@ -103,6 +99,23 @@ export async function completeAnthropicLogin(input: string, verifier: string): P
     refresh: tokenData.refresh_token,
     access: tokenData.access_token,
     expires: expiresAt,
+    ...tokenAccount(tokenData),
+  };
+}
+
+interface AnthropicTokenResponse {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  account?: { uuid?: unknown; email_address?: unknown };
+}
+
+/** The Claude account a token belongs to, as the token response names it. */
+function tokenAccount(data: AnthropicTokenResponse): { accountId?: string; email?: string } {
+  const { uuid, email_address: email } = data.account ?? {};
+  return {
+    ...(typeof uuid === 'string' && uuid ? { accountId: uuid } : {}),
+    ...(typeof email === 'string' && email ? { email } : {}),
   };
 }
 
@@ -143,17 +156,18 @@ export async function refreshAnthropicToken(refreshToken: string): Promise<OAuth
     throw new Error(`Anthropic token refresh failed: ${response.status}`);
   }
 
-  const data = (await response.json()) as {
-    access_token: string;
-    refresh_token: string;
-    expires_in: number;
-  };
+  const data = (await response.json()) as AnthropicTokenResponse;
 
   return {
     refresh: data.refresh_token,
     access: data.access_token,
     expires: Date.now() + data.expires_in * 1000 - 5 * 60 * 1000,
+    ...tokenAccount(data),
   };
+}
+
+function anthropicAccountOwner(credentials: OAuthCredentials): string | undefined {
+  return typeof credentials.email === 'string' ? credentials.email : undefined;
 }
 
 export const anthropicOAuthProvider: OAuthProviderInterface = {
@@ -168,10 +182,27 @@ export const anthropicOAuthProvider: OAuthProviderInterface = {
   },
 
   async refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
-    return refreshAnthropicToken(credentials.refresh);
+    const { accountId, email } = credentials;
+    // A refresh that names no account keeps the one the sign-in named.
+    return {
+      ...(accountId !== undefined ? { accountId } : {}),
+      ...(email !== undefined ? { email } : {}),
+      ...(await refreshAnthropicToken(credentials.refresh)),
+    };
   },
 
   getApiKey(credentials: OAuthCredentials): string {
     return credentials.access;
+  },
+
+  getAccountLabel(credentials: OAuthCredentials): Promise<string | undefined> {
+    return Promise.resolve(anthropicAccountOwner(credentials));
+  },
+
+  getAccountOwner: anthropicAccountOwner,
+
+  /** The Claude account's uuid: stable across refreshes and sign-ins of one account. */
+  getAccountIdentity(credentials: OAuthCredentials): string | undefined {
+    return typeof credentials.accountId === 'string' ? credentials.accountId : undefined;
   },
 };

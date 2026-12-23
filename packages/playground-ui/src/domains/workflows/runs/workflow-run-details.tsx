@@ -37,7 +37,7 @@ export const WorkflowRunDetail = ({
     return (
       <div className="space-y-4 p-4">
         <div className="flex items-start gap-3">
-          <Skeleton className="size-5 shrink-0 rounded-full" />
+          <Skeleton shape="circle" className="size-5 shrink-0" />
           <div className="min-w-0 flex-1 space-y-2">
             <Skeleton className="h-4 w-24" />
             <Skeleton className="h-3 w-40" />
@@ -50,13 +50,13 @@ export const WorkflowRunDetail = ({
 
         <div className="flex items-center justify-between">
           <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-7 w-28 rounded-md" />
+          <Skeleton className="h-7 w-28" />
         </div>
 
         <div className="space-y-3">
-          <Skeleton className="h-9 w-full rounded-md" />
-          <Skeleton className="h-9 w-full rounded-md" />
-          <Skeleton className="h-9 w-3/4 rounded-md" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-3/4" />
         </div>
       </div>
     );
@@ -65,7 +65,7 @@ export const WorkflowRunDetail = ({
   if (!runSnapshot || !runId) {
     return (
       <div className="p-4">
-        <Txt variant="body" tone="ink" className="text-center">
+        <Txt variant="body" tone="ink" align="center">
           No previous run
         </Txt>
       </div>

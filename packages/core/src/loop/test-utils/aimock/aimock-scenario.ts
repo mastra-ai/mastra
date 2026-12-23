@@ -9,6 +9,7 @@ import { isDurableAgentLike } from '../../../agent/types';
 import { EventEmitterPubSub } from '../../../events';
 import { Mastra } from '../../../mastra';
 import { InMemoryStore } from '../../../storage';
+import type { MastraCompositeStore } from '../../../storage';
 import type { MastraModelOutput } from '../../../stream/base/output';
 import type { ChunkType } from '../../../stream/types';
 import type {
@@ -89,8 +90,17 @@ export function getScenarioEngineHost(): ScenarioEngineHost | undefined {
   return engineHost;
 }
 
-function wrapForEngine(agent: any, engine: EngineVariant, pubsub?: any, streamReplay?: false): any {
-  const replay = streamReplay === false ? { cache: false as const } : {};
+function wrapForEngine(
+  agent: any,
+  engine: EngineVariant,
+  pubsub?: any,
+  streamReplay?: false,
+  storageVersion?: 1 | 2,
+): any {
+  const replay = {
+    ...(streamReplay === false ? { cache: false as const } : {}),
+    ...(storageVersion ? { storageVersion } : {}),
+  };
   if (engine === 'durable') return createDurableAgent({ agent, ...replay });
   if (engine === 'evented') return createEventedAgent({ agent, pubsub, ...replay });
   if (engineHost && engine === engineHost.engine) return engineHost.wrapAgent(agent);
@@ -126,10 +136,14 @@ export async function createSharedAgent(
     | 'model'
     | 'errorProcessors'
     | 'defaultOptions'
+    | 'runHooks'
+    | 'mastraRunHooks'
     | 'pubsub'
     | 'cache'
     | 'streamReplay'
+    | 'storageVersion'
     | 'observability'
+    | 'tracingPolicy'
     | 'engine'
     | 'inputProcessors'
   > = {},
@@ -137,6 +151,26 @@ export async function createSharedAgent(
   // Shared agents are resumed across calls, and a resumed run only sees
   // processors registered on the agent, so always put inputProcessors there.
   return buildScenarioAgent({ llm, ...opts, inputProcessorsOnAgent: true });
+}
+
+/**
+ * The agent of `shared` as another process sees it: a second {@link Mastra} instance with the same agent id and
+ * storage and its own pubsub, so it can resume the runs `shared` parked but holds none of their in-process state.
+ * Pass the same `opts` that built `shared`.
+ */
+export async function createSharedAgentInAnotherProcess(
+  llm: LLMock,
+  shared: { agent: Agent; mastra: any },
+  opts: Omit<Parameters<typeof createSharedAgent>[1], 'pubsub'> = {},
+): Promise<{ agent: Agent; mastra: any }> {
+  return buildScenarioAgent({
+    llm,
+    ...opts,
+    inputProcessorsOnAgent: true,
+    agentId: shared.agent.id,
+    storage: shared.mastra.getStorage(),
+    pubsub: new EventEmitterPubSub(),
+  });
 }
 
 /**
@@ -163,9 +197,12 @@ async function buildScenarioAgent({
   model,
   errorProcessors,
   defaultOptions,
+  runHooks,
+  mastraRunHooks,
   pubsub,
   cache,
   streamReplay,
+  storageVersion,
   observability,
   server,
   engine,
@@ -174,7 +211,16 @@ async function buildScenarioAgent({
   maxRetries,
   inputProcessorsOnAgent,
   agentOutputProcessors,
-}: { inputProcessorsOnAgent?: boolean } & Pick<
+  tracingPolicy,
+  agentId: sharedAgentId,
+  storage,
+}: {
+  inputProcessorsOnAgent?: boolean;
+  /** Reuse an existing agent's id, for a second instance that resumes its runs. */
+  agentId?: string;
+  /** Reuse an existing instance's storage, for a second instance that resumes its runs. */
+  storage?: MastraCompositeStore;
+} & Pick<
   RunLoopScenarioOptions,
   | 'llm'
   | 'tools'
@@ -191,9 +237,12 @@ async function buildScenarioAgent({
   | 'model'
   | 'errorProcessors'
   | 'defaultOptions'
+  | 'runHooks'
+  | 'mastraRunHooks'
   | 'pubsub'
   | 'cache'
   | 'streamReplay'
+  | 'storageVersion'
   | 'observability'
   | 'server'
   | 'engine'
@@ -201,6 +250,7 @@ async function buildScenarioAgent({
   | 'fsRouted'
   | 'maxRetries'
   | 'agentOutputProcessors'
+  | 'tracingPolicy'
 >): Promise<{ agent: any; mastra: any }> {
   const openai = createOpenAI({
     apiKey: 'aimock-test-key',
@@ -209,7 +259,7 @@ async function buildScenarioAgent({
 
   // Unique id per run so repeated scenarios in one suite don't collide on the
   // Mastra agent registry.
-  const agentId = `aimock-loop-scenario-agent-${++scenarioAgentCounter}`;
+  const agentId = sharedAgentId ?? `aimock-loop-scenario-agent-${++scenarioAgentCounter}`;
 
   // Use dynamic model function if provided, otherwise use default AIMock-backed model
   const modelConfig = model ?? openai(SCENARIO_MODEL_ID);
@@ -222,7 +272,11 @@ async function buildScenarioAgent({
   const isFs = engine === 'fs' || fsRouted === true;
   const executionEngine = nativeExecutionEngine(engine);
   const durable = executionEngine
-    ? { executionEngine, ...(streamReplay === false ? { cache: false as const } : {}) }
+    ? {
+        executionEngine,
+        ...(streamReplay === false ? { cache: false as const } : {}),
+        ...(storageVersion ? { storageVersion } : {}),
+      }
     : streamReplay === false && !isDurableEngineVariant(engine)
       ? { cache: false as const }
       : undefined;
@@ -234,6 +288,9 @@ async function buildScenarioAgent({
     // This proves a file-routed agent runs identically through the real loop.
     if (typeof instructions === 'function') {
       throw new Error("the 'fs' agent variant requires a static `instructions` string (the instructions.md body).");
+    }
+    if (typeof tools === 'function') {
+      throw new Error("the 'fs' agent variant requires static `tools` (one file per tool under tools/).");
     }
     const fsTools = tools
       ? Object.entries(tools as Record<string, any>).map(([key, tool]) => ({ key, tool }))
@@ -251,10 +308,12 @@ async function buildScenarioAgent({
         ...(goal ? { goal } : {}),
         ...(errorProcessors ? { errorProcessors } : {}),
         ...(defaultOptions ? { defaultOptions } : {}),
+        ...(runHooks ? { runHooks } : {}),
         ...(maxRetries === undefined ? {} : { maxRetries }),
         ...(inputProcessorsOnAgent && inputProcessors ? { inputProcessors } : {}),
         ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
         ...(durable ? { durable } : {}),
+        ...(tracingPolicy ? { options: { tracingPolicy } } : {}),
       },
       instructionsMd: (instructions as string | undefined) ?? defaultInstructions,
       ...(fsTools ? { tools: fsTools } : {}),
@@ -275,9 +334,11 @@ async function buildScenarioAgent({
       ...(goal ? { goal } : {}),
       ...(errorProcessors ? { errorProcessors } : {}),
       ...(defaultOptions ? { defaultOptions } : {}),
+      ...(runHooks ? { runHooks } : {}),
       ...(maxRetries === undefined ? {} : { maxRetries }),
       ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
       ...(durable ? { durable } : {}),
+      ...(tracingPolicy ? { options: { tracingPolicy } } : {}),
       // For durable engines, inputProcessors must be on the agent constructor
       // (not yet supported as call-time options for durable); outputProcessors
       // are forwarded at call-time via preparation.ts.
@@ -292,11 +353,15 @@ async function buildScenarioAgent({
     engine === 'evented' || executionEngine === 'evented' ? (pubsub ?? new EventEmitterPubSub()) : undefined;
 
   // Wrap with the durable/evented wrapper for those engine variants
-  const registrableAgent = wrapForEngine(agent, engine ?? 'normal', eventedPubsub, streamReplay);
+  const registrableAgent = wrapForEngine(agent, engine ?? 'normal', eventedPubsub, streamReplay, storageVersion);
 
   // An external engine's worker resolves agents from the host's Mastra, so register there.
   if (engineHost && engine === engineHost.engine) {
     const hostMastra = engineHost.getMastra();
+    if (mastraRunHooks && !engineHost.setMastraRunHooks) {
+      throw new Error(`The ${engine} scenario host can't set Mastra run hooks`);
+    }
+    engineHost.setMastraRunHooks?.(mastraRunHooks, agentId);
     // Remote-engine scenarios execute against the host, including their real exporters.
     const instance = observability?.getDefaultInstance();
     const exporter = instance?.getExporters()[0];
@@ -325,12 +390,13 @@ async function buildScenarioAgent({
   const mastra = new Mastra({
     agents: isFs ? {} : { [agentId]: registrableAgent as any },
     logger: false,
-    storage: new InMemoryStore(),
+    storage: storage ?? new InMemoryStore(),
     ...(backgroundTasks ? { backgroundTasks } : {}),
     ...(eventedPubsub ? { pubsub: eventedPubsub } : pubsub ? { pubsub } : {}),
     ...(cache ? { cache } : {}),
     ...(observability ? { observability } : {}),
     ...(server ? { server } : {}),
+    ...(mastraRunHooks ? { runHooks: mastraRunHooks } : {}),
   });
 
   if (isFs) {
@@ -374,6 +440,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     outputProcessors,
     maxProcessorRetries,
     requireToolApproval,
+    autoResumeSuspendedTools,
     closeOnSuspend,
     inputProcessors,
     prepareStep,
@@ -415,6 +482,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     savePerStep,
     actor,
     defaultOptions,
+    runHooks,
+    mastraRunHooks,
     hooks,
     sharedAgent,
     pubsub,
@@ -423,6 +492,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     server,
     engine = 'normal',
     fsRouted,
+    tracingPolicy,
+    storageVersion,
   } = opts;
 
   fixtures(llm);
@@ -445,7 +516,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       // .getAgent() returns the wrapper.  On subsequent calls
       // (e.g. resume), the agent is already wrapped — skip re-wrapping to
       // preserve the run registry across calls.
-      const durableWrapper = wrapForEngine(sharedAgent.agent, engine);
+      const durableWrapper = wrapForEngine(sharedAgent.agent, engine, undefined, undefined, storageVersion);
       const agentId = sharedAgent.agent.name;
       // An external engine's worker looks the agent up on the host's Mastra, so move it there.
       if (engineHost && engine === engineHost.engine) sharedAgent.mastra = engineHost.getMastra();
@@ -476,6 +547,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       model,
       errorProcessors,
       defaultOptions,
+      runHooks,
+      mastraRunHooks,
       pubsub,
       cache,
       observability,
@@ -485,6 +558,8 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       fsRouted,
       maxRetries,
       agentOutputProcessors,
+      tracingPolicy,
+      storageVersion,
     });
     agent = built.agent;
     mastra = built.mastra;
@@ -523,6 +598,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(outputProcessors ? { outputProcessors } : {}),
     ...(maxProcessorRetries !== undefined ? { maxProcessorRetries } : {}),
     ...(requireToolApproval !== undefined ? { requireToolApproval } : {}),
+    ...(autoResumeSuspendedTools !== undefined ? { autoResumeSuspendedTools } : {}),
     ...(closeOnSuspend !== undefined && isDurable ? { closeOnSuspend } : {}),
     ...(inputProcessors && !isDurable ? { inputProcessors } : {}),
     // Pass the scenario's error processors at call time so they form the complete list. Without
@@ -703,6 +779,9 @@ export async function runApprovalScenario({
   resourceId,
   resumeOptions,
   defaultOptions,
+  runHooks,
+  mastraRunHooks,
+  model,
 }: RunApprovalScenarioOptions): Promise<LoopScenarioResult & { chunks: ChunkType[]; approvals: string[] }> {
   fixtures(llm);
 
@@ -715,6 +794,9 @@ export async function runApprovalScenario({
     agentOutputProcessors,
     memory,
     defaultOptions,
+    runHooks,
+    mastraRunHooks,
+    model,
   });
   const isDurable = isDurableEngineVariant(engine);
   const memoryOption =

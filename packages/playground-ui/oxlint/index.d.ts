@@ -2,11 +2,11 @@ declare const plugin: {
   meta: { name: string };
   rules: Record<string, { meta: object; create: (context: unknown) => object }>;
 };
-export declare const recommended: Record<string, 'error'>;
-export declare const copyRules: Record<string, 'error'>;
-export declare const pageRules: Record<string, 'error'>;
-export declare const copyRuleExclusions: {
-  files: string[];
-  rules: Record<string, 'off'>;
+/** Every rule on, off in tests and partly in stories. Pass it to `extends` in an oxlint config. */
+export declare const recommended: {
+  jsPlugins: string[];
+  rules: Record<string, 'error'>;
+  overrides: { files: string[]; rules: Record<string, 'off'> }[];
 };
+export { spacingScale } from './spacing-scale.js';
 export default plugin;

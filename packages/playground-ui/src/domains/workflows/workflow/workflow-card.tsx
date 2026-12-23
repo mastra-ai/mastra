@@ -19,7 +19,7 @@ export const WorkflowCard = ({ header, children, footer }: WorkflowCardProps) =>
       >
         <div className="w-full">{header}</div>
         <Icon>
-          <DisclosureChevron direction="right" className="text-muted-foreground" />
+          <DisclosureChevron direction="right" tone="muted" />
         </Icon>
       </button>
       {children && expanded && <div className="max-h-100 overflow-y-auto border-t border-border">{children}</div>}

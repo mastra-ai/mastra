@@ -162,8 +162,13 @@ describe.each(['durable', 'evented'] as const)('finished run replay across serve
         expect((await observe('observe', 'alice-no-read', { runId })).status).toBe(403);
         expect((await observe('observe', undefined, { runId })).status).toBe(401);
       }
-      // Replay ownership grants reading only: the finished run is not reported stopped.
-      expect(await b(`runs/${runId}/abort`, 'alice', {})).toEqual({ status: 200, body: '{"aborted":false}' });
+      // Replay ownership grants reading only: the finished run is never reported stopped.
+      // A run whose shared record still proves it finished reports the terminal marker;
+      // a legacy record that kept only identity fields leaves it a bare false.
+      expect(await b(`runs/${runId}/abort`, 'alice', {})).toEqual({
+        status: 200,
+        body: recordShape === 'legacy' ? '{"aborted":false}' : '{"aborted":false,"reason":"finished"}',
+      });
 
       await new Promise(resolve => setTimeout(resolve, CLEANUP_MS + 500));
       for (const observe of [a, b]) {

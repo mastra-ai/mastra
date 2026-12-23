@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { DataList } from './data-list';
 import type { DataListSort } from './data-list';
 import { DataListSkeleton } from './data-list-skeleton';
+import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Status } from '@/ds/components/StatusIndicators';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
@@ -10,7 +11,7 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { useTableKeydown } from '@/lib/keyboard';
 
 const meta: Meta<typeof DataList> = {
-  title: 'DataDisplay/DataList',
+  title: 'Design System/DataDisplay/DataList',
   parameters: {
     layout: 'padded',
   },
@@ -114,11 +115,11 @@ export const Reorderable: Story = {
       >
         <DataList.Top>
           <DataList.TopCell sticky="start">Resource</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Input</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Output</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Latency</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Runs</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Cost</DataList.TopCell>
+          <DataList.TopCell align="end">Input</DataList.TopCell>
+          <DataList.TopCell align="end">Output</DataList.TopCell>
+          <DataList.TopCell align="end">Latency</DataList.TopCell>
+          <DataList.TopCell align="end">Runs</DataList.TopCell>
+          <DataList.TopCell align="end">Cost</DataList.TopCell>
         </DataList.Top>
         {Array.from({ length: 5 }, (_, index) => (
           <DataList.RowButton key={index} onClick={() => {}}>
@@ -135,6 +136,63 @@ export const Reorderable: Story = {
   ),
 };
 
+const SAMPLE_EVALS = [
+  { name: 'tone-check', model: 'openai/gpt-6-luna', published: true, runs: 1240, failed: 0, cost: 0.412 },
+  {
+    name: 'faithfulness',
+    model: 'anthropic/claude-sonnet-5-5',
+    published: false,
+    runs: 86,
+    failed: 3,
+    cost: 1.07,
+    error: 'Rate limited',
+  },
+  { name: 'toxicity', model: 'google/gemini-3.8-flash', published: true, runs: 9, failed: 0, cost: 0.016 },
+];
+
+/**
+ * A column aligns as one: its `TopCell` and its body cells take the same `align`. `center` suits a short mark,
+ * `end` figures read by magnitude (`NumberCell` ends by default). Cells set their ink with `tone`, line digits up
+ * with `numeric` and set identifiers in `font="mono"`. `empty="blank"` leaves an optional slot empty instead of
+ * marking a missing value with a dash.
+ */
+export const CellAlignmentAndInk: Story = {
+  render: () => (
+    <DataList columns="minmax(8rem,auto) auto auto auto auto auto minmax(8rem,1fr)">
+      <DataList.Top>
+        <DataList.TopCell>Scorer</DataList.TopCell>
+        <DataList.TopCell>Model</DataList.TopCell>
+        <DataList.TopCell align="center">Published</DataList.TopCell>
+        <DataList.TopCell align="center">Failed</DataList.TopCell>
+        <DataList.TopCellWithTooltip align="end" tooltip="Runs in the last 30 days">
+          Runs
+        </DataList.TopCellWithTooltip>
+        <DataList.TopCell align="end">Cost</DataList.TopCell>
+        <DataList.TopCell>Last error</DataList.TopCell>
+      </DataList.Top>
+      {SAMPLE_EVALS.map(row => (
+        <DataList.RowButton key={row.name} onClick={() => {}}>
+          <DataList.NameCell>{row.name}</DataList.NameCell>
+          <DataList.TextCell font="mono">{row.model}</DataList.TextCell>
+          <DataList.Cell align="center" empty="blank">
+            {row.published ? (
+              <Badge size="xs" variant="success">
+                Live
+              </Badge>
+            ) : null}
+          </DataList.Cell>
+          <DataList.Cell align="center" numeric tone={row.failed > 0 ? 'destructive' : undefined}>
+            {row.failed}
+          </DataList.Cell>
+          <DataList.NumberCell>{row.runs.toLocaleString()}</DataList.NumberCell>
+          <DataList.NumberCell highlight>${row.cost.toFixed(3)}</DataList.NumberCell>
+          <DataList.TextCell tone="destructive">{row.error}</DataList.TextCell>
+        </DataList.RowButton>
+      ))}
+    </DataList>
+  ),
+};
+
 /** `light` drops the panel behind the rows so the list sits directly on the page. */
 export const Light: Story = {
   render: () => (
@@ -144,6 +202,34 @@ export const Light: Story = {
         <DataList.RowButton key={run.id} onClick={() => {}}>
           <RunCells run={run} />
         </DataList.RowButton>
+      ))}
+    </DataList>
+  ),
+};
+
+/**
+ * `RowWrapper tracks="own"`: each row lays its cells on its own tracks, set with `[--data-list-row-columns:…]`,
+ * so the wide badge in one row doesn't narrow the others' inputs. Each row is a rounded tile of its own. Also
+ * shows `highlighted` (the row a deep link opened) and `pending` (a change in flight).
+ */
+export const OwnTracks: Story = {
+  render: () => (
+    <DataList columns="minmax(0,1fr)" variant="light">
+      {SAMPLE_RUNS.map((run, index) => (
+        <DataList.RowWrapper
+          key={run.id}
+          tracks="own"
+          highlighted={index === 1}
+          pending={index === 3}
+          onSelectRow={() => {}}
+          className="[--data-list-row-columns:auto_minmax(0,1fr)_auto]"
+        >
+          <DataList.Cell>
+            <Badge>{index === 0 ? 'Needs a second review' : 'Run'}</Badge>
+          </DataList.Cell>
+          <DataList.TextCell>{run.input}</DataList.TextCell>
+          <DataList.TimeCell timestamp={run.createdAt} />
+        </DataList.RowWrapper>
       ))}
     </DataList>
   ),
@@ -338,13 +424,13 @@ export const StickyOverflow: Story = {
       >
         <DataList.Top>
           <DataList.TopCell sticky="start">Resource</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Input</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Output</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Cache read</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Cache write</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Latency</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Runs</DataList.TopCell>
-          <DataList.TopCell className="justify-end text-right">Cost</DataList.TopCell>
+          <DataList.TopCell align="end">Input</DataList.TopCell>
+          <DataList.TopCell align="end">Output</DataList.TopCell>
+          <DataList.TopCell align="end">Cache read</DataList.TopCell>
+          <DataList.TopCell align="end">Cache write</DataList.TopCell>
+          <DataList.TopCell align="end">Latency</DataList.TopCell>
+          <DataList.TopCell align="end">Runs</DataList.TopCell>
+          <DataList.TopCell align="end">Cost</DataList.TopCell>
         </DataList.Top>
         {Array.from({ length: 12 }, (_, index) => (
           <DataList.RowButton key={index} onClick={() => {}}>
@@ -361,29 +447,6 @@ export const StickyOverflow: Story = {
       </DataList>
     </div>
   ),
-};
-
-export const WithPagination: Story = {
-  render: function WithPaginationStory() {
-    const [page, setPage] = useState(0);
-
-    return (
-      <DataList columns={COLUMNS}>
-        <RunsHeader />
-        {SAMPLE_RUNS.map(run => (
-          <DataList.RowButton key={run.id} onClick={() => {}}>
-            <RunCells run={run} />
-          </DataList.RowButton>
-        ))}
-        <DataList.Pagination
-          currentPage={page}
-          hasMore={page < 3}
-          onNextPage={() => setPage(current => current + 1)}
-          onPrevPage={() => setPage(current => Math.max(0, current - 1))}
-        />
-      </DataList>
-    );
-  },
 };
 
 export const WithSubheaders: Story = {
@@ -414,7 +477,7 @@ export const WithGroups: Story = {
   render: () => (
     <DataList columns={COLUMNS}>
       <RunsHeader />
-      <DataList.Group aria-label="Running" className="pb-4">
+      <DataList.Group aria-label="Running">
         <DataList.Subheader>Running</DataList.Subheader>
         {SAMPLE_RUNS.slice(0, 2).map(run => (
           <DataList.RowButton key={run.id} onClick={() => {}}>
@@ -425,7 +488,7 @@ export const WithGroups: Story = {
           Load more runs
         </Button>
       </DataList.Group>
-      <DataList.Group aria-label="Finished" className="pb-4">
+      <DataList.Group aria-label="Finished">
         <DataList.Subheader>Finished</DataList.Subheader>
         <DataList.NoMatch message="Nothing finished yet" />
       </DataList.Group>

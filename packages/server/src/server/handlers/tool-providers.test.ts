@@ -164,6 +164,17 @@ function makeMastraWithStorage(
   } as any;
 }
 
+/** Configure a server auth provider that can look users up, as `prepareAuthorEnrichment` expects. */
+function withUserDirectory<T extends object>(mastra: T, getUsers: (ids: string[]) => Promise<unknown[]>): T {
+  const auth = {
+    authenticateToken: async () => null,
+    getCurrentUser: async () => null,
+    getUser: async (id: string) => (await getUsers([id]))[0] ?? null,
+    getUsers,
+  };
+  return Object.assign(mastra, { getServer: () => ({ auth }) });
+}
+
 function makeProvider(overrides: Partial<ToolProvider> = {}): ToolProvider {
   return {
     info: { id: 'composio', name: 'Composio' },
@@ -602,6 +613,120 @@ describe('LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE', () => {
       { connectionId: 'ca_a', status: 'active', authorId: 'user_a', label: 'A', scope: 'per-author' },
       { connectionId: 'ca_b', status: 'active', authorId: 'user_b', label: 'B', scope: 'per-author' },
     ]);
+  });
+
+  it("shows admins each connection owner's name instead of a raw user id", async () => {
+    const listConnections = vi.fn().mockResolvedValue({
+      items: [
+        { connectionId: 'ca_a', status: 'active', authorId: 'user_a' },
+        { connectionId: 'ca_gone', status: 'active', authorId: 'user_gone' },
+      ],
+    });
+    const store = makeToolProviderConnectionsStore([
+      { authorId: 'user_a', providerId: 'composio', toolkit: 'gmail', connectionId: 'ca_a', label: 'A' },
+      { authorId: 'user_gone', providerId: 'composio', toolkit: 'gmail', connectionId: 'ca_gone', label: 'Gone' },
+    ]);
+    const getUsers = vi.fn(async (ids: string[]) =>
+      ids.map(id => (id === 'user_a' ? { id, name: 'Ada Lovelace', avatarUrl: 'https://img.example/ada.png' } : null)),
+    );
+    const mastra = withUserDirectory(
+      makeMastraWithStorage(makeEditor(makeProvider({ listConnections })), store),
+      getUsers,
+    );
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'admin_1');
+    requestContext.set(MASTRA_USER_PERMISSIONS_KEY, ['tool-providers:admin']);
+
+    const result = await LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE.handler({
+      mastra,
+      providerId: 'composio',
+      toolkit: 'gmail',
+      requestContext,
+    } as any);
+
+    expect(getUsers).toHaveBeenCalledTimes(1);
+    expect(result.items).toEqual([
+      expect.objectContaining({
+        connectionId: 'ca_a',
+        authorId: 'user_a',
+        author: { id: 'user_a', name: 'Ada Lovelace', avatarUrl: 'https://img.example/ada.png' },
+      }),
+      expect.not.objectContaining({ author: expect.anything() }),
+    ]);
+  });
+
+  it('never looks up shared or caller-supplied connection keys as users', async () => {
+    const listConnections = vi.fn().mockResolvedValue({
+      items: [
+        { connectionId: 'ca_a', status: 'active', authorId: 'user_a' },
+        { connectionId: 'ca_shared', status: 'active', authorId: 'shared' },
+        { connectionId: 'ca_key', status: 'active', authorId: 'tenant_key_1' },
+      ],
+    });
+    const store = makeToolProviderConnectionsStore([
+      { authorId: 'user_a', providerId: 'composio', toolkit: 'gmail', connectionId: 'ca_a', label: 'A' },
+      {
+        authorId: 'shared',
+        providerId: 'composio',
+        toolkit: 'gmail',
+        connectionId: 'ca_shared',
+        label: 'Shared',
+        scope: 'shared',
+      },
+      {
+        authorId: 'tenant_key_1',
+        providerId: 'composio',
+        toolkit: 'gmail',
+        connectionId: 'ca_key',
+        label: 'Key',
+        scope: 'caller-supplied',
+      },
+    ]);
+    const getUsers = vi.fn(async (ids: string[]) => ids.map(id => ({ id, name: `Name of ${id}` })));
+    const mastra = withUserDirectory(
+      makeMastraWithStorage(makeEditor(makeProvider({ listConnections })), store),
+      getUsers,
+    );
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'admin_1');
+    requestContext.set(MASTRA_USER_PERMISSIONS_KEY, ['tool-providers:admin']);
+
+    const result = await LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE.handler({
+      mastra,
+      providerId: 'composio',
+      toolkit: 'gmail',
+      requestContext,
+    } as any);
+
+    expect(getUsers.mock.calls).toEqual([[['user_a']]]);
+    expect(result.items.map((item: { author?: unknown }) => item.author)).toEqual([
+      { id: 'user_a', name: 'Name of user_a' },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("resolves only the caller's own profile for non-admins, never other owners", async () => {
+    const listConnections = vi.fn().mockResolvedValue({
+      items: [{ connectionId: 'ca_mine', status: 'active', authorId: 'user_42' }],
+    });
+    const getUsers = vi.fn(async (ids: string[]) => ids.map(id => ({ id, name: 'Someone' })));
+    const mastra = withUserDirectory(
+      makeMastraWithStorage(makeEditor(makeProvider({ listConnections })), makeToolProviderConnectionsStore()),
+      getUsers,
+    );
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_RESOURCE_ID_KEY, 'user_42');
+
+    const result = await LIST_TOOL_PROVIDER_CONNECTIONS_ROUTE.handler({
+      mastra,
+      providerId: 'composio',
+      toolkit: 'gmail',
+      requestContext,
+    } as any);
+
+    expect(getUsers).toHaveBeenCalledWith(['user_42']);
+    expect(result.items[0]?.author).toEqual({ id: 'user_42', name: 'Someone' });
   });
 
   it('admin + authorId=X: scopes to only that author', async () => {

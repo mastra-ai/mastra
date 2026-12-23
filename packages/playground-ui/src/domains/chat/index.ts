@@ -7,6 +7,7 @@ export * from './knowledge';
 export * from './messages/renderers/tool-part';
 export * from './context/dataset-save-context';
 export { useDatasetSaveContext } from './context/dataset-save-context-value';
-export type { DatasetSaveContextValue } from './context/dataset-save-context-value';
+export type { DatasetSaveContextValue, DatasetSaveItem, DatasetSavePick } from './context/dataset-save-context-value';
 export * from './messages/dataset-save-action';
+export * from './messages/save-full-conversation-action';
 export * from './messages/assistant-message-actions';

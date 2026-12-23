@@ -7,7 +7,7 @@ import type { SearchInputProps } from './search-input';
 import { Button } from '@/ds/components/Button';
 
 const meta: Meta<typeof SearchInput> = {
-  title: 'Forms/SearchInput',
+  title: 'Design System/Forms/SearchInput',
   component: SearchInput,
   parameters: { layout: 'centered' },
   args: {

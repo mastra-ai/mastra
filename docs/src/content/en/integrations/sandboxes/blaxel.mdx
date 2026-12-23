@@ -22,7 +22,7 @@ npm install @mastra/blaxel
 
 Add a `BlaxelSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { BlaxelSandbox } from '@mastra/blaxel'
@@ -31,12 +31,23 @@ const workspace = new Workspace({
   sandbox: new BlaxelSandbox(),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
 })
 ```
 
@@ -55,119 +66,165 @@ const workspace = new Workspace({
 })
 ```
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+BL_WORKSPACE=your-workspace
+BL_API_KEY=your-api-key
+```
+
+The Blaxel SDK reads `BL_WORKSPACE` and `BL_API_KEY` from the environment.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this sandbox instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'image',
-    type: 'string',
-    description:
-      'Docker image to use for the sandbox. Debian-based images support both S3 and GCS mounts. Alpine-based images support S3 mounts only.',
-    isOptional: true,
-    defaultValue: "'blaxel/ts-app:latest'",
-  },
-  {
-    name: 'memory',
-    type: 'number',
-    description: 'Memory allocation in MB.',
-    isOptional: true,
-    defaultValue: '4096',
-  },
-  {
-    name: 'timeout',
-    type: 'string',
-    description: "Execution timeout as a duration string (e.g. '5m', '1h'). Maps to the Blaxel sandbox TTL.",
-    isOptional: true,
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description:
-      "Blaxel region where the sandbox should be created. Use 'auto' to choose a region automatically, or set a concrete region like 'us-pdx-1'.",
-    isOptional: true,
-    defaultValue: "process.env.BL_REGION || 'auto'",
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables to set in the sandbox.',
-    isOptional: true,
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
-    isOptional: true,
-  },
-  {
-    name: 'labels',
-    type: 'Record<string, string>',
-    description: 'Custom labels for the sandbox.',
-    isOptional: true,
-  },
-  {
-    name: 'runtimes',
-    type: 'SandboxRuntime[]',
-    description:
-      "Supported runtimes. Valid values: 'node', 'python', 'bash', 'ruby', 'go', 'rust', 'java', 'cpp', 'r'.",
-    isOptional: true,
-    defaultValue: "['node', 'python', 'bash']",
-  },
-  {
-    name: 'ports',
-    type: "Array<{ name?: string; target: number; protocol?: 'HTTP' | 'TCP' | 'UDP' }>",
-    description: 'Ports to expose from the sandbox.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this sandbox instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'image',
+      type: 'string',
+      description:
+        'Docker image to use for the sandbox. Debian-based images support both S3 and GCS mounts. Alpine-based images support S3 mounts only.',
+      isOptional: true,
+      defaultValue: "'blaxel/ts-app:latest'",
+    },
+    {
+      name: 'memory',
+      type: 'number',
+      description: 'Memory allocation in MB.',
+      isOptional: true,
+      defaultValue: '4096',
+    },
+    {
+      name: 'timeout',
+      type: 'string',
+      description: "Execution timeout as a duration string (e.g. '5m', '1h'). Maps to the Blaxel sandbox TTL.",
+      isOptional: true,
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description:
+        "Blaxel region where the sandbox should be created. Use 'auto' to choose a region automatically, or set a concrete region like 'us-pdx-1'.",
+      isOptional: true,
+      defaultValue: "process.env.BL_REGION || 'auto'",
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables to set in the sandbox.',
+      isOptional: true,
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
+      isOptional: true,
+    },
+    {
+      name: 'labels',
+      type: 'Record<string, string>',
+      description: 'Custom labels for the sandbox.',
+      isOptional: true,
+    },
+    {
+      name: 'runtimes',
+      type: 'SandboxRuntime[]',
+      description:
+        "Supported runtimes. Valid values: 'node', 'python', 'bash', 'ruby', 'go', 'rust', 'java', 'cpp', 'r'.",
+      isOptional: true,
+      defaultValue: "['node', 'python', 'bash']",
+    },
+    {
+      name: 'ports',
+      type: "Array<{ name?: string; target: number; protocol?: 'HTTP' | 'TCP' | 'UDP' }>",
+      description: 'Ports to expose from the sandbox.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Sandbox instance identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "'BlaxelSandbox'",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "'blaxel'",
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'running' | 'stopped' | 'error'",
-  },
-  {
-    name: 'instance',
-    type: 'SandboxInstance',
-    description:
-      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
-  },
-  {
-    name: 'processes',
-    type: 'BlaxelProcessManager',
-    description:
-      'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Sandbox instance identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "'BlaxelSandbox'",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "'blaxel'",
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description:
+        "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+    },
+    {
+      name: 'blaxel',
+      type: 'SandboxInstance',
+      description:
+        'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
+    },
+    {
+      name: 'instance',
+      type: 'SandboxInstance',
+      description: 'Deprecated. Use `blaxel` instead.',
+    },
+    {
+      name: 'processes',
+      type: 'BlaxelProcessManager',
+      description:
+        'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
+    },
+  ]}
 />
 
 ## Background processes

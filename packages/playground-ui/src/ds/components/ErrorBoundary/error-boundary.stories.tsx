@@ -55,7 +55,7 @@ function ScopedBoundaryDemo() {
 }
 
 const meta: Meta<typeof ErrorBoundary> = {
-  title: 'Feedback/ErrorBoundary',
+  title: 'Design System/Feedback/ErrorBoundary',
   component: ErrorBoundary,
   parameters: {
     layout: 'centered',

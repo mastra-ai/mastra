@@ -93,7 +93,8 @@ export function EnvironmentVariablesEditorRow({
       </Field>
 
       {!readOnly && (
-        <div className="flex items-center gap-2 self-end sm:self-auto sm:pt-7">
+        // On one row the button lines up with the inputs: down by a field label's line and the Field's 8px gap.
+        <div className="flex items-center gap-2 self-end sm:self-auto sm:pt-[calc(var(--text-label--line-height)+--spacing(2))]">
           <Button
             type="button"
             variant="ghost"

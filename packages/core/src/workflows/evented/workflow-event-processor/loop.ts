@@ -1,11 +1,12 @@
-import type { StepFlowEntry, StepResult } from '../..';
 import { RequestContext } from '../../../di';
 import { getErrorFromUnknown } from '../../../error';
 import type { PubSub } from '../../../events';
+import { unwrapForeachIterationOutput, wrapForeachIterationOutput } from '../../../storage/workflow-snapshot';
 import { isFrameworkCondition } from '../../framework-condition';
+import type { StepFlowEntry, StepResult } from '../../index';
 import type { RunStorage } from '../../run-storage';
 import { getEntryId, getEntryWorkflow } from '../../step-entry';
-import { resolveForeachConcurrency } from '../../utils';
+import { assertForeachInput, resolveForeachConcurrency } from '../../utils';
 import {
   isNonRedeliverable,
   markNonRedeliverable,
@@ -16,7 +17,7 @@ import {
 import type { StepExecutor } from '../step-executor';
 import { createPendingMarker } from '../types';
 import { currentStorageVersion } from './storage-scope';
-import type { ProcessorArgs } from '.';
+import type { ProcessorArgs } from './index';
 
 const FOREACH_QUEUED = '__mastra_foreach_queued__';
 
@@ -93,6 +94,7 @@ export async function processWorkflowLoop(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
     pubsub,
@@ -200,6 +202,7 @@ export async function processWorkflowLoop(
     perStep,
     state: currentState,
     outputOptions,
+    guardedOnlySnapshotId,
   };
   const loopEndData = {
     parentWorkflow,
@@ -216,6 +219,7 @@ export async function processWorkflowLoop(
     perStep,
     state: currentState,
     outputOptions,
+    guardedOnlySnapshotId,
   };
 
   if (step.loopType === 'dountil') {
@@ -289,6 +293,7 @@ async function advanceForEach(
     perStep,
     state,
     outputOptions,
+    guardedOnlySnapshotId,
     forEachIndex,
   }: ProcessorArgs,
   {
@@ -321,7 +326,17 @@ async function advanceForEach(
   ] as any;
 
   const idx = currentResult?.output?.length ?? 0;
-  const targetLen = (prevResult as any)?.output?.length ?? 0;
+  const foreachInput = (prevResult as any)?.output;
+  if (!currentResult?.output) {
+    try {
+      assertForeachInput(foreachInput);
+    } catch (error) {
+      throw userCallbackError(error);
+    }
+  }
+  const targetLen = foreachInput?.length ?? 0;
+  // Like the default engine, a value without a length has no items.
+  const hasNoItems = foreachInput !== null && foreachInput !== undefined && targetLen === 0;
 
   const publishSuspendedState = async (suspendedForEachIndex: number | undefined) => {
     const collectedResumeLabels: Record<string, { stepId: string; foreachIndex?: number }> = {};
@@ -397,6 +412,7 @@ async function advanceForEach(
         actor,
         state: currentState,
         outputOptions,
+        guardedOnlySnapshotId,
       },
     });
   };
@@ -427,6 +443,7 @@ async function advanceForEach(
           actor,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
       return;
@@ -463,6 +480,7 @@ async function advanceForEach(
           perStep,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
       return;
@@ -558,6 +576,7 @@ async function advanceForEach(
               perStep,
               state: currentState,
               outputOptions,
+              guardedOnlySnapshotId,
             },
           });
         } catch {
@@ -581,7 +600,7 @@ async function advanceForEach(
   ) {
     currentResult.output = preservedForeachOutput.map((iterationResult: any) =>
       iterationResult?.status === 'success'
-        ? iterationResult.output
+        ? wrapForeachIterationOutput(iterationResult.output)
         : ({ [FOREACH_QUEUED]: true } as { [FOREACH_QUEUED]: true }),
     );
     // Drop failure records from the previous attempt so a replayed iteration that fails
@@ -695,6 +714,7 @@ async function advanceForEach(
             perStep,
             state: currentState,
             outputOptions,
+            guardedOnlySnapshotId,
           },
         });
       }
@@ -722,12 +742,12 @@ async function advanceForEach(
     (idx >= targetLen &&
       currentResult?.output?.filter((r: any) => r !== null && r?.status !== 'suspended' && !isQueuedForeachIteration(r))
         ?.length >= targetLen) ||
-    (prevResult as any)?.output?.length === 0
+    hasNoItems
   ) {
-    // Foreach completed all iterations or the previous result is an empty array - advance to next step
-    // If the previous result is an empty array, we need to create a new result with an empty array output, save to stroage and stepResults
+    // Foreach completed all iterations or the previous result has no items - advance to next step
+    // If the previous result has no items, we need to create a new result with an empty array output, save to stroage and stepResults
     let result = currentResult;
-    if ((prevResult as any)?.output?.length === 0) {
+    if (hasNoItems) {
       result = {
         status: 'success',
         output: [],
@@ -741,10 +761,14 @@ async function advanceForEach(
         requestContext: withoutAuthToken(requestContext),
       });
       stepResults[getEntryId(step.step)] = result as StepResult<any, any, any, any>;
-    } else if (currentResult?.status !== 'success') {
+    } else if (
+      currentResult?.status !== 'success' ||
+      currentResult.output.some((r: unknown) => unwrapForeachIterationOutput(r) !== r)
+    ) {
       // Iteration step-ends keep the record 'running'; only here has every iteration settled.
       result = {
         ...currentResult,
+        output: currentResult.output.map(unwrapForeachIterationOutput),
         status: 'success',
         suspendedAt: undefined,
         startedAt: currentResult.startedAt ?? Date.now(),
@@ -784,6 +808,7 @@ async function advanceForEach(
         perStep,
         state: currentState,
         outputOptions,
+        guardedOnlySnapshotId,
       },
     });
 
@@ -841,6 +866,7 @@ async function advanceForEach(
           perStep,
           state: currentState,
           outputOptions,
+          guardedOnlySnapshotId,
         },
       });
     }
@@ -892,6 +918,7 @@ async function advanceForEach(
       perStep,
       state: currentState,
       outputOptions,
+      guardedOnlySnapshotId,
     },
   });
 }

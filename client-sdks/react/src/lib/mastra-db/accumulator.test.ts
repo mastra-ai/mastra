@@ -1203,6 +1203,31 @@ describe('accumulateChunk - tool calls', () => {
     });
   });
 
+  it('tool-call-suspended keeps the resume schema core sends, as the JSON text it stores', () => {
+    const resumeSchema = JSON.stringify({ type: 'object', properties: { size: { type: 'string' } } });
+    const out = reduce([
+      startChunk(),
+      toolCallChunk('tc-1', 'pickSize', {}),
+      {
+        type: 'tool-call-suspended',
+        runId: RUN_ID,
+        from: 'AGENT',
+        payload: { toolCallId: 'tc-1', toolName: 'pickSize', args: {}, suspendPayload: {}, resumeSchema },
+      } as unknown as ChunkType,
+    ]);
+    expect(out[0].content.metadata).toMatchObject({ suspendedTools: { pickSize: { resumeSchema } } });
+  });
+
+  it('tool-call-suspended leaves resumeSchema out when the tool has none', () => {
+    const out = reduce([
+      startChunk(),
+      toolCallChunk('tc-1', 'longRun', {}),
+      toolCallSuspendedChunk('tc-1', 'longRun', {}, { reason: 'wait' }),
+    ]);
+    const entry = (out[0].content.metadata as { suspendedTools: Record<string, object> }).suspendedTools.longRun;
+    expect(entry).not.toHaveProperty('resumeSchema');
+  });
+
   it('tool-call-resumed clears the matching suspendedTools entry (#24280)', () => {
     const out = reduce([
       startChunk(),

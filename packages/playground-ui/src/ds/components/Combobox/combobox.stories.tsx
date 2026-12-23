@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Fragment, useState } from 'react';
+import { Badge } from '../Badge';
 import { Field, FieldError, FieldLabel } from '../Field';
 import { Combobox } from './combobox';
 import { IconBranch } from '@/ds/icons/central/IconBranch';
@@ -11,7 +12,7 @@ import { IconScript } from '@/ds/icons/central/IconScript';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 
 const meta: Meta<typeof Combobox> = {
-  title: 'Composite/Combobox',
+  title: 'Design System/Composite/Combobox',
   component: Combobox,
   parameters: {
     layout: 'centered',
@@ -40,7 +41,8 @@ const meta: Meta<typeof Combobox> = {
 export default meta;
 type Story = StoryObj<typeof Combobox>;
 
-const iconClassName = 'h-4 w-4 shrink-0 text-muted-foreground';
+// No ink: an option gives its icon the control's icon ink, muted at rest and full when highlighted.
+const iconClassName = 'h-4 w-4 shrink-0';
 const badgeClassName = 'rounded-full border border-border px-2 py-0.5 text-meta text-muted-foreground';
 
 const frameworkOptions = [
@@ -292,15 +294,36 @@ export const Multiple: Story = {
         />
         <div className="flex flex-wrap gap-1.5">
           {selectedCapabilities.map(option => (
-            <span
-              key={option.value}
-              className="rounded-full border border-border bg-card px-2.5 py-1 text-meta text-muted-foreground"
-            >
+            <Badge key={option.value} size="sm">
               {option.label}
-            </span>
+            </Badge>
           ))}
         </div>
       </div>
+    );
+  },
+};
+
+/**
+ * With `allowCustomValue`, typed text that matches no option is offered as a "Use" option. A picked value that no
+ * option lists, like `my-fine-tune` here, keeps a chip with the bare value and shows checked in the popup.
+ */
+export const MultipleWithCustomValues: Story = {
+  render: function MultipleWithCustomValuesStory() {
+    const [value, setValue] = useState<string[]>(['gpt-4', 'my-fine-tune']);
+
+    return (
+      <Field className="w-90">
+        <FieldLabel>Models</FieldLabel>
+        <Combobox
+          multiple
+          allowCustomValue
+          options={modelOptions}
+          value={value}
+          onValueChange={setValue}
+          placeholder="Pick or type model ids"
+        />
+      </Field>
     );
   },
 };

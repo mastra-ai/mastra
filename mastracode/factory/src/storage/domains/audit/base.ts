@@ -14,22 +14,12 @@
  * whose message drove the run. Rule-driven events carry `actor_type = 'system'`.
  */
 
+import type { AuditActorType, AuditContext, AuditEventRow, AuditTarget } from '@internal/factory-contract';
+
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 
-import type { AuditActorType } from './actors.js';
-
-/** What an audit event acted on (WorkOS Audit Logs target shape). */
-export interface AuditTarget {
-  /** Target kind, e.g. 'work_item', 'worktree', 'issue', 'pull_request'. */
-  type: string;
-  /** Stable identifier of the target (row id, branch name, issue number...). */
-  id: string;
-  /** Human-readable label (work-item title, branch name...). */
-  name?: string;
-}
-
-export type { AuditActorType } from './actors.js';
+export type { AuditActorType } from '@internal/factory-contract';
 
 /** Display name and avatar of a human actor, stamped at record time because MastraAuthStudio cannot resolve users by id. */
 export interface AuditActorProfileInput {
@@ -46,38 +36,6 @@ export function auditActorProfile(
   const avatarUrl = user?.avatarUrl?.trim();
   if (!name && !avatarUrl) return undefined;
   return { ...(name ? { name } : {}), ...(avatarUrl ? { avatarUrl } : {}) };
-}
-
-/** Request context captured alongside the event. */
-export interface AuditContext {
-  /** Client IP (first hop of `x-forwarded-for`) when available. */
-  location?: string;
-  /** Request `user-agent` header when available. */
-  userAgent?: string;
-}
-
-/** One persisted audit event. */
-export interface AuditEventRow {
-  id: string;
-  /** Owning WorkOS organization id — the trail is org-wide. */
-  orgId: string;
-  /** WorkOS user id of whoever performed the action, or `agent:<threadId>`. */
-  actorId: string;
-  /** Whether a human or an agent (inside a run) performed the action. */
-  actorType: AuditActorType;
-  /** Dot-namespaced action, e.g. 'factory.work_item.stage_moved'. */
-  action: string;
-  /** What was acted on. */
-  targets: AuditTarget[];
-  /** Bounded event summary — never full payloads, never secrets. */
-  metadata: Record<string, unknown>;
-  /** Factory project the event is scoped to; null for org-level events. */
-  factoryProjectId: string | null;
-  /** Project-repository link affected by a repository-specific action. */
-  projectRepositoryId: string | null;
-  /** Request context (`x-forwarded-for` / `user-agent`). */
-  context: AuditContext;
-  occurredAt: Date;
 }
 
 export interface RecordAuditEventInput<Action extends string = string> {
@@ -194,6 +152,13 @@ export const AUDIT_EVENTS_SCHEMA: CollectionSchema = {
   indexes: [
     { name: 'audit_events_org_occurred_idx', columns: ['org_id', 'occurred_at'] },
     { name: 'audit_events_org_project_occurred_idx', columns: ['org_id', 'factory_project_id', 'occurred_at'] },
+    // Action and actor filtered reads (project activity, the audit tool, MCP polling) page in
+    // (occurred_at, id) order; without these they walk the whole org or project history.
+    {
+      name: 'audit_events_org_project_action_occurred_idx',
+      columns: ['org_id', 'factory_project_id', 'action', 'occurred_at', 'id'],
+    },
+    { name: 'audit_events_org_actor_occurred_idx', columns: ['org_id', 'actor_id', 'occurred_at', 'id'] },
   ],
 };
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { threadListColumns, traceListColumns } from './components/traces-list/trace-list-column-sets';
 import {
   DEFAULT_TRACE_COLUMN_PREFERENCES,
   TRACE_COLUMN_CATALOGS,
@@ -6,8 +7,6 @@ import {
   TRACE_USAGE_COLUMNS,
   addTraceCustomColumn,
   addTraceMetadataColumn,
-  buildTraceListColumnKeys,
-  buildTraceListColumns,
   formatTraceMetadataValue,
   hasTraceColumn,
   hasTraceUsageColumn,
@@ -19,6 +18,13 @@ import {
   toggleTraceColumn,
 } from './trace-list-columns';
 import type { TraceColumnPreferences } from './trace-list-columns';
+
+/** The grid tracks and persisted keys of a traces list built from `preferences`, as the list draws them. */
+const columnTracks = (preferences: TraceColumnPreferences) =>
+  traceListColumns(preferences)
+    .map(column => column.width)
+    .join(' ');
+const columnKeys = (preferences: TraceColumnPreferences) => traceListColumns(preferences).map(column => column.key);
 
 describe('trace list columns', () => {
   describe('when saved preferences are missing or invalid', () => {
@@ -67,20 +73,20 @@ describe('trace list columns', () => {
 
   describe('when the grid is built', () => {
     it('keeps the existing default layout', () => {
-      expect(buildTraceListColumns(DEFAULT_TRACE_COLUMN_PREFERENCES)).toBe(
+      expect(columnTracks(DEFAULT_TRACE_COLUMN_PREFERENCES)).toBe(
         '11rem 7rem 14rem minmax(8rem,1fr) minmax(8rem,1fr) 7rem 9rem 7rem 8rem',
       );
     });
 
     it('gives Output its own flexible track and keeps Name bounded without Input', () => {
-      expect(buildTraceListColumns({ visibleColumns: ['output'], customColumns: [], metadataKeys: [] })).toBe(
+      expect(columnTracks({ visibleColumns: ['output'], customColumns: [], metadataKeys: [] })).toBe(
         '11rem 14rem minmax(8rem,1fr) 7rem 9rem',
       );
     });
 
     it('adds bounded tracks for optional and metadata columns', () => {
       expect(
-        buildTraceListColumns({
+        columnTracks({
           visibleColumns: ['duration', 'inputTokens', 'outputTokens', 'estimatedCost'],
           customColumns: [],
           metadataKeys: ['tenant'],
@@ -94,8 +100,8 @@ describe('trace list columns', () => {
         customColumns: [],
         metadataKeys: [],
       };
-      expect(buildTraceListColumns(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 8rem 10rem 8rem');
-      expect(buildTraceListColumnKeys(preferences)).toEqual([
+      expect(columnTracks(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 8rem 10rem 8rem');
+      expect(columnKeys(preferences)).toEqual([
         'startTime',
         'name',
         'status',
@@ -112,8 +118,8 @@ describe('trace list columns', () => {
         customColumns: [],
         metadataKeys: [],
       };
-      expect(buildTraceListColumns(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 7rem 11rem');
-      expect(buildTraceListColumnKeys(preferences)).toEqual([
+      expect(columnTracks(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 7rem 11rem');
+      expect(columnKeys(preferences)).toEqual([
         'startTime',
         'name',
         'status',
@@ -130,8 +136,8 @@ describe('trace list columns', () => {
         customColumns: [],
         metadataKeys: [],
       };
-      expect(buildTraceListColumns(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 7rem 11rem');
-      expect(buildTraceListColumnKeys(preferences)).toEqual([
+      expect(columnTracks(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 7rem 11rem');
+      expect(columnKeys(preferences)).toEqual([
         'startTime',
         'name',
         'status',
@@ -148,8 +154,8 @@ describe('trace list columns', () => {
         customColumns: [],
         metadataKeys: [],
       };
-      expect(buildTraceListColumns(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 6rem 7rem');
-      expect(buildTraceListColumnKeys(preferences)).toEqual([
+      expect(columnTracks(preferences)).toBe('11rem minmax(8rem,1fr) 7rem 9rem 7rem 6rem 7rem');
+      expect(columnKeys(preferences)).toEqual([
         'startTime',
         'name',
         'status',
@@ -397,29 +403,31 @@ describe('trace list columns', () => {
       ['outputTokens', '11rem minmax(8rem,1fr) 7rem 9rem 8rem'],
       ['estimatedCost', '11rem minmax(8rem,1fr) 7rem 9rem 8rem'],
     ] as const)('lays out %s on its own', (column, expected) => {
-      expect(buildTraceListColumns({ visibleColumns: [column], customColumns: [], metadataKeys: [] })).toBe(expected);
+      expect(columnTracks({ visibleColumns: [column], customColumns: [], metadataKeys: [] })).toBe(expected);
     });
 
-    it('keeps the narrow Status track when the outcome column is off', () => {
+    it('keeps the narrow Status track for threads, which record no outcome', () => {
       expect(
-        buildTraceListColumns({ visibleColumns: [], customColumns: [], metadataKeys: [] }, { outcomeColumn: false }),
+        threadListColumns({ visibleColumns: [], customColumns: [], metadataKeys: [] })
+          .map(column => column.width)
+          .join(' '),
       ).toBe('11rem minmax(8rem,1fr) 6rem');
     });
 
     it('widens the second track only when input is hidden', () => {
-      expect(buildTraceListColumns({ visibleColumns: [], customColumns: [], metadataKeys: [] })).toBe(
+      expect(columnTracks({ visibleColumns: [], customColumns: [], metadataKeys: [] })).toBe(
         '11rem minmax(8rem,1fr) 7rem 9rem',
       );
     });
 
     it('adds one bounded track per metadata key', () => {
-      expect(buildTraceListColumns({ visibleColumns: [], customColumns: [], metadataKeys: ['a', 'b'] })).toBe(
+      expect(columnTracks({ visibleColumns: [], customColumns: [], metadataKeys: ['a', 'b'] })).toBe(
         '11rem minmax(8rem,1fr) 7rem 9rem minmax(8rem,14rem) minmax(8rem,14rem)',
       );
     });
 
     it('adds one bounded track per custom column before metadata columns', () => {
-      expect(buildTraceListColumns({ visibleColumns: [], customColumns: ['threadId'], metadataKeys: ['a'] })).toBe(
+      expect(columnTracks({ visibleColumns: [], customColumns: ['threadId'], metadataKeys: ['a'] })).toBe(
         '11rem minmax(8rem,1fr) 7rem 9rem minmax(8rem,14rem) minmax(8rem,14rem)',
       );
     });

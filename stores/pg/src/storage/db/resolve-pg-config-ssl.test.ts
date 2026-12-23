@@ -2,7 +2,7 @@ import { Client } from 'pg';
 import type { ClientConfig } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PoolAdapter } from '../client';
-import { resolvePgConfig } from '.';
+import { resolvePgConfig } from './index';
 
 const url = 'postgresql://user:pass@db.example.com:5433/mydb?sslmode=require';
 

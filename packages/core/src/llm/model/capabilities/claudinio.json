@@ -1,3 +1,12 @@
 {
-  "attachment": ["claudinio", "claudius"]
+  "attachment": ["claudinio", "claudius", "deepseek-v4.1-flash"],
+  "temperature": ["deepseek-v4.1-flash"],
+  "reasoning": {
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ]
+  }
 }

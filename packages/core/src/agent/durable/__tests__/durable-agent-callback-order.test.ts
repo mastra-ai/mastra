@@ -19,7 +19,7 @@
  * The engines also genuinely disagree on what the callbacks themselves see — the harness's own
  * recorded pairing for the callback contract is red, and the helper does not compare callbacks — so
  * each engine's contract is pinned literally below, with plain's as the reference. Two of those
- * divergences are ticketed under COR-1390: the wrappers report `onError` after both steps where plain
+ * divergences are expected: the wrappers report `onError` after both steps where plain
  * reports it between them.
  */
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
@@ -422,7 +422,7 @@ const ERROR_CONTRACTS: Record<ParityEngine, { onChunk: string[]; requests: numbe
 
 /**
  * The `error` shape's callback order, per engine (same run as the types above). Durable and evented
- * report the error after both steps; plain reports it between them (COR-1390).
+ * report the error after both steps; plain reports it between them.
  */
 const ERROR_CALLBACK_NAMES: Record<ParityEngine, string[]> = {
   plain: ['onStepFinish', 'onError', 'onStepFinish'],

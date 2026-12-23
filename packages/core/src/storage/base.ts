@@ -1,5 +1,6 @@
 import { MastraBase } from '../base';
 import type { IMastraLogger } from '../logger';
+import { keepSetupPromise } from '../utils/setup-cache';
 
 import type {
   AgentsStorage,
@@ -22,6 +23,7 @@ import type {
   ChannelsStorage,
   HarnessStorage,
   ToolProviderConnectionsStorage,
+  VaultStorage,
   NotificationsStorage,
   ThreadStateStorage,
   WorkflowDefinitionsStorage,
@@ -58,6 +60,7 @@ export type StorageDomains = {
   toolProviderConnections?: ToolProviderConnectionsStorage;
   threadState?: ThreadStateStorage;
   knowledge?: KnowledgeStorage;
+  vault?: VaultStorage;
 };
 
 /**
@@ -108,6 +111,7 @@ export const DOMAIN_KEYS = [
   'notifications',
   'threadState',
   'knowledge',
+  'vault',
 ] as const satisfies ReadonlyArray<keyof StorageDomains>;
 
 /**
@@ -576,6 +580,8 @@ export class MastraCompositeStore extends MastraBase {
       process.env.MASTRA_DISABLE_STORAGE_INIT !== 'true'
     ) {
       await this.initKnowledge();
+    } else if (storeName === 'knowledge') {
+      await knowledge?.verifyKnowledgeLimits?.();
     }
     return this.stores?.[storeName];
   }
@@ -589,16 +595,21 @@ export class MastraCompositeStore extends MastraBase {
     if (!knowledge) return;
     let initialization = knowledgeInitializations.get(knowledge);
     if (!initialization) {
-      initialization = Promise.resolve()
+      const attempt: Promise<void> = Promise.resolve()
         .then(() => this.init())
         .then(() => knowledge.init())
         // Importer tables go with the pages, on the same explicit or automatic activation.
         .then(() => knowledge.importers?.init())
         .catch(error => {
-          knowledgeInitializations.delete(knowledge);
+          // On Workers another caller's attempt may have finished and been kept; leave it in place.
+          if (knowledgeInitializations.get(knowledge) === attempt) {
+            knowledgeInitializations.delete(knowledge);
+          }
           throw error;
         });
-      knowledgeInitializations.set(knowledge, initialization);
+      initialization = keepSetupPromise(attempt, promise => {
+        knowledgeInitializations.set(knowledge, promise);
+      });
     }
     await initialization;
   }
@@ -686,8 +697,9 @@ export class MastraCompositeStore extends MastraBase {
       }
       throw error;
     });
-    this.hasInitialized = initPromise;
-    await initPromise;
+    await keepSetupPromise(initPromise, promise => {
+      this.hasInitialized = promise;
+    });
   }
 
   async #runInit(): Promise<boolean> {

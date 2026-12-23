@@ -10,7 +10,7 @@ export interface SettingsFrameProps {
   title?: ReactNode;
   titleAccessory?: ReactNode;
   action?: ReactNode;
-  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), with the same inset. */
+  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), in the same place. */
   header?: ReactNode;
   /** `SettingsGroup`s, 24px apart. */
   children: ReactNode;
@@ -36,13 +36,9 @@ export function SettingsFrame({
           header != null || title != null ? 'grid-rows-[auto_1fr]' : 'grid-rows-[1fr]',
         )}
       >
-        {header != null && (
-          <div data-slot="settings-page-header" className="ps-2.5">
-            {header}
-          </div>
-        )}
+        {header != null && <div data-slot="settings-page-header">{header}</div>}
         {header == null && title != null && (
-          <PageHeader data-slot="settings-page-header" className="ps-2.5">
+          <PageHeader data-slot="settings-page-header">
             <PageHeader.Title>{title}</PageHeader.Title>
             {titleAccessory != null && <PageHeader.Meta beside>{titleAccessory}</PageHeader.Meta>}
             {action != null && <PageHeader.Action>{action}</PageHeader.Action>}

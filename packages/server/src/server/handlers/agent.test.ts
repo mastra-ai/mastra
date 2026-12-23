@@ -3,6 +3,8 @@ import { openai as openaiV5 } from '@ai-sdk/openai-v5';
 import type { AgentConfig } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
+import { MastraModelGateway } from '@mastra/core/llm';
+import type { GatewayLanguageModel, ModelRouterLanguageModel, ProviderConfig } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { UnicodeNormalizer, TokenLimiterProcessor } from '@mastra/core/processors';
 import type { MastraStorage } from '@mastra/core/storage';
@@ -1124,6 +1126,137 @@ describe('Agent Handlers', () => {
       });
     });
 
+    describe('custom gateway entries', () => {
+      class ExampleGateway extends MastraModelGateway {
+        readonly id = 'example';
+        readonly name = 'Example';
+        fetchProviders(): Promise<Record<string, ProviderConfig>> {
+          return Promise.resolve({
+            'example-provider': {
+              name: 'Example Provider',
+              models: ['example-model'],
+              apiKeyEnvVar: [],
+              gateway: 'example',
+            },
+          });
+        }
+        buildUrl(): undefined {
+          return undefined;
+        }
+        getApiKey(): Promise<string> {
+          return Promise.resolve('test-key');
+        }
+        resolveLanguageModel(): GatewayLanguageModel {
+          throw new Error('inference is not used by these tests');
+        }
+      }
+
+      const setup = () => {
+        const agent = makeMockAgent({
+          id: 'gateway-models',
+          name: 'gateway-models',
+          model: [
+            { id: 'gateway', model: 'example/example-provider/example-model', maxRetries: 1 },
+            { id: 'direct', model: 'openai/gpt-4o' },
+          ],
+          editor: { model: true },
+        });
+        const mastra = new Mastra({
+          logger: false,
+          agents: { 'gateway-models': agent },
+          gateways: { example: new ExampleGateway() },
+        });
+        const update = vi.fn().mockResolvedValue(agent);
+        vi.spyOn(mastra, 'getEditor').mockReturnValue({
+          agent: { applyStoredOverrides: vi.fn().mockImplementation(a => a), update },
+        } as never);
+        vi.spyOn(mastra, 'getStorage').mockReturnValue({
+          getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'gateway-models' }) }),
+        } as never);
+        return { agent, mastra, update };
+      };
+
+      const expectedGatewayEntry = { provider: 'example', modelId: 'example-provider/example-model' };
+      const expectedDirectEntry = { provider: 'openai', modelId: 'gpt-4o' };
+
+      it('should keep the custom gateway in detail and list model-list responses', async () => {
+        const { mastra } = setup();
+        const context = { ...createTestServerContext({ mastra }), requestContext };
+
+        const agentById = await GET_AGENT_BY_ID_ROUTE.handler({ ...context, agentId: 'gateway-models' });
+        const agents = await LIST_AGENTS_ROUTE.handler(context);
+
+        for (const result of [agentById, agents['gateway-models']]) {
+          expect(result.modelList).toMatchObject([
+            { id: 'gateway', model: expectedGatewayEntry },
+            { id: 'direct', model: expectedDirectEntry },
+          ]);
+        }
+      });
+
+      it('should persist gateway-qualified entries when the model list is reordered or updated', async () => {
+        const { mastra, update } = setup();
+
+        await REORDER_AGENT_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          reorderedModelIds: ['direct', 'gateway'],
+          requestContext,
+        });
+        await UPDATE_AGENT_MODEL_IN_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          modelConfigId: 'gateway',
+          maxRetries: 2,
+          requestContext,
+        });
+
+        expect(update).toHaveBeenNthCalledWith(1, {
+          id: 'gateway-models',
+          modelList: [
+            { id: 'direct', ...expectedDirectEntry, enabled: true, maxRetries: 0 },
+            { id: 'gateway', ...expectedGatewayEntry, enabled: true, maxRetries: 1 },
+          ],
+        });
+        expect(update).toHaveBeenNthCalledWith(2, {
+          id: 'gateway-models',
+          modelList: [
+            { id: 'gateway', ...expectedGatewayEntry, enabled: true, maxRetries: 2 },
+            { id: 'direct', ...expectedDirectEntry, enabled: true, maxRetries: 0 },
+          ],
+        });
+      });
+
+      it('should resolve persisted entries back through the same gateway when the draft is reloaded', async () => {
+        const { agent, mastra, update } = setup();
+
+        await UPDATE_AGENT_MODEL_IN_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          modelConfigId: 'gateway',
+          maxRetries: 2,
+          requestContext,
+        });
+
+        // The Editor reloads each stored entry as `${provider}/${modelId}`.
+        const storedModelList = update.mock.calls[0]![0].modelList as Array<{
+          id: string;
+          provider: string;
+          modelId: string;
+        }>;
+        const reloaded = agent.__fork();
+        reloaded.__updateModel({
+          model: storedModelList.map(entry => ({ id: entry.id, model: `${entry.provider}/${entry.modelId}` })),
+        });
+        const reloadedModels = (await reloaded.getModelList())!.map(entry => entry.model as ModelRouterLanguageModel);
+
+        expect(reloadedModels.map(model => [model.gatewayId, model.provider, model.modelId])).toEqual([
+          ['example', 'example-provider', 'example-model'],
+          ['models.dev', 'openai', 'gpt-4o'],
+        ]);
+      });
+    });
+
     it('should mutate published sub-agent model lists when Editor does not own them', async () => {
       const subAgent = makeMockAgent({
         id: 'sub-agent',
@@ -1328,6 +1461,114 @@ describe('Agent Handlers', () => {
           process.env.OPENAI_API_KEY = originalEnv;
         }
       }
+    });
+
+    // An agent built with an explicit AI SDK model instance (e.g. `openai('gpt-4o')`)
+    // carries its credentials on the instance, not in the provider's env var. The
+    // enhance endpoint must not require that env var for such agents. (#31608)
+    it('should enhance instructions for an explicit AI SDK model without a provider env var', async () => {
+      const originalEnv = process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      onTestFinished(() => {
+        if (originalEnv === undefined) {
+          delete process.env.OPENAI_API_KEY;
+        } else {
+          process.env.OPENAI_API_KEY = originalEnv;
+        }
+      });
+
+      const mockEnhancedResult = {
+        object: {
+          explanation: 'Clarified the tone.',
+          new_prompt: 'You are a concise, friendly assistant.',
+        },
+      };
+
+      const generateSpy = vi.spyOn(Agent.prototype, 'generate').mockResolvedValue(mockEnhancedResult as any);
+      onTestFinished(() => generateSpy.mockRestore());
+
+      // Use a v2+ SDK instance (`@ai-sdk/openai-v5`) so the chosen model is one
+      // generate() actually accepts; the default 1.x fixture is a v1 model that
+      // generate() rejects, which would make this success path depend on the spy.
+      const explicitAgent = makeMockAgent({ name: 'test-explicit-model-agent', model: openaiV5('gpt-4o') });
+      const explicitMastra = makeMastraMock({ agents: { 'test-explicit-model-agent': explicitAgent } });
+      const result = await ENHANCE_INSTRUCTIONS_ROUTE.handler({
+        ...createTestServerContext({ mastra: explicitMastra }),
+        agentId: 'test-explicit-model-agent',
+        instructions: 'You are a helpful assistant.',
+      });
+
+      expect(result).toEqual({
+        explanation: 'Clarified the tone.',
+        new_prompt: 'You are a concise, friendly assistant.',
+      });
+      expect(generateSpy).toHaveBeenCalledOnce();
+    });
+
+    // A model list can mix router ids (which need the provider env var) with explicit
+    // SDK instances (which do not). The enhancer must skip a router model whose provider
+    // is not connected and fall through to the explicit instance. (#31608)
+    it('should fall back to an explicit AI SDK model when an earlier router model has no env var', async () => {
+      const originalEnv = process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      onTestFinished(() => {
+        if (originalEnv === undefined) {
+          delete process.env.OPENAI_API_KEY;
+        } else {
+          process.env.OPENAI_API_KEY = originalEnv;
+        }
+      });
+
+      const mixedAgent = makeMockAgent({
+        name: 'test-mixed-model-agent',
+        model: [{ model: 'openai/gpt-4o' }, { model: openaiV5('gpt-4o-mini') }],
+      });
+      const mixedMastra = makeMastraMock({ agents: { 'test-mixed-model-agent': mixedAgent } });
+
+      let usedProvider: string | undefined;
+      const generateSpy = vi.spyOn(Agent.prototype, 'generate').mockImplementation(function (this: Agent) {
+        usedProvider = (this.model as { provider?: string }).provider;
+        return Promise.resolve({ object: { explanation: 'x', new_prompt: 'y' } } as any);
+      });
+      onTestFinished(() => generateSpy.mockRestore());
+
+      const result = await ENHANCE_INSTRUCTIONS_ROUTE.handler({
+        ...createTestServerContext({ mastra: mixedMastra }),
+        agentId: 'test-mixed-model-agent',
+        instructions: 'You are a helpful assistant.',
+      });
+
+      expect(result).toEqual({ explanation: 'x', new_prompt: 'y' });
+      // The explicit `@ai-sdk/openai-v5` instance was chosen, not the router entry.
+      expect(usedProvider).toBe('openai.responses');
+    });
+
+    // Control case: an agent whose only model is a router id still requires its provider
+    // env var, so the endpoint keeps returning a 400 when nothing is connected. (#31608)
+    it('should reject when the only model is a router id with no configured provider', async () => {
+      const originalEnv = process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      onTestFinished(() => {
+        if (originalEnv === undefined) {
+          delete process.env.OPENAI_API_KEY;
+        } else {
+          process.env.OPENAI_API_KEY = originalEnv;
+        }
+      });
+
+      const routerAgent = makeMockAgent({
+        name: 'test-router-model-agent',
+        model: 'openai/gpt-4o',
+      });
+      const routerMastra = makeMastraMock({ agents: { 'test-router-model-agent': routerAgent } });
+
+      await expect(
+        ENHANCE_INSTRUCTIONS_ROUTE.handler({
+          ...createTestServerContext({ mastra: routerMastra }),
+          agentId: 'test-router-model-agent',
+          instructions: 'You are a helpful assistant.',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
     });
   });
 });

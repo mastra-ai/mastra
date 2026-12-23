@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { ContextMenu } from './context-menu';
+import { Card } from '@/ds/components/Card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogBody } from '@/ds/components/Dialog';
+import { Txt } from '@/ds/components/Txt';
 import { IconArrowBoxLeft } from '@/ds/icons/central/IconArrowBoxLeft';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconCloud } from '@/ds/icons/central/IconCloud';
@@ -17,7 +19,7 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof ContextMenu> = {
-  title: 'Elements/ContextMenu',
+  title: 'Design System/Elements/ContextMenu',
   component: ContextMenu,
   parameters: {
     layout: 'centered',
@@ -33,13 +35,23 @@ const meta: Meta<typeof ContextMenu> = {
 export default meta;
 type Story = StoryObj<typeof ContextMenu>;
 
-const triggerClass =
-  'flex items-center justify-center w-80 h-60 rounded-md border border-dashed border-border text-muted-foreground select-none text-body-sm';
+/** The region the stories open their menus on: a card to right-click. */
+function TriggerArea({ className }: { className?: string }) {
+  return (
+    <ContextMenu.Trigger render={<Card elevation="flat" />} className={cn('h-60 w-80 select-none', className)}>
+      <div className="flex h-full items-center justify-center">
+        <Txt variant="body-sm" tone="muted">
+          Right click here
+        </Txt>
+      </div>
+    </ContextMenu.Trigger>
+  );
+}
 
 export const Default: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content>
         <ContextMenu.Item>Profile</ContextMenu.Item>
         <ContextMenu.Item>Settings</ContextMenu.Item>
@@ -55,7 +67,7 @@ export const Default: Story = {
 export const WithManyItems: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Label>Many items</ContextMenu.Label>
         {Array.from({ length: 30 }, (_, i) => (
@@ -69,7 +81,7 @@ export const WithManyItems: Story = {
 export const WithIconsAndShortcuts: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Group>
           <ContextMenu.Label>My Account</ContextMenu.Label>
@@ -120,7 +132,7 @@ export const WithCheckboxItems: Story = {
 
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Appearance</ContextMenu.Label>
           <ContextMenu.Separator />
@@ -145,7 +157,7 @@ export const WithRadioItems: Story = {
 
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Panel Position</ContextMenu.Label>
           <ContextMenu.Separator />
@@ -163,7 +175,7 @@ export const WithRadioItems: Story = {
 export const WithSubMenu: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Item>
           <IconEmail2 />
@@ -208,7 +220,7 @@ export const WithSubMenu: Story = {
 export const States: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Item>
           <IconUser />
@@ -235,7 +247,7 @@ export const KitchenSink: Story = {
     const [radio, setRadio] = useState('medium');
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Account</ContextMenu.Label>
           <ContextMenu.Item>Plain item</ContextMenu.Item>
@@ -294,7 +306,7 @@ export const InsideDialog: Story = {
         </DialogHeader>
         <DialogBody>
           <ContextMenu>
-            <ContextMenu.Trigger className={cn(triggerClass, 'w-full')}>Right click here</ContextMenu.Trigger>
+            <TriggerArea className="w-full" />
             <ContextMenu.Content>
               <ContextMenu.Item>Plain item</ContextMenu.Item>
               <ContextMenu.Item>Second item</ContextMenu.Item>

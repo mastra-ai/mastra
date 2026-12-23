@@ -16,6 +16,7 @@ import type { ProcessorProvider } from '@mastra/core/processor-provider';
 import { PhaseFilteredProcessor } from '@mastra/core/processor-provider';
 import type { StoredProcessorGraph, ProcessorGraphEntry, ProcessorGraphStep } from '@mastra/core/storage';
 import { createWorkflow, createStep } from '@mastra/core/workflows';
+import type { AnyWorkflow } from '@mastra/core/workflows';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core';
 
@@ -147,8 +148,9 @@ function buildWorkflow(
   workflowId: string,
   ctx: HydrationContext,
 ): ProcessorWorkflow | undefined {
-  // Resolve all steps and convert to workflow steps
-  let workflow = createWorkflow({
+  // Resolve all steps and convert to workflow steps. Each `.then()` and `.map()` changes the builder's previous
+  // step output type, and the loop keeps every stage in this one variable, so that type stays open here.
+  let workflow: AnyWorkflow = createWorkflow({
     id: workflowId,
     inputSchema: ProcessorStepSchema,
     outputSchema: ProcessorStepSchema,

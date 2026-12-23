@@ -3,6 +3,8 @@ import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -800,6 +802,9 @@ describe('UnixSocketPubSub', () => {
         const bytes = Buffer.from(frame, 'utf8');
         expect(bytes.length).toBeLessThanOrEqual(limit);
 
+        // Collect before both samples: the loop below leaves several MiB of short-lived garbage, and
+        // whether a GC has run by the second sample would otherwise decide the result.
+        collectGarbage();
         const heapBefore = process.memoryUsage().heapUsed;
         for (let i = 0; i < bytes.length - 1; i++) {
           // Flush each byte and yield so the broker observes a separate `data` event per byte.
@@ -807,6 +812,7 @@ describe('UnixSocketPubSub', () => {
           await new Promise(resolve => setImmediate(resolve));
         }
         // With the frame still unterminated, retained memory must stay near the payload size.
+        collectGarbage();
         expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(16 * 1024 * 1024);
 
         await write(raw.socket, bytes.subarray(bytes.length - 1));
@@ -1753,3 +1759,9 @@ describe('UnixSocketPubSub', () => {
     });
   });
 });
+
+function collectGarbage() {
+  const gc =
+    (globalThis as { gc?: () => void }).gc ?? (setFlagsFromString('--expose-gc'), runInNewContext('gc') as () => void);
+  gc();
+}

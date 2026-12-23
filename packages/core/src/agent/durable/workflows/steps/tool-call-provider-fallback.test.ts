@@ -27,6 +27,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   // Cross-process rebuild is a no-op for these tests (no Mastra agent wired) —
   // return undefined so resolution falls through to the existing paths.
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({

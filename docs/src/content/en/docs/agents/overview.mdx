@@ -40,7 +40,7 @@ export const testAgent = new Agent({
   id: 'test-agent',
   name: 'Test Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -56,6 +56,8 @@ export const mastra = new Mastra({
   agents: { testAgent },
 })
 ```
+
+This Mastra instance uses in-memory storage, so you'll see a warning when it starts and data is lost on restart. To keep data, configure a [persistent storage adapter](/docs/storage).
 
 Once registered, it can be called from workflows, tools, or other agents, and has access to shared resources such as memory, logging, and observability features.
 

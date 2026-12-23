@@ -54,12 +54,13 @@ jobs:
           key: affected-graph-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: affected-graph-v1-${{ runner.os }}-
 
-      # Detection walks the graph of every test file whatever the input, so any
-      # one source file fills the whole cache.
+      # Detection walks the graph of every test file whatever the input, and
+      # --warm-cache populates every node's symbol record too so PR runs hit warm
+      # records even with lazy parsing.
       - name: Build the extraction cache
         env:
           AFFECTED_TESTS_CACHE: ${{ runner.temp }}/affected-graph.json
-        run: node scripts/affected-tests.mjs --json packages/core/src/index.ts > /dev/null
+        run: node scripts/affected-tests.mjs --warm-cache --json packages/core/src/index.ts > /dev/null
 
       - name: Save seed
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
