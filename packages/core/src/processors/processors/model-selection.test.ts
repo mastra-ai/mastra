@@ -98,7 +98,7 @@ async function route(processor: ModelSelectionProcessor<any>, text: string, step
       throw new Error('aborted');
     }) as never,
   } as any);
-  return processor.processInputStep({ stepNumber, state } as any);
+  return processor.processInputStep({ stepNumber, state, durableState: {} } as any);
 }
 
 describe('ModelSelectionProcessor', () => {
@@ -394,10 +394,10 @@ describe('ModelSelectionProcessor', () => {
     const state: Record<string, unknown> = {};
     const configured = { modelId: 'configured' };
     await processor.processInput({ messages: [userMessage('what is 2+2')], systemMessages: [], state } as any);
-    expect(processor.processInputStep({ stepNumber: 0, state, model: configured } as any)).toEqual({
+    expect(processor.processInputStep({ stepNumber: 0, state, durableState: {}, model: configured } as any)).toEqual({
       model: 'openai/gpt-4o-mini',
     });
-    expect(processor.processInputStep({ stepNumber: 3, state, model: configured } as any)).toEqual({
+    expect(processor.processInputStep({ stepNumber: 3, state, durableState: {}, model: configured } as any)).toEqual({
       model: 'openai/gpt-4o-mini',
     });
   });
@@ -441,7 +441,7 @@ describe('ModelSelectionProcessor', () => {
     await processor.processInput({ messages: [], systemMessages: [], state, abort: (() => {}) as never } as any);
 
     expect(evaluate).not.toHaveBeenCalled();
-    expect(processor.processInputStep({ stepNumber: 0, state } as any)).toEqual({});
+    expect(processor.processInputStep({ stepNumber: 0, state, durableState: {} } as any)).toEqual({});
   });
 
   describe('on a process that did not run processInput', () => {
@@ -461,6 +461,7 @@ describe('ModelSelectionProcessor', () => {
       processor.processInputStep({
         stepNumber: 1,
         state: {},
+        durableState: {},
         requestContext: new RequestContext(JSON.parse(JSON.stringify([...requestContext.entries()]))),
       } as any);
 

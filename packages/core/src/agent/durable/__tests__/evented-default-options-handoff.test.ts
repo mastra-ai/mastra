@@ -783,9 +783,11 @@ describe("an evented run's defaultOptions on a process that did not start it", (
       },
     );
 
-    /** A TokenLimiter that keeps its count across durable steps, as any processor can by declaring `durableState`. */
+    /** A TokenLimiter that keeps its count across durable steps in `durableState`, as any processor can. */
     class CarriedTokenLimiter extends TokenLimiter {
-      readonly durableState = ['currentTokens', 'limitReachedNotified'];
+      processOutputStream(args: Parameters<TokenLimiter['processOutputStream']>[0]) {
+        return super.processOutputStream({ ...args, state: args.durableState });
+      }
     }
 
     it.each(where)(

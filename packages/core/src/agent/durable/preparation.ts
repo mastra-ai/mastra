@@ -84,6 +84,7 @@ import type {
   RunRegistryEntry,
   SerializableStructuredOutput,
 } from './types';
+import { readCarriedProcessorState } from './utils/carried-processor-state';
 import { callOwnedOptions, defaultReportCallbacks, runOptionSources } from './utils/run-defaults';
 import {
   createWorkflowInput,
@@ -1205,6 +1206,9 @@ async function prepareInScope<OUTPUT>(
     holdsCallOutputProcessors: callOutputProcessors ? true : undefined,
     cleanup: () => {},
   };
+  // The first model step may run in another process, so it starts from what the input processors put in durableState.
+  const processorState = readCarriedProcessorState(registryEntry);
+  if (processorState) workflowInput.state.processorState = processorState;
 
   return {
     runId,
