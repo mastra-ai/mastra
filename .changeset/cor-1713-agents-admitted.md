@@ -20,7 +20,7 @@ console.log(await reply.text);
 
 - You can send a message to a running reply, or stop it, from any server.
 - While a reply waits for an approval, a new `stream()` call starts right away. The approval can still be answered.
-- If a server crashes, the next message waits until the crash is noticed, about 15 seconds by default, and is then answered.
+- If a server crashes, the next message waits until the crash is noticed and is then answered. That takes about 15 seconds on the default engine and can take longer on the evented one.
 - Calls with `readOnly` memory don't wait for the current reply.
 
 **What you need**
