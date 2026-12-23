@@ -2927,7 +2927,7 @@ export class AgentController<TState = {}> {
 
   /**
    * Stream options for a turn that core starts from an earlier run's request context. They follow
-   * that run's thread and mode, which the session may have left since.
+   * that run's thread, which the session may have left since, in the mode the thread has now.
    */
   private async buildWakeStreamOptions(
     session: Session<TState>,
@@ -2938,7 +2938,7 @@ export class AgentController<TState = {}> {
       runId: _runId,
       ...identity
     } = controllerRunBindingSchema.parse(earlierRunContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
-    const { agentId, modeId, threadId, resourceId } = identity;
+    const { agentId, threadId, resourceId } = identity;
     // Another process may have saved a different model on the thread, as for a normal turn.
     await session.model.syncFromPersisted();
     const binding: ControllerRunBinding = { ...identity, pins: {} };
@@ -2953,11 +2953,13 @@ export class AgentController<TState = {}> {
       resourceId,
       threadId,
       ...(earlierController?.threadOwnerId && { threadOwnerId: earlierController.threadOwnerId }),
-      modeId,
       execution: true,
       run: binding,
       fixRunModelOnRead: () => handedOut,
     });
+    const { modeId } = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session;
+    binding.modeId = modeId;
+    requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, modeId);
     const modeInstructions = this.config.agent && this.resolveCurrentModeInstructions(session, modeId);
     const instructions =
       modeInstructions &&

@@ -10972,11 +10972,18 @@ export class Agent<
     try {
       // On an AgentController thread the woken turn needs the tools, instructions and approval
       // rules the controller gives each of its turns.
-      const streamOptions =
+      const controllerOptions =
         requestContext &&
-        ((await controllerWakeOptions(requestContext, { agentId: this.id, threadId, resourceId })) ?? {
-          requestContext,
-        });
+        (await controllerWakeOptions(requestContext, { agentId: this.id, threadId, resourceId }).catch(error => {
+          // The notice still has to reach the thread, also when a run is active there.
+          this.logger.warn('Could not build the controller options for a finished background task', {
+            taskId,
+            toolCallId,
+            error,
+          });
+          return undefined;
+        }));
+      const streamOptions = controllerOptions ?? (requestContext && { requestContext });
       const ifIdleStreamOptions = streamOptions ? { streamOptions } : {};
       const result = this.sendSignal<unknown>(signal, {
         threadId,

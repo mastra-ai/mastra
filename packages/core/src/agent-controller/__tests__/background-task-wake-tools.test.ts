@@ -45,7 +45,16 @@ async function setup(engine: 'default' | 'evented') {
     id: 'c',
     agent,
     workspace: createMockWorkspace(),
-    modes: [{ id: 'lead', name: 'Lead', default: true, defaultModelId: 'm', instructions: 'Lead mode rules.' }],
+    modes: [
+      { id: 'lead', name: 'Lead', default: true, defaultModelId: 'm', instructions: 'Lead mode rules.' },
+      {
+        id: 'plan',
+        name: 'Plan',
+        defaultModelId: 'm',
+        instructions: 'Plan mode rules.',
+        availableTools: ['ask_user'],
+      },
+    ],
     subagents: [{ id: 'researcher', name: 'Researcher', description: 'Research.', instructions: 'Research.' }],
   } as any);
   const mastra = new Mastra({ agents: { agent, other }, agentControllers: { controller }, storage, logger: false });
@@ -117,6 +126,52 @@ describe('the turn a finished background task wakes on a controller thread (#329
     },
     30_000,
   );
+
+  it.each([
+    ['', false],
+    [' after the session moved to another thread', true],
+  ])(
+    'follows the mode the thread switched to%s',
+    async (_name, moved) => {
+      const { agent, session, mastra, storage, threadId, requests, notify } = await setup('default');
+      try {
+        if (moved) {
+          await session.thread.create();
+          const store = (await storage.getStore('memory'))!;
+          const thread = (await store.getThreadById({ threadId }))!;
+          await store.updateThread({
+            id: threadId,
+            title: thread.title ?? '',
+            metadata: { ...thread.metadata, currentModeId: 'plan' },
+          });
+        } else {
+          await session.mode.switch({ modeId: 'plan' });
+        }
+        await notify(agent);
+        await vi.waitFor(() => expect(requests()).toHaveLength(2), { timeout: 10_000 });
+        const wakeTurn = requests()[1]!;
+        expect(wakeTurn.tools).toEqual(['ask_user']);
+        expect(wakeTurn.body).toContain('Plan mode rules.');
+        expect(wakeTurn.body).not.toContain('Lead mode rules.');
+        if (moved) expect(session.mode.get()).toBe('lead');
+      } finally {
+        await mastra.shutdown();
+      }
+    },
+    30_000,
+  );
+
+  it('still delivers the notice when the controller options cannot be built', async () => {
+    const { agent, session, mastra, requests, notify } = await setup('default');
+    try {
+      vi.spyOn(session.model, 'syncFromPersisted').mockRejectedValueOnce(new Error('storage down'));
+      await notify(agent);
+      await vi.waitFor(() => expect(requests()).toHaveLength(2), { timeout: 10_000 });
+      expect(requests()[1]!.body).toContain('task-1');
+    } finally {
+      await mastra.shutdown();
+    }
+  }, 30_000);
 
   it('has them after the session moved to another thread', async () => {
     const { agent, session, mastra, requests, notify } = await setup('default');
