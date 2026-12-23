@@ -95,6 +95,7 @@ import {
   CONTROLLER_ENTRY_FOR_RUN,
   CONTROLLER_RUN_BINDING_KEY,
   CONTROLLER_RUN_HOOKS,
+  CONTROLLER_WAKE_OPTIONS,
   controllerRunBindingSchema,
   restoredWorkerControllerContexts,
 } from './worker-run-binding';
@@ -2417,8 +2418,8 @@ export class AgentController<TState = {}> {
    * `buildAgentMessageStreamOptions` so the agent's own instructions are
    * never mutated.
    */
-  private resolveCurrentModeInstructions(session: Session<TState>): string | undefined {
-    const mode = session.mode.resolve();
+  private resolveCurrentModeInstructions(session: Session<TState>, modeId?: string): string | undefined {
+    const mode = modeId ? session.mode.resolveId(modeId) : session.mode.resolve();
     const combined = [this.#instructions ?? '', mode?.instructions ?? ''].filter(Boolean).join('\n');
     return combined || undefined;
   }
@@ -2920,6 +2921,72 @@ export class AgentController<TState = {}> {
       streamOptions.activeTools = activeTools;
     }
 
+    handedOut = true;
+    return streamOptions;
+  }
+
+  /**
+   * Stream options for a turn that core starts from an earlier run's request context. They follow
+   * that run's thread, which the session may have left since, in the mode the thread has now
+   * unless that mode has a different agent.
+   */
+  private async buildWakeStreamOptions(
+    session: Session<TState>,
+    earlierRunContext: RequestContext,
+  ): Promise<Record<string, unknown>> {
+    const {
+      modelId: _modelId,
+      runId: _runId,
+      ...identity
+    } = controllerRunBindingSchema.parse(earlierRunContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
+    const { agentId, threadId, resourceId } = identity;
+    // Another process may have saved a different model on the thread, as for a normal turn.
+    await session.model.syncFromPersisted();
+    const binding: ControllerRunBinding = { ...identity, pins: {} };
+    // Without the earlier run's controller entry, a thread the session has left is read again rather than
+    // taken from that run's view, which keeps the model the thread had then.
+    const wakeContext = new RequestContext(earlierRunContext.entries());
+    const earlierController = wakeContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    wakeContext.delete('controller');
+    // As in `buildAgentMessageStreamOptions`: the turn may be queued, so building it fixes no model.
+    let handedOut = false;
+    const requestContext = await this.buildRequestContext(session, wakeContext, {
+      resourceId,
+      threadId,
+      ...(earlierController?.threadOwnerId && { threadOwnerId: earlierController.threadOwnerId }),
+      execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
+    });
+    const threadModeId = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session.modeId;
+    const agentForMode = (id: string) => {
+      const mode = this.config.modes.find(candidate => candidate.id === id);
+      return mode && this.getAgentForMode(mode);
+    };
+    // The turn runs on the earlier run's agent, so it can't take a mode that belongs to another one.
+    const modeId = agentForMode(threadModeId)?.id === agentId ? threadModeId : identity.modeId;
+    binding.modeId = modeId;
+    requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, modeId);
+    const modeInstructions = this.config.agent && this.resolveCurrentModeInstructions(session, modeId);
+    const instructions =
+      modeInstructions &&
+      [
+        this.instructionsToString(
+          await (agentForMode(modeId) ?? this.config.agent!).getInstructions({ requestContext }),
+        ),
+        modeInstructions,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    const activeTools = this.resolveModeActiveTools(session, modeId, requestContext);
+    const streamOptions = {
+      ...this.buildSharedRunOptions(session, requestContext, { agentId, modeId }),
+      memory: { thread: threadId, resource: resourceId },
+      requestContext,
+      toolsets: await this.buildToolsets(session, requestContext),
+      ...(instructions && { instructions }),
+      ...(activeTools !== undefined && { activeTools }),
+    };
     handedOut = true;
     return streamOptions;
   }
@@ -3544,6 +3611,7 @@ export class AgentController<TState = {}> {
         return own;
       },
       [CONTROLLER_RUN_HOOKS]: () => this.__getRunHooks(),
+      [CONTROLLER_WAKE_OPTIONS]: (wakeContext: RequestContext) => this.buildWakeStreamOptions(session, wakeContext),
     });
 
     this.#executionViews.set(controllerContext, executionView);

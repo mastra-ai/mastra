@@ -4079,6 +4079,9 @@ class SessionState<TState = unknown> {
       source.threadId = input!.threadId;
       source.persistSetting = input!.persistSetting;
       source.selection = input!.selection;
+    } else if (input && source !== this.#source) {
+      // An earlier run can still hold this source, with the mode and model the thread had then.
+      source.selection = input.selection;
     }
     const retainedSource = source;
     if (source === this.#source) this.captureSelection();
