@@ -1021,7 +1021,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1055,7 +1055,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 getObservabilityContext(),
                 options.requestContext,
                 self.messageList,
-                0,
+                options.processorRetryCount ?? 0,
                 streamWriter,
                 options.abortSignal,
               );
@@ -1088,7 +1088,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               getObservabilityContext(),
               options.requestContext,
               self.messageList,
-              0,
+              options.processorRetryCount ?? 0,
               {
                 custom: async (data, writerOptions) => {
                   persistProcessorDataChunk(
