@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import { describe, expect, it, vi } from 'vitest';
+import { Agent } from '../../agent';
 import { setRunAgentScopes } from '../../agent/scopes';
+import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
+import { makeCoreTool } from '../../utils';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 
@@ -267,5 +271,135 @@ describe('Knowledge write tools refuse with a stable error ID', () => {
     const { call } = await setup();
     const { note } = await call('knowledge_note', { op: 'add', page: P, text: SECRET });
     await expectId(call('knowledge_note', { op: 'restamp', note: note.id }), 'NOTE_STAMP_REQUIRED');
+  });
+});
+
+describe('refused host page writes carry a stable ID', () => {
+  async function host() {
+    const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policies', name: 'Policies' });
+    const { page } = await knowledge.upsertPage({ scope: 'org:acme', path: 'page', name: SECRET });
+    const move = { scope: 'org:acme', path: 'page', parent: 'policies' };
+    return { knowledge, move, expected: { id: page.id, version: page.version } };
+  }
+
+  it('strictness on a page: PAGE_STRICT_NOT_ALLOWED', async () => {
+    const { knowledge } = await host();
+    const input = { scope: 'org:acme', path: 'page', name: SECRET, strict: true };
+    await expectId(knowledge.upsertPage(input as never), 'PAGE_STRICT_NOT_ALLOWED');
+  });
+
+  it('a position without the page read: PAGE_POSITION_EXPECTED_REQUIRED', async () => {
+    const { knowledge, move } = await host();
+    await expectId(knowledge.movePage({ ...move, position: 'a' }), 'PAGE_POSITION_EXPECTED_REQUIRED');
+  });
+
+  it('a position that is not text: PAGE_POSITION_INVALID', async () => {
+    const { knowledge, move, expected } = await host();
+    await expectId(knowledge.movePage({ ...move, expected, position: 1 as never }), 'PAGE_POSITION_INVALID');
+  });
+
+  it('a position outside a position sequence: PAGE_POSITION_NOT_SEQUENCE', async () => {
+    const { knowledge, move, expected } = await host();
+    await expectId(knowledge.movePage({ ...move, expected, position: 'a' }), 'PAGE_POSITION_NOT_SEQUENCE');
+  });
+});
+
+describe('the caller still reads why a write was refused', () => {
+  const sentence = `"page/${SECRET}" already exists at that path`;
+  const taken = { op: 'write', scope: 'org:acme', name: `page/${SECRET}` };
+  const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+  it.each(['generate', 'stream'] as const)('the model gets the full sentence through %s', async method => {
+    const prompts: string[] = [];
+    const next = (prompt: unknown) => {
+      prompts.push(JSON.stringify(prompt));
+      return prompts.length === 1;
+    };
+    const call = {
+      type: 'tool-call' as const,
+      toolCallId: 'c1',
+      toolName: 'knowledge_page',
+      input: JSON.stringify(taken),
+    };
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({ storage, scopes, tools: true });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'page', name: 'Page' });
+    await knowledge.upsertPage({ scope: 'org:acme', path: `page/${SECRET}`, name: SECRET });
+    const agent = new Agent({
+      id: 'a',
+      name: 'a',
+      instructions: 'Write pages.',
+      memory: new MockMemory(),
+      knowledge,
+      scopes: ['org:acme'],
+      model: new MockLanguageModelV2({
+        doGenerate: async ({ prompt }) => {
+          const first = next(prompt);
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            finishReason: first ? ('tool-calls' as const) : ('stop' as const),
+            usage,
+            content: [first ? call : { type: 'text' as const, text: 'Done.' }],
+            warnings: [],
+          };
+        },
+        doStream: async ({ prompt }) => {
+          const first = next(prompt);
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              ...(first
+                ? [call]
+                : [
+                    { type: 'text-start' as const, id: 't' },
+                    { type: 'text-delta' as const, id: 't', delta: 'Done.' },
+                    { type: 'text-end' as const, id: 't' },
+                  ]),
+              { type: 'finish', finishReason: first ? 'tool-calls' : 'stop', usage },
+            ]),
+          };
+        },
+      }),
+    });
+    const options = { maxSteps: 2, memory: { thread: 't-1', resource: 'u-1' } };
+    if (method === 'generate') await agent.generate('Go', options);
+    else await (await agent.stream('Go', options)).consumeStream();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain(JSON.stringify(sentence).slice(1, -1));
+  });
+
+  it('a tool server reads the sentence from the error JSON, while the tracked error holds only the ID', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({ storage, scopes, tools: true });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'page', name: 'Page' });
+    await knowledge.upsertPage({ scope: 'org:acme', path: `page/${SECRET}`, name: SECRET });
+    const requestContext = new RequestContext();
+    setRunAgentScopes(requestContext, ['org:acme']);
+    const trackException = vi.fn();
+    const logger = { trackException, debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const tool = makeCoreTool(
+      knowledge.createTools().knowledge_page as never,
+      {
+        name: 'knowledge_page',
+        requestContext,
+        logger: logger as never,
+        agentId: 'a',
+        threadId: 't-1',
+        resourceId: 'u-1',
+      } as never,
+    );
+    const error = await tool.execute!(taken, { toolCallId: 'c1', messages: [] } as never).then(
+      () => undefined,
+      (cause: any) => cause,
+    );
+    expect(JSON.parse(JSON.stringify(error.toJSON())).message).toContain(sentence);
+
+    expect(trackException).toHaveBeenCalledTimes(1);
+    const tracked = trackException.mock.calls[0]![0];
+    expect(tracked.message).toContain('KNOWLEDGE_PAGE_PATH_TAKEN');
+    expect([tracked.message, tracked.stack, tracked.cause, JSON.stringify(tracked)].join()).not.toContain(SECRET);
   });
 });
