@@ -304,8 +304,8 @@ minimumReleaseAgeExclude:
   - katex@0.18.2
   # Renovate security update: multer@2.4.0
   - multer@2.4.0
-  # Renovate security update: postcss-selector-parser@7.1.6
-  - postcss-selector-parser@7.1.6
+  # Renovate security update: postcss-selector-parser@7.1.6 || 7.1.8
+  - postcss-selector-parser@7.1.6 || 7.1.8
   # Renovate security update: simple-git@4.0.1
   - simple-git@4.0.1
   # Renovate security update: vite@8.2.4
@@ -493,13 +493,13 @@ overrides:
   # latest releases and still declare postcss-selector-parser 6.x (@tailwindcss/typography 0.5.x pins 6.0.10;
   # cssnano 6 plugins via @docusaurus/bundler 3.10.2). 7.0.0's only breaking change made insertions during
   # iteration safe; mastra-ai/platform has carried the typography override since 2026-10-09.
-  '@tailwindcss/typography>postcss-selector-parser': 7.1.6
-  'postcss-calc>postcss-selector-parser': 7.1.6
-  'postcss-discard-unused>postcss-selector-parser': 7.1.6
-  'postcss-merge-rules>postcss-selector-parser': 7.1.6
-  'postcss-minify-selectors>postcss-selector-parser': 7.1.6
-  'postcss-unique-selectors>postcss-selector-parser': 7.1.6
-  'stylehacks>postcss-selector-parser': 7.1.6
+  '@tailwindcss/typography>postcss-selector-parser': 7.1.8
+  'postcss-calc>postcss-selector-parser': 7.1.8
+  'postcss-discard-unused>postcss-selector-parser': 7.1.8
+  'postcss-merge-rules>postcss-selector-parser': 7.1.8
+  'postcss-minify-selectors>postcss-selector-parser': 7.1.8
+  'postcss-unique-selectors>postcss-selector-parser': 7.1.8
+  'stylehacks>postcss-selector-parser': 7.1.8
   # Vanta 2026-10-07: GHSA-6qxp-vccf-f47h (MCP sdk 1.31.0 / client 2.2.0; published @mastra/mcp pins client 2.0.0); Aikido in-major floors
   '@modelcontextprotocol/client@>=2.0.0 <2.3.0': 2.3.1
   # Vanta 2026-10-21: GHSA-46jr-4wx8-v453 / -jm63-cq47-j5jp / -rvq5-wwqv-78pq (CVE-2026-111768/-111770/-111771); published @mastra/mcp 1.18 (mcp-legacy) pins server/core 2.0.0
