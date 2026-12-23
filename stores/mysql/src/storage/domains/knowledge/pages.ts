@@ -551,8 +551,12 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
           read: keys => read({ namespace, keys }),
           put,
           async remove(keys) {
-            const placeholders = keys.map(() => '?').join(',');
-            await run(`DELETE FROM ${table} WHERE ns=? AND record_key IN (${placeholders})`, [namespace, ...keys]);
+            // Looks up each key. A long IN list can scan the table and lock other namespaces' rows.
+            await run(
+              `DELETE m FROM JSON_TABLE(?, '$[*]' COLUMNS (record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin PATH '$')) k
+              STRAIGHT_JOIN ${table} m ON m.ns=? AND m.record_key=k.record_key`,
+              [JSON.stringify(keys), namespace],
+            );
           },
         });
       },
