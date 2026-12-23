@@ -1,8 +1,9 @@
 import { MessageList } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { BufferingCoordinator } from '../buffering-coordinator';
 import { filterObservedMessages } from '../message-utils';
 import { ObservationalMemory } from '../observational-memory';
 
@@ -132,5 +133,117 @@ describe('#27261 other threads in resource scope', () => {
       reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1000 },
     });
     expect(await om.getOtherThreadsContext(resourceId, 'cur')).toContain('text-tied');
+  });
+});
+
+describe('#27261 buffering when every unobserved message shares the boundary millisecond', () => {
+  const threadId = 'thread';
+  const resourceId = 'resource';
+  // Long enough to cross one buffer interval (1,000 tokens) but not the 10,000 token threshold.
+  const longText = 'alpha beta gamma delta '.repeat(400);
+
+  async function setup(tiedText = longText) {
+    BufferingCoordinator.lastBufferedAtTime.clear();
+    BufferingCoordinator.lastBufferedBoundary.clear();
+    const storage = new InMemoryStore().stores.memory;
+    await storage.saveThread({ thread: { id: threadId, resourceId, title: 't', createdAt: T, updatedAt: T } });
+    const om = new ObservationalMemory({
+      storage,
+      scope: 'thread',
+      observation: { model: 'openai/gpt-4o-mini', messageTokens: 10_000, bufferTokens: 1_000, blockAfter: 1.2 },
+      reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1_000_000 },
+    });
+    const observed: string[][] = [];
+    vi.spyOn(om.observer, 'call').mockImplementation(async (_context, messages) => {
+      observed.push(messages.map(m => m.id));
+      return { observations: '* user asked something' } as Awaited<ReturnType<typeof om.observer.call>>;
+    });
+    const tied = message('b', T);
+    tied.content.parts = [{ type: 'text', text: tiedText }];
+    await storage.saveMessages({ messages: [message('a', T), tied] });
+    const { id } = await om.getOrCreateRecord(threadId, resourceId);
+    await storage.updateActiveObservations({
+      id,
+      observations: '* observed a',
+      tokenCount: 10,
+      lastObservedAt: T,
+      observedMessageIds: ['a'],
+    });
+    const record = async () => (await storage.getObservationalMemory(threadId, resourceId))!;
+    const chunkIds = async () => ((await record()).bufferedObservationChunks ?? []).map(chunk => chunk.messageIds);
+    const later = message('c', new Date(T.getTime() + 5));
+    later.content.parts = [{ type: 'text', text: longText }];
+    return { storage, om, observed, tied, later, record, chunkIds };
+  }
+
+  it('buffer() makes no Observer call, then buffers the message with the next newer one', async () => {
+    const { storage, om, observed, tied, later, record, chunkIds } = await setup();
+
+    expect((await om.buffer({ threadId, resourceId, skipMinimumTokenCheck: true })).buffered).toBe(false);
+    expect(observed).toEqual([]);
+    expect(await chunkIds()).toEqual([]);
+    expect(om.getUnobservedMessages([message('a', T), tied], await record()).map(m => m.id)).toEqual(['b']);
+
+    await storage.saveMessages({ messages: [later] });
+    expect((await om.buffer({ threadId, resourceId, skipMinimumTokenCheck: true })).buffered).toBe(true);
+    expect(observed).toEqual([['b', 'c']]);
+    expect(await chunkIds()).toEqual([['b', 'c']]);
+  });
+
+  it('triggerAsyncBuffering() makes no Observer call, then buffers the message with the next newer one', async () => {
+    const { storage, om, observed, tied, later, record, chunkIds } = await setup();
+    const trigger = async (pendingTokens: number, unobservedMessages: MastraDBMessage[]) => {
+      await om.triggerAsyncBuffering({
+        threadId,
+        resourceId,
+        record: await record(),
+        pendingTokens,
+        unbufferedPendingTokens: pendingTokens,
+        unobservedMessages,
+        threshold: 10_000,
+      });
+      await om.settled({ threadId, resourceId });
+    };
+
+    await trigger(1_600, [tied]);
+    expect(observed).toEqual([]);
+    expect(await chunkIds()).toEqual([]);
+
+    await storage.saveMessages({ messages: [later] });
+    await trigger(3_200, [tied, later]);
+    expect(observed).toEqual([['b', 'c']]);
+    expect(await chunkIds()).toEqual([['b', 'c']]);
+  });
+
+  async function runSteps(om: ObservationalMemory, messages: MastraDBMessage[], steps: number) {
+    const messageList = new MessageList({ threadId, resourceId });
+    for (const m of messages) messageList.add(m, 'memory');
+    const turn = om.beginTurn({ threadId, resourceId, messageList });
+    await turn.start();
+    for (let step = 0; step < steps; step++) {
+      await turn.step(step).prepare();
+      await om.settled({ threadId, resourceId });
+    }
+    await turn.end();
+    await om.settled({ threadId, resourceId });
+    return messageList;
+  }
+
+  it('does not try to buffer the message again on every step, and keeps it in context', async () => {
+    const { om, observed, tied } = await setup();
+    const buffer = vi.spyOn(om, 'buffer');
+    const messageList = await runSteps(om, [message('a', T), tied], 3);
+
+    expect(buffer).toHaveBeenCalledTimes(1);
+    expect(observed).toEqual([]);
+    expect(messageList.get.all.db().map(m => m.id)).toContain('b');
+  });
+
+  it('still observes the message when it alone passes the blocking threshold', async () => {
+    const { om, observed, tied, record } = await setup(longText.repeat(12));
+    await runSteps(om, [message('a', T), tied], 1);
+
+    expect(observed.flat()).toEqual(['b']);
+    expect((await record()).observedMessageIds).toEqual(expect.arrayContaining(['a', 'b']));
   });
 });
