@@ -85,6 +85,7 @@ import type {
   SerializableStructuredOutput,
 } from './types';
 import { readCarriedProcessorState } from './utils/carried-processor-state';
+import { runOptionSources } from './utils/run-defaults';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -145,8 +146,14 @@ interface DurablePreparationAgent {
     resolvedAgentTools?: ToolsInput;
     tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>>;
-  listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
-  listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
+  __listInputProcessors(
+    requestContext?: RequestContext,
+    overrides?: InputProcessorOrWorkflow[],
+  ): Promise<InputProcessorOrWorkflow[]>;
+  __listOutputProcessors(
+    requestContext?: RequestContext,
+    overrides?: OutputProcessorOrWorkflow[],
+  ): Promise<OutputProcessorOrWorkflow[]>;
   __resolveRunErrorProcessors(
     requestContext: RequestContext,
     overrides?: ErrorProcessorOrWorkflow[],
@@ -166,6 +173,7 @@ interface DurablePreparationAgent {
   __listLLMRequestProcessors(
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
+    inputProcessorOverrides?: InputProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
   /** Lets dynamic resolutions for `requestContext` be reused until the returned function is called. */
   __openPreparationScope?(requestContext: RequestContext): () => void;
@@ -589,14 +597,22 @@ async function prepareInScope<OUTPUT>(
 
   // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
+  const optionSources = runOptionSources(execOptions, await loadDefaultOptions());
+  // The call's own output processors exist only in this process; those from `defaultOptions` run on every worker.
+  const callOutputProcessors = optionSources?.outputProcessors === 'call' ? execOptions?.outputProcessors : undefined;
   const [
     inputProcessors,
     outputProcessors,
     { errorProcessors, hasConfiguredErrorProcessors, llmRequestInputProcessors },
   ] = await settleInOrder([
-    resolveInputProcessors(typedAgent, requestContext),
-    resolveOutputProcessors(typedAgent, requestContext, execOptions?.outputProcessors),
-    resolveErrorAndLLMRequestProcessors(typedAgent, requestContext, execOptions?.errorProcessors),
+    resolveInputProcessors(typedAgent, requestContext, execOptions?.inputProcessors),
+    resolveOutputProcessors(typedAgent, requestContext, execOptions?.outputProcessors, callOutputProcessors),
+    resolveErrorAndLLMRequestProcessors(
+      typedAgent,
+      requestContext,
+      execOptions?.errorProcessors,
+      execOptions?.inputProcessors,
+    ),
   ]);
 
   // Open AGENT_RUN here so processor_run spans (and their MEMORY_OPERATION
@@ -1031,10 +1047,10 @@ async function prepareInScope<OUTPUT>(
       // uses this to gate the implicit retry-cap warning (the cap itself is
       // driven by the resolved list from the run registry).
       hasErrorProcessors: hasConfiguredErrorProcessors,
-      emptyErrorProcessorOverride: execOptions?.errorProcessors?.length === 0 ? true : undefined,
+      optionSources,
       // Tells a worker that did not prepare the run that the call's output processors still apply
       // to its text, in the reader, so it must not build structured output from it.
-      callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
+      callOutputProcessors: callOutputProcessors ? true : undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
@@ -1196,7 +1212,7 @@ async function prepareInScope<OUTPUT>(
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.
     returnScorerData: execOptions?.returnScorerData,
-    holdsCallOutputProcessors: execOptions?.outputProcessors ? true : undefined,
+    holdsCallOutputProcessors: callOutputProcessors ? true : undefined,
     cleanup: () => {},
   };
   // The first model step may run in another process, so it starts from what the input processors put in durableState.
@@ -1315,23 +1331,26 @@ async function resolveMemoryAndThread({
   return { memory, existingThread };
 }
 
-/** Resolves the input processors, combined into one workflow. */
+/** Resolves the input processors, combined into one workflow. The run's own list replaces the Agent's. */
 async function resolveInputProcessors(
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
+  runInputProcessors: InputProcessorOrWorkflow[] | undefined,
 ): Promise<InputProcessorOrWorkflow[]> {
-  return agent.listInputProcessors(requestContext);
+  return agent.__listInputProcessors(requestContext, runInputProcessors);
 }
 
-/** Resolves the output processors, unless the call passed its own. */
+/**
+ * Resolves the output processors. The call's own list runs as passed, in the reader; a list from
+ * `defaultOptions` replaces the Agent's and resolves like it, so workers run it.
+ */
 async function resolveOutputProcessors(
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
+  runOutputProcessors: OutputProcessorOrWorkflow[] | undefined,
   callOutputProcessors: OutputProcessorOrWorkflow[] | undefined,
 ): Promise<OutputProcessorOrWorkflow[]> {
-  // Call-time outputProcessors replace constructor-level ones (parity with
-  // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
-  return callOutputProcessors ? callOutputProcessors : await agent.listOutputProcessors(requestContext);
+  return callOutputProcessors ?? (await agent.__listOutputProcessors(requestContext, runOutputProcessors));
 }
 
 /** Resolves the error processors, then the LLM-request processors, which take them as input. */
@@ -1339,6 +1358,7 @@ async function resolveErrorAndLLMRequestProcessors(
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
   callErrorProcessors: ErrorProcessorOrWorkflow[] | undefined,
+  runInputProcessors: InputProcessorOrWorkflow[] | undefined,
 ): Promise<{
   errorProcessors: ErrorProcessorOrWorkflow[];
   hasConfiguredErrorProcessors: boolean;
@@ -1351,7 +1371,11 @@ async function resolveErrorAndLLMRequestProcessors(
   const resolved = await agent.__resolveRunErrorProcessors(requestContext, callErrorProcessors);
   // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
   // processors are skipped by ProcessorRunner.runProcessLLMRequest.
-  const llmRequestInputProcessors = await agent.__listLLMRequestProcessors(requestContext, resolved.errorProcessors);
+  const llmRequestInputProcessors = await agent.__listLLMRequestProcessors(
+    requestContext,
+    resolved.errorProcessors,
+    runInputProcessors,
+  );
   return { ...resolved, llmRequestInputProcessors };
 }
 
