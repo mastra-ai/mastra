@@ -157,6 +157,8 @@ An evented agent on [storage that keeps pending signals](/docs/server/pubsub#sig
 - `persist`: saves the signal right away. The run in progress doesn't receive it, but later turns on the thread can read it from the message history.
 - `discard`: drops the signal.
 
+If the other agent's run is in another process, the signal can resolve to `blocked` instead, whatever `ifIdle` says. Mastra doesn't keep a blocked signal, even with `persist`, so check the `accepted` action and send the signal again after that run ends.
+
 Give each agent its own thread when you can. Agents usually have different instructions and tools, so sharing a thread fills each agent's context with the other's messages and invalidates the prompt cache. To keep a pair of agents together, derive one thread ID from the other, such as `123` and `123:notifier-agent`. To let them communicate, give each agent a tool that calls [`sendNotificationSignal()`](/reference/agents/agent#sendnotificationsignalnotification-options) on the other agent's thread.
 
 ## When the agent sees your input
