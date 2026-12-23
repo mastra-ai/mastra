@@ -1,5 +1,227 @@
 # @mastra/core
 
+## 1.92.0-alpha.14
+
+### Minor Changes
+
+- Added `runHooks.onAbort`, called once when a run is aborted, on every engine. It also fires for a run aborted while it waits suspended, for example for tool approval, in the process whose abort ends the stored run. That abort doesn't wait for the hook, so a host that stops right after answering it, such as a serverless function, may skip the report. ([#32884](https://github.com/mastra-ai/mastra/pull/32884))
+
+  On Inngest, a resumed run that Inngest cancels is reported to `runHooks.onAbort`, and one that fails is reported to `runHooks.onError`.
+
+  ```ts
+  const agent = new Agent({
+    // ...
+    runHooks: {
+      onAbort: async ({ eventId, runId }) => {
+        await audit.record(eventId, { runId, status: 'aborted' });
+      },
+    },
+  });
+  ```
+
+- Added a `durableState` argument to every processor method, for values a processor needs for the whole run. ([#33115](https://github.com/mastra-ai/mastra/pull/33115))
+
+  A processor's `state` lives in the process that runs it. A durable agent can run a later step in another process, and a resumed run can continue in one, where `state` starts empty. `durableState` is saved after each step and restored wherever the next step runs, on every engine, including a plain agent's run that's approved after it suspended.
+
+  **Before**
+
+  ```ts
+  class WordCounter implements Processor {
+    id = 'word-counter';
+
+    async processOutputStream({ part, state }) {
+      state.wordCount ??= 0; // starts over when a step runs in another process
+      if (part.type === 'text-delta') state.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length;
+      return part;
+    }
+  }
+  ```
+
+  **After**
+
+  ```ts
+  class WordCounter implements Processor {
+    id = 'word-counter';
+
+    async processOutputStream({ part, durableState }) {
+      durableState.wordCount ??= 0; // the whole run's count, in every process
+      if (part.type === 'text-delta') durableState.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length;
+      return part;
+    }
+  }
+  ```
+
+  **Rules**
+
+  - JSON values only: plain objects, arrays, strings, finite numbers, booleans and `null`. Anything else fails the run, with or without a durable agent.
+  - It's saved in the run's workflow storage, so keep secrets and personal data out of it.
+  - It's read-only while a tool call runs, in `processToolResult` and in `processOutputStream` for the tool call's chunks.
+  - Processors that share an id share one `durableState`.
+
+  Keep caches and live objects, such as clients, timers and open streams, in `state`, and rebuild them when `state` is empty.
+
+- Durable agents now answer one message at a time per thread, also when several servers share a database. Before, two messages sent to different servers at the same moment could be answered in parallel, and the second answer didn't know about the first. On the evented engine, the second message could also fail. ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+  ```typescript
+  // Two servers that share one database
+  const memory = { thread: 'thread-1', resource: 'user-1' };
+
+  // Returns while the reply is still being written
+  await serverA.getAgent('support').stream('My name is Ana.', { memory });
+
+  // Waits for that reply, then answers with the name
+  const reply = await serverB.getAgent('support').stream("What's my name?", { memory });
+  console.log(await reply.text);
+  ```
+
+  **What else to know**
+
+  - You can send a message to a running reply, or stop it, from any server.
+  - While a reply waits for an approval, a new `stream()` call starts right away. The approval can still be answered.
+  - If a server crashes, the next message waits until the crash is noticed and is then answered. That takes about 15 seconds on the default engine and can take longer on the evented one.
+  - Calls with `readOnly` memory don't wait for the current reply.
+
+  **What you need**
+
+  A durable agent with its own `memory` on the default or evented engine, and PostgreSQL or LibSQL as the `storage` on `Mastra`, shared by all servers. Other agents and stores work as before. See [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage).
+
+  **Upgrading**
+
+  Update all servers that share threads together: stop the old ones before the new ones take traffic. Servers on an older version don't see the replies of the new ones, so both could answer in the same thread.
+
+- Added the storage support that lets durable agents answer one message at a time per thread when several servers share a database. PostgreSQL, LibSQL and in-memory storage have it. ([#34120](https://github.com/mastra-ai/mastra/pull/34120))
+
+  If you maintain a custom memory store, implement the optional `tryAdmitSignalRun()` method to support it too. The store must already keep pending signals and support run fencing. Stores without the method keep working as before.
+
+  ```typescript
+  import { MemoryStorage } from '@mastra/core/storage';
+  import type { TryAdmitSignalRunArgs, TryAdmitSignalRunResult } from '@mastra/core/storage';
+
+  class MyMemoryStorage extends MemoryStorage {
+    // ...your existing methods
+
+    async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+      // Your own transaction: gives the thread to this run if it is free, and returns the run that has it.
+      const holder = await this.takeThread(args.threadId, args.fence.runId);
+      return holder === args.fence.runId ? { acquired: true } : { acquired: false, holder };
+    }
+  }
+  ```
+
+- Added `runHooks` to report on agent runs from whichever process runs them. Callbacks passed to `stream()` or `generate()` run only in the process that started the run, and only while its stream is open. On durable agents, they stop being called when that process exits or its stream ends, even though another process continues the run. `runHooks` are part of the Agent or `Mastra` config, so every process runs them. ([#32883](https://github.com/mastra-ai/mastra/pull/32883))
+
+  ```ts
+  const agent = new Agent({
+    id: 'support-agent',
+    name: 'Support Agent',
+    instructions: 'You answer support questions.',
+    model: 'openai/gpt-6.2-sol',
+    durable: { executionEngine: 'evented' },
+    runHooks: {
+      onStepFinish: async ({ eventId, runId, usage }) => {
+        await usageStore.record({ eventId, runId, tokens: usage.totalTokens });
+      },
+      onError: async ({ runId, error }) => {
+        logger.error(`Run ${runId} failed: ${error.message}`);
+      },
+    },
+  });
+  ```
+
+  The hooks are `onStepFinish`, `onFinish`, `onError`, `onSuspend`, and `onTitleGenerated`. Hooks set on `Mastra` run for every registered agent, sub-agents included, before the agent's own. A hook that throws is tried up to 3 times, then the run continues. A hook that hasn't settled within 30 seconds isn't tried again: the run continues without waiting for it. Each event has a stable `eventId`, so hooks can ignore repeated deliveries.
+
+- Added a `requestContext` option to `abortThreadStream()`. Pass it when the agent's `memory` is a function that reads the request context, so that a server can stop a run on another server: ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+  ```typescript
+  agent.abortThreadStream({
+    resourceId: 'user-1',
+    threadId: 'thread-1',
+    requestContext,
+  });
+  ```
+
+### Patch Changes
+
+- Fixed slow file operations in `LocalFilesystem` when many `allowedPaths` are set, for example one per workspace skill. Reads and other operations inside an allowed path no longer compare the path with every allowed path. ([#34381](https://github.com/mastra-ai/mastra/pull/34381))
+
+- Update provider registry and model documentation with latest models and providers ([`0a1b0fd`](https://github.com/mastra-ai/mastra/commit/0a1b0fda950962fe0df36359dc47a1902c076ec5))
+
+- `buildBasePrompt()` now leaves the git line out when `gitBranch` is omitted. Pass an empty string to keep `Not a git repository`. ([#34351](https://github.com/mastra-ai/mastra/pull/34351))
+
+- Fixed browser state leaking between threads when a browser uses `scope: 'thread'`. `getLastBrowserState(threadId)` now returns `undefined` for a thread with no saved state, instead of another thread's tabs. Agents no longer see another thread's last URL in their browser context. ([#34378](https://github.com/mastra-ai/mastra/pull/34378))
+
+- Fixed `sendSignal` and `sendMessage` ignoring `ifActive: { behavior: 'persist' }` and `'discard'` when the thread's run is on another server. The message is now saved or dropped as requested. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed `sendSignal` and `sendMessage` with `ifIdle: { behavior: 'persist' }` or `'discard'` treating a thread as idle when its run is on another server. The message now reaches that run, and `accepted` resolves to `deliver` with its `runId`. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). Fixes [#31495](https://github.com/mastra-ai/mastra/issues/31495). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed a message being lost when `mastra.shutdown()` starts while `sendSignal()` is still waking a durable agent. Shutdown now waits for the message to be answered, up to `drainTimeout`. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). See [#31622](https://github.com/mastra-ai/mastra/issues/31622). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed `AgentController` threads losing the controller's tools when a background task finished. The turn that reports the task now has the same built-in tools, mode instructions and approval rules as any other turn on the thread, so the agent can delegate again or ask a question. Fixes #32997. ([#34383](https://github.com/mastra-ai/mastra/pull/34383))
+
+- Added internal code for durable agents that isn't used yet, so nothing changes for users. ([#34121](https://github.com/mastra-ai/mastra/pull/34121))
+
+- Fixed an empty `pending` workflow row being left in storage when two processes resumed the same suspended durable agent run at once. The resume that loses now rejects with `AGENT_RESUME_NO_SNAPSHOT_FOUND` if the run has already finished. ([#34350](https://github.com/mastra-ai/mastra/pull/34350))
+
+- Fixed messages that an input processor removed or replaced still reaching the model on evented durable agents. When a message arrived as a run was ending, a moderation or redaction processor ran, but the original text was added back to the prompt. ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed workflow runs losing their final status when `cancel()` races with the run. A run that finishes while it is being canceled keeps its `success` or `failed` status, and a canceled run on the evented engine is no longer set back to `suspended` by a step that suspends at the same time. ([#34380](https://github.com/mastra-ai/mastra/pull/34380))
+
+- Fixed `knowledge_page` refusing an edit that repeats the page's current `parent` or `key`. A matching value is now accepted, as a matching `scope` already was. A different value is still refused and nothing is written. ([#34349](https://github.com/mastra-ai/mastra/pull/34349))
+
+- Fixed channel approval cards (for example in Slack) staying on "Approved by … / Running" after the tool finished, when one process posted the card and another rendered the run's output. The approved card now shows the tool's result or error, even when the tool finishes before the card's "Approved by …" edit lands. With `toolDisplay: 'timeline'` or `'grouped'`, the approved card now also shows whether the call completed. ([#34326](https://github.com/mastra-ai/mastra/pull/34326))
+
+- Fixed `execute_command` reporting success for a failed command when a long pipeline ends in `| tail` and the default shell is an older `dash`, as on Debian and Ubuntu. Fixes #31895. ([#34389](https://github.com/mastra-ai/mastra/pull/34389))
+
+- Fixed earlier tool calls being sent back to the model with their arguments in a different key order than the model wrote. Core sorted the keys alphabetically and then into the tool's schema order, and durable agents also loaded saved messages with sorted keys. Core now sends arguments in the order it has them. Tool results are still sorted. ([#34356](https://github.com/mastra-ai/mastra/pull/34356))
+
+  If you use Postgres, MySQL, Oracle, Spanner or Upstash, upgrade `@mastra/pg`, `@mastra/mysql`, `@mastra/oracledb`, `@mastra/spanner` or `@mastra/upstash` together with this version. Older versions return the arguments of a resumed run in a different order.
+
+- Fixed AgentController thread token usage on durable agents missing steps that ran in another process. The process that runs a step now adds its usage to the thread's total through run hooks, and a step delivered again isn't counted twice. A save that fails is retried when the thread's next step is saved. Generated thread titles are also announced to the matching session through run hooks. ([#32883](https://github.com/mastra-ai/mastra/pull/32883))
+
+- Fixed AgentController thread token usage leaving out the tokens a model step used before it failed. `runHooks.onError` now receives the failed step's `usage` when the step reported any, and the thread's total counts it on regular and durable runs. ([#32883](https://github.com/mastra-ai/mastra/pull/32883))
+
+- Fixed a durable agent with `autoResumeSuspendedTools` never replying when the server that asked the user a question had stopped, for example after a deploy. `sendMessage()` and `queueMessage()` from another server that followed the thread now start the run that answers. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed `abort(reason, { retry: true })` in `processOutputStream` ending the run instead of retrying. When `maxProcessorRetries` allows another attempt, the model is now called again with the reason as feedback, the same as in `processOutputStep`. Text streamed before the abort has already reached the client. Once the retries are used up, the run ends with a `tripwire` chunk as before. ([#34345](https://github.com/mastra-ai/mastra/pull/34345))
+
+- Fixed suspended agent runs saving the whole conversation again for every step. Long tool-calling runs that wait for approval now store much smaller snapshots, and resuming them restores the same step history as before. ([#34387](https://github.com/mastra-ai/mastra/pull/34387))
+
+- Fixed `sendSignal` and `sendMessage` with a `runId` reaching a different run when that run was active on another server. The message now resolves to `{ action: 'discard' }`. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
+- Fixed memory growing with the square of the step count when an agent with output processors delegates to sub-agents. The `streamParts` history that output processors receive no longer keeps the model requests, message history and earlier steps carried by agent `step-start`, `step-finish` and `finish` chunks. The current `part` still has them. Fixes #32395. ([#34384](https://github.com/mastra-ai/mastra/pull/34384))
+
+- Fixed provider-executed tool calls losing their `signature` when the provider signs the call and its result separately, such as tool search in the Gemini Interactions API. Each one is now sent back with its own signature. ([#34388](https://github.com/mastra-ai/mastra/pull/34388))
+
+- Improved channel approvals to recognize who asked when their message is stored as a signal. With `approvalHold`, the asker's next message now declines the waiting approval and gets answered, and anyone else is told who the run waits on by name. ([#34342](https://github.com/mastra-ai/mastra/pull/34342))
+
+- Fixed `recover()` on durable agents continuing a run with no tools when the agent's tools could not be resolved. It now rejects with a `MastraError` whose id is `DURABLE_RECOVER_TOOLS_REBUILD_FAILED` (the original error is its `cause`) before calling the model, and the run can be recovered again once the resolver works. ([#34343](https://github.com/mastra-ai/mastra/pull/34343))
+
+- Refused Knowledge page, note and sequence writes now carry a stable error ID, so you can tell them apart without matching message text. Messages are unchanged, so agents still read why a write was refused. The serialized error and the tracked exception carry the ID instead of the message, which keeps page text out of exported logs. ([#34324](https://github.com/mastra-ai/mastra/pull/34324))
+
+  ```ts
+  import { MastraError } from '@mastra/core/error';
+
+  try {
+    await tools.knowledge_page.execute(input, context);
+  } catch (error) {
+    if (error instanceof MastraError && error.id === 'KNOWLEDGE_PAGE_HAS_CHILDREN') {
+      // Move or delete the child pages first.
+    }
+  }
+  ```
+
+- Fixed knowledge imports that slowed down or timed out when a page's name was already used by more than 99 pages, such as "Untitled". Saves with such a page are now batched like any other. Previously each page in the save was written one at a time. A save that adds 100 or more pages with one name is still written one page at a time. ([#34377](https://github.com/mastra-ai/mastra/pull/34377))
+
+- Fixed agents failing with "Class constructor cannot be invoked without 'new'" when `model` is a class whose static members implement the AI SDK language model interface. Such a class now works when passed directly, returned from a model function, or listed as a fallback. ([#34379](https://github.com/mastra-ai/mastra/pull/34379))
+
+- Fixed long structured-output streams freezing the server. A model that kept streaming after its JSON could stall the server for minutes. ([#34352](https://github.com/mastra-ai/mastra/pull/34352))
+
+  For structured outputs over ~4 KB, partial objects are now emitted at a throttled rate instead of on every text chunk. The final object and short outputs are unchanged.
+
+- Fixed messages sent right after stopping a run being lost when thread leases are stored on a remote backend such as Redis. The message was delivered to the stopped run instead of starting a new one. ([#34338](https://github.com/mastra-ai/mastra/pull/34338))
+
+- Fixed a waiting `stream()` call on a durable agent not starting until someone answered the current run's approval. It now starts as soon as the current run pauses. This applies to [durable agents on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage). ([#34122](https://github.com/mastra-ai/mastra/pull/34122))
+
 ## 1.92.0-alpha.13
 
 ### Minor Changes
