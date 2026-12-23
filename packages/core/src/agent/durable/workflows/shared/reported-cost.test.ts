@@ -11,5 +11,11 @@ describe('reportedCost', () => {
       gateway: { cost: '0.5' },
     });
     expect(reportedCost({ openrouter: { usage, annotations: grounding } })).toEqual({ openrouter: { usage } });
+    expect(reportedCost({ anthropic: { usage: { input_tokens: 10, speed: 'fast' }, iterations: [] } })).toEqual({
+      anthropic: { usage: { speed: 'fast' } },
+    });
+    expect(reportedCost({ openai: { responseId: 'resp_1', serviceTier: 'flex', logprobs: [] } })).toEqual({
+      openai: { serviceTier: 'flex' },
+    });
   });
 });

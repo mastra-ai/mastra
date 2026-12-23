@@ -5,6 +5,7 @@ import { Avatar } from '@/ds/components/Avatar';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/utils/cn';
+import type { CategoricalHue } from '@/utils/colors';
 import { toast } from '@/utils/toast';
 
 // Formats browsers can decode for the downscale; HEIC and the like would fail after picking.
@@ -16,8 +17,10 @@ export interface AgentAvatarUploadProps {
   /** Receives a downscaled data URL. Omit to render the avatar read-only. */
   onChange?: (dataUrl: string) => void;
   disabled?: boolean;
-  color?: string;
-  textColor?: string;
+  /** Tints the initial when there's no image, e.g. the agent's own hue. */
+  hue?: CategoricalHue;
+  /** `md` (default) is the avatar a list or a form shows. `lg` is the profile's hero avatar, a 64px `Avatar`. */
+  size?: 'md' | 'lg';
   className?: string;
 }
 
@@ -26,12 +29,13 @@ export const AgentAvatarUpload = ({
   avatarUrl,
   onChange,
   disabled = false,
-  color,
-  textColor,
+  hue,
+  size = 'md',
   className,
 }: AgentAvatarUploadProps) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const interactive = !disabled && Boolean(onChange);
+  const avatarSize = size === 'lg' ? 'xl' : 'lg';
 
   const handleAvatarFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -60,9 +64,9 @@ export const AgentAvatarUpload = ({
             aria-label="Upload avatar"
             data-testid="agent-configure-avatar-trigger"
           >
-            <Avatar src={avatarUrl} name={name} size="lg" interactive color={color} textColor={textColor} />
+            <Avatar src={avatarUrl} name={name} size={avatarSize} interactive hue={hue} />
             <span className="absolute inset-0 flex items-center justify-center rounded-full bg-muted/80 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-              <IconPlusMedium className="size-icon-lg text-foreground" />
+              <IconPlusMedium tone="ink" className="size-icon-lg" />
             </span>
           </button>
           <input
@@ -76,7 +80,7 @@ export const AgentAvatarUpload = ({
         </>
       ) : (
         <div data-testid="agent-configure-avatar-display">
-          <Avatar src={avatarUrl} name={name} size="lg" color={color} textColor={textColor} />
+          <Avatar src={avatarUrl} name={name} size={avatarSize} hue={hue} />
         </div>
       )}
     </div>

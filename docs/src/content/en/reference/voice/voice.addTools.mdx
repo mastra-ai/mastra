@@ -41,10 +41,8 @@ const weatherTool = createTool({
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: 'gpt-5.1-realtime',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
 })
 
 // Add tools to the voice provider
@@ -62,13 +60,13 @@ await voice.connect()
 
 <PropertiesTable
   content={[
-  {
-    name: 'tools',
-    type: 'ToolsInput',
-    description: 'Object containing tool definitions that can be called by the voice model',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'tools',
+      type: 'ToolsInput',
+      description: 'Object containing tool definitions that can be called by the voice model',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Return value

@@ -2,13 +2,13 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
-  WORKSPACE_SETUP_MARKER_PATH,
+  SETUP_MARKER_PATH,
   guardedRepoSteps,
   normalizeSetupCommands,
-  repoCloneCommand,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
-  setupMarkerCommand,
   setupMarkerContent,
+  workspaceSetupSteps,
 } from '@internal/workspace';
 
 import { Template } from './template.js';
@@ -103,7 +103,7 @@ export interface PlatformRepoTemplateOptions {
   /**
    * Command(s) run once at the working directory after every repository is
    * set up (`repos` only). Failures fail the build. Writes
-   * `.mastra-sandbox/workspace-setup` afterwards, even for an empty list.
+   * `.mastra-sandbox/workspace-setup` with the last command; an empty list writes nothing.
    */
   workspaceSetupCommand?: string | string[];
   /**
@@ -133,6 +133,12 @@ export interface PlatformRepoTemplateOptions {
    * Docker session never boots without Docker. Omitted or false installs nothing.
    */
   docker?: boolean;
+  /**
+   * Pre-install the desktop used by `PlatformSandbox`'s `computer: true` (see
+   * `.desktop()`). Identity-bearing and kept in the resources-only
+   * template like `docker`. Omitted or false installs nothing.
+   */
+  desktop?: boolean;
   /**
    * Absolute parent for the checkout. Created by the build user, so its parent
    * must already be writable by that user. Becomes the build cwd, the runtime
@@ -197,9 +203,9 @@ function rememberHead(cloneUrl: string, sha: string): void {
  * transient build envs; they never enter the serialized definition. A failed
  * head lookup reuses the last head resolved for the same clone URL in this
  * process. If the repository cannot be resolved, or no head has been resolved
- * yet, the resolver keeps `cpuCount`, `memoryMB` and
- * `docker` in a resources-only template so the sandbox still boots at the
- * requested size with Docker when asked, and the caller's runtime setup materializes the checkout.
+ * yet, the resolver keeps `cpuCount`, `memoryMB`, `docker` and `desktop` in a
+ * resources-only template so the sandbox still boots at the requested size
+ * with Docker and the desktop when asked, and the caller's runtime setup materializes the checkout.
  */
 export function createRepoTemplate(options: PlatformRepoTemplateOptions): PlatformRepoTemplateResolver | undefined {
   if (options.getRepositoryAccess && options.repos) {
@@ -217,7 +223,9 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       ? [{ getRepositoryAccess: options.getRepositoryAccess, setupCommand: options.setupCommand }]
       : [];
   const resourcesOnly = () => {
-    if (options.cpuCount === undefined && options.memoryMB === undefined && !options.docker) return undefined;
+    if (options.cpuCount === undefined && options.memoryMB === undefined && !options.docker && !options.desktop) {
+      return undefined;
+    }
     return withResources(Template(), options);
   };
   if (entries.length === 0) {
@@ -353,13 +361,21 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       // shell expansion.
       template = template.runCmd(`mkdir -p "${workingDirectory}"`).setWorkdir(workingDirectory);
     }
-    // Public repositories first so their layers sit below the credential
-    // layer once the platform positions ephemeral envs; caller order within
-    // each group.
+    // Public repositories first, caller order within each group, so their
+    // clones run before the credential step once the platform positions
+    // ephemeral envs, and a new token doesn't rerun them. Checkouts and setups
+    // run after every clone, private ones included, so a new token reruns them.
     const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
+    // The guarded steps call the build helper, installed once before them.
+    if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
+    // Every repository is cloned, then checked out, before any setup runs: build steps
+    // cache in a chain, so a push never reruns a clone and a changed setup command
+    // never reruns a checkout.
+    const clones: string[] = [];
+    const checkouts: string[] = [];
+    const setups: string[] = [];
     for (const repo of ordered) {
       const { repoDir, sha, tokenEnv, setupCommands } = repo;
-      const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
       // Each operation gets its own cached provider build step. Same shallow
       // clone Factory makes at session start when no image provided one, so
       // both paths yield the same checkout.
@@ -367,29 +383,22 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       // the marker is last, so it only exists once every step above ran. With
       // the guard on, a repository that can't be cloned fails on its own.
       const content = setupMarkerContent(setupCommands);
-      for (const step of guardedRepoSteps({
+      const steps = guardedRepoSteps({
         repoDir,
-        cloneCommand: repoCloneCommand({
-          cloneUrl: repo.cloneUrl,
-          destination: repoDir,
-          ...(tokenEnv ? { tokenEnv } : {}),
-        }),
-        pinCommands: sha
-          ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`]
-          : [],
+        cloneUrl: repo.cloneUrl,
+        ...(tokenEnv ? { tokenEnv } : {}),
+        ...(sha ? { sha } : {}),
         setupCommands,
-        markerCommand: isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
+        marker: { path: isList ? repoSetupMarkerPath(repoDir) : SETUP_MARKER_PATH, content },
         continueOnFailure,
-      })) {
-        template = template.runCmd(step);
-      }
+      });
+      clones.push(...steps.clone);
+      checkouts.push(...steps.checkout);
+      setups.push(...steps.setup);
     }
+    for (const step of [...clones, ...checkouts, ...setups]) template = template.runCmd(step);
     if (isList) {
-      const workspaceCommands = normalizeSetupCommands(options.workspaceSetupCommand);
-      for (const command of workspaceCommands) template = template.runCmd(command);
-      template = template.runCmd(
-        setupMarkerCommand(setupMarkerContent(workspaceCommands), WORKSPACE_SETUP_MARKER_PATH),
-      );
+      for (const step of workspaceSetupSteps(options.workspaceSetupCommand)) template = template.runCmd(step);
     }
     return template.withFamily(family);
   };
@@ -397,11 +406,12 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
 
 function withResources(
   template: SandboxTemplateBuilder,
-  options: Pick<PlatformRepoTemplateOptions, 'cpuCount' | 'memoryMB' | 'docker'>,
+  options: Pick<PlatformRepoTemplateOptions, 'cpuCount' | 'memoryMB' | 'docker' | 'desktop'>,
 ): SandboxTemplateBuilder {
   if (options.cpuCount !== undefined) template = template.cpuCount(options.cpuCount);
   if (options.memoryMB !== undefined) template = template.memoryMB(options.memoryMB);
   if (options.docker) template = template.docker();
+  if (options.desktop) template = template.desktop();
   return template;
 }
 
@@ -473,10 +483,6 @@ export function redactSecrets(value: unknown): string | undefined {
     .replace(/\/\/[^/@\s]+@/g, '//***@')
     .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 ***')
     .replace(/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, '$1***');
-}
-
-function gitAuthFlag(tokenEnv: string): string {
-  return `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$${tokenEnv}" | base64 -w0)"`;
 }
 
 /**

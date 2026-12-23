@@ -14,7 +14,7 @@ import {
   normalizeLeaseTtlMs,
   renewWorkflowLease,
 } from './run-ownership';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 afterEach(() => {
   vi.useRealTimers();

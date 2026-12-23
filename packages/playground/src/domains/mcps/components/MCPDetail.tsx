@@ -1,6 +1,7 @@
 import type { McpServerInfo } from '@mastra/client-js';
 import { Card, CardContent, CardHeader, CardTitle } from '@mastra/playground-ui/components/Card';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
+import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useState } from 'react';
@@ -46,12 +47,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
 
   if (isLoading) return null;
 
-  if (!server)
-    return (
-      <Txt as="h1" variant="heading" tone="muted" className="py-20 text-center">
-        Server not found
-      </Txt>
-    );
+  if (!server) return <EmptyState as="h1" titleSlot="Server not found" />;
 
   // MCP v2 servers speak Streamable HTTP only; the SSE endpoint exists for 1.x servers.
   // Servers that predate transport reporting are 1.x, so absence means SSE is available.
@@ -90,9 +86,9 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
     <div className="flex flex-col gap-6">
       <Card>
         <Tabs defaultTab="http">
-          <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 border-b border-border">
+          <CardHeader variant="bar">
             <CardTitle className="shrink-0">Connect</CardTitle>
-            <div className="min-w-0">
+            <div className="ml-auto min-w-0">
               <TabList variant="pill-ghost" size="sm">
                 {endpoints.map(endpoint => (
                   <Tab key={endpoint.value} value={endpoint.value}>
@@ -105,10 +101,10 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
 
           {endpoints.map(endpoint => (
             <TabContent key={endpoint.value} value={endpoint.value} flush>
-              <CardContent className="flex flex-col gap-3">
+              <CardContent>
                 <Txt tone="muted">{endpoint.description}</Txt>
                 <div className="flex items-center justify-between gap-3 rounded-lg bg-muted py-2 pr-2 pl-3">
-                  <Txt as="span" font="mono" className="min-w-0 break-all">
+                  <Txt as="span" font="mono" wrap="anywhere" className="min-w-0">
                     {endpoint.content}
                   </Txt>
                   <CopyButton tooltip={endpoint.tooltip} content={endpoint.content} />

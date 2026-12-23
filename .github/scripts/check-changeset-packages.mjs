@@ -1,15 +1,14 @@
-import { createRequire } from 'node:module';
-
-// Use the CLI's own parsers and workspace discovery so ignore glob semantics stay in sync.
-const require = createRequire(import.meta.url);
-const requireChangesets = createRequire(require.resolve('@changesets/cli/package.json'));
-const { getPackages } = requireChangesets('@manypkg/get-packages');
-const { read: readConfig } = requireChangesets('@changesets/config');
-const { default: readChangesets } = requireChangesets('@changesets/read');
+import { readConfig } from '@changesets/config';
+import { readChangesets } from '@changesets/read';
+import { getPackages } from '@manypkg/get-packages';
 
 const cwd = process.cwd();
 const packages = await getPackages(cwd);
-const config = await readConfig(cwd, packages);
+const { config, errors: configErrors } = await readConfig(cwd, packages);
+if (configErrors) {
+  console.error(`.changeset/config.json is invalid:\n${configErrors.join('\n')}`);
+  process.exit(1);
+}
 const changesets = await readChangesets(cwd);
 const packageNames = new Set(packages.packages.map(pkg => pkg.packageJson.name));
 const ignored = new Set(config.ignore);

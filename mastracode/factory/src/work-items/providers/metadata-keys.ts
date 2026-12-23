@@ -44,11 +44,14 @@ export const BOARD_METADATA_KEYS = [
   'factoryPullRequestReconciliation',
   // The pull request a work card is building, and what Factory saw of it.
   'openPullRequestNumber',
+  'changeRequestAuthorContext',
   'pullRequestHeadAt',
   'pullRequestHeadSha',
   'pullRequestHeadDeliveryId',
   'mergeRequestEvents',
   // Review state.
+  'outcomeCounts',
+  'outcomeRecords',
   'reviewVerdict',
   'reviewedAt',
   'reviewedHeadSha',

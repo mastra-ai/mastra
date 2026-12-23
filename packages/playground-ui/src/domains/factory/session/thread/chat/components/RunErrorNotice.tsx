@@ -5,7 +5,6 @@ import { useContext } from 'react';
 import type { ComponentType } from 'react';
 import { ChatSessionContext } from '../context/ChatSessionContext';
 import { ChatThreadMessagesContext } from '../context/ChatThreadMessagesContext';
-import { HostGatewayCreditsAction } from './AddGatewayCreditsAction';
 import { ChangeMemoryModelAction } from './ChangeMemoryModelAction';
 import { ContinueRunAction } from './ContinueRunAction';
 import { NewSessionAction } from './NewSessionAction';
@@ -13,6 +12,7 @@ import { NewSessionAction } from './NewSessionAction';
 import { ProviderReconnectAction } from './ProviderReconnectAction';
 import { RunErrorCredential } from './RunErrorCredential';
 import { ChangeModelAction } from './StatusLine/ModelPicker';
+import { AddGatewayCreditsAction } from '@/domains/llm/gateway-credits';
 import { Button } from '@/ds/components/Button';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/ds/components/Dialog';
@@ -20,10 +20,13 @@ import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 import { formatModelName } from '@/utils/model';
 
-const RECOVERY_ACTIONS: Record<RunErrorRecovery, ComponentType<{ entryId: string }>> = {
+const RECOVERY_ACTIONS: Record<
+  RunErrorRecovery,
+  ComponentType<{ entryId: string; recoveries: readonly RunErrorRecovery[] }>
+> = {
   continue: ContinueRunAction,
   credentials: ProviderReconnectAction,
-  credits: HostGatewayCreditsAction,
+  credits: AddGatewayCreditsAction,
   model: ChangeModelAction,
   memory_model: ChangeMemoryModelAction,
   new_session: NewSessionAction,
@@ -47,13 +50,12 @@ export function RunErrorNotice({ error, entryId }: { error: MastraErrorPart['err
   return (
     <Notice
       variant="destructive"
-      className="gap-y-2"
       title={title}
       action={
         <>
           {recoveries.map(recovery => {
             const RecoveryAction = RECOVERY_ACTIONS[recovery];
-            return <RecoveryAction key={recovery} entryId={entryId} />;
+            return <RecoveryAction key={recovery} entryId={entryId} recoveries={recoveries} />;
           })}
           <Dialog>
             <DialogTrigger

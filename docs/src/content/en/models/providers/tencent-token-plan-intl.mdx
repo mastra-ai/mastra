@@ -7,7 +7,7 @@ description: "Browse Tencent Token Plan (International) model IDs, capabilities,
 
 # <img src="https://models.dev/logos/tencent-token-plan-intl.svg" alt="Tencent Token Plan (International) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Tencent Token Plan (International)
 
-Access 13 Tencent Token Plan (International) models through Mastra's model router. Authentication is handled automatically using the `TENCENT_TOKEN_PLAN_API_KEY` environment variable.
+Access 18 Tencent Token Plan (International) models through Mastra's model router. Authentication is handled automatically using the `TENCENT_TOKEN_PLAN_API_KEY` environment variable.
 
 Learn more in the [Tencent Token Plan (International) documentation](https://intl.cloud.tencent.com/document/product/1300/81315).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "tencent-token-plan-intl/deepseek/deepseek-flash"
+  model: "tencent-token-plan-intl/deepseek-v4.1-flash-1214"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "tencent-token-plan-intl/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": null,
+    "outputCost": null
+  },
   {
     "model": "tencent-token-plan-intl/deepseek/deepseek-flash",
     "imageInput": true,
@@ -142,6 +154,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
+    "model": "tencent-token-plan-intl/kimi-k2.8-preview",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
     "model": "tencent-token-plan-intl/kimi-k3",
     "imageInput": true,
     "audioInput": false,
@@ -200,6 +224,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 524288,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "tencent-token-plan-intl/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "tencent-token-plan-intl/minimax-m4-highspeed",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "tencent-token-plan-intl/step-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 65536,
+    "inputCost": null,
+    "outputCost": null
   }
 ]}
 />
@@ -219,7 +279,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
-    id: "tencent-token-plan-intl/deepseek/deepseek-flash",
+    id: "tencent-token-plan-intl/deepseek-v4.1-flash-1214",
     apiKey: process.env.TENCENT_TOKEN_PLAN_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -240,8 +300,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "tencent-token-plan-intl/minimax-m3.1-flash"
-      : "tencent-token-plan-intl/deepseek/deepseek-flash";
+      ? "tencent-token-plan-intl/step-5"
+      : "tencent-token-plan-intl/deepseek-v4.1-flash-1214";
   }
 });
 ```

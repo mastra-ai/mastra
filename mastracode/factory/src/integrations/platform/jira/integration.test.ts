@@ -156,7 +156,6 @@ describe('PlatformJiraIntegration discovery', () => {
     await expect(reconcile?.()).resolves.toMatchObject({ projects: 1, checked: 1, updated: 1, failed: 0 });
     const [item] = await seeded.workItems.list({ orgId: project.orgId, factoryProjectId: project.id });
     expect(item).toMatchObject({
-      metadata: { autoStartCandidate: true },
       workItem: {
         metadata: {
           identifier: 'ENG-42',

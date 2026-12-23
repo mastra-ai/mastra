@@ -5,10 +5,9 @@ import { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { IMastraAuthProvider, MastraAuthProvider } from './auth';
 import { CompositeAuth } from './composite-auth';
-import type { MastraAuthRequest } from './request-types';
 import { SimpleAuth } from './simple-auth';
-import { registerApiRoute } from './index';
-import type { DescribeRouteOptions, Handler, Middleware, MiddlewareHandler } from './index';
+import { getRequestHeader, getWebRequest, registerApiRoute } from './index';
+import type { DescribeRouteOptions, Handler, Middleware, MastraAuthRequest, MiddlewareHandler } from './index';
 
 /**
  * Type tests for registerApiRoute
@@ -192,6 +191,17 @@ describe('Auth request compatibility type tests', () => {
             return { id: '1' };
           },
         },
+      },
+    });
+  });
+
+  // Issue #32512: the public helpers must accept the request SimpleAuth passes to its callbacks
+  it('accepts the inferred SimpleAuth callback request in the public request helpers', () => {
+    new SimpleAuth<{ id: string; role: 'admin' | 'user' }>({
+      tokens: { 'sk-admin': { id: '1', role: 'admin' } },
+      authorizeUser: (user, request) => {
+        expectTypeOf(getWebRequest(request)).toEqualTypeOf<Request | undefined>();
+        return !!getRequestHeader(request, 'authorization') && user.role === 'admin';
       },
     });
   });

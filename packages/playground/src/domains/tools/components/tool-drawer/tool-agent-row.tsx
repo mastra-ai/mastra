@@ -18,7 +18,7 @@ export function ToolAgentRow({ agent, isCurrent }: ToolAgentRowProps) {
   const name = (
     <DataList.NameCell>
       <span className="flex min-w-0 items-center gap-2">
-        <Icon size="sm" className="shrink-0 text-muted-foreground">
+        <Icon size="sm" tone="muted" className="shrink-0">
           <AgentIcon />
         </Icon>
         {agent.name}

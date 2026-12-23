@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ObservabilityOracle } from '.';
+import { ObservabilityOracle } from './index';
 
 describe('ObservabilityOracle features', () => {
   it('declares logs and the filter discovery it implements', () => {

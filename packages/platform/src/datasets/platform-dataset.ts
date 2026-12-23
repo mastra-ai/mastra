@@ -26,6 +26,7 @@ import type {
 } from '@mastra/core/storage';
 import { isZodType } from '@mastra/core/utils';
 import { zodToJsonSchema } from '@mastra/core/utils/zod-to-json';
+import { MastraPlatformError } from '../provisioning/index';
 import type { DatasetsHttp } from './http';
 import {
   DATASET_DATES,
@@ -45,6 +46,19 @@ type ItemsPage = { items: object[]; pagination: PaginationInfo };
 
 const DRIVE_IT_YOURSELF =
   'Run the items yourself, then save them with createExperiment, submitExperimentResult and finalizeExperiment.';
+
+// The Platform answers 502 with this `detail` when it saved the result but couldn't confirm its scores
+// were stored. Matched by text until the Platform gives this case a stable error code.
+const SCORES_NOT_STORED_DETAIL = 'Scores could not be stored';
+const SCORES_UNCONFIRMED_ERROR = "The Platform couldn't confirm this score was stored";
+
+function scoresUnconfirmed(error: unknown): boolean {
+  return (
+    error instanceof MastraPlatformError &&
+    error.status === 502 &&
+    (error.body as { detail?: unknown } | undefined)?.detail === SCORES_NOT_STORED_DETAIL
+  );
+}
 
 function toJsonSchema(schema: unknown): Record<string, unknown> | null | undefined {
   if (schema === undefined || schema === null) return schema;
@@ -366,6 +380,14 @@ export class PlatformDataset extends Dataset {
    * Saves one item's result. Scores go to the project's observability, where Studio reads them, so
    * the project needs observability on; `completedAt` is required with scores, and at most 50 are
    * accepted per result.
+   *
+   * The result is saved before its scores. If the Platform can't confirm the scores were stored, the
+   * call still resolves: it reads back, without writing again, the row currently stored for this
+   * item and attempt, and lists every scorer submitted in this call in `scoreFailures`; some of those
+   * scores may have been stored. If another submission for the same item and attempt replaced the
+   * row in the meantime, the returned row is that submission's, while `scoreFailures` still describes
+   * this call's scores. Resubmitting the
+   * result sends the same score ids, since they're derived from the experiment, item, attempt and scorer.
    */
   override async submitExperimentResult(args: {
     experimentId: string;
@@ -385,12 +407,42 @@ export class PlatformDataset extends Dataset {
       reason?: string;
       metadata?: Record<string, unknown>;
     }[];
-  }): Promise<ExperimentResult> {
+  }): Promise<ExperimentResult & { scoreFailures: Array<{ scorerId: string; error: string }> }> {
     const { experimentId, ...body } = args;
-    const result = await this.#withExperiment(experimentId, () =>
-      this.#http.send<object>('POST', datasetPath(this.id, 'experiments', experimentId, 'results'), body),
-    );
-    return revive<ExperimentResult>(result, RESULT_DATES);
+    const path = datasetPath(this.id, 'experiments', experimentId, 'results');
+    try {
+      const result = await this.#withExperiment(experimentId, () => this.#http.send<object>('POST', path, body));
+      // The Platform publishes scores itself after core's handler saved the row, so any
+      // `scoreFailures` in the response doesn't cover them; a 200 means they were stored.
+      return { ...revive<ExperimentResult>(result, RESULT_DATES), scoreFailures: [] };
+    } catch (error) {
+      if (!body.scores?.length || !scoresUnconfirmed(error)) throw error;
+      // The row was saved before the scores were published. Read it back rather than writing again,
+      // so its timestamps stay as saved and the read works even if the experiment was finalized since.
+      // Nothing ties a row to a submission, so a concurrent submission for the same item and attempt
+      // may have replaced it; we return whatever is stored now (documented above).
+      const saved = await this.#findResult(experimentId, body.itemId, body.attempt ?? 0);
+      if (!saved) throw error;
+      return {
+        ...saved,
+        scoreFailures: body.scores.map(score => ({ scorerId: score.scorerId, error: SCORES_UNCONFIRMED_ERROR })),
+      };
+    }
+  }
+
+  async #findResult(experimentId: string, itemId: string, attempt: number): Promise<ExperimentResult | undefined> {
+    const path = datasetPath(this.id, 'experiments', experimentId, 'results');
+    for (let page = 0; ; page++) {
+      const { results, pagination } = await this.#http.get<{ results: object[]; pagination: PaginationInfo }>(path, {
+        page,
+        perPage: 100,
+      });
+      const row = results
+        .map(result => revive<ExperimentResult>(result, RESULT_DATES))
+        .find(result => result.itemId === itemId && result.attempt === attempt);
+      if (row) return row;
+      if (!pagination.hasMore || results.length === 0) return undefined;
+    }
   }
 
   override async finalizeExperiment(args: { experimentId: string }): Promise<Experiment> {

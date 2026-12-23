@@ -378,7 +378,10 @@ export class Workstation implements Component {
     this.#loadProjects();
     if (!this.#organization) this.#nameOrganization();
     for (const slot of this.#slots.values()) for (const listener of [...slot.refreshListeners]) listener();
-    if (this.#current) this.#current.workspace.notice = `Signed in${user.name ? ` as ${user.name}` : ''}`;
+    if (this.#current) {
+      this.#current.workspace.notice = `Signed in${user.name ? ` as ${user.name}` : ''}`;
+      this.#current.workspace.prompting = false;
+    }
   }
 
   /** A dialog a project asks for; the returned function closes it if it is still the open one. */
@@ -462,6 +465,7 @@ export class Workstation implements Component {
     if (this.#current?.workspace.projectId === projectId) return;
     if (this.#current) {
       this.#current.workspace.notice = undefined;
+      this.#current.workspace.prompting = false;
       this.#current.workspace.active = false;
     }
     const slot = this.#slots.get(projectId) ?? this.#createSlot(projectId);
@@ -535,10 +539,11 @@ export class Workstation implements Component {
   }
 
   #syncNotice() {
-    if (this.#current)
-      this.#current.workspace.notice = this.#settlingQuit
-        ? 'Checking Neovim for unsaved buffers…'
-        : this.#confirmation?.message;
+    if (!this.#current) return;
+    this.#current.workspace.notice = this.#settlingQuit
+      ? 'Checking Neovim for unsaved buffers…'
+      : this.#confirmation?.message;
+    this.#current.workspace.prompting = !this.#settlingQuit && !!this.#confirmation;
   }
 
   handleInput(data: string): void {

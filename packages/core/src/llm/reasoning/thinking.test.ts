@@ -130,6 +130,24 @@ describe('thinking model capabilities', () => {
       ['off', 'low', 'medium', 'high', 'xhigh'],
     ],
     [
+      'Cortex GPT offers the efforts the model publishes',
+      'snowflake-cortex/openai-gpt-5',
+      effort('none', 'minimal', 'low', 'medium', 'high'),
+      ['off', 'low', 'medium', 'high'],
+    ],
+    [
+      'Cortex Claude offers the efforts Cortex turns into a token budget',
+      'snowflake-cortex/claude-sonnet-4-5',
+      [{ type: 'budget_tokens' }],
+      ['off', 'low', 'medium', 'high'],
+    ],
+    [
+      'Cortex models that ignore reasoning offer only off',
+      'snowflake-cortex/deepseek-r1',
+      [{ type: 'toggle' }],
+      ['off'],
+    ],
+    [
       'other providers without data keep every level',
       'xai/grok-3-mini',
       undefined,

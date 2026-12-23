@@ -23,7 +23,8 @@ export function RunActionPopover({ label, icon, open, onOpenChange, children }: 
       <PopoverContent
         align="start"
         collisionAvoidance={COLLISION_AVOIDANCE}
-        className="w-[min(480px,calc(100vw-2rem))] p-0"
+        padding="flush"
+        className="w-[min(480px,calc(100vw-2rem))]"
       >
         {/* The popover is portaled, but React events still bubble through it: keep inner
             form submissions from reaching an enclosing form (e.g. the workflow trigger). */}

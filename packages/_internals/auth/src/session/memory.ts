@@ -4,7 +4,7 @@
  * WARNING: Sessions are lost on server restart. Not for production use.
  */
 
-import type { Session, ISessionProvider } from '..';
+import type { Session, ISessionProvider } from '../index';
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

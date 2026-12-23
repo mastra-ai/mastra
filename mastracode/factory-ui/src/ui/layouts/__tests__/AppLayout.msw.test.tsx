@@ -364,7 +364,7 @@ describe('AppLayout', () => {
     expect(screen.getByRole('complementary', { name: 'Main sidebar' })).toBe(sidebar);
   });
 
-  it('puts the PWA install banner in its own row above the shell instead of over the page', async () => {
+  it('puts the PWA install banner in its own row above the sidebar and the page', async () => {
     stubFactory();
     const { container } = renderApp();
     await screen.findByRole('heading', { name: 'Page A' });
@@ -378,8 +378,8 @@ describe('AppLayout', () => {
     const banner = await screen.findByRole('region', { name: 'Install app' });
     expect(banner).not.toHaveClass('fixed');
     expect(banner).not.toHaveClass('absolute');
-    const shell = container.querySelector('[data-slot="app-shell"]')!;
-    expect(banner.compareDocumentPosition(shell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const frame = container.querySelector('[data-slot="app-shell-frame"]')!;
+    expect(banner.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(banner).getByRole('button', { name: 'Install' })).toHaveAttribute('data-variant', 'primary');
   });
 

@@ -72,16 +72,16 @@ export function ToolsList({
         )}
         <DataList.TopCell>Description</DataList.TopCell>
         {onSortChange ? (
-          <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+          <DataList.SortableTopCell
+            sortKey="agents"
+            sort={sortFor('agents')}
+            onSortChange={onSortChange}
+            align="center"
+          >
             Agents
           </DataList.SortableTopCell>
         ) : (
-          <DataList.TopCellSmart
-            long="Agents"
-            short={<AgentIcon />}
-            tooltip="Attached agents"
-            className="text-center"
-          />
+          <DataList.TopCellSmart long="Agents" short={<AgentIcon />} tooltip="Attached agents" align="center" />
         )}
       </DataList.Top>
 
@@ -102,7 +102,7 @@ export function ToolsList({
           >
             <DataList.NameCell>{name}</DataList.NameCell>
             <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.TextCell className="text-center">{agentsCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
           </DataList.RowLink>
         );
       })}

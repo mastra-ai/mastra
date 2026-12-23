@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { http, HttpResponse } from 'msw';
 
-import { DOCK_MIN_REM } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import { HEAVY, heavySessionHandlers } from './ui/heavy-session';
 import { server } from './ui/msw-server';
 
@@ -36,6 +35,43 @@ function transitionsEnd(page: Page) {
         .map(glide => glide.finished.catch(() => undefined)),
     ),
   );
+}
+
+/** `DOCK_MIN_REM`, read from the geometry the layout sets on the page: importing the constant loads playground-ui's CSS into Node. */
+function dockMinPx(page: Page) {
+  return page.evaluate(() => {
+    const geometry = document.querySelector<HTMLElement>('[style*="--workspace-card-min"]');
+    if (!geometry) throw new Error('no thread geometry on the page');
+    const rem = (name: string) => parseFloat(geometry.style.getPropertyValue(name));
+    const total =
+      rem('--thread-column') + 2 * rem('--thread-gutter') + 2 * rem('--thread-edge') + rem('--workspace-card-min');
+    return total * parseFloat(getComputedStyle(document.documentElement).fontSize);
+  });
+}
+
+/** Leaves only playground-ui's own stylesheets able to register `--panel-reveal`, as in a host that registers nothing. */
+function dropHostRegistrations(page: Page) {
+  return page.evaluate(() => {
+    for (const sheet of Array.from(document.styleSheets)) {
+      const source = sheet.ownerNode instanceof HTMLElement ? sheet.ownerNode.dataset.viteDevId : sheet.href;
+      if (source?.includes('/playground-ui/')) continue;
+      for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+        const rule = sheet.cssRules[index];
+        if (rule instanceof CSSPropertyRule && rule.name === '--panel-reveal') sheet.deleteRule(index);
+      }
+    }
+  });
+}
+
+/** Stops every running transition halfway: a value that cannot interpolate already shows its end state there. */
+function pauseAtMidpoint(page: Page) {
+  return page.evaluate(() => {
+    for (const glide of document.getAnimations()) {
+      if (!(glide instanceof CSSTransition)) continue;
+      glide.pause();
+      glide.currentTime = Number(glide.effect?.getComputedTiming().duration) / 2;
+    }
+  });
 }
 
 function relayToFixture(context: BrowserContext, baseURL: string | undefined) {
@@ -142,7 +178,8 @@ test.describe('Session panel with a heavy session', () => {
     await openPanel(page);
     const toggle = page.getByRole('button', { name: 'Session panel' });
     const chatWidth = (await boxOf(page.locator('[data-slot="chat-page-header"]').locator('..'))).width;
-    await page.setViewportSize({ width: Math.floor(1600 - chatWidth + DOCK_MIN_REM * 16) - 40, height: 1000 });
+    const dockMin = await dockMinPx(page);
+    await page.setViewportSize({ width: Math.floor(1600 - chatWidth + dockMin) - 40, height: 1000 });
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('workspace-files-card')).toHaveAttribute('inert');
     await transitionsEnd(page);
@@ -169,6 +206,41 @@ test.describe('Session panel with a heavy session', () => {
     const travel = Math.max(...unfold) - Math.min(...unfold);
     const steps = unfold.slice(1).map((width, frame) => Math.abs(width - (unfold[frame] ?? width)));
     expect(Math.max(...steps)).toBeLessThan(travel / 2);
+  });
+
+  test('slides the panel and the conversation together, opening and closing, with only the shared stylesheets', async ({
+    page,
+  }) => {
+    const panel = await openPanel(page);
+    await dropHostRegistrations(page);
+    const toggle = page.getByRole('button', { name: 'Session panel' });
+    const track = panel.locator('..');
+    const column = page.locator('[data-slot="chat-shell-column"]').first();
+    const geometry = async () => ({ track: await boxOf(track), column: await boxOf(column) });
+
+    await toggle.click();
+    await transitionsEnd(page);
+    const closed = await geometry();
+    await toggle.click();
+    await pauseAtMidpoint(page);
+    const opening = await geometry();
+    await page.evaluate(() => {
+      for (const glide of document.getAnimations()) if (glide instanceof CSSTransition) glide.play();
+    });
+    await transitionsEnd(page);
+    const open = await geometry();
+    await toggle.click();
+    await pauseAtMidpoint(page);
+    const closing = await geometry();
+
+    for (const halfway of [opening, closing]) {
+      expect(halfway.track.width).toBeGreaterThan(closed.track.width);
+      expect(halfway.track.width).toBeLessThan(open.track.width);
+      expect(halfway.track.x).toBeGreaterThan(open.track.x);
+      expect(halfway.track.x).toBeLessThan(closed.track.x);
+      expect(halfway.column.x).toBeGreaterThan(open.column.x);
+      expect(halfway.column.x).toBeLessThan(closed.column.x);
+    }
   });
 
   test('keeps the conversation as wide beside the panel under classic scrollbars', async ({ playwright, baseURL }) => {

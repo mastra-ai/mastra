@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { PubSub } from '../../events/pubsub';
@@ -19,10 +19,13 @@ import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-p
 import { Agent } from '../agent';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
+import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import { createEventedAgent } from './create-evented-agent';
 import {
+  executionEndStatus,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   settleEventedDurableExecution,
   stopAbandonedDurableExecution,
@@ -42,10 +45,12 @@ import {
   getExecutionOwnershipGuard,
   getExecutionClaimScope,
   isStorageFencedExecution,
+  setExecutionClaim,
   withExecutionFence,
   executionLeaseKey,
   MASTRA_DURABLE_EXECUTIONS_KEY,
 } from './execution-fence';
+import { PRODUCED_THREAD_WRITE_TIMEOUT_MS } from './execution-stream-publisher';
 
 import {
   abandonDurableAgentExecutions,
@@ -2669,3 +2674,289 @@ it.each(['released', 'taken over', 'released while unsubscribe fails'] as const)
   },
   40_000,
 );
+
+// Followers of a produced run learn its outcome only from the status this reads off the root terminal event. A model
+// error, an abort and a tripwire all end the loop as `workflow.end`; a cancel does too, marked by the workflow status
+// while its result may still be the one that came in.
+it.each([
+  [
+    'an answer',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } } },
+    'success',
+  ],
+  [
+    'a model error',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'error' } } } } },
+    'failed',
+  ],
+  [
+    'an abort',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'abort' } } } } },
+    'canceled',
+  ],
+  [
+    'a tripwire',
+    {
+      type: 'workflow.end',
+      data: { prevResult: { status: 'success', output: { stepResult: { reason: 'tripwire' } } } },
+    },
+    'tripwire',
+  ],
+  [
+    'a step that threw',
+    { type: 'workflow.fail', data: { prevResult: { status: 'failed', error: { message: 'boom' } } } },
+    'failed',
+  ],
+  [
+    'a cancel whose incoming result was an answer',
+    {
+      type: 'workflow.end',
+      data: {
+        workflowStatus: 'canceled',
+        prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } },
+      },
+    },
+    'canceled',
+  ],
+  [
+    'a workflow that ended failed after an answer',
+    {
+      type: 'workflow.end',
+      data: { workflowStatus: 'failed', prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } },
+    },
+    'failed',
+  ],
+  ['a canceled last step', { type: 'workflow.end', data: { prevResult: { status: 'canceled' } } }, 'canceled'],
+])('reports the outcome of %s', (_, event, status) => {
+  expect(executionEndStatus(event as unknown as Event)).toBe(status);
+});
+
+describe('publishProducedRunEnd', () => {
+  const runId = 'run-end';
+  const produced = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** A root terminal event of the run carrying `claim` the way workflow events carry it. */
+  function terminal(type: string, claim: object | undefined, prevResult: object = { status: 'success' }) {
+    const context = new RequestContext();
+    if (claim) setExecutionClaim(context, runId, claim as never);
+    return {
+      type,
+      runId,
+      data: { workflowId: DurableStepIds.AGENTIC_LOOP, requestContext: context.toJSON(), prevResult },
+    } as unknown as Event;
+  }
+
+  /** What `publishProducedRunEnd` reads of Mastra: an early return reads nothing of it. */
+  async function readsOfMastra(event: Event) {
+    const reads: PropertyKey[] = [];
+    const mastra = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          reads.push(prop);
+          return () => undefined;
+        },
+      },
+    );
+    await publishProducedRunEnd(mastra as never, event).catch(() => {});
+    return reads;
+  }
+
+  /**
+   * The thread events `publishProducedRunEnd` publishes for `event`, through a Mastra whose bus is the thread's.
+   * @param refuseParts - The bus refuses every `stream-part`, as a broker that rejects a publish does
+   */
+  async function threadEventsOfEnd(
+    event: Event,
+    options: Parameters<typeof publishProducedRunEnd>[2] = {},
+    setup: { parts?: 'refused' | 'stalled'; storedStatus?: string } = {},
+  ) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (published: Event) =>
+      events.push(published.data),
+    );
+    let refused = 0;
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, published, publishOptions) => {
+      if (setup.parts && (published.data as { type?: string } | undefined)?.type === 'stream-part') {
+        refused++;
+        if (setup.parts === 'stalled') return new Promise<never>(() => {});
+        throw new Error('the broker refused the part');
+      }
+      return publish(topic, published, publishOptions);
+    };
+    const statusReads: string[] = [];
+    const workflows = {
+      loadWorkflowRunStatus: async ({ runId: read }: { runId: string }) => {
+        statusReads.push(read);
+        return setup.storedStatus ?? null;
+      },
+    };
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => ({ getStore: async () => workflows }),
+    };
+    const ending = publishProducedRunEnd(mastra as never, event, options);
+    // A stalled part waits out its bound; the fake clock gets there without the test waiting for it.
+    if (setup.parts === 'stalled') await vi.advanceTimersByTimeAsync(PRODUCED_THREAD_WRITE_TIMEOUT_MS);
+    await ending;
+    await pubsub.flush();
+    // Not enumerable, so assertions on the events compare the events alone.
+    return Object.defineProperties(events, {
+      refused: { value: refused },
+      statusReads: { value: statusReads },
+    }) as typeof events & { refused: number; statusReads: string[] };
+  }
+
+  it('ends the stream of a produced run that ended', async () => {
+    expect(await threadEventsOfEnd(terminal('workflow.end', produced))).toEqual([
+      expect.objectContaining({ type: 'run-completed', runId, streamId: 'stream-1', status: 'success' }),
+    ]);
+  });
+
+  // A failure that rejects the caller's stream still ends the thread stream; settle publishes its error, not this.
+  it('ends the stream of a run stopped by its stop condition as failed, with no error part', async () => {
+    const rejected = { status: 'failed', error: { message: 'stopped', code: DURABLE_STOP_WHEN_ERROR_ID } };
+    const events = await threadEventsOfEnd(terminal('workflow.fail', produced, rejected));
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // Without run fencing the worker writes the failure part itself; a refused part leaves the stream its end.
+  it('still ends the stream when the failure part it writes is refused', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'refused' },
+    );
+    // The part was tried, and the broker refused it.
+    expect(events.refused).toBe(1);
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // The failure part has its own bound, so one that never settles still leaves the stream its end.
+  it('still ends the stream when the failure part it writes never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'stalled' },
+    );
+    expect(events.refused).toBe(1);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // The dispatch drops a failure for a run already canceled; the cancellation is the stream's end.
+  it('ends nothing for a dropped failure of a canceled run, and reads the status only for a produced run', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const canceled = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(canceled).toEqual([]);
+    expect(canceled.statusReads).toEqual([runId]);
+
+    const running = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'running' },
+    );
+    expect(running.filter(event => event.type === 'run-completed')).toHaveLength(1);
+
+    const relayed = await threadEventsOfEnd(
+      terminal('workflow.fail', { ...produced, threadStream: { streamId: 'stream-1' } }, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(relayed.statusReads).toEqual([]);
+  });
+
+  it.each([
+    ['a parked run', terminal('workflow.suspend', produced)],
+    ['a run without a claim', terminal('workflow.end', undefined)],
+    ['a relayed run', terminal('workflow.end', { ...produced, threadStream: { streamId: 'stream-1' } })],
+    [
+      'an execution that lost the run',
+      terminal('workflow.fail', produced, {
+        status: 'failed',
+        error: { message: 'lost', id: EXECUTION_SUPERSEDED_ERROR_ID },
+      }),
+    ],
+  ])('ends nothing for %s', async (_, event) => {
+    expect(await readsOfMastra(event)).toEqual([]);
+  });
+});
+
+describe('stopAbandonedDurableExecution', () => {
+  const runId = 'run-abandoned';
+  const claim = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** The thread events published for an abandoned root terminal, `published` as the processor reports it. */
+  async function threadEventsOf(published: boolean) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (event: Event) => events.push(event.data));
+    // Only what the abandon path reads: an agent without a pubsub of its own and no storage, so it writes through the
+    // Mastra pubsub.
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => undefined,
+      __getRunScope: () => undefined,
+    };
+    const context = new RequestContext();
+    setExecutionClaim(context, runId, claim as never);
+    const event = {
+      type: 'workflow.fail',
+      runId,
+      data: {
+        workflowId: DurableStepIds.AGENTIC_LOOP,
+        requestContext: context.toJSON(),
+        prevResult: { status: 'failed', error: { message: 'stuck' } },
+      },
+    } as unknown as Event;
+    await stopAbandonedDurableExecution(mastra as never, event, published);
+    await pubsub.flush();
+    return events;
+  }
+
+  // No delivery is left to settle the run and no run-stream terminal goes out, so this is the stream's only end.
+  it('ends a produced stream as failed when the processor published no terminal for the run', async () => {
+    expect((await threadEventsOf(false)).filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ runId, streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  it('ends nothing when the processor published a terminal, whose delivery settles the run', async () => {
+    expect(await threadEventsOf(true)).toEqual([]);
+  });
+});

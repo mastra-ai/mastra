@@ -62,92 +62,92 @@ By default, Mastra routes mount under `/api`. Use `prefix` to change it.
 
 <PropertiesTable
   content={[
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'Mastra instance',
-    isOptional: false,
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Route path prefix (e.g., `/api/v2`)',
-    isOptional: true,
-    defaultValue: '`/api`',
-  },
-  {
-    name: 'rateLimitOptions',
-    type: '{ enabled?: boolean; defaultLimit?: number; windowMs?: number; generateLimit?: number }',
-    description: 'Rate limiting config (enabled by default)',
-    isOptional: true,
-  },
-  {
-    name: 'shutdownOptions',
-    type: '{ timeoutMs?: number; notifyClients?: boolean }',
-    description: 'Graceful shutdown configuration',
-    isOptional: true,
-  },
-  {
-    name: 'bodyLimitOptions',
-    type: '{ maxSize?: number; maxFileSize?: number; tempDir?: string; allowedMimeTypes?: string[] }',
-    description: 'Request body size limits',
-    isOptional: true,
-  },
-  {
-    name: 'streamOptions',
-    type: '{ redact?: boolean; heartbeatMs?: number }',
-    description: 'Streaming configuration',
-    isOptional: true,
-  },
-  {
-    name: 'tracingOptions',
-    type: '{ enabled?: boolean; serviceName?: string }',
-    description: 'OpenTelemetry tracing configuration',
-    isOptional: true,
-  },
-  {
-    name: 'contextOptions',
-    type: '{ strict?: boolean; logWarnings?: boolean }',
-    description: 'Request context parsing config',
-    isOptional: true,
-  },
-  {
-    name: 'customRouteAuthConfig',
-    type: 'Map<string, boolean>',
-    description:
-      'Per-route auth overrides. Keys are `METHOD:PATH`. Custom routes from `server.apiRoutes` (`registerApiRoute()`) are added automatically based on their `requiresAuth` setting.',
-    isOptional: true,
-  },
-  {
-    name: 'tools',
-    type: 'ToolsInput',
-    description:
-      'Additional tools to register. Accepts Mastra tools, Vercel AI SDK tools, provider-defined tools, and web search tools.',
-    isOptional: true,
-  },
-  {
-    name: 'taskStore',
-    type: 'InMemoryTaskStore',
-    description: 'Task store for A2A (Agent-to-Agent) operations',
-    isOptional: true,
-  },
-  {
-    name: 'mcpOptions',
-    type: 'MCPOptions',
-    typeDescription:
-      '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
-    description:
-      'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
-    isOptional: true,
-  },
-  {
-    name: 'auth',
-    type: '{ enabled?: boolean; allowQueryApiKey?: boolean }',
-    description:
-      'Controls Mastra auth for Mastra routes. When `server.auth` is configured on your `Mastra` instance, it runs automatically (the same pipeline as other adapters: bearer tokens, cookie sessions, session refresh, and `mapUserToResourceId`). Set `enabled: false` to rely only on your own NestJS guards. Query-string `apiKey` auth is opt-in for backward compatibility.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'Mastra instance',
+      isOptional: false,
+    },
+    {
+      name: 'prefix',
+      type: 'string',
+      description: 'Route path prefix (e.g., `/api/v2`)',
+      isOptional: true,
+      defaultValue: '`/api`',
+    },
+    {
+      name: 'rateLimitOptions',
+      type: '{ enabled?: boolean; defaultLimit?: number; windowMs?: number; generateLimit?: number }',
+      description: 'Rate limiting config (enabled by default)',
+      isOptional: true,
+    },
+    {
+      name: 'shutdownOptions',
+      type: '{ timeoutMs?: number; notifyClients?: boolean }',
+      description: 'Graceful shutdown configuration',
+      isOptional: true,
+    },
+    {
+      name: 'bodyLimitOptions',
+      type: '{ maxSize?: number; maxFileSize?: number; tempDir?: string; allowedMimeTypes?: string[] }',
+      description: 'Request body size limits',
+      isOptional: true,
+    },
+    {
+      name: 'streamOptions',
+      type: '{ redact?: boolean; heartbeatMs?: number }',
+      description: 'Streaming configuration',
+      isOptional: true,
+    },
+    {
+      name: 'tracingOptions',
+      type: '{ enabled?: boolean; serviceName?: string }',
+      description: 'OpenTelemetry tracing configuration',
+      isOptional: true,
+    },
+    {
+      name: 'contextOptions',
+      type: '{ strict?: boolean; logWarnings?: boolean }',
+      description: 'Request context parsing config',
+      isOptional: true,
+    },
+    {
+      name: 'customRouteAuthConfig',
+      type: 'Map<string, boolean>',
+      description:
+        'Per-route auth overrides. Keys are `METHOD:PATH`. Custom routes from `server.apiRoutes` (`registerApiRoute()`) are added automatically based on their `requiresAuth` setting.',
+      isOptional: true,
+    },
+    {
+      name: 'tools',
+      type: 'ToolsInput',
+      description:
+        'Additional tools to register. Accepts Mastra tools, Vercel AI SDK tools, provider-defined tools, and web search tools.',
+      isOptional: true,
+    },
+    {
+      name: 'taskStore',
+      type: 'InMemoryTaskStore',
+      description: 'Task store for A2A (Agent-to-Agent) operations',
+      isOptional: true,
+    },
+    {
+      name: 'mcpOptions',
+      type: 'MCPOptions',
+      typeDescription:
+        '{ setRequestAuth?: (req, requestContext) => void | Promise<void>, serverless?: boolean, sessionIdGenerator?: () => string }',
+      description:
+        'MCP transport options, such as `setRequestAuth` to control what tools see as `context.mcp.extra.authInfo`. Defaults to `server.mcpOptions` from your `Mastra` config.',
+      isOptional: true,
+    },
+    {
+      name: 'auth',
+      type: '{ enabled?: boolean; allowQueryApiKey?: boolean }',
+      description:
+        'Controls Mastra auth for Mastra routes. When `server.auth` is configured on your `Mastra` instance, it runs automatically (the same pipeline as other adapters: bearer tokens, cookie sessions, session refresh, and `mapUserToResourceId`). Set `enabled: false` to rely only on your own NestJS guards. Query-string `apiKey` auth is opt-in for backward compatibility.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Async registration
@@ -169,7 +169,7 @@ import { Mastra } from '@mastra/core/mastra'
             greeter: {
               name: 'greeter',
               description: 'Greets the user',
-              model: config.get('MASTRA_MODEL', '__GATEWAY_OPENAI_MODEL_LUNA__'),
+              model: config.get('MASTRA_MODEL', '__ROUTER_OPENAI_MODEL_LUNA__'),
             },
           },
         }),

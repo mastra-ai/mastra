@@ -15,7 +15,7 @@ export interface CsvImportFailedProps {
 export function CsvImportFailed({ count, reason, onClose }: CsvImportFailedProps) {
   return (
     <CsvImportStepFrame title="Import Failed" footer={<DialogAction onConfirm={onClose}>Done</DialogAction>}>
-      <div role="alert" className="flex flex-col items-center gap-4 py-5">
+      <div role="alert" className="flex flex-col items-center gap-4 py-6">
         <Txt as="p" variant="display">
           ⚠
         </Txt>
@@ -23,7 +23,7 @@ export function CsvImportFailed({ count, reason, onClose }: CsvImportFailedProps
           <Txt as="p" variant="heading" tone="faint">
             None of the {pluralize(count, 'item')} were imported
           </Txt>
-          <Txt as="p" variant="body" className="mt-1 text-destructive-foreground">
+          <Txt as="p" variant="body" tone="destructive" className="mt-1">
             {reason}
           </Txt>
         </div>

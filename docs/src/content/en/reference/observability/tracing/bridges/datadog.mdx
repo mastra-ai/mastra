@@ -48,67 +48,67 @@ Extends `BaseExporterConfig`, which includes:
 
 <PropertiesTable
   props={[
-  {
-    name: 'mlApp',
-    type: 'string',
-    description:
-      'ML application name for grouping LLM Observability traces. Required if DD_LLMOBS_ML_APP is not set; otherwise falls back to the env var.',
-    required: false,
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'Datadog API key. Required only when agentless mode is enabled. Falls back to DD_API_KEY env var.',
-    required: false,
-  },
-  {
-    name: 'site',
-    type: 'string',
-    description:
-      "Datadog site (e.g., 'datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com'). Falls back to DD_SITE env var. Default: 'datadoghq.com'.",
-    required: false,
-  },
-  {
-    name: 'service',
-    type: 'string',
-    description: 'Service name for the application. Defaults to mlApp value.',
-    required: false,
-  },
-  {
-    name: 'env',
-    type: 'string',
-    description: "Environment name (e.g., 'production', 'staging'). Falls back to DD_ENV env var.",
-    required: false,
-  },
-  {
-    name: 'agentless',
-    type: 'boolean',
-    description:
-      'Use direct HTTPS intake (true) or local Datadog Agent (false). Default: false. Most bridge users should leave this as false because dd-trace APM data always routes through the agent.',
-    required: false,
-  },
-  {
-    name: 'integrationsEnabled',
-    type: 'boolean',
-    description:
-      'Enable dd-trace automatic integrations (HTTP, database, etc.). Default: true. The bridge enables this by default because APM context propagation depends on auto-instrumentation.',
-    required: false,
-  },
-  {
-    name: 'requestContextKeys',
-    type: 'string[]',
-    description:
-      'Keys from request context or span attributes to promote into flat, searchable LLM Observability tags (e.g., tenantId, agentId). Promoted keys are removed from annotations.metadata.',
-    required: false,
-  },
-  {
-    name: 'flushGraceMs',
-    type: 'number',
-    description:
-      'How long flush() waits, in milliseconds, after handing data to dd-trace. dd-trace sends LLM Observability data in the background and gives no way to await the request, so the wait keeps a process that exits right after flush() from cutting it off. Only waits when something was sent since the last flush. Set to 0 to disable. Default: 2000.',
-    required: false,
-  },
-]}
+    {
+      name: 'mlApp',
+      type: 'string',
+      description:
+        'ML application name for grouping LLM Observability traces. Required if DD_LLMOBS_ML_APP is not set; otherwise falls back to the env var.',
+      required: false,
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'Datadog API key. Required only when agentless mode is enabled. Falls back to DD_API_KEY env var.',
+      required: false,
+    },
+    {
+      name: 'site',
+      type: 'string',
+      description:
+        "Datadog site (e.g., 'datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com'). Falls back to DD_SITE env var. Default: 'datadoghq.com'.",
+      required: false,
+    },
+    {
+      name: 'service',
+      type: 'string',
+      description: 'Service name for the application. Defaults to mlApp value.',
+      required: false,
+    },
+    {
+      name: 'env',
+      type: 'string',
+      description: "Environment name (e.g., 'production', 'staging'). Falls back to DD_ENV env var.",
+      required: false,
+    },
+    {
+      name: 'agentless',
+      type: 'boolean',
+      description:
+        'Use direct HTTPS intake (true) or local Datadog Agent (false). Default: false. Most bridge users should leave this as false because dd-trace APM data always routes through the agent.',
+      required: false,
+    },
+    {
+      name: 'integrationsEnabled',
+      type: 'boolean',
+      description:
+        'Enable dd-trace automatic integrations (HTTP, database, etc.). Default: true. The bridge enables this by default because APM context propagation depends on auto-instrumentation.',
+      required: false,
+    },
+    {
+      name: 'requestContextKeys',
+      type: 'string[]',
+      description:
+        'Keys from request context or span attributes to promote into flat, searchable LLM Observability tags (e.g., tenantId, agentId). Promoted keys are removed from annotations.metadata.',
+      required: false,
+    },
+    {
+      name: 'flushGraceMs',
+      type: 'number',
+      description:
+        'How long flush() waits, in milliseconds, after handing data to dd-trace. dd-trace sends LLM Observability data in the background and gives no way to await the request, so the wait keeps a process that exits right after flush() from cutting it off. Only waits when something was sent since the last flush. Set to 0 to disable. Default: 2000.',
+      required: false,
+    },
+  ]}
 />
 
 ## Methods
@@ -133,19 +133,19 @@ Executes an async function within the dd-trace context of a Mastra span. dd-trac
 
 <PropertiesTable
   props={[
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'The ID of the Mastra span to use as context',
-    required: true,
-  },
-  {
-    name: 'fn',
-    type: '() => Promise<T>',
-    description: 'The async function to execute within the span context',
-    required: true,
-  },
-]}
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'The ID of the Mastra span to use as context',
+      required: true,
+    },
+    {
+      name: 'fn',
+      type: '() => Promise<T>',
+      description: 'The async function to execute within the span context',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `Promise<T>` - The result of the function execution.
@@ -160,19 +160,19 @@ Executes a synchronous function within the dd-trace context of a Mastra span.
 
 <PropertiesTable
   props={[
-  {
-    name: 'spanId',
-    type: 'string',
-    description: 'The ID of the Mastra span to use as context',
-    required: true,
-  },
-  {
-    name: 'fn',
-    type: '() => T',
-    description: 'The synchronous function to execute within the span context',
-    required: true,
-  },
-]}
+    {
+      name: 'spanId',
+      type: 'string',
+      description: 'The ID of the Mastra span to use as context',
+      required: true,
+    },
+    {
+      name: 'fn',
+      type: '() => T',
+      description: 'The synchronous function to execute within the span context',
+      required: true,
+    },
+  ]}
 />
 
 **Returns:** `T` - The result of the function execution.

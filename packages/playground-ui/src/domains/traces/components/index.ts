@@ -15,7 +15,6 @@ export {
   type FeedbackThreadProps,
   type FeedbackThreadComposerProps,
   type FeedbackThreadItemsProps,
-  type FeedbackThreadPaginationProps,
   type FeedbackThreadListErrorProps,
 } from './feedback-thread';
 export {

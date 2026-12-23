@@ -12,7 +12,7 @@
  * Every helper takes the API base URL injected by `ApiConfigProvider` (empty
  * string when the app is served same-origin) so the frontend dev server on a
  * different port still reaches the Mastra server — same pattern as the shared
- * API client and `use-fs`.
+ * API client.
  */
 
 export interface FactoryAuthState {

@@ -222,6 +222,61 @@ describe('DurableAgent tool payload transform', () => {
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['display']);
   });
 
+  it('accepts the deprecated per-call `toolPayloadProjection` option like the non-durable agent', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-legacy-agent',
+      name: 'Transform Legacy Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const projectToolPayload = () => 'x';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['display'] });
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(projectToolPayload);
+  });
+
+  it('prefers `transform` over the deprecated `toolPayloadProjection` when a call passes both', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-both-agent',
+      name: 'Transform Both Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const transformToolPayload = () => 'from transform';
+    const projectToolPayload = () => 'from projection';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      transform: { targets: ['transcript'], transformToolPayload },
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['transcript'] });
+    expect(registryEntry.toolPayloadTransform?.targets).toEqual(['transcript']);
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(transformToolPayload);
+  });
+
   it('omits transform from workflow input when no policy is configured anywhere', async () => {
     const tool = createTool({
       id: 'tool',
@@ -365,5 +420,69 @@ describe('DurableAgent tool payload transform', () => {
     expect(transform?.transcript?.['input-available']?.transformed).toBe('[redacted input-available on transcript]');
 
     result.cleanup();
+  });
+
+  it('publishes each streamed tool-input delta with its input-delta display transform (#33473)', async () => {
+    let callCount = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        callCount++;
+        const parts: any[] =
+          callCount === 1
+            ? [
+                { type: 'tool-input-start', id: 'call-1', toolName: 'redactedTool' },
+                // Provider deltas carry no tool name; the stream must restore it.
+                { type: 'tool-input-delta', id: 'call-1', delta: '{"secret":' },
+                { type: 'tool-input-delta', id: 'call-1', delta: '"hunter2"}' },
+                { type: 'tool-input-end', id: 'call-1' },
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'redactedTool', input: '{"secret":"hunter2"}' },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                },
+              ]
+            : [
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: 'done' },
+                { type: 'text-end', id: 't' },
+                { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+              ];
+        return {
+          stream: convertArrayToReadableStream([{ type: 'stream-start', warnings: [] }, ...parts]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    });
+    const tool = createTool({
+      id: 'redactedTool',
+      description: 'redacted',
+      inputSchema: z.object({ secret: z.string() }),
+      execute: async () => ({ ok: true }),
+    });
+    const durableAgent = createDurableAgent({
+      agent: new Agent({
+        id: 'delta-agent',
+        name: 'Delta',
+        instructions: 'x',
+        model: model as any,
+        tools: { redactedTool: tool },
+      }),
+      pubsub,
+    });
+    const { output, cleanup } = await durableAgent.stream('run it', {
+      transform: { targets: ['display'], transformToolPayload: ctx => `[redacted ${ctx.phase}]` },
+    });
+    const chunks = await drain(output.fullStream as unknown as ReadableStream<any>);
+    await cleanup();
+
+    const deltas = chunks.filter((c: any) => c.type === 'tool-call-delta');
+    expect(deltas.map((c: any) => c.payload.argsTextDelta)).toEqual(['{"secret":', '"hunter2"}']);
+    for (const delta of deltas) {
+      expect(delta.payload.toolName).toBe('redactedTool');
+      expect(delta.metadata?.mastra?.toolPayloadTransform?.display?.['input-delta']?.transformed).toBe(
+        '[redacted input-delta]',
+      );
+    }
   });
 });

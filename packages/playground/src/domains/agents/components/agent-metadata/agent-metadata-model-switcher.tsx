@@ -102,8 +102,8 @@ function LockedModel({ label }: { label: string }) {
       className={cn(raisedSurfaceStyle, 'flex items-center gap-2 rounded-md px-3 py-2')}
       data-testid="agent-metadata-model-locked"
     >
-      <IconLock className="size-icon-md shrink-0 text-muted-foreground" />
-      <Txt as="span" variant="caption" tone="ink" className="truncate">
+      <IconLock tone="muted" className="size-icon-md shrink-0" />
+      <Txt as="span" variant="caption" tone="ink" truncate>
         {label}
       </Txt>
       <Txt as="span" variant="meta" tone="muted" className="ml-auto shrink-0">

@@ -46,7 +46,7 @@ export function ToolResumeAnswer({ schema, onResume, disabled }: ToolResumeAnswe
   return (
     <>
       {formSchema ? (
-        <div className="-mx-5">
+        <div className="-mx-4">
           <WorkflowInputData
             schema={formSchema}
             isSubmitLoading={busy}

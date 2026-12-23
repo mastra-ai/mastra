@@ -22,10 +22,12 @@ export type CheckedState = boolean | 'indeterminate';
 type CheckboxProps = Omit<CheckboxPrimitive.Root.Props, 'className' | 'checked'> & {
   className?: string;
   checked?: CheckedState;
+  /** `sm` is a 14px box for dense lists (a filter's choices) beside 12px text; `md` is the 16px default. */
+  size?: 'sm' | 'md';
 };
 
 const Checkbox = React.forwardRef<HTMLSpanElement, CheckboxProps>(
-  ({ className, checked, indeterminate, ...props }, ref) => {
+  ({ className, checked, indeterminate, size = 'md', ...props }, ref) => {
     // Translate the Radix `'indeterminate'` sentinel into Base UI's dedicated
     // `indeterminate` prop while leaving `checked` as a boolean.
     const isCheckedIndeterminate = checked === 'indeterminate';
@@ -36,10 +38,12 @@ const Checkbox = React.forwardRef<HTMLSpanElement, CheckboxProps>(
         checked={isCheckedIndeterminate ? false : checked}
         indeterminate={indeterminate ?? isCheckedIndeterminate}
         data-slot="checkbox"
+        data-size={size}
         render={<span {...keepOwnAccessibleName(props)} />}
         className={cn(
           'peer rounded-[0.3125rem]',
           selectionControlStyle,
+          size === 'sm' && 'size-3.5',
           // Indeterminate is checkbox-only and mirrors the checked chip.
           'data-[indeterminate]:border-foreground data-[indeterminate]:bg-foreground data-[indeterminate]:text-background',
           'data-[indeterminate]:hover:border-foreground/90 data-[indeterminate]:hover:bg-foreground/90',
@@ -60,7 +64,7 @@ const Checkbox = React.forwardRef<HTMLSpanElement, CheckboxProps>(
             'data-[ending-style]:scale-75 data-[ending-style]:opacity-0',
           )}
         >
-          <CheckboxIndicatorIcon />
+          <CheckboxIndicatorIcon size={size} />
         </CheckboxPrimitive.Indicator>
       </CheckboxPrimitive.Root>
     );
@@ -72,12 +76,14 @@ Checkbox.displayName = 'Checkbox';
  * Picks the checkmark vs. the dash based on the Indicator's data attributes.
  * The Indicator stays mounted so unchecked transitions can animate out cleanly.
  */
-function CheckboxIndicatorIcon() {
+function CheckboxIndicatorIcon({ size }: { size: NonNullable<CheckboxProps['size']> }) {
+  const glyphSize = size === 'sm' ? 'size-2.5' : 'size-icon-xs';
   return (
     <>
       <IconCheckmark2Medium
         className={cn(
-          'stroke-3.25 size-icon-xs scale-95 transition-[stroke-dashoffset,transform] duration-200 ease-out-custom',
+          'stroke-3.25 scale-95 transition-[stroke-dashoffset,transform] duration-200 ease-out-custom',
+          glyphSize,
           // Lucide's check path is ~22.6 units long. Use a longer dash so the
           // final checked mark is never clipped.
           '[stroke-dasharray:28] [stroke-dashoffset:28]',
@@ -88,7 +94,8 @@ function CheckboxIndicatorIcon() {
       />
       <IconMinusMedium
         className={cn(
-          'stroke-3.25 hidden size-icon-xs scale-95 transition-transform duration-200 ease-out-custom',
+          'stroke-3.25 hidden scale-95 transition-transform duration-200 ease-out-custom',
+          glyphSize,
           'group-data-[indeterminate]/checkbox-indicator:block',
           'group-data-[indeterminate]/checkbox-indicator:scale-100',
         )}

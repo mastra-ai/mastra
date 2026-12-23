@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState, Prec, RangeSet, RangeValue } from '@codemirror/state';
+import { EditorSelection, EditorState, Facet, Prec, RangeSet, RangeValue } from '@codemirror/state';
 import type { Line, Range, SelectionRange, StateCommand } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 
@@ -27,8 +27,17 @@ export function blockMarksEnd(state: EditorState, line: Line): number | undefine
   return end;
 }
 
-/** The marks show only on an empty block being written, so `## ` stays visible until its first word. */
+const revealsActiveLines = Facet.define<boolean, boolean>({ combine: values => values.includes(true) });
+
+/** Every line the selection touches shows its block marks as typed, the way Obsidian shows `## ` on the caret's line. */
+export const activeLineMarkup = revealsActiveLines.of(true);
+
+/**
+ * Without `activeLineMarkup`, the marks show only on an empty block being written, so `## ` stays visible until its
+ * first word and the text of a written block never jumps sideways when the caret enters it.
+ */
 export function blockMarksShown(state: EditorState, line: Line, end: number, selection: readonly SelectionRange[]) {
+  if (state.facet(revealsActiveLines)) return selection.some(range => range.from <= line.to && range.to >= line.from);
   return end === line.to && selection.some(range => range.head >= line.from && range.head <= line.to);
 }
 
@@ -79,14 +88,15 @@ const atomicMarks = EditorView.atomicRanges.of(view => {
 });
 
 /**
- * Enter at the start of a heading, quote or bullet opens a line above and keeps the block, as Notion does.
- * Splitting there would leave an invisible empty heading above and drop the text into a plain paragraph.
+ * Enter at the start of a heading, quote or bullet's text opens a line above and keeps the block, as Notion does,
+ * whether or not its marks are showing. Splitting there would leave an empty heading above, hidden once the caret
+ * leaves it, and drop the text into a plain paragraph.
  */
 const openLineAbove: StateCommand = ({ state, dispatch }) => {
   const { main } = state.selection;
   if (state.readOnly || state.selection.ranges.length > 1 || !main.empty) return false;
   const line = state.doc.lineAt(main.head);
-  const end = hiddenEnd(state, line);
+  const end = blockMarksEnd(state, line);
   if (end !== main.head || end === line.to) return false;
   const above = state
     .sliceDoc(line.from, end)

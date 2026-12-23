@@ -7,7 +7,7 @@ packages:
 
 # OracleDB vector store
 
-`OracleVector` stores embeddings in Oracle Database `VECTOR` columns and exposes them through Mastra's vector interface. Each logical Mastra vector index is mapped to an Oracle vector table through a registry table, while metadata is stored as Oracle JSON for structured filtering.
+`OracleVector` stores embeddings in Oracle Database `VECTOR` columns. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/oracledb` package. Each Mastra vector index maps to an Oracle vector table through a registry table, and metadata is stored as Oracle JSON for structured filtering.
 
 ## Installation
 
@@ -17,105 +17,247 @@ npm install @mastra/oracledb@latest
 
 ## Usage
 
-```ts
+### Configure the connection
+
+You need an Oracle Database release with the `VECTOR` data type (Oracle Database 23ai or later), and a user that can create tables. `OracleVector` takes the connection settings as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+ORACLE_DATABASE_USER=mastra
+ORACLE_DATABASE_PASSWORD=your-password
+ORACLE_DATABASE_CONNECT_STRING=localhost:1521/FREEPDB1
+```
+
+For Autonomous Database and mTLS connections, also pass `walletLocation`, `walletPassword`, and `configDir`.
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { OracleVector } from '@mastra/oracledb'
 
-const vector = new OracleVector({
-  id: 'oracle-vector',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+export const mastra = new Mastra({
+  vectors: {
+    oracleVector: new OracleVector({
+      id: 'oracle-vector',
+      user: process.env.ORACLE_DATABASE_USER!,
+      password: process.env.ORACLE_DATABASE_PASSWORD!,
+      connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+    }),
+  },
 })
+```
 
-await vector.createIndex({
-  indexName: 'memory_messages',
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('oracleVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('oracleVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
   dimension: 1536,
-  metric: 'cosine',
 })
 
-await vector.upsert({
-  indexName: 'memory_messages',
-  vectors: [embedding],
-  metadata: [{ resource_id: 'user-1', thread_id: 'thread-1' }],
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
 })
 
-const results = await vector.query({
-  indexName: 'memory_messages',
-  queryVector,
-  topK: 5,
-  filter: { resource_id: 'user-1' },
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
 })
 ```
 
 By default, `OracleVector` uses exact search with no approximate vector index. Configure IVF or HNSW when your dataset and latency requirements need approximate search.
 
-## Constructor options
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. To share one connection pool between storage and vectors, see [Use OracleDB for storage and vectors](#use-oracledb-for-storage-and-vectors).
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { OracleVector } from '@mastra/oracledb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new OracleVector({
+      id: 'oracle-vector',
+      user: process.env.ORACLE_DATABASE_USER!,
+      password: process.env.ORACLE_DATABASE_PASSWORD!,
+      connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### Use OracleDB for storage and vectors
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { fastembed } from '@mastra/fastembed'
+import { OracleStore, OracleVector } from '@mastra/oracledb'
+
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+})
+
+const vector = new OracleVector({
+  id: 'oracle-vector',
+  poolManager: storage.getPoolManager(),
+})
+
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({
+    storage,
+    vector,
+    embedder: fastembed,
+    options: {
+      semanticRecall: { topK: 3, messageRange: 2 },
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('oracleVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check the three `ORACLE_DATABASE_*` variables and that the database version supports the `VECTOR` data type.
+
+## Constructor parameters
 
 Pass Oracle connection options (`user`, `password`, `connectString`, `pool`, wallet options, or `externalAuth`) directly, or pass `poolManager` to share the pool used by `OracleStore`. The vector-specific options are:
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance.',
-  },
-  {
-    name: 'poolManager',
-    type: 'OraclePoolManager',
-    description: 'Shared Oracle pool manager. Use this to share one Oracle pool with `OracleStore`.',
-    isOptional: true,
-  },
-  {
-    name: 'schemaName',
-    type: 'string',
-    description: 'Oracle schema name used to qualify the vector registry and vector tables.',
-    isOptional: true,
-  },
-  {
-    name: 'tablePrefix',
-    type: 'string',
-    description: 'Prefix used for physical Oracle vector tables.',
-    isOptional: true,
-    defaultValue: "'MASTRA_VEC'",
-  },
-  {
-    name: 'registryTableName',
-    type: 'string',
-    description: 'Oracle table used to map Mastra logical index names to physical vector tables.',
-    isOptional: true,
-    defaultValue: "'MASTRA_VECTOR_INDEXES'",
-  },
-  {
-    name: 'defaultIndexConfig',
-    type: 'OracleVectorIndexConfig',
-    description: 'Default Oracle vector index configuration.',
-    isOptional: true,
-    defaultValue: "{ type: 'none', accuracy: 95 }",
-  },
-  {
-    name: 'defaultMetadataIndexes',
-    type: 'string[]',
-    description: 'Metadata fields to index automatically when vector tables are created.',
-    isOptional: true,
-    defaultValue: "['thread_id', 'resource_id', 'message_id', 'source_id']",
-  },
-  {
-    name: 'defaultVectorFormat',
-    type: "'vector' | 'bit' | 'int8'",
-    description: 'Default Oracle vector format for dense, binary, and int8 embeddings.',
-    isOptional: true,
-    defaultValue: "'vector'",
-  },
-  {
-    name: 'upsertBatchSize',
-    type: 'number',
-    description:
-      'Number of vectors sent per Oracle `executeMany` call. The full upsert commits once after all batches succeed.',
-    isOptional: true,
-    defaultValue: '200',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance.',
+    },
+    {
+      name: 'poolManager',
+      type: 'OraclePoolManager',
+      description: 'Shared Oracle pool manager. Use this to share one Oracle pool with `OracleStore`.',
+      isOptional: true,
+    },
+    {
+      name: 'schemaName',
+      type: 'string',
+      description: 'Oracle schema name used to qualify the vector registry and vector tables.',
+      isOptional: true,
+    },
+    {
+      name: 'tablePrefix',
+      type: 'string',
+      description: 'Prefix used for physical Oracle vector tables.',
+      isOptional: true,
+      defaultValue: "'MASTRA_VEC'",
+    },
+    {
+      name: 'registryTableName',
+      type: 'string',
+      description: 'Oracle table used to map Mastra logical index names to physical vector tables.',
+      isOptional: true,
+      defaultValue: "'MASTRA_VECTOR_INDEXES'",
+    },
+    {
+      name: 'defaultIndexConfig',
+      type: 'OracleVectorIndexConfig',
+      description: 'Default Oracle vector index configuration.',
+      isOptional: true,
+      defaultValue: "{ type: 'none', accuracy: 95 }",
+    },
+    {
+      name: 'defaultMetadataIndexes',
+      type: 'string[]',
+      description: 'Metadata fields to index automatically when vector tables are created.',
+      isOptional: true,
+      defaultValue: "['thread_id', 'resource_id', 'message_id', 'source_id']",
+    },
+    {
+      name: 'defaultVectorFormat',
+      type: "'vector' | 'bit' | 'int8'",
+      description: 'Default Oracle vector format for dense, binary, and int8 embeddings.',
+      isOptional: true,
+      defaultValue: "'vector'",
+    },
+    {
+      name: 'upsertBatchSize',
+      type: 'number',
+      description:
+        'Number of vectors sent per Oracle `executeMany` call. The full upsert commits once after all batches succeed.',
+      isOptional: true,
+      defaultValue: '200',
+    },
+  ]}
 />
 
 ## Constructor examples
@@ -143,90 +285,90 @@ Creates the registry row, physical Oracle vector table, metadata indexes, and op
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Logical Mastra index name. The provider maps this to a valid Oracle table name internally.',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension. This must match the embedding model output size.',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct' | 'hamming' | 'jaccard'",
-    isOptional: true,
-    defaultValue: "'cosine' ('hamming' when vectorFormat is 'bit')",
-    description: 'Distance metric for similarity search. Binary vectors support `hamming` and `jaccard`.',
-  },
-  {
-    name: 'vectorFormat',
-    type: "'vector' | 'bit' | 'int8'",
-    isOptional: true,
-    defaultValue: 'vector',
-    description: 'Oracle vector storage format.',
-  },
-  {
-    name: 'indexConfig',
-    type: 'OracleVectorIndexConfig',
-    isOptional: true,
-    defaultValue: "{ type: 'none', accuracy: 95 }",
-    description: 'Oracle vector index configuration. `none` means exact search with no approximate vector index.',
-  },
-  {
-    name: 'buildIndex',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'true',
-    description: 'Whether to build the Oracle vector index when `indexConfig.type` is `ivf` or `hnsw`.',
-  },
-  {
-    name: 'metadataIndexes',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Metadata field names to index for faster JSON metadata filtering.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Logical Mastra index name. The provider maps this to a valid Oracle table name internally.',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension. This must match the embedding model output size.',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct' | 'hamming' | 'jaccard'",
+      isOptional: true,
+      defaultValue: "'cosine' ('hamming' when vectorFormat is 'bit')",
+      description: 'Distance metric for similarity search. Binary vectors support `hamming` and `jaccard`.',
+    },
+    {
+      name: 'vectorFormat',
+      type: "'vector' | 'bit' | 'int8'",
+      isOptional: true,
+      defaultValue: 'vector',
+      description: 'Oracle vector storage format.',
+    },
+    {
+      name: 'indexConfig',
+      type: 'OracleVectorIndexConfig',
+      isOptional: true,
+      defaultValue: "{ type: 'none', accuracy: 95 }",
+      description: 'Oracle vector index configuration. `none` means exact search with no approximate vector index.',
+    },
+    {
+      name: 'buildIndex',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description: 'Whether to build the Oracle vector index when `indexConfig.type` is `ivf` or `hnsw`.',
+    },
+    {
+      name: 'metadataIndexes',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Metadata field names to index for faster JSON metadata filtering.',
+    },
+  ]}
 />
 
 #### `OracleVectorIndexConfig`
 
 <PropertiesTable
   content={[
-  {
-    name: 'type',
-    type: "'none' | 'ivf' | 'hnsw'",
-    description: 'Oracle vector index type.',
-    isOptional: true,
-    defaultValue: "'none'",
-  },
-  {
-    name: 'accuracy',
-    type: 'number',
-    description: 'Target accuracy for approximate vector search.',
-    isOptional: true,
-    defaultValue: '95',
-  },
-  {
-    name: 'ivf.neighborPartitions',
-    type: 'number',
-    description: 'Oracle IVF neighbor partitions setting.',
-    isOptional: true,
-  },
-  {
-    name: 'hnsw.neighbors',
-    type: 'number',
-    description: 'Oracle HNSW neighbor setting.',
-    isOptional: true,
-  },
-  {
-    name: 'hnsw.efConstruction',
-    type: 'number',
-    description: 'Oracle HNSW build-time construction setting.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'type',
+      type: "'none' | 'ivf' | 'hnsw'",
+      description: 'Oracle vector index type.',
+      isOptional: true,
+      defaultValue: "'none'",
+    },
+    {
+      name: 'accuracy',
+      type: 'number',
+      description: 'Target accuracy for approximate vector search.',
+      isOptional: true,
+      defaultValue: '95',
+    },
+    {
+      name: 'ivf.neighborPartitions',
+      type: 'number',
+      description: 'Oracle IVF neighbor partitions setting.',
+      isOptional: true,
+    },
+    {
+      name: 'hnsw.neighbors',
+      type: 'number',
+      description: 'Oracle HNSW neighbor setting.',
+      isOptional: true,
+    },
+    {
+      name: 'hnsw.efConstruction',
+      type: 'number',
+      description: 'Oracle HNSW build-time construction setting.',
+      isOptional: true,
+    },
+  ]}
 />
 
 #### Index configuration
@@ -252,85 +394,85 @@ The default is `indexConfig: { type: 'none' }`, which uses exact search and requ
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to upsert vectors into.',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata stored as Oracle JSON. Must align by position with `vectors`.',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs. IDs are generated when omitted.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to upsert vectors into.',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata stored as Oracle JSON. Must align by position with `vectors`.',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs. IDs are generated when omitted.',
+    },
+  ]}
 />
 
 ### `query()`
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to query.',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector.',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return.',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Mastra metadata filter translated to Oracle JSON predicates.',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Whether to include the vector in each result.',
-  },
-  {
-    name: 'minScore',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '-1',
-    description: 'Minimum similarity score threshold.',
-  },
-  {
-    name: 'queryMode',
-    type: "'exact' | 'approx'",
-    isOptional: true,
-    description: 'Oracle query mode. Exact search is used by default when no approximate vector index is configured.',
-  },
-  {
-    name: 'targetAccuracy',
-    type: 'number',
-    isOptional: true,
-    description: 'Target accuracy for approximate Oracle vector queries.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to query.',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector.',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return.',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Mastra metadata filter translated to Oracle JSON predicates.',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Whether to include the vector in each result.',
+    },
+    {
+      name: 'minScore',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '-1',
+      description: 'Minimum similarity score threshold.',
+    },
+    {
+      name: 'queryMode',
+      type: "'exact' | 'approx'",
+      isOptional: true,
+      description: 'Oracle query mode. Exact search is used by default when no approximate vector index is configured.',
+    },
+    {
+      name: 'targetAccuracy',
+      type: 'number',
+      isOptional: true,
+      description: 'Target accuracy for approximate Oracle vector queries.',
+    },
+  ]}
 />
 
 ### `listIndexes()`
@@ -383,19 +525,19 @@ Allocates Oracle Vector Pool memory, which HNSW indexes require. This calls `ALT
 
 <PropertiesTable
   content={[
-  {
-    name: 'size',
-    type: 'string',
-    description: 'Vector pool size, as an integer optionally followed by `K`, `M`, or `G` (for example `"512M"`).',
-  },
-  {
-    name: 'scope',
-    type: "'MEMORY' | 'SPFILE' | 'BOTH'",
-    isOptional: true,
-    defaultValue: "'MEMORY'",
-    description: "Oracle ALTER SYSTEM scope. Use 'SPFILE' or 'BOTH' so the setting survives a database restart.",
-  },
-]}
+    {
+      name: 'size',
+      type: 'string',
+      description: 'Vector pool size, as an integer optionally followed by `K`, `M`, or `G` (for example `"512M"`).',
+    },
+    {
+      name: 'scope',
+      type: "'MEMORY' | 'SPFILE' | 'BOTH'",
+      isOptional: true,
+      defaultValue: "'MEMORY'",
+      description: "Oracle ALTER SYSTEM scope. Use 'SPFILE' or 'BOTH' so the setting survives a database restart.",
+    },
+  ]}
 />
 
 ### `disconnect()`
@@ -445,7 +587,7 @@ const vectorQueryTool = createVectorQueryTool({
 export const ragAgent = new Agent({
   id: 'oracle-rag-agent',
   name: 'Oracle RAG Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
 Use the retrieval tool when you need source context.
 Available metadata fields: resource_id, thread_id, source, category, tags.
@@ -466,42 +608,6 @@ interface QueryResult {
   metadata: Record<string, any>
   vector?: number[]
 }
-```
-
-## Usage example
-
-```ts title="src/mastra/agents/oracle-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { Memory } from '@mastra/memory'
-import { fastembed } from '@mastra/fastembed'
-import { OracleStore, OracleVector } from '@mastra/oracledb'
-
-const storage = new OracleStore({
-  id: 'oracle-storage',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
-})
-
-const vector = new OracleVector({
-  id: 'oracle-vector',
-  poolManager: storage.getPoolManager(),
-})
-
-export const oracleAgent = new Agent({
-  id: 'oracle-agent',
-  name: 'Oracle Agent',
-  instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage,
-    vector,
-    embedder: fastembed,
-    options: {
-      semanticRecall: { topK: 3, messageRange: 2 },
-    },
-  }),
-})
 ```
 
 ## Related

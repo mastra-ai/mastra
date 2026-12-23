@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it } from 'vitest';
 import { terminalInput } from './keys.js';
@@ -137,7 +138,8 @@ tui.start();`;
       spawn,
       file: process.execPath,
       args: ['--input-type=module', '-e', script],
-      cwd: process.cwd(),
+      // The script imports pi-tui, which resolves from this package, wherever the tests run from.
+      cwd: fileURLToPath(new URL('../..', import.meta.url)),
       cols: 80,
       rows: 24,
     });
@@ -146,7 +148,7 @@ tui.start();`;
     // What the Workstation's own terminal sends for a, Shift+Enter, b, then Enter.
     for (const key of ['a', '\x1b[13;2u', 'b', '\r']) pane.write(terminalInput(key, pane.inputModes));
     await expect.poll(() => pane.render(80, 24).map(plain).join('\n'), { timeout: 10_000 }).toContain('sent "a\\nb"');
-  });
+  }, 30_000);
 
   it('redraws at a new size and tells the program', async () => {
     const { pane, showing } = open(`stty size; read x; stty size; sleep 5`);

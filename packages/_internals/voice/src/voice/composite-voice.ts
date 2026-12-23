@@ -6,7 +6,7 @@ import type { ToolsInput } from '@internal/core/types';
 import { AISDKSpeech } from './aisdk/speech';
 import { AISDKTranscription } from './aisdk/transcription';
 import { MastraVoice } from './voice';
-import type { IMastraVoice, VoiceEventType, VoiceEventMap } from '.';
+import type { IMastraVoice, VoiceEventType, VoiceEventMap } from './voice';
 
 const supportedSpecificationVersions = ['v2', 'v3'];
 

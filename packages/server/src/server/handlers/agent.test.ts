@@ -3,6 +3,8 @@ import { openai as openaiV5 } from '@ai-sdk/openai-v5';
 import type { AgentConfig } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
+import { MastraModelGateway } from '@mastra/core/llm';
+import type { GatewayLanguageModel, ModelRouterLanguageModel, ProviderConfig } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { UnicodeNormalizer, TokenLimiterProcessor } from '@mastra/core/processors';
 import type { MastraStorage } from '@mastra/core/storage';
@@ -1121,6 +1123,137 @@ describe('Agent Handlers', () => {
           { id: 'secondary', provider: 'openai', modelId: 'gpt-4o-mini', enabled: false, maxRetries: 0 },
           { id: 'primary', provider: 'openai', modelId: 'gpt-4o', enabled: true, maxRetries: 0 },
         ],
+      });
+    });
+
+    describe('custom gateway entries', () => {
+      class ExampleGateway extends MastraModelGateway {
+        readonly id = 'example';
+        readonly name = 'Example';
+        fetchProviders(): Promise<Record<string, ProviderConfig>> {
+          return Promise.resolve({
+            'example-provider': {
+              name: 'Example Provider',
+              models: ['example-model'],
+              apiKeyEnvVar: [],
+              gateway: 'example',
+            },
+          });
+        }
+        buildUrl(): undefined {
+          return undefined;
+        }
+        getApiKey(): Promise<string> {
+          return Promise.resolve('test-key');
+        }
+        resolveLanguageModel(): GatewayLanguageModel {
+          throw new Error('inference is not used by these tests');
+        }
+      }
+
+      const setup = () => {
+        const agent = makeMockAgent({
+          id: 'gateway-models',
+          name: 'gateway-models',
+          model: [
+            { id: 'gateway', model: 'example/example-provider/example-model', maxRetries: 1 },
+            { id: 'direct', model: 'openai/gpt-4o' },
+          ],
+          editor: { model: true },
+        });
+        const mastra = new Mastra({
+          logger: false,
+          agents: { 'gateway-models': agent },
+          gateways: { example: new ExampleGateway() },
+        });
+        const update = vi.fn().mockResolvedValue(agent);
+        vi.spyOn(mastra, 'getEditor').mockReturnValue({
+          agent: { applyStoredOverrides: vi.fn().mockImplementation(a => a), update },
+        } as never);
+        vi.spyOn(mastra, 'getStorage').mockReturnValue({
+          getStore: vi.fn().mockResolvedValue({ getById: vi.fn().mockResolvedValue({ id: 'gateway-models' }) }),
+        } as never);
+        return { agent, mastra, update };
+      };
+
+      const expectedGatewayEntry = { provider: 'example', modelId: 'example-provider/example-model' };
+      const expectedDirectEntry = { provider: 'openai', modelId: 'gpt-4o' };
+
+      it('should keep the custom gateway in detail and list model-list responses', async () => {
+        const { mastra } = setup();
+        const context = { ...createTestServerContext({ mastra }), requestContext };
+
+        const agentById = await GET_AGENT_BY_ID_ROUTE.handler({ ...context, agentId: 'gateway-models' });
+        const agents = await LIST_AGENTS_ROUTE.handler(context);
+
+        for (const result of [agentById, agents['gateway-models']]) {
+          expect(result.modelList).toMatchObject([
+            { id: 'gateway', model: expectedGatewayEntry },
+            { id: 'direct', model: expectedDirectEntry },
+          ]);
+        }
+      });
+
+      it('should persist gateway-qualified entries when the model list is reordered or updated', async () => {
+        const { mastra, update } = setup();
+
+        await REORDER_AGENT_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          reorderedModelIds: ['direct', 'gateway'],
+          requestContext,
+        });
+        await UPDATE_AGENT_MODEL_IN_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          modelConfigId: 'gateway',
+          maxRetries: 2,
+          requestContext,
+        });
+
+        expect(update).toHaveBeenNthCalledWith(1, {
+          id: 'gateway-models',
+          modelList: [
+            { id: 'direct', ...expectedDirectEntry, enabled: true, maxRetries: 0 },
+            { id: 'gateway', ...expectedGatewayEntry, enabled: true, maxRetries: 1 },
+          ],
+        });
+        expect(update).toHaveBeenNthCalledWith(2, {
+          id: 'gateway-models',
+          modelList: [
+            { id: 'gateway', ...expectedGatewayEntry, enabled: true, maxRetries: 2 },
+            { id: 'direct', ...expectedDirectEntry, enabled: true, maxRetries: 0 },
+          ],
+        });
+      });
+
+      it('should resolve persisted entries back through the same gateway when the draft is reloaded', async () => {
+        const { agent, mastra, update } = setup();
+
+        await UPDATE_AGENT_MODEL_IN_MODEL_LIST_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          agentId: 'gateway-models',
+          modelConfigId: 'gateway',
+          maxRetries: 2,
+          requestContext,
+        });
+
+        // The Editor reloads each stored entry as `${provider}/${modelId}`.
+        const storedModelList = update.mock.calls[0]![0].modelList as Array<{
+          id: string;
+          provider: string;
+          modelId: string;
+        }>;
+        const reloaded = agent.__fork();
+        reloaded.__updateModel({
+          model: storedModelList.map(entry => ({ id: entry.id, model: `${entry.provider}/${entry.modelId}` })),
+        });
+        const reloadedModels = (await reloaded.getModelList())!.map(entry => entry.model as ModelRouterLanguageModel);
+
+        expect(reloadedModels.map(model => [model.gatewayId, model.provider, model.modelId])).toEqual([
+          ['example', 'example-provider', 'example-model'],
+          ['models.dev', 'openai', 'gpt-4o'],
+        ]);
       });
     });
 

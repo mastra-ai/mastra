@@ -22,6 +22,8 @@ export interface PaneInsets {
   left: number;
   right: number;
   top?: number;
+  /** A card docked along the bottom of the pane. */
+  bottom?: number;
 }
 
 const NO_INSETS: PaneInsets = { left: 0, right: 0 };
@@ -34,6 +36,12 @@ export function uncoveredTopInset(height: number, top = 0): number {
   return height > top ? top : 0;
 }
 
+/** The bottom inset, or none when it would leave no room under the top one. */
+export function uncoveredBottomInset(height: number, insets: PaneInsets): number {
+  const bottom = insets.bottom ?? 0;
+  return height > uncoveredTopInset(height, insets.top) + bottom ? bottom : 0;
+}
+
 /**
  * The viewport that frames `bounds`. Zoom stops at the readable floor, so what is cropped is the edge, not
  * the page being looked at; only Fit view, with an outer ring, goes lower so the whole ring shows.
@@ -41,9 +49,10 @@ export function uncoveredTopInset(height: number, top = 0): number {
 export function fitViewport({ bounds, width, height, ring, anchor, insets: drawers = NO_INSETS }: FitInput): Viewport {
   const insets = uncoveredInsets(width, drawers);
   const top = uncoveredTopInset(height, drawers.top);
+  const bottom = uncoveredBottomInset(height, drawers);
   const floor = ring ? RING_MIN_ZOOM : READABLE_MIN_ZOOM;
   const visible = width - insets.left - insets.right;
-  const visibleHeight = height - top;
+  const visibleHeight = height - top - bottom;
   const viewport = getViewportForBounds(bounds, visible, visibleHeight, floor, 2, 0.1);
   if (anchor && viewport.zoom <= floor) {
     const cx = anchor.position.x + (anchor.width ?? 0) / 2;
@@ -89,11 +98,12 @@ export function fitAllViewport({
 }): Viewport {
   const insets = uncoveredInsets(width, drawers);
   const topInset = uncoveredTopInset(height, drawers.top);
+  const bottomInset = uncoveredBottomInset(height, drawers);
   const fitIn = (left: number, top: number): Viewport => {
     const view = getViewportForBounds(
       bounds,
       width - left - insets.right,
-      height - top,
+      height - top - bottomInset,
       RING_MIN_ZOOM,
       INITIAL_FIT_MAX_ZOOM,
       INITIAL_FIT_PADDING,

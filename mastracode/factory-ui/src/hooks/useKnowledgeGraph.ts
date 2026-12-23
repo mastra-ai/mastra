@@ -1,6 +1,8 @@
 /** React Query hooks for a Factory project's Knowledge page. */
 
+import { MastraClientError } from '@mastra/client-js';
 import type { KnowledgeExplorerTreeRequest } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import { useFactory } from '@mastra/react/hooks/factory';
 import { keepPreviousData, skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -52,26 +54,25 @@ function isProjectKnowledgeQuery(key: QueryKey, factoryProjectId: string): boole
  * a dropped connection) the queries keep polling.
  */
 export function useKnowledgeLiveUpdates(factoryProjectId: string | undefined): boolean {
-  const { baseUrl } = useApiConfig();
+  const factory = useFactory(factoryProjectId);
   const queryClient = useQueryClient();
   // A hidden tab must not hold a stream: browsers cap HTTP/1.1 connections per host.
   const visible = useDocumentVisible();
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    if (!visible || !factoryProjectId) return;
+    if (!visible || !factory) return;
     const abort = new AbortController();
     let retry: ReturnType<typeof setTimeout> | undefined;
     let burst: ReturnType<typeof setTimeout> | undefined;
     const refresh = () =>
       void queryClient.invalidateQueries({
-        predicate: query => isProjectKnowledgeQuery(query.queryKey, factoryProjectId),
+        predicate: query => isProjectKnowledgeQuery(query.queryKey, factory.factoryProjectId),
       });
 
     const connect = () => {
       streamKnowledgeChanges(
-        baseUrl,
-        factoryProjectId,
+        factory,
         {
           onChange: () => {
             clearTimeout(burst);
@@ -86,7 +87,7 @@ export function useKnowledgeLiveUpdates(factoryProjectId: string | undefined): b
         abort.signal,
       )
         .then(() => false)
-        .catch((error: unknown) => error instanceof RequestError && error.status >= 400 && error.status < 500)
+        .catch((error: unknown) => error instanceof MastraClientError && error.status >= 400 && error.status < 500)
         .then(fatal => {
           if (abort.signal.aborted) return;
           setConnected(false);
@@ -102,7 +103,7 @@ export function useKnowledgeLiveUpdates(factoryProjectId: string | undefined): b
       clearTimeout(burst);
       setConnected(false);
     };
-  }, [baseUrl, factoryProjectId, queryClient, visible]);
+  }, [factory, queryClient, visible]);
 
   return connected;
 }

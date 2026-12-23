@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../api/config';
@@ -10,6 +10,7 @@ import {
   linkRepository,
   listFactoryProjects,
   unlinkRepository,
+  updateFactoryProject,
 } from '../ui/domains/workspaces/services/github';
 import type {
   FactoryProject,
@@ -125,6 +126,50 @@ export function useUnlinkRepositoryMutation() {
     }) => unlinkRepository(baseUrl, factoryProjectId, projectRepositoryId),
     onSuccess: (_data, { factoryProjectId }) => invalidateFactoryRepositories(queryClient, factoryProjectId),
   });
+}
+
+const renameFactoryMutationKey = (factoryProjectId: string | undefined) =>
+  ['factory', 'project', factoryProjectId ?? null, 'rename'] as const;
+
+export function useRenameFactoryMutation(factoryProjectId?: string) {
+  const { baseUrl } = useApiConfig();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: factoryProjectId ? renameFactoryMutationKey(factoryProjectId) : undefined,
+    mutationFn: ({ factoryProjectId: targetId, name }: { factoryProjectId: string; name: string }) =>
+      updateFactoryProject(baseUrl, targetId, { name }),
+    onSuccess: (updated, { factoryProjectId: targetId }) => {
+      queryClient.setQueryData<FactoryProject[]>(queryKeys.factories(), current =>
+        current?.map(factory => (factory.id === targetId ? { ...factory, name: updated.name } : factory)),
+      );
+      invalidateFactories(queryClient);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(targetId) });
+    },
+  });
+}
+
+export function useFactoryRenameState(factoryProjectId: string | undefined) {
+  const states = useMutationState({
+    filters: {
+      mutationKey: renameFactoryMutationKey(factoryProjectId),
+      exact: true,
+    },
+    select: mutation => ({
+      status: mutation.state.status,
+      errorMessage:
+        mutation.state.status === 'error'
+          ? mutation.state.error instanceof Error
+            ? mutation.state.error.message
+            : 'Failed to rename Factory'
+          : undefined,
+    }),
+  });
+  const pending = states.some(state => state.status === 'pending');
+  const latest = states.at(-1);
+  return {
+    pending,
+    error: !pending && latest?.status === 'error' ? latest.errorMessage : undefined,
+  };
 }
 
 export function useDeleteFactoryMutation() {

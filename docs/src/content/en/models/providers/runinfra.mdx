@@ -7,7 +7,7 @@ description: "Browse RunInfra model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/runinfra.svg" alt="RunInfra logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />RunInfra
 
-Access 9 RunInfra models through Mastra's model router. Authentication is handled automatically using the `RUNINFRA_GATEWAY_KEY` environment variable.
+Access 5 RunInfra models through Mastra's model router. Authentication is handled automatically using the `RUNINFRA_GATEWAY_KEY` environment variable.
 
 Learn more in the [RunInfra documentation](https://www.rightnowai.co/docs/open-models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "runinfra/Inferact/Qwen3.8-2.4T-A95B-NVFP4"
+  model: "runinfra/Qwen/Qwen3.8-27B"
 });
 
 // Generate a response
@@ -82,18 +82,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.4
   },
   {
-    "model": "runinfra/stepfun-ai/Step-5-Preview",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 32768,
-    "inputCost": 0.9,
-    "outputCost": 2.43
-  },
-  {
     "model": "runinfra/zai-org/GLM-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -135,7 +123,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.runinfra.ai/v1",
-    id: "runinfra/Inferact/Qwen3.8-2.4T-A95B-NVFP4",
+    id: "runinfra/Qwen/Qwen3.8-27B",
     apiKey: process.env.RUNINFRA_GATEWAY_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -157,7 +145,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "runinfra/zai-org/GLM-5.3-Flash"
-      : "runinfra/Inferact/Qwen3.8-2.4T-A95B-NVFP4";
+      : "runinfra/Qwen/Qwen3.8-27B";
   }
 });
 ```

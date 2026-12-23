@@ -7,12 +7,11 @@ import type { ComponentProps } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OpenTraceFeedback } from '../open-trace-feedback';
-import { OpenTraceScores } from '../open-trace-scores';
-import { StudioTraceSide } from '../studio-trace-side';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
-import { queryPageFromList } from './fixtures/thread-traces';
+import { queryPageFromList, traceQueryCapabilities } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
+import { emptyTraceScores } from './fixtures/trace-scores';
 import {
   TRACE_ID,
   panelTraceWithRootEntity,
@@ -65,6 +64,7 @@ const threadTraceList = (count: number) => ({
 const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number } = {}) => {
   onSpanDetailRequest.mockClear();
   server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
       HttpResponse.json(queryPageFromList(threadTraceList(threadTraceCount))),
     ),
@@ -79,6 +79,7 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(emptyTraceScores)),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
     ),
@@ -141,22 +142,23 @@ describe('TraceSpanPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     };
 
-    it("asks once for the root span's scores, for the Scores tab's count and its list", async () => {
+    it("asks once for the trace's scores for the Scores count, and shows that page as the popover opens", async () => {
       installHandlers();
       server.use(
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-          HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
+          HttpResponse.json(emptyTraceScores),
         ),
       );
       const requests = recordRequests();
-      const { queryClient } = renderPanel({
-        side: <StudioTraceSide scores={<OpenTraceScores onScoreSelect={() => {}} />} />,
-      });
-
-      fireEvent.click(await screen.findByRole('tab', { name: /Scores/ }));
+      const { queryClient } = renderPanel();
+      await screen.findByText('Root agent run');
       await settle(queryClient);
 
       expect(requests.filter(path => path.endsWith('/scores'))).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole('button', { name: /^Scores/ }));
+      const scores = await screen.findByRole('dialog', { name: 'Trace scores' });
+      expect(within(scores).getByText(/no scores/i)).not.toBeNull();
     });
 
     it('loads no MCP app tools while the panel is closed', async () => {
@@ -316,7 +318,13 @@ describe('TraceSpanPanel', () => {
     fireEvent.click(treeRow('First tool call'));
 
     expect(onSpanSelect).toHaveBeenCalledWith(undefined);
-    await waitFor(() => expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull());
+    // The span column collapses, its span fading out out of reach, then lets it go.
+    const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
+    await waitFor(() => expect(spanDetail()?.closest('[inert]')).toBeInstanceOf(HTMLElement));
+    const spanColumn = document.querySelector('[data-trace-column="span"]');
+    if (!spanColumn) throw new Error('no span column');
+    fireEvent.transitionEnd(spanColumn, { propertyName: 'width' });
+    await waitFor(() => expect(spanDetail()).toBeNull());
   });
 
   it('when the trace panel is closed, then onClose is called', async () => {
@@ -410,6 +418,7 @@ describe('TraceSpanPanel', () => {
       // The reader scores the trace once it shows.
       await screen.findByText('Root agent run');
 
+      fireEvent.click(await screen.findByRole('button', { name: /^Scores/ }));
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
       // The dialog holds its skeleton until the scorers load.
@@ -427,38 +436,45 @@ describe('TraceSpanPanel', () => {
     });
   });
 
-  describe('resizable columns', () => {
-    // Resize handles are direct children of the column group; nested decorative separators are excluded.
-    const resizeHandles = () => {
-      const group = document.querySelector('[data-trace-columns]')?.firstElementChild;
-      return Array.from(group?.children ?? []).filter(el => el.getAttribute('role') === 'separator');
-    };
-    const columns = () => Array.from(document.querySelectorAll('[data-trace-columns] [data-panel]'));
-
-    it('when the panel shows a side column, then one resize handle splits it from the trace', async () => {
+  describe('when the host hands in trace feedback', () => {
+    it('opens it in a toolbar popover, not a column of the body', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({ side: <StudioTraceSide feedback={<OpenTraceFeedback />} /> });
+      const { queryClient } = renderPanel({ feedback: <OpenTraceFeedback /> });
 
-      await screen.findByText('No feedback yet');
+      const trigger = await screen.findByRole('button', { name: /^Feedback/ });
+      await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(trigger);
+
+      const feedback = await screen.findByRole('dialog', { name: 'Trace feedback' });
+      expect(await within(feedback).findByText('No feedback yet')).toBeDefined();
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(screen.getAllByRole('separator')).toHaveLength(1);
-      expect(resizeHandles()).toHaveLength(1);
-      expect(columns()).toHaveLength(2);
+      // Only the main column is open: the span column stays closed with no span selected.
+      expect(document.querySelectorAll('[data-trace-column]:not([inert])')).toHaveLength(1);
+    });
+  });
+
+  describe('resizable columns', () => {
+    const resizeHandles = () => screen.queryAllByRole('separator', { name: 'Resize span details' });
+    // The span column is always there, closed (and out of reach) while no span is selected.
+    const openColumns = () => Array.from(document.querySelectorAll('[data-trace-column]:not([inert])'));
+
+    it('when no span is selected, then the trace holds the whole body without a resize handle', async () => {
+      installHandlers();
+      const { queryClient } = renderPanel();
+
+      await screen.findByText('Root agent run');
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(resizeHandles()).toHaveLength(0);
+      expect(openColumns()).toHaveLength(1);
     });
 
-    it('when a span is selected, then a third column appears behind a second resize handle', async () => {
+    it('when a span is selected, then its column appears behind a resize handle', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({
-        side: <StudioTraceSide feedback={<OpenTraceFeedback />} />,
-        initialSpanId: 'root01',
-      });
+      const { queryClient } = renderPanel({ initialSpanId: 'root01' });
 
-      await screen.findByText('No feedback yet');
+      await waitFor(() => expect(openColumns()).toHaveLength(2));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      await waitFor(() => expect(screen.getAllByRole('separator')).toHaveLength(2));
-      expect(resizeHandles()).toHaveLength(2);
-      expect(columns()).toHaveLength(3);
-      expect(document.querySelector('[data-panel][id="trace-span"]')).not.toBeNull();
+      expect(resizeHandles()).toHaveLength(1);
     });
   });
 });

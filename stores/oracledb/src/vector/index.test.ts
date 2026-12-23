@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { OracleVector } from '.';
+import { OracleVector } from './index';
 
 // Unit tests avoid opening a real pool by validating failures that occur before connection use.
 function createVector() {

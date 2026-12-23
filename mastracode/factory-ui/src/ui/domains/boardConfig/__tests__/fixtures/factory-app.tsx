@@ -57,7 +57,6 @@ export function stubFactory(factory: Record<string, unknown> = {}) {
     // The board canvas counts what each rule filed lately; nothing was filed here.
     http.post(`${PROJECT_URL}/intake/dry-run`, () =>
       HttpResponse.json({
-        evaluator: 'intake-order',
         sampled: 0,
         boards: [],
         notRouted: [],

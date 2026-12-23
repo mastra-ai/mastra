@@ -108,6 +108,11 @@ import { runPrune, resolveTargets } from '../../retention';
 const SIGNAL_THREAD_COLUMNS = {
   signalRunId: { type: 'text', nullable: true },
 } satisfies Record<string, StorageColumn>;
+/**
+ * Context-window branches joined into one `UNION ALL`. SQLite rejects more than 500 compound terms,
+ * and each branch binds up to four parameters, so 200 also keeps a batch under the 999-variable cap of older builds.
+ */
+const INCLUDE_UNION_BATCH_SIZE = 200;
 /** The thread's current resource id, read in the same statement as its signal rows. Binds the thread id. */
 const THREAD_RESOURCE_ID_COLUMN = `(SELECT "resourceId" FROM "${TABLE_THREADS}" WHERE id = ?) AS "threadResourceId"`;
 
@@ -158,6 +163,14 @@ function addSqliteMetadataValuePredicate(
     `CASE WHEN json_valid(content) THEN json_type(content, ?) = ? AND json_extract(content, ?) = ? ELSE 0 END`,
   );
   params.push(path, value ? 'true' : 'false', path, value ? 1 : 0);
+}
+
+/**
+ * Carries an error thrown by an `updateThreadMetadata` callback past the write retry, which would
+ * otherwise rerun the callback on an error that looks like `SQLITE_BUSY`.
+ */
+class ThreadMetadataCallbackError {
+  constructor(readonly cause: unknown) {}
 }
 
 export class MemoryLibSQL extends MemoryStorage {
@@ -464,83 +477,102 @@ export class MemoryLibSQL extends MemoryStorage {
   }) {
     if (!include || include.length === 0) return null;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
-    const targetIds = include.map(inc => inc.id).filter(Boolean);
-    if (targetIds.length === 0) return null;
-
-    const resourceCondition = resourceId ? ` AND "resourceId" = ?` : '';
-    const idPlaceholders = targetIds.map(() => '?').join(', ');
-    // Found by message id, so without a resource a queued row named here is returned as stored.
-    const targetResult = await this.#client.execute({
-      sql: `SELECT id, thread_id, "createdAt" FROM "${TABLE_MESSAGES}" WHERE id IN (${idPlaceholders})${resourceCondition}`,
-      args: resourceId ? [...targetIds, resourceId] : targetIds,
-    });
-
-    if (!targetResult.rows || targetResult.rows.length === 0) return null;
-
-    const targetMap = new Map(
-      targetResult.rows.map((r: any) => [r.id as string, { threadId: r.thread_id as string, createdAt: r.createdAt }]),
-    );
-
-    // Phase 2: Build cursor-based subqueries using materialized constants from Phase 1.
-    // Uses "createdAt" directly so the (thread_id, createdAt) index covers the query.
-    const unionQueries: string[] = [];
-    const params: any[] = [];
-
+    const exactIds = new Set<string>();
+    const windowed: NonNullable<StorageListMessagesInput['include']> = [];
     for (const inc of include) {
-      const { id, withPreviousMessages = 0, withNextMessages = 0 } = inc;
-      const target = targetMap.get(id);
-      if (!target) continue;
+      if (!inc.id) continue;
+      if ((inc.withPreviousMessages ?? 0) > 0 || (inc.withNextMessages ?? 0) > 0) windowed.push(inc);
+      else exactIds.add(inc.id);
+    }
+    if (exactIds.size === 0 && windowed.length === 0) return null;
 
-      // Fetch the target message itself plus previous messages.
-      // Wrap in SELECT * FROM (...) because SQLite does not allow ORDER BY
-      // inside compound-select members (UNION ALL) directly.
-      unionQueries.push(`SELECT * FROM (
-        SELECT id, content, role, type, "createdAt", thread_id, "resourceId"
-        FROM "${TABLE_MESSAGES}"
-        WHERE thread_id = ?
-          AND "createdAt" <= ?${resourceCondition}
-        ORDER BY "createdAt" DESC, id DESC
-        LIMIT ?
-      )`);
-      params.push(target.threadId, target.createdAt);
-      if (resourceId) params.push(resourceId);
-      params.push(withPreviousMessages + 1);
+    const columns = `id, content, role, type, "createdAt", thread_id, "resourceId"`;
+    const resourceCondition = resourceId ? ` AND "resourceId" = ?` : '';
+    // Ids are bound as one JSON array so the statement stays under SQLite's bound-parameter cap
+    // however many ids a caller passes.
+    const idsInJson = `id IN (SELECT value FROM json_each(?))`;
+    const rows: any[] = [];
 
-      // Fetch messages after the target (only if requested)
-      if (withNextMessages > 0) {
-        unionQueries.push(`SELECT * FROM (
-          SELECT id, content, role, type, "createdAt", thread_id, "resourceId"
-          FROM "${TABLE_MESSAGES}"
-          WHERE thread_id = ?
-            AND "createdAt" > ?${resourceCondition}
-          ORDER BY "createdAt" ASC, id ASC
-          LIMIT ?
-        )`);
-        params.push(target.threadId, target.createdAt);
-        if (resourceId) params.push(resourceId);
-        params.push(withNextMessages);
+    // Includes without context are plain primary-key reads: no cursor window, no UNION.
+    // Found by message id, so without a resource a queued row named here is returned as stored.
+    if (exactIds.size > 0) {
+      const result = await this.#client.execute({
+        sql: `SELECT ${columns} FROM "${TABLE_MESSAGES}" WHERE ${idsInJson}${resourceCondition}`,
+        args: resourceId ? [JSON.stringify([...exactIds]), resourceId] : [JSON.stringify([...exactIds])],
+      });
+      rows.push(...(result.rows ?? []));
+    }
+
+    if (windowed.length > 0) {
+      // Phase 1: Batch-fetch metadata for all windowed targets in a single query.
+      const targetResult = await this.#client.execute({
+        sql: `SELECT id, thread_id, "createdAt" FROM "${TABLE_MESSAGES}" WHERE ${idsInJson}${resourceCondition}`,
+        args: resourceId
+          ? [JSON.stringify(windowed.map(inc => inc.id)), resourceId]
+          : [JSON.stringify(windowed.map(inc => inc.id))],
+      });
+      const targetMap = new Map(
+        (targetResult.rows ?? []).map((r: any) => [
+          r.id as string,
+          { threadId: r.thread_id as string, createdAt: r.createdAt },
+        ]),
+      );
+
+      // Phase 2: Cursor-based subqueries using materialized constants from Phase 1.
+      // Uses "createdAt" directly so the (thread_id, createdAt) index covers the query.
+      // Wrapped in SELECT * FROM (...) because SQLite does not allow ORDER BY inside
+      // compound-select members (UNION ALL) directly.
+      const branches: { sql: string; args: any[] }[] = [];
+      for (const { id, withPreviousMessages = 0, withNextMessages = 0 } of windowed) {
+        const target = targetMap.get(id);
+        if (!target) continue;
+
+        // The target message itself plus previous messages.
+        branches.push({
+          sql: `SELECT * FROM (
+            SELECT ${columns} FROM "${TABLE_MESSAGES}"
+            WHERE thread_id = ? AND "createdAt" <= ?${resourceCondition}
+            ORDER BY "createdAt" DESC, id DESC
+            LIMIT ?
+          )`,
+          args: [target.threadId, target.createdAt, ...(resourceId ? [resourceId] : []), withPreviousMessages + 1],
+        });
+
+        if (withNextMessages > 0) {
+          branches.push({
+            sql: `SELECT * FROM (
+              SELECT ${columns} FROM "${TABLE_MESSAGES}"
+              WHERE thread_id = ? AND "createdAt" > ?${resourceCondition}
+              ORDER BY "createdAt" ASC, id ASC
+              LIMIT ?
+            )`,
+            args: [target.threadId, target.createdAt, ...(resourceId ? [resourceId] : []), withNextMessages],
+          });
+        }
+      }
+
+      // SQLite rejects a compound SELECT with more than 500 terms, so run the branches in batches.
+      for (let i = 0; i < branches.length; i += INCLUDE_UNION_BATCH_SIZE) {
+        const batch = branches.slice(i, i + INCLUDE_UNION_BATCH_SIZE);
+        const result = await this.#client.execute({
+          sql: batch.map(b => b.sql).join(' UNION ALL '),
+          args: batch.flatMap(b => b.args),
+        });
+        rows.push(...(result.rows ?? []));
       }
     }
 
-    if (unionQueries.length === 0) return null;
+    if (rows.length === 0) return null;
 
-    let finalQuery: string;
-    if (unionQueries.length === 1) {
-      finalQuery = unionQueries[0]!;
-    } else {
-      finalQuery = `${unionQueries.join(' UNION ALL ')} ORDER BY "createdAt" ASC, id ASC`;
-    }
-    const includedResult = await this.#client.execute({ sql: finalQuery, args: params });
-    const includedRows = includedResult.rows?.map(row => this.parseRow(row));
     const seen = new Set<string>();
-    const dedupedRows = includedRows.filter(row => {
-      if (seen.has(row.id)) return false;
-      seen.add(row.id);
-      return true;
-    });
-    return dedupedRows;
+    return rows
+      .map(row => this.parseRow(row))
+      .filter(message => {
+        if (seen.has(message.id)) return false;
+        seen.add(message.id);
+        return true;
+      })
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
   public async listMessagesById({ messageIds }: { messageIds: string[] }): Promise<{ messages: MastraDBMessage[] }> {
@@ -1560,7 +1592,7 @@ export class MemoryLibSQL extends MemoryStorage {
 
       const limitValue = perPageInput === false ? total : perPage;
       const dataResult = await this.#client.execute({
-        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction} LIMIT ? OFFSET ?`,
+        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction}, id ${direction} LIMIT ? OFFSET ?`,
         args: [...queryParams, limitValue, offset],
       });
 
@@ -1640,9 +1672,10 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
+    const notFoundId = createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND');
     const notFound = () =>
       new MastraError({
-        id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
+        id: notFoundId,
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
         text: `Thread ${id} not found`,
@@ -1693,32 +1726,120 @@ export class MemoryLibSQL extends MemoryStorage {
       };
     }
 
-    const thread = await this.getThreadById({ threadId: id });
-    if (!thread) throw notFound();
-    const updatedThread = {
-      ...thread,
-      title: title ?? thread.title,
-      metadata: {
-        ...thread.metadata,
-        ...metadata,
-      },
-      updatedAt: now,
-    };
-
     try {
-      await this.#fencedWrite('updateThread', check, writer =>
-        writer.execute({
-          // COALESCE so an omitted title leaves the stored one alone.
-          sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
-          args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
-        }),
-      );
+      // Read, merge and write in one write transaction. BEGIN IMMEDIATE holds the database write
+      // lock from the read through the update, so a writer in this or another process cannot commit
+      // in between and have its metadata keys dropped. A retry reruns the whole transaction.
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            if (check) await assertRunFence(tx, check);
+            const thread = await this.#readThreadInTransaction(tx, id);
+            if (!thread) throw notFound();
 
-      return updatedThread;
+            const updatedThread: StorageThreadType = {
+              ...thread,
+              title: title ?? thread.title,
+              metadata: { ...thread.metadata, ...metadata },
+              updatedAt: now,
+            };
+            await tx.execute({
+              // COALESCE so an omitted title leaves the stored one alone.
+              sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
+            });
+            return updatedThread;
+          }),
+        'updateThread',
+      );
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
+      // Our own NOT_FOUND carries a 404 callers depend on; never re-wrap it.
+      if (error instanceof MastraError && error.id === notFoundId) throw error;
       throw updateFailed(error);
     }
+  }
+
+  /**
+   * Cross-process atomic metadata read-modify-write: the write transaction holds the database
+   * write lock from the read through the write, so `update` sees every key a concurrent writer
+   * already committed and none is dropped. A retry reruns the transaction, `update` included.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    const check = this.#runFenceCheck(fence, 'updateThreadMetadata');
+    try {
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            const thread = await this.#readThreadInTransaction(tx, id, resourceId);
+            if (!thread) return null;
+
+            let patch: Record<string, unknown> | undefined;
+            try {
+              patch = update(thread);
+            } catch (error) {
+              throw new ThreadMetadataCallbackError(error);
+            }
+            if (!patch) return thread;
+
+            // Only a write needs the fence; a missing thread or a no-op returns as before.
+            if (check) await assertRunFence(tx, check);
+            const now = new Date();
+            const metadata = { ...thread.metadata, ...patch };
+            await tx.execute({
+              // A metadata-only write leaves the title alone.
+              sql: `UPDATE ${TABLE_THREADS} SET metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [JSON.stringify(metadata), now.toISOString(), id],
+            });
+            return { ...thread, metadata, updatedAt: now };
+          }),
+        'updateThreadMetadata',
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      // `update` runs inside the transaction; whatever it throws reaches the caller unchanged, as
+      // in the base implementation and pg, after the transaction rolled back.
+      if (error instanceof ThreadMetadataCallbackError) throw error.cause;
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Failed to update metadata of thread ${id}`,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
+  /** Reads a thread through `tx`, projecting `jsonb` metadata through `json(...)` like `getThreadById`. */
+  async #readThreadInTransaction(tx: Transaction, id: string, resourceId?: string): Promise<StorageThreadType | null> {
+    const result = await tx.execute({
+      sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} FROM "${TABLE_THREADS}" WHERE id = ?${resourceId !== undefined ? ' AND "resourceId" = ?' : ''}`,
+      args: resourceId !== undefined ? [id, resourceId] : [id],
+    });
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      resourceId: row.resourceId as string,
+      title: row.title as string,
+      metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata as any),
+      createdAt: new Date(row.createdAt as string),
+      updatedAt: new Date(row.updatedAt as string),
+    };
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
@@ -2278,7 +2399,7 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTime: row.lastBufferedAtTime ? new Date(String(row.lastBufferedAtTime)) : null,
       config: row.config ? JSON.parse(row.config) : {},
       metadata: row.metadata ? JSON.parse(row.metadata) : undefined,
-      observedMessageIds: row.observedMessageIds ? JSON.parse(row.observedMessageIds) : undefined,
+      observedMessageIds: parseObservedMessageIds(row.observedMessageIds),
       observedTimezone: row.observedTimezone || undefined,
       supersededBy: row.supersededBy ?? null,
     };
@@ -2424,6 +2545,7 @@ export class MemoryLibSQL extends MemoryStorage {
     observations: string,
     tokenCount: number,
     newRecordId: string | undefined,
+    snapshotMetadata?: Record<string, unknown>,
   ): Promise<ObservationalMemoryRecord | typeof OM_CAS_CONFLICT> {
     const stored = storedRow.record;
     const id = newRecordId ?? crypto.randomUUID();
@@ -2454,7 +2576,8 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTokens: stored.lastBufferedAtTokens,
       lastBufferedAtTime: stored.lastBufferedAtTime,
       config: stored.config,
-      metadata: stored.metadata,
+      // The caller's staged metadata (the durable observation cursor) is newer than the stored copy.
+      metadata: snapshotMetadata ? { ...(stored.metadata ?? {}), ...snapshotMetadata } : stored.metadata,
       observedTimezone: stored.observedTimezone,
       supersededBy: null,
     };
@@ -2858,7 +2981,13 @@ export class MemoryLibSQL extends MemoryStorage {
           });
           // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
           if (!plan) return stored;
-          return this.#rollOverObservationalMemory(row, plan.observations, plan.tokenCount, input.newRecordId);
+          return this.#rollOverObservationalMemory(
+            row,
+            plan.observations,
+            plan.tokenCount,
+            input.newRecordId,
+            currentRecord.metadata,
+          );
         },
         'createReflectionGeneration',
       );
@@ -3590,4 +3719,14 @@ export class MemoryLibSQL extends MemoryStorage {
       );
     }
   }
+}
+
+/**
+ * Databases that gained the observedMessageIds column through a migration got a '{}' default, so rows
+ * written without the column (such as reflection generations) read back as an object. Only arrays count.
+ */
+function parseObservedMessageIds(value: unknown): string[] | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const parsed = JSON.parse(value);
+  return Array.isArray(parsed) ? parsed : undefined;
 }

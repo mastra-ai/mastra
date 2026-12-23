@@ -23,6 +23,30 @@ export function normalizedVerdictLine(body: string | undefined): string | undefi
 }
 
 /**
+ * The outcomes a review phase ending with `source_control_review_change_request` reports: an
+ * approval, changes for Factory's builder (the change request is one Factory opened), or changes
+ * for the change request's author (anyone else's), which keeps the card in review.
+ */
+export const REVIEW_EXIT_OUTCOMES = {
+  approve: 'approve',
+  requestChanges: 'request-changes',
+  authorChanges: 'author-changes',
+} as const;
+
+/**
+ * The verdict a review publishes: its leading `Verdict:` line, else its event. A comment without
+ * a verdict line publishes none.
+ */
+export function reviewVerdict(
+  event: 'approve' | 'request-changes' | 'comment',
+  body: string | undefined,
+): 'approve' | 'request-changes' | undefined {
+  const match = /^verdict: ?(approve|request changes|changes requested)\b/.exec(normalizedVerdictLine(body) ?? '');
+  if (match) return match[1] === 'approve' ? 'approve' : 'request-changes';
+  return event === 'comment' ? undefined : event;
+}
+
+/**
  * Detects the `factory-review` handoff verdict in a comment body.
  *
  * GitHub forbids an app from reviewing a pull request it authored, so on

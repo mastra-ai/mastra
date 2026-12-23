@@ -44,7 +44,11 @@ export function ChangesBody({ workspacePath, scope, visible, layout, diffsRef }:
       <>
         <ChangesNotice changes={patches.data} />
         {patches.data.available || !patches.data.repositories ? (
-          <ChangesEmptyState workspacePath={workspacePath} sandboxRunning={patches.data.available} />
+          <ChangesEmptyState
+            workspacePath={workspacePath}
+            sandboxRunning={patches.data.available}
+            reason={patches.data.reason}
+          />
         ) : null}
       </>
     );

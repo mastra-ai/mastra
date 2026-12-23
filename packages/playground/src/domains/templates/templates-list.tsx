@@ -1,3 +1,4 @@
+import { TextAndIcon } from '@mastra/playground-ui/components/Text';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
@@ -76,58 +77,47 @@ export function TemplatesList({ templates, linkComponent, className, isLoading }
                   />
                 </div>
               )}
-              <div
-                className={cn(
-                  'grid w-full gap-0.5 px-4 py-3',
-                  '[&_svg]:h-[1em] [&_svg]:w-[1em] [&_svg]:text-muted-foreground',
-                )}
-              >
+              <div className="grid w-full gap-0.5 px-4 py-3">
                 <Txt as="h2" tone="ink">
                   {template.title}
                 </Txt>
-                <Txt className={cn(quietTextHoverInGroup, controlStateColorTransition)}>{template.description}</Txt>
-                <div className="mt-3 hidden flex-wrap items-center gap-x-8 gap-y-4 text-muted-foreground 2xl:flex">
+                <Txt quiet="group">{template.description}</Txt>
+                <div className="mt-3 hidden flex-wrap items-center gap-x-8 gap-y-4 2xl:flex">
                   {hasMetaInfo && (
-                    <ul
-                      className={cn(
-                        'text-muted-foreground',
-                        'm-0 flex list-none gap-4 p-0',
-                        '[&>li]:flex [&>li]:items-center [&>li]:gap-0.5',
-                      )}
-                    >
+                    <ul className="m-0 flex list-none gap-4 p-0">
                       {template?.agents && template.agents.length > 0 && (
                         <li>
-                          <Txt as="span" variant="body" className="block">
+                          <TextAndIcon variant="body">
                             <AgentIcon /> {template.agents.length}
-                          </Txt>
+                          </TextAndIcon>
                         </li>
                       )}
                       {template?.tools && template.tools.length > 0 && (
                         <li>
-                          <Txt as="span" variant="body" className="block">
+                          <TextAndIcon variant="body">
                             <ToolsIcon /> {template.tools.length}
-                          </Txt>
+                          </TextAndIcon>
                         </li>
                       )}
                       {template?.networks && template.networks.length > 0 && (
                         <li>
-                          <Txt as="span" variant="body" className="block">
+                          <TextAndIcon variant="body">
                             <NetworkIcon /> {template.networks.length}
-                          </Txt>
+                          </TextAndIcon>
                         </li>
                       )}
                       {template?.workflows && template.workflows.length > 0 && (
                         <li>
-                          <Txt as="span" variant="body" className="block">
+                          <TextAndIcon variant="body">
                             <WorkflowIcon /> {template.workflows.length}
-                          </Txt>
+                          </TextAndIcon>
                         </li>
                       )}
                       {template?.mcp && template.mcp.length > 0 && (
                         <li>
-                          <Txt as="span" variant="body" className="block">
+                          <TextAndIcon variant="body">
                             <McpServerIcon /> {template.mcp.length}
-                          </Txt>
+                          </TextAndIcon>
                         </li>
                       )}
                     </ul>

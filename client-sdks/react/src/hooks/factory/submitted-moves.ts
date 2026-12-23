@@ -1,41 +1,20 @@
+import type { FactoryMoveAnswer } from '@mastra/client-js';
+
 /**
  * Moves the server took on (`202` with an input id) and answers later on the project's feed
  * stream. The stream and the move are held by different parts of the page, so they meet here.
  */
 
-/** How a submitted move ended, as the feed stream's `move` frame tells it. */
-export type MoveAnswer =
-  | { inputId: string; status: 'accepted' }
-  | { inputId: string; status: 'rejected'; code: string; reason: string };
-
 /** A frame can beat the `202` it answers; this many answers are kept for a move that asks after. */
 const KEPT_ANSWERS = 50;
 
-const waiting = new Map<string, (answer: MoveAnswer | undefined) => void>();
-const answered = new Map<string, MoveAnswer>();
+const waiting = new Map<string, (answer: FactoryMoveAnswer | undefined) => void>();
+const answered = new Map<string, FactoryMoveAnswer>();
 /** How many times the feed stream connected; a move asked under one count and answered `202` under another may have missed its answer. */
 let streamsSeen = 0;
 
-/** Reads a `move` frame's data; nothing for a frame this page can't make sense of. */
-export function parseMoveAnswer(data: string): MoveAnswer | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(data);
-  } catch {
-    return undefined;
-  }
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { inputId, status, code, reason } = value as Record<string, unknown>;
-  if (typeof inputId !== 'string') return undefined;
-  if (status === 'accepted') return { inputId, status };
-  if (status === 'rejected' && typeof code === 'string' && typeof reason === 'string') {
-    return { inputId, status, code, reason };
-  }
-  return undefined;
-}
-
 /** The feed stream heard how a move ended. */
-export function moveAnswered(answer: MoveAnswer): void {
+export function moveAnswered(answer: FactoryMoveAnswer): void {
   const tell = waiting.get(answer.inputId);
   if (tell) return tell(answer);
   answered.set(answer.inputId, answer);
@@ -66,7 +45,7 @@ export function awaitMoveAnswer(
   inputId: string,
   waitMs: number,
   askedUnder = streamsSeen,
-): Promise<MoveAnswer | undefined> {
+): Promise<FactoryMoveAnswer | undefined> {
   const early = answered.get(inputId);
   if (early) {
     answered.delete(inputId);
@@ -75,7 +54,7 @@ export function awaitMoveAnswer(
   if (askedUnder !== streamsSeen) return Promise.resolve(undefined);
   return new Promise(resolve => {
     const timer = setTimeout(() => tell(undefined), waitMs);
-    const tell = (answer: MoveAnswer | undefined) => {
+    const tell = (answer: FactoryMoveAnswer | undefined) => {
       clearTimeout(timer);
       waiting.delete(inputId);
       resolve(answer);

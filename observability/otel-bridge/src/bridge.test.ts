@@ -9,6 +9,7 @@
 
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
+import { createScorer } from '@mastra/core/evals';
 import { Mastra } from '@mastra/core/mastra';
 import type { CreateSpanOptions, LogEvent } from '@mastra/core/observability';
 import { InternalSpans, SamplingStrategyType, SpanType, TracingEventType } from '@mastra/core/observability';
@@ -244,6 +245,68 @@ describe('OtelBridge', () => {
         await bridge.shutdown();
       });
 
+      it('keeps a live scorer run out of the trace of the agent run it scored', async () => {
+        // A live scorer starts after the reply, still inside the request's async context.
+        const model = new MockLanguageModelV2({
+          doGenerate: async () => ({
+            content: [{ type: 'text' as const, text: 'Paris.' }],
+            finishReason: 'stop' as const,
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+          }),
+        });
+        const answered = createScorer({ id: 'answered', description: 'Checks for a reply', type: 'agent' });
+        const agent = new Agent({
+          id: 'scored-agent',
+          name: 'Scored agent',
+          instructions: 'Answer.',
+          model,
+          scorers: {
+            answered: { scorer: answered.generateScore(() => 1), sampling: { type: 'ratio', rate: 1 } },
+          },
+        });
+        const exporter = new TestExporter();
+        const otelExporter = new InMemorySpanExporter();
+        const otelProvider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(otelExporter)] });
+        const mastra = new Mastra({
+          agents: { agent },
+          storage: new InMemoryStore(),
+          logger: false,
+          observability: new Observability({
+            configs: {
+              default: {
+                serviceName: 'live-scorer',
+                bridge: new OtelBridge({ tracerProvider: otelProvider }),
+                exporters: [exporter],
+              },
+            },
+          }),
+        });
+
+        try {
+          const request = trace.getTracer('ambient').startSpan('POST /chat');
+          await context.with(trace.setSpan(context.active(), request), () => agent.generate('Capital of France?'));
+          request.end();
+          await vi.waitFor(() => expect(exporter.getSpansByType(SpanType.SCORER_RUN)).toHaveLength(1));
+
+          const [agentRun] = exporter.getSpansByType(SpanType.AGENT_RUN);
+          const [scorerRun] = exporter.getSpansByType(SpanType.SCORER_RUN);
+          expect(agentRun!.traceId).toBe(request.spanContext().traceId);
+          expect(scorerRun!.traceId).not.toBe(agentRun!.traceId);
+          expect(scorerRun!.externalParentSpanId).toBeUndefined();
+
+          const otelScorerRun = otelExporter
+            .getFinishedSpans()
+            .find(span => span.spanContext().spanId === scorerRun!.id);
+          expect(otelScorerRun!.links).toMatchObject([
+            { context: { traceId: agentRun!.traceId, spanId: agentRun!.id } },
+          ]);
+        } finally {
+          await mastra.shutdown();
+          await otelProvider.shutdown();
+        }
+      });
+
       it('joins the trace an HTTP server span continued from the caller, and keeps the link to the caller', async () => {
         // HTTP instrumentation continues the caller's `traceparent` header, so the
         // request span starts under the HTTP server span, in the caller's trace.
@@ -351,6 +414,30 @@ describe('OtelBridge', () => {
         expect(result?.parentSpanId).toBe(persistedParentSpanId);
         expect(result?.spanId).toMatch(/^[0-9a-f]{16}$/);
         expect(result?.spanId).not.toBe(persistedParentSpanId);
+
+        bridge.shutdown();
+      });
+
+      it('continues the trace of a parent rebuilt from a snapshot in this process', () => {
+        const bridge = new OtelBridge();
+
+        // The parent started in another process: its ids are known, but no OTEL span of it lives here.
+        const rebuiltParent = {
+          id: '1a2b3c4d5e6f7081',
+          traceId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+          isInternal: false,
+        };
+
+        const result = bridge.createSpan({
+          type: SpanType.WORKFLOW_STEP,
+          name: 'child of rebuilt parent',
+          attributes: {},
+          parent: rebuiltParent as any,
+        });
+
+        expect(result?.traceId).toBe(rebuiltParent.traceId);
+        expect(result?.parentSpanId).toBe(rebuiltParent.id);
+        expect(result?.externalParentSpanId).toBeUndefined();
 
         bridge.shutdown();
       });

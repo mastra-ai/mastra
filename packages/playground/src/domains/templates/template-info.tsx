@@ -1,6 +1,7 @@
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { KeyValueList } from '@mastra/playground-ui/components/KeyValueList';
 import type { KeyValueListItemData } from '@mastra/playground-ui/components/KeyValueList';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 import { IconCircleInfo } from '@mastra/playground-ui/icons/central/IconCircleInfo';
@@ -25,44 +26,35 @@ export function TemplateInfo({ title, description, githubUrl, isLoading, infoDat
 
   return (
     <>
-      <div className="mt-5 grid items-center">
-        <div
-          className={cn('flex items-center gap-3', '[&>svg]:h-[1.2em] [&>svg]:w-[1.2em] [&>svg]:opacity-50', {
-            '[&>svg]:opacity-20': isLoading,
-          })}
-        >
-          <IconPackage />
-          <h2
-            className={cn({
-              'flex min-w-[50%] rounded-lg bg-muted': isLoading,
-            })}
-          >
-            <Txt as="span" variant="title" className="block">
-              {isLoading ? <>&nbsp;</> : title}
-            </Txt>
-          </h2>
-        </div>
-      </div>
-      <div className="grid gap-x-24 lg:grid-cols-[1fr_1fr]">
-        <div className="grid">
-          <Txt
-            tone="muted"
-            className={cn('mt-2 mb-4', {
-              'rounded-lg bg-muted': isLoading,
-            })}
-          >
-            {isLoading ? <>&nbsp;</> : description}
+      <div className="flex items-center gap-3">
+        <IconPackage tone="faint" className="size-icon-lg shrink-0" />
+        {isLoading ? (
+          <SkeletonText line="title" className="w-1/2" />
+        ) : (
+          <Txt as="h2" variant="title">
+            {title}
           </Txt>
+        )}
+      </div>
+      <div className="grid gap-x-16 lg:grid-cols-[1fr_1fr]">
+        <div className="grid">
+          {isLoading ? (
+            <Skeleton className="mt-2 mb-4 h-5" />
+          ) : (
+            <Txt tone="muted" className="mt-2 mb-4">
+              {description}
+            </Txt>
+          )}
 
           {/* Git Branch Notice */}
           {!isLoading && templateSlug && (
             <div className={cn('mb-4 rounded-lg bg-nested p-4', 'flex items-start gap-3')}>
               <div className="mt-0.5 shrink-0">
-                <IconCircleInfo className="h-[1.1em] w-[1.1em] text-info-indicator" />
+                <IconCircleInfo tone="info" className="h-[1.1em] w-[1.1em]" />
               </div>
               <div className="flex-1 space-y-2">
                 <div className="flex items-center gap-2">
-                  <IconBranch className="h-[1em] w-[1em] text-muted-foreground" />
+                  <IconBranch tone="muted" className="h-[1em] w-[1em]" />
                   <Txt as="span" variant="subheading" tone="ink">
                     A new Git branch will be created
                   </Txt>

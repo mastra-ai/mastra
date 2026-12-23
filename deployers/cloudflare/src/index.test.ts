@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -246,6 +247,50 @@ describe('CloudflareDeployer', () => {
         const wranglerConfig = JSON.parse(await readFile(join(mastraDir(), 'output', 'wrangler.json'), 'utf-8'));
         expect(wranglerConfig.alias['@opentelemetry/api']).toBe('./my-otel.mjs');
         expect((await readJsonc()).alias['@opentelemetry/api']).toBe('./my-otel.mjs');
+      });
+    });
+
+    describe('root wrangler.jsonc aliases', () => {
+      // Lay out a project so wrangler.jsonc lands inside the test directory: <project>/.mastra/output
+      const projectDir = () => join(tempDir, 'project');
+      const mastraDir = () => join(projectDir(), '.mastra');
+      const readJsonc = async () =>
+        JSON.parse((await readFile(join(projectDir(), 'wrangler.jsonc'), 'utf-8')).replace(/\/\*.*?\*\//, ''));
+
+      beforeEach(async () => {
+        await mkdir(join(mastraDir(), 'output'), { recursive: true });
+      });
+
+      it('points every relative alias at a file that exists, resolved from the project root', async () => {
+        deployer = new CloudflareDeployer({ name: 'test-worker' });
+        vi.spyOn(deployer, 'loadEnvVars').mockResolvedValue(new Map());
+
+        await deployer.writeFiles(mastraDir());
+
+        const aliases: Record<string, string> = (await readJsonc()).alias;
+        expect(Object.keys(aliases)).toEqual(
+          expect.arrayContaining(['typescript', 'execa', 'readable-stream', 'module', 'node:module']),
+        );
+        for (const [name, target] of Object.entries(aliases)) {
+          expect(target, `alias for ${name}`).toMatch(/^\.\//);
+          expect(existsSync(join(projectDir(), target)), `alias for ${name} -> ${target}`).toBe(true);
+        }
+      });
+
+      it('keeps user-provided aliases for keys the deployer stubs', async () => {
+        const userAlias = {
+          typescript: './my-typescript.mjs',
+          execa: './my-execa.mjs',
+          'readable-stream': './my-readable-stream.mjs',
+          module: './my-module.mjs',
+          'node:module': './my-node-module.mjs',
+        };
+        deployer = new CloudflareDeployer({ name: 'test-worker', alias: userAlias });
+        vi.spyOn(deployer, 'loadEnvVars').mockResolvedValue(new Map());
+
+        await deployer.writeFiles(mastraDir());
+
+        expect((await readJsonc()).alias).toMatchObject(userAlias);
       });
     });
   });

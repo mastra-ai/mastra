@@ -26,6 +26,9 @@ import { cn } from '@/lib/utils';
 
 export type ChatShellProps = ComponentPropsWithoutRef<'div'> & {
   scroller?: Omit<MessageScrollerProviderProps, 'children'>;
+  /** Fades the whole shell in over 300ms when it mounts, for a page that swaps it in after a load. By default it
+   * shows at once. */
+  appear?: boolean;
 };
 
 /**
@@ -40,8 +43,10 @@ export type ChatShellProps = ComponentPropsWithoutRef<'div'> & {
  * default so nothing reads under the composer), `--chat-gutter` (room below the
  * composer), `--chat-edge` (room on both sides, so the scrollbar never overlaps
  * the composer), `--chat-inset-end` (room an overlay panel claims on the end edge).
+ * Left unset: `--chat-header-room` (height of a header the host floats over the
+ * top of the shell, cleared by `ChatShell.Content`'s `headroom`).
  */
-export function ChatShellRoot({ className, scroller, ...props }: ChatShellProps) {
+export function ChatShellRoot({ className, scroller, appear = false, ...props }: ChatShellProps) {
   const [regions] = useState(createChatShellRegions);
 
   return (
@@ -53,6 +58,8 @@ export function ChatShellRoot({ className, scroller, ...props }: ChatShellProps)
             '@container relative isolate flex min-h-0 min-w-0 flex-col',
             '[--chat-column:48rem] [--chat-edge:0.5rem] [--chat-fade:2rem] [--chat-gutter:0.75rem] [--chat-inset-end:0px]',
             '[--chat-surface:var(--color-background)] [--chat-veil:100%]',
+            appear &&
+              'duration-300 ease-[cubic-bezier(0.2,0,0,1)] fill-mode-backwards motion-safe:animate-in motion-safe:fade-in-0',
             className,
           )}
           {...props}
@@ -105,17 +112,45 @@ export function ChatShellViewport({ className, children, ...props }: MessageScro
   );
 }
 
+export type ChatShellContentProps = MessageScrollerContentProps & {
+  /** Leaves 24px above the first message, plus `--chat-header-room` when the host floats a header over the top of
+   * the shell. Under a non-empty `ChatShell.Bar`, which already sits below that header, only the 24px stays. By
+   * default the content starts at the top edge. */
+  headroom?: boolean;
+};
+
 /** Scrolling content. The air above the composer belongs to the dock's fade band. */
-export function ChatShellContent({ className, ...props }: MessageScrollerContentProps) {
-  return <MessageScrollerContent className={cn('flex-1', className)} {...props} />;
+export function ChatShellContent({ className, headroom = false, ...props }: ChatShellContentProps) {
+  return (
+    <MessageScrollerContent
+      className={cn(
+        'flex-1',
+        // A sibling selector, not `:has()`: under `:has()` every new message would restyle the whole transcript.
+        headroom &&
+          'pt-[calc(var(--chat-header-room,0px)+1.5rem)] [[data-slot=chat-shell-bar]:not(:empty)~[data-slot=message-scroller]_&]:pt-6',
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
+export type ChatShellColumnProps = ComponentProps<'div'> & {
+  /** The composer's column: 4px of side room instead of 12px (16px from `md`). It keeps the reading width but gives
+   * back most of the gutter, so the composer reads as the page's input rather than another message. */
+  composer?: boolean;
+};
+
 /** The shared reading column. Every chat region must go through it. */
-export function ChatShellColumn({ className, ...props }: ComponentProps<'div'>) {
+export function ChatShellColumn({ className, composer = false, ...props }: ChatShellColumnProps) {
   return (
     <div
       data-slot="chat-shell-column"
-      className={cn('mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-col px-3 md:px-4', className)}
+      className={cn(
+        'mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-col',
+        composer ? 'px-1' : 'px-3 md:px-4',
+        className,
+      )}
       {...props}
     />
   );
@@ -172,6 +207,8 @@ export function ChatShellTurn({ opensTurn, holdsRoom, restored, className, ...pr
  * `--chat-veil` `--chat-fade` down. The transcript stays fully legible until it
  * meets the composer, then nothing shows through around its corners or under it.
  * `--chat-fade` is also the air between a resting transcript and the composer.
+ * Its `--chat-gutter` of bottom room grows by the device's safe-area inset, so a
+ * home indicator never covers the composer.
  *
  * Its `ComposerInput` is the conversation's composer, the one
  * `TranscriptAnnotations` focuses.
@@ -184,7 +221,7 @@ export function ChatShellDock({ className, ...props }: ComponentPropsWithoutRef<
       <div
         data-slot="chat-shell-dock"
         className={cn(
-          'sticky bottom-0 z-10 mt-(--chat-fade) shrink-0 pb-(--chat-gutter)',
+          'sticky bottom-0 z-10 mt-(--chat-fade) shrink-0 pb-[calc(var(--chat-gutter)+env(safe-area-inset-bottom,0px))]',
           'before:pointer-events-none before:absolute before:inset-0 before:-z-10',
           'before:bg-(--chat-surface) before:[mask-image:linear-gradient(to_bottom,transparent,rgb(0_0_0/var(--chat-veil))_var(--chat-fade))]',
           className,

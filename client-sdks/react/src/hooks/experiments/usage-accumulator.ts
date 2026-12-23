@@ -27,6 +27,9 @@ export const createAccumulator = (): UsageAccumulator => ({
 
 type BreakdownGroup = GetMetricBreakdownResponse['groups'][number];
 
+/** True for a group of an LLM judge's model calls: a scorer runs in its own trace, rooted at the scorer. */
+export const isJudgeGroup = (group: BreakdownGroup) => group.dimensions.rootEntityType === 'scorer';
+
 /** The token field a breakdown group feeds, or undefined when the group is not a token metric. */
 export function tokenFieldOf(group: BreakdownGroup): 'inputTokens' | 'outputTokens' | undefined {
   const metricName = group.dimensions.name;

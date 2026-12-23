@@ -35,7 +35,13 @@ export {
 export type { FormattedOutput, HumanFormatState } from './format.js';
 
 // CLI adapter
-export { runMCCli, hasHeadlessFlag, parseHeadlessArgs, printHeadlessUsage } from './cli.js';
+export {
+  runMCCli,
+  hasHeadlessFlag,
+  parseHeadlessArgs,
+  printHeadlessUsage,
+  formatHeadlessUsageSections,
+} from './cli.js';
 export type { HeadlessArgs, OutputMode } from './cli.js';
 
 // Shared types

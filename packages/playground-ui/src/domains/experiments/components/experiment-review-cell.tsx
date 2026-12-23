@@ -10,7 +10,7 @@ export interface ExperimentReviewSummary {
 /** The Review cell of an experiment row: how many of its results wait for review, or how many were reviewed. */
 export function ExperimentReviewCell({ review }: { review?: ExperimentReviewSummary }) {
   return (
-    <DataList.Cell className="text-center">
+    <DataList.Cell align="center">
       <ExperimentReviewBadge review={review} />
     </DataList.Cell>
   );

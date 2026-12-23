@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { createStep, createWorkflow } from '..';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockStore } from '../../../storage/mock';
 import { createEmptyWorkflowSnapshot } from '../../../storage/workflow-snapshot';
+import { createStep, createWorkflow } from '../index';
 import { isQueuedForeachIteration } from './loop';
 
 describe('foreach stale partial writes', () => {

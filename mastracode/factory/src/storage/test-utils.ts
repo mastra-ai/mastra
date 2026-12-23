@@ -34,6 +34,7 @@ import { SandboxEnvsStorage } from './domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './domains/skill-overrides/base.js';
 import { SourceControlStorage } from './domains/source-control/base.js';
 import { UserPreferencesStorage } from './domains/user-preferences/base.js';
+import { UserProfilesStorage } from './domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './domains/voice-settings/base.js';
 import { WorkItemsStorage } from './domains/work-items/base.js';
 import { bumpBoardVersions } from './domains/work-items/board-version.js';
@@ -167,18 +168,30 @@ export async function createIsolatedFactoryPostgresForTests(connectionString: st
 
 export async function createSharedFactoryDatabaseForTests(): Promise<{
   connect(id: string): Promise<FactoryStorageTestSeed>;
+  /** A client with no domains registered, as a migrate script opens the store. */
+  open(id: string): FactoryStorage;
 }> {
   if (process.env.FACTORY_TEST_STORAGE_BACKEND === 'postgres') {
     const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
     if (!postgresUrl) throw new Error('FACTORY_TEST_POSTGRES_URL is required for the Postgres test backend.');
     const { PgFactoryStorage } = await import('@mastra/pg');
     const connectionString = await isolatedPostgresSchemaForTests(postgresUrl);
-    return { connect: id => createFactoryStorageForTests(new PgFactoryStorage({ id, connectionString })) };
+    const open = (id: string) => {
+      const storage = new PgFactoryStorage({ id, connectionString });
+      onTestFinished(() => storage.close());
+      return storage;
+    };
+    return { connect: id => createFactoryStorageForTests(new PgFactoryStorage({ id, connectionString })), open };
   }
   const directory = await mkdtemp(join(tmpdir(), 'factory-test-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const url = `file:${join(directory, 'factory.db')}`;
-  return { connect: id => createFactoryStorageForTests(new LibSQLFactoryStorage({ id, url })) };
+  const open = (id: string) => {
+    const storage = new LibSQLFactoryStorage({ id, url });
+    onTestFinished(() => storage.close());
+    return storage;
+  };
+  return { connect: id => createFactoryStorageForTests(new LibSQLFactoryStorage({ id, url })), open };
 }
 
 export interface FactoryStorageTestSeed<T extends FactoryStorage = FactoryStorage> {
@@ -201,6 +214,7 @@ export interface FactoryStorageTestSeed<T extends FactoryStorage = FactoryStorag
   skillOverrides: SkillOverridesStorage;
   voiceSettings: VoiceSettingsStorage;
   openRuns: OpenRunsStorage;
+  userProfiles: UserProfilesStorage;
 }
 
 /**
@@ -239,6 +253,7 @@ export async function createFactoryStorageForTests(
   const skillOverrides = storage.registerDomain(new SkillOverridesStorage());
   const voiceSettings = storage.registerDomain(new VoiceSettingsStorage());
   const openRuns = storage.registerDomain(new OpenRunsStorage());
+  const userProfiles = storage.registerDomain(new UserProfilesStorage());
   await storage.init();
   onTestFinished(() => storage.close());
   return {
@@ -261,21 +276,21 @@ export async function createFactoryStorageForTests(
     skillOverrides,
     voiceSettings,
     openRuns,
+    userProfiles,
   };
 }
 
 /**
- * Makes a project read as one created before the intake evaluator setting: its lock row carries no
- * setting, so the project uses `route-list` unless one is forced, and its intake order is derived
- * from the route list.
+ * Makes a project read as one from before projects had their own intake order: its order is
+ * derived from the route list.
  */
-export async function asProjectFromBeforeIntakeEvaluator(
+export async function asProjectWithDerivedIntakeOrder(
   storage: Pick<FactoryStorage, 'ops'>,
   scope: { orgId: string; factoryProjectId: string },
 ): Promise<void> {
   await storage.ops.updateMany(
     'factory_intake_route_locks',
     { org_id: scope.orgId, factory_project_id: scope.factoryProjectId },
-    { intake_evaluator: null, intake_order: null, intake_order_origin: null },
+    { intake_order: null, intake_order_origin: null },
   );
 }

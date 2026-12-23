@@ -37,7 +37,7 @@ export function ChannelReplyMessage({
         {footer?.model}
         <span role="status" className="flex items-center gap-1">
           <SlackIcon className="size-icon-xs" aria-hidden="true" />
-          <Txt as="span" variant="meta" className={status === 'error' ? 'text-destructive-foreground' : undefined}>
+          <Txt as="span" variant="meta" tone={status === 'error' ? 'destructive' : undefined}>
             {label}
           </Txt>
         </span>

@@ -139,10 +139,15 @@ function localClock(date: Date, timeZone: string): { date: string; msOfDay: numb
   };
 }
 
-/** The time the model last saw (the latest delta, or else the snapshot) and the zones it listed. */
-function lastShown(args: ComputeStateSignalArgs): { iso?: unknown; timeZones?: unknown } | undefined {
+type ShownTime = { iso?: unknown; timeZones?: unknown; cacheKey?: unknown };
+
+/** The row the model last saw (the latest delta, or else the snapshot): its time, zones and key. */
+function lastShown(args: ComputeStateSignalArgs): ShownTime | undefined {
   const shown = args.deltasSinceSnapshot.at(-1) ?? args.lastSnapshot;
-  return shown?.metadata?.value as { iso?: unknown; timeZones?: unknown } | undefined;
+  if (!shown) return undefined;
+  const value = shown.metadata?.value as ShownTime | undefined;
+  const state = shown.metadata?.state as ShownTime | undefined;
+  return { iso: value?.iso, timeZones: value?.timeZones, cacheKey: state?.cacheKey };
 }
 
 /**
@@ -189,7 +194,7 @@ function pad(value: number): string {
  */
 class TimeStateProcessor {
   readonly id = 'time-state';
-  // The runner reads tracking under `stateId`; it must match the emitted lane id.
+  // The runner reads this lane's rows under `stateId`; it must match the emitted lane id.
   readonly stateId = TIME_TAG;
 
   readonly #intervalMs: number;
@@ -286,9 +291,9 @@ class TimeStateProcessor {
       // The lane moves on when any zone enters a new bucket. The key names the zones, since the
       // runner drops a row whose key repeats, and another zone list can share these buckets.
       cacheKey = `time:${zones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
-      if (inWindow && args.tracking?.currentCacheKey === cacheKey) return;
+      if (inWindow && shown.cacheKey === cacheKey) return;
     } else {
-      const last = args.tracking?.updatedAt ? Date.parse(args.tracking.updatedAt) : NaN;
+      const last = inWindow ? Date.parse(shown.iso as string) : NaN;
       if (inWindow && now.getTime() - last < this.#intervalMs) return;
       cacheKey = `time:${zones.join('|')}@${now.toISOString()}`;
     }

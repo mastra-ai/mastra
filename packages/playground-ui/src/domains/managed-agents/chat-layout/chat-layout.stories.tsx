@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
+import { effectsReady } from '../../../../.storybook/tests/effects-ready';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
 import { ThreadsCard, updatedWithin } from '../threads-card';
@@ -80,7 +81,7 @@ const PROJECTS = [
 
 function Crumbs() {
   return (
-    <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
+    <Breadcrumb label="Breadcrumb" className="flex-1">
       <Crumb
         as="a"
         href="#"
@@ -189,7 +190,7 @@ function Threads() {
         ))}
       </ThreadsCard.List>
       {shown.length === 0 ? (
-        <Txt variant="body-sm" tone="muted" className="px-1.5">
+        <Txt variant="body-sm" tone="muted" className="mx-1.5">
           No threads match.
         </Txt>
       ) : null}
@@ -206,21 +207,23 @@ function Conversation() {
         </Button>
       </div>
       <ScrollArea autoScroll className="min-h-0 w-full max-w-170 flex-1">
-        <ScrollAreaViewport contentClassName="flex min-h-full flex-col justify-end gap-5">
-          <div className="self-end rounded-2xl bg-fill px-3.5 py-2">
-            <Txt variant="body">Which deals close this week?</Txt>
-          </div>
-          <span className="flex items-center gap-2 self-start">
-            <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
-              attio-search
-            </Badge>
-            <Txt as="span" variant="caption" tone="muted">
-              4 deals, 312 ms
-            </Txt>
-          </span>
-          <MarkdownRenderer>{REPLY}</MarkdownRenderer>
-          <div className="self-end rounded-2xl bg-fill px-3.5 py-2">
-            <Txt variant="body">Yes, keep it short and mention the pilot results.</Txt>
+        <ScrollAreaViewport fill>
+          <div className="flex flex-1 flex-col justify-end gap-4">
+            <div className="self-end rounded-2xl bg-fill px-4 py-2">
+              <Txt variant="body-sm">Which deals close this week?</Txt>
+            </div>
+            <span className="flex items-center gap-2 self-start">
+              <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
+                attio-search
+              </Badge>
+              <Txt as="span" variant="caption" tone="muted">
+                4 deals, 312 ms
+              </Txt>
+            </span>
+            <MarkdownRenderer>{REPLY}</MarkdownRenderer>
+            <div className="self-end rounded-2xl bg-fill px-4 py-2">
+              <Txt variant="body-sm">Yes, keep it short and mention the pilot results.</Txt>
+            </div>
           </div>
         </ScrollAreaViewport>
       </ScrollArea>
@@ -288,7 +291,7 @@ function Details({ onClose }: { onClose: () => void }) {
           <Txt variant="label" tone="ink">
             Role
           </Txt>
-          <Txt variant="caption" tone="muted" className="line-clamp-2">
+          <Txt variant="caption" tone="muted" lines={2}>
             You help the sales team with deals in Attio. Look up the deal before you answer, and say which record you
             used.
           </Txt>
@@ -323,11 +326,7 @@ function Details({ onClose }: { onClose: () => void }) {
         <DetailsCard.Fact icon={<TintedLogo src={attio} />} label="Attio" value="Connected" />
       </DetailsCard.Section>
       <DetailsCard.Section label="Memory">
-        <DetailsCard.Fact
-          icon={<MemoryIcon className="text-muted-foreground" />}
-          label="Last 20 messages"
-          value="Semantic recall on"
-        />
+        <DetailsCard.Fact icon={<MemoryIcon tone="muted" />} label="Last 20 messages" value="Semantic recall on" />
       </DetailsCard.Section>
     </DetailsCard>
   );
@@ -413,7 +412,7 @@ function AgentChat({ initiallyOpen }: { initiallyOpen: boolean }) {
 }
 
 const meta = {
-  title: 'Managed agents/Chat',
+  title: 'Managed Agents/Chat',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -453,10 +452,12 @@ export const FilterThreads: Story = {
   },
 };
 
+/** Opens and closes both sides from the keyboard. */
 export const KeyboardShortcuts: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
     const panel = (slot: string) => canvasElement.querySelector(`[data-slot="${slot}"]`);
+    await effectsReady();
     await userEvent.keyboard('{{}');
     await waitFor(() => expect(panel('chat-layout-threads')).toHaveAttribute('data-open', 'false'));
     await userEvent.keyboard(']');
@@ -467,6 +468,7 @@ export const KeyboardShortcuts: Story = {
   },
 };
 
+/** Hides the details card, then brings it back. */
 export const ToggleDetails: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
@@ -481,5 +483,27 @@ export const ToggleDetails: Story = {
 
     await userEvent.click(canvas.getByRole('button', { name: 'Details' }));
     await waitFor(() => expect(main.getBoundingClientRect().width).toBeLessThanOrEqual(openWidth + 1));
+  },
+};
+
+/** Below 1024px the threads open as a drawer from the left, over the chat. */
+export const ThreadsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Threads' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Threads' });
+    await expect(within(drawer).getAllByRole('link').length).toBeGreaterThan(0);
+  },
+};
+
+/** Details open as a drawer from the right. */
+export const DetailsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Details' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Details' });
+    await expect(within(drawer).getByRole('heading', { name: 'Instructions' })).toBeInTheDocument();
   },
 };

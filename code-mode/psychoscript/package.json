@@ -1,6 +1,6 @@
 {
   "name": "@mastra/psychoscript",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "description": "Code Mode for Mastra agents on psychoscript, a confined and resumable JavaScript interpreter written in JavaScript",
   "type": "module",
   "main": "dist/index.js",
@@ -29,17 +29,16 @@
     "lint:fix": "oxlint --type-aware --fix ."
   },
   "license": "Apache-2.0",
-  "dependencies": {
-    "psychoscript": "0.9.0"
-  },
   "devDependencies": {
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
+    "@mastra/ai-sdk": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
-    "tsdown": "0.23.1",
+    "psychoscript": "0.16.0",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"
@@ -62,6 +61,6 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=22.13.0"
   }
 }

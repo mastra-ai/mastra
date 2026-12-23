@@ -24,7 +24,7 @@ export function AddItemInputStep({
     <div className="flex flex-col gap-6">
       {picker}
 
-      <div className="grid items-start gap-5 sm:grid-cols-2">
+      <div className="grid items-start gap-4 sm:grid-cols-2">
         <DatasetItemFields.Input
           value={input}
           onChange={onInputChange}

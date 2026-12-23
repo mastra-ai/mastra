@@ -1,4 +1,5 @@
 import type { MastraGatewayCredits } from '@internal/factory-contract';
+import { MastraGateway } from '@mastra/core/llm';
 import type { Context } from 'hono';
 
 import { z } from 'zod';
@@ -139,19 +140,48 @@ function remainingCredits(balance: z.infer<typeof CustomerBalance> | null | unde
   return undefined;
 }
 
-/** Read like the platform dashboard's `useCreditBalance`. */
-export async function getGatewayCredits(auth: RouteAuth, c: Context, orgId: string): Promise<MastraGatewayCredits> {
-  const member = await platformMember(auth, c, orgId);
+/**
+ * The gateway answers for `apiKey` (`GET /v1/credits`): balance, whether its requests are out of credits (it knows the
+ * key's BYOK links), and the add-credits page for the key's organization. Mastra's billing, read like the platform
+ * dashboard's `useCreditBalance`, answers only for a v1 key (or no key), which the gateway can't.
+ */
+export async function getGatewayCredits(
+  auth: RouteAuth,
+  c: Context,
+  orgId: string,
+  apiKey: string | undefined,
+  { runsOnServerKey = false }: { runsOnServerKey?: boolean } = {},
+): Promise<MastraGatewayCredits> {
+  const keyGateway = apiKey ? new MastraGateway({ apiKey }) : undefined;
+  const [member, gateway] = await Promise.all([platformMember(auth, c, orgId), keyGateway?.fetchCredits()]);
+  const canAddCredits = member.isAdmin;
+  // Unknown rather than out of credits when nothing here describes the key the runs use: a v2 key the gateway doesn't
+  // answer for (billing can't see its BYOK links), or the deployment's server key, whose balance isn't this member's.
+  if ((keyGateway?.isV2() && !gateway) || (!apiKey && runsOnServerKey)) {
+    return { unlimited: false, outOfCredits: false, canAddCredits, addCreditsUrl: addCreditsUrl(orgId) };
+  }
+  if (gateway) {
+    return {
+      remaining: gateway.remainingUsd ?? undefined,
+      unlimited: false,
+      outOfCredits: gateway.outOfCredits,
+      canAddCredits,
+      addCreditsUrl: gateway.topUpUrl ?? addCreditsUrl(orgId),
+    };
+  }
   const customer = await billingCustomer(auth, c, 'Could not read Mastra Gateway credits. Try again.');
   const featureId = customer?.creditPool?.featureId ?? STARTER_CREDIT_POOL;
   const balances = customer?.balances;
   const balance = balances
     ? (Object.values(balances).find(entry => entry?.featureId === featureId) ?? balances[featureId])
     : undefined;
+  const remaining = remainingCredits(balance);
+  const unlimited = balance?.unlimited === true;
   return {
-    remaining: remainingCredits(balance),
-    unlimited: balance?.unlimited === true,
-    canAddCredits: member.isAdmin,
+    remaining,
+    unlimited,
+    outOfCredits: !unlimited && remaining === 0,
+    canAddCredits,
     addCreditsUrl: addCreditsUrl(orgId),
   };
 }

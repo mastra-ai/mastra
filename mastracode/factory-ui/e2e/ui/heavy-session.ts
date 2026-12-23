@@ -465,7 +465,9 @@ export const heavySessionHandlers = [
     }),
   ),
   http.get('*/web/intake/config', () => HttpResponse.json({ config: {} })),
-  http.get('*/web/config/default-model', () => HttpResponse.json({ modelId: null, thinkingLevel: null })),
+  http.get('*/web/config/default-model', () =>
+    HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+  ),
   http.get('*/web/linear/status', () => HttpResponse.json({ enabled: false, connected: false })),
   http.get('*/web/voice/settings', () =>
     HttpResponse.json({

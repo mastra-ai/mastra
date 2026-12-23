@@ -40,7 +40,7 @@ export function startsInAutoPhase(boards: BoardRegistry, item: PhaseCard, decisi
   const board = boards.get(boardKey);
   const stage = item.stages[0]!;
   if (!board) return false;
-  return board.roleForPhase(stage) === decision.role && board.startsAutomatically(stage, cardRuleFacts(item));
+  return board.contextForPhase(stage) === decision.role && board.startsAutomatically(stage, cardRuleFacts(item));
 }
 
 /** The exit tool of the card's phase when it is approved without a person for this card. */

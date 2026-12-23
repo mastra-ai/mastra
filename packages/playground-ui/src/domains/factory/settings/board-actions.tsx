@@ -2,7 +2,7 @@ import { FactoryRequestError } from '@mastra/client-js';
 import type { InstalledBoardInfo } from '@mastra/client-js';
 import { useState } from 'react';
 
-import { orderedBoards } from '..';
+import { orderedBoards } from '../index';
 import { usePendingAction } from '@/hooks/use-pending-action';
 
 /** Why a board write was refused: the server's code, and its reasons in words. */

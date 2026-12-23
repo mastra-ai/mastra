@@ -6,7 +6,7 @@ import { DayHeading, RailRow, RAIL_LIST, RAIL_ROW_BODY } from './Timeline';
 export function RuleDecisionsSkeleton() {
   return (
     <div role="status" aria-label="Loading rule decisions">
-      <div aria-hidden className="flex flex-col gap-5 pt-2 pr-1">
+      <div aria-hidden className="flex flex-col gap-4 pt-2 pr-1">
         <DayHeading>
           <SkeletonText line="text-meta" className="w-16 motion-reduce:before:animate-none" />
         </DayHeading>

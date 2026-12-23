@@ -532,7 +532,9 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
     expect(failureOf(result)).toContain(STORE_DOWN);
   });
 
-  it('a thread deleted from storage before the step reads it is saved again with the tracking', async () => {
+  // The run's copy of the thread does not show it was never stored, so the state signals write no
+  // tracking for it. (The run's own saves at the end are not state signal writes.)
+  it('a thread deleted from storage before the step reads it gets no state signal tracking', async () => {
     const { storage, threadStore } = createStorage();
     const memory = new MockMemory({ storage });
     const threadId = `state-batch-deleted-${engine}`;
@@ -551,9 +553,7 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
       processors: [deleteThreadOnce, ...FIVE_LANES.map(id => stateProcessor(id))],
     });
 
-    const thread = await threadStore.getThreadById({ threadId });
-    expect(thread?.resourceId).toBe(RESOURCE_ID);
-    expect(Object.keys(stateSignalsOf(thread)).sort()).toEqual([...FIVE_LANES].sort());
+    expect(stateSignalsOf(await threadStore.getThreadById({ threadId }))).toEqual({});
   });
 
   it('a signal sent after its step ended is stored right away', async () => {

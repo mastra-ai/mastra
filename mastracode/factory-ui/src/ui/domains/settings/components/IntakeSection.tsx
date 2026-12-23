@@ -4,6 +4,7 @@ import {
   intakeSourceListing as sourceListing,
 } from '@mastra/playground-ui/domains/factory';
 import type { IntakeSettingsSource, IntakeSettingsSources } from '@mastra/playground-ui/domains/factory';
+import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { AnchorHTMLAttributes } from 'react';
 import { Link, useParams } from 'react-router';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
@@ -12,6 +13,7 @@ import { useIncidentioStatusQuery } from '../../../../hooks/useIncidentioData';
 import { useIntakeBindingsQuery, useIntakeConfigQuery } from '../../../../hooks/useIntakeConfig';
 import { useJiraStatusQuery } from '../../../../hooks/useJiraData';
 import { useLinearStatusQuery } from '../../../../hooks/useLinearData';
+import { useOrgKeyAdminQuery } from '../../../../hooks/use-providers';
 import { usePlatformConnectionsQuery } from '../../../../hooks/usePlatformConnections';
 import { boardIntakePath } from '../../boardConfig/boardConfigPaths';
 import { isPlatformConnectUnavailableError } from '../../factory/services/platformConnect';
@@ -28,18 +30,26 @@ function RouterLink({ href = '', ...props }: AnchorHTMLAttributes<HTMLAnchorElem
 
 export function IntakeSection() {
   const { factoryId } = useParams<{ factoryId: string }>();
+  const member = useOrgKeyAdminQuery().data === false;
   return (
-    <FactorySettingsHostContext.Provider
-      value={{
-        intake: {
-          sources: useFactoryIntakeSources(),
-          rulesHref: factoryId ? boardIntakePath(factoryId, 'work') : undefined,
-          LinkComponent: RouterLink,
-        },
-      }}
-    >
-      <SharedIntakeSection />
-    </FactorySettingsHostContext.Provider>
+    <>
+      {member && (
+        <Txt as="p" variant="caption" tone="muted">
+          Only organization admins can change intake settings. You can see what each source brings in.
+        </Txt>
+      )}
+      <FactorySettingsHostContext.Provider
+        value={{
+          intake: {
+            sources: useFactoryIntakeSources(),
+            rulesHref: factoryId ? boardIntakePath(factoryId, 'work') : undefined,
+            LinkComponent: RouterLink,
+          },
+        }}
+      >
+        <SharedIntakeSection />
+      </FactorySettingsHostContext.Provider>
+    </>
   );
 }
 

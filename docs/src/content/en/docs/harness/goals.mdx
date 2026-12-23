@@ -37,10 +37,10 @@ const worker = new Agent({
   id: 'worker',
   name: 'worker',
   instructions: 'You complete software tasks end to end.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory,
   goal: {
-    judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    judge: '__ROUTER_OPENAI_MODEL_LUNA__',
     maxRuns: 50,
   },
 })
@@ -85,8 +85,9 @@ Omit `scorer` and Mastra builds a default LLM-as-judge scorer, which returns `1`
 - `goal.prompt`: Extra instructions for the judge. Defaults to the built-in goal judge prompt.
 - `goal.tools`: Read-only verification tools the judge can call before deciding, so it can confirm the work instead of grading the agent's text alone.
 - `goal.maxSteps`: Step budget for the judge's own agentic loop. Defaults to `5`.
+- `goal.inputProcessors`: Input processors for the judge's agent, such as a cache processor. None by default.
 
-Pass `goal.scorer` to replace the pipeline with your own [scorer](/reference/evals/create-scorer), either a scorer instance or a registered scorer id. The custom scorer brings its own judging, so `goal.prompt`, `goal.tools`, and `goal.maxSteps` no longer apply, and Mastra stops resolving the judge model for judging. A `goal.judge` resolver function still runs, and its return value is discarded.
+Pass `goal.scorer` to replace the pipeline with your own [scorer](/reference/evals/create-scorer), either a scorer instance or a registered scorer id. The custom scorer brings its own judging, so `goal.prompt`, `goal.tools`, `goal.maxSteps`, and `goal.inputProcessors` no longer apply, and Mastra stops resolving the judge model for judging. A `goal.judge` resolver function still runs, and its return value is discarded.
 
 Configure the default scorer with `judge`, `maxRuns`, and `prompt`:
 
@@ -97,7 +98,7 @@ const worker = new Agent({
   id: 'worker',
   name: 'worker',
   instructions: 'You complete software tasks end to end.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory,
   goal: {
     // A resolver function lets you inject provider credentials and read the
@@ -114,7 +115,7 @@ To hand the decision to your own scorer, pass it as `scorer` and keep `judge` se
 
 ```typescript oxfmt:false
 goal: {
-  judge: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  judge: '__ROUTER_OPENAI_MODEL_LUNA__',
   // Replaces the built-in judge pipeline. `prompt`, `tools`, and `maxSteps` no longer apply.
   scorer: 'tests-pass',
 }
@@ -122,7 +123,7 @@ goal: {
 
 ## Managing the objective
 
-Control the objective for a thread with `Agent` methods. All of them no-op when the run isn't memory-backed (they require storage and a `threadId`):
+Control the objective for a thread with `Agent` methods. Persistence no-ops without storage and a `threadId`. Without storage, `writeObjective` still sets `GOAL_REQUEST_CONTEXT_KEY` on the request context for that request only. That objective isn't persisted or judged:
 
 ```typescript title="src/mastra/objective.ts"
 // Read the current objective record.
@@ -139,6 +140,31 @@ await worker.clearObjective({ threadId })
 Objective records include an optional `activeDurationMs` value for user interfaces that display active pursuit time. Mastra advances this value while an agent runs toward an active objective and checkpoints it when the run ends or waits for tool approval. Missing values represent zero, and the duration measures agent execution rather than the goal's wall-clock age.
 
 Per-objective values written by `setObjective` / `updateObjectiveOptions` take precedence over the agent's `goal` config, and that precedence is remembered in thread state. See the [`GoalEvaluationPayload` in the ChunkType reference](/reference/streaming/ChunkType) for the full goal chunk shape.
+
+### Request-only objectives
+
+Without thread-state storage, you can still project an objective for a single request. Set it on a `RequestContext` under `GOAL_REQUEST_CONTEXT_KEY` and pass that same context to the call. The agent needs a `goal` config so the goal signal is registered, and the call needs a memory thread so the objective can be projected into context:
+
+```typescript title="src/mastra/request-objective.ts"
+import { RequestContext } from '@mastra/core/request-context'
+import { GOAL_REQUEST_CONTEXT_KEY } from '@mastra/core/tools'
+
+const requestContext = new RequestContext()
+requestContext.set(GOAL_REQUEST_CONTEXT_KEY, {
+  objective: 'Fix the failing checkout test',
+  status: 'active',
+  runsUsed: 0,
+  startedAt: Date.now(),
+  updatedAt: Date.now(),
+})
+
+await worker.generate('Start on the checkout test', {
+  requestContext,
+  memory: { thread: threadId, resource: resourceId },
+})
+```
+
+The objective lasts for that request only. It isn't persisted, and the `Agent` objective methods don't see it.
 
 ## Related
 

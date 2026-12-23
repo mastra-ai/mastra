@@ -4,7 +4,7 @@ import { Spinner } from '@/ds/components/Spinner';
 export function TraceScoresListViewSkeleton() {
   return (
     <div className="flex justify-center py-3">
-      <Spinner size="md" variant="pulse" className="text-subtle-foreground" />
+      <Spinner size="md" variant="pulse" tone="faint" />
     </div>
   );
 }

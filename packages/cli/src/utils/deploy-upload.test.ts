@@ -11,6 +11,7 @@ vi.mock('../commands/auth/client.js', async importOriginal => {
 vi.mock('../commands/auth/credentials.js', () => ({
   getToken: vi.fn().mockResolvedValue('refreshed-token'),
 }));
+import { API_TOKEN_REJECTED_MESSAGE } from '../commands/auth/client.js';
 import { bestEffortCancel, confirmUploadWithRetry } from './deploy-upload.js';
 
 const ok = () => Promise.resolve({ error: undefined, response: { status: 200 } });
@@ -21,7 +22,10 @@ const networkError = () =>
   Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }));
 
 beforeEach(() => vi.clearAllMocks());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 // ─── bestEffortCancel ──────────────────────────────────────────────
 
@@ -108,6 +112,20 @@ describe('confirmUploadWithRetry', () => {
     expect(refreshClient).toHaveBeenCalledWith('org-1');
     // Second call uses refreshed client
     expect(post.mock.calls[1]![0]).toEqual({ _token: 'fresh' });
+  });
+
+  it('stops without refreshing when MASTRA_API_TOKEN is rejected', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    const refreshClient = vi.fn();
+    const post = vi.fn().mockImplementation(() => fail(401));
+
+    await expect(
+      confirmUploadWithRetry({ ...baseOpts(), token: 'sk_env_token', postUploadComplete: post, refreshClient }),
+    ).rejects.toThrow(API_TOKEN_REJECTED_MESSAGE);
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(refreshClient).not.toHaveBeenCalled();
+    expect(cancelDeploy).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT retry 4xx other than 401', async () => {

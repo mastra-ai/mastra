@@ -52,21 +52,21 @@ export default function Chat() {
 
 <PropertiesTable
   content={[
-  {
-    name: 'messages',
-    type: 'MessageListInput',
-    description:
-      'Messages to convert. Can be a string, array of strings, a single message object, or an array of message objects in any supported format.',
-    isOptional: false,
-  },
-  {
-    name: 'options.version',
-    type: "'v5' | 'v6' | 'v7'",
-    description:
-      "Selects the AI SDK message type to return. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 `useChat()` message types. Pass `'v7'` when your app is typed against AI SDK v7.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'messages',
+      type: 'MessageListInput',
+      description:
+        'Messages to convert. Can be a string, array of strings, a single message object, or an array of message objects in any supported format.',
+      isOptional: false,
+    },
+    {
+      name: 'options.version',
+      type: "'v5' | 'v6' | 'v7'",
+      description:
+        "Selects the AI SDK message type to return. Omit it or pass `'v5'` for the existing default behavior. Pass `'v6'` when your app is typed against AI SDK v6 `useChat()` message types. Pass `'v7'` when your app is typed against AI SDK v7.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
@@ -75,28 +75,28 @@ Returns an array of AI SDK `UIMessage` objects typed for the selected version.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique message identifier.',
-  },
-  {
-    name: 'role',
-    type: "'user' | 'assistant' | 'system'",
-    description: 'The role of the message sender.',
-  },
-  {
-    name: 'parts',
-    type: 'UIMessagePart[]',
-    description: 'Array of UI parts including text, tool results, files, reasoning, sources, and step markers.',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Optional metadata including createdAt, threadId, resourceId, and custom fields.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique message identifier.',
+    },
+    {
+      name: 'role',
+      type: "'user' | 'assistant' | 'system'",
+      description: 'The role of the message sender.',
+    },
+    {
+      name: 'parts',
+      type: 'UIMessagePart[]',
+      description: 'Array of UI parts including text, tool results, files, reasoning, sources, and step markers.',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Optional metadata including createdAt, threadId, resourceId, and custom fields.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Terminal error parts

@@ -17,7 +17,6 @@ export {
   type ChartCardSkeletonProps,
 } from './chart-card';
 export { ChartCardError, type ChartCardErrorProps } from './chart-card-error';
-export { KpiCard, KpiCardError, KpiCardSkeleton, type KpiCardProps, type KpiCardStateProps } from './kpi-card';
 export { MetricsGrid, type MetricsGridProps, type MetricsGridItemProps } from './metrics-grid/metrics-grid';
 export {
   TokenUsageCard,

@@ -62,7 +62,6 @@ export function attachIncidentioIssueReconciler(
     metadata: (item, issue) => ({
       identifier: issue.identifier,
       issueRef: item.externalSource?.externalId ?? issue.id,
-      autoStartCandidate: issue.stateType === 'unstarted' || issue.stateType === 'started',
       incidentioItemType: issue.source === 'Follow-up' ? 'follow-up' : 'incident',
       incidentioState: issue.state,
       incidentioStateType: issue.stateType,

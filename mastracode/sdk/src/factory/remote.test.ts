@@ -7,6 +7,7 @@ const address = { url: 'https://factory.test', session: { token: 't', orgId: 'o'
 
 function fakeRemote() {
   let onEvent: (event: any) => void = () => {};
+  let onReconnect: () => void = () => {};
   const remote = {
     create: vi.fn(async () => {}),
     state: vi.fn(async () => ({
@@ -21,8 +22,9 @@ function fakeRemote() {
     setPermissionForCategory: vi.fn(async () => {}),
     approveTool: vi.fn(async (): Promise<any> => ({ accepted: true })),
     respondToToolSuspension: vi.fn(async () => {}),
-    subscribe: vi.fn(async (options: { onEvent: (event: any) => void }) => {
+    subscribe: vi.fn(async (options: { onEvent: (event: any) => void; onReconnect?: () => void }) => {
       onEvent = options.onEvent;
+      onReconnect = options.onReconnect ?? (() => {});
       return { unsubscribe: vi.fn() };
     }),
     sendMessage: vi.fn(async () => {}),
@@ -30,14 +32,14 @@ function fakeRemote() {
     switchModel: vi.fn(async () => {}),
     setState: vi.fn(async () => {}),
   };
-  return { remote, emit: (event: any) => onEvent(event) };
+  return { remote, emit: (event: any) => onEvent(event), reconnect: () => onReconnect() };
 }
 
 async function connected() {
-  const { remote, emit } = fakeRemote();
+  const { remote, emit, reconnect } = fakeRemote();
   const session = new RemoteSession(address, 'res-1', remote as any);
   await session.connect();
-  return { session, remote, emit };
+  return { session, remote, emit, reconnect };
 }
 
 describe('RemoteSession', () => {
@@ -58,6 +60,75 @@ describe('RemoteSession', () => {
     expect(session.permissions.getRules()).toEqual({ categories: { execute: 'ask' }, tools: {} });
   });
 
+  it('mirrors the thread\'s "Always allow" grants and re-reads them when they can change', async () => {
+    const { session, remote, emit } = await connected();
+    expect(session.getGrants()).toEqual({ categories: [], tools: [] });
+
+    const withGrant = { categories: {}, tools: {}, grants: { categories: ['edit'], tools: ['execute'] } };
+    remote.getPermissions.mockResolvedValue(withGrant as any);
+    session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: 'call-1' });
+    await vi.waitFor(() => expect(session.getGrants()).toEqual({ categories: ['edit'], tools: ['execute'] }));
+
+    remote.getPermissions.mockResolvedValue({ categories: {}, tools: {} } as any);
+    emit({ type: 'thread_changed', threadId: 'thread-2' });
+    await vi.waitFor(() => expect(session.getGrants()).toEqual({ categories: [], tools: [] }));
+
+    remote.getPermissions.mockResolvedValue(withGrant as any);
+    emit({ type: 'state_changed', state: { yolo: false } });
+    await vi.waitFor(() => expect(session.getGrants().categories).toEqual(['edit']));
+
+    (remote as any).revokeCategoryGrant = vi.fn(async () => ({ revoked: true }));
+    remote.getPermissions.mockResolvedValue({ categories: {}, tools: {} } as any);
+    await expect(session.revokeCategoryGrant('edit')).resolves.toBe(true);
+    expect((remote as any).revokeCategoryGrant).toHaveBeenCalledWith('edit');
+    expect(session.getGrants().categories).toEqual([]);
+  });
+
+  it('re-reads grants after the event stream reconnects, since missed thread changes are not replayed', async () => {
+    const { session, remote, reconnect } = await connected();
+    remote.getPermissions.mockResolvedValue({
+      categories: {},
+      tools: {},
+      grants: { categories: ['edit'], tools: [] },
+    } as any);
+    reconnect();
+    await vi.waitFor(() => expect(session.getGrants().categories).toEqual(['edit']));
+  });
+
+  it('keeps the newest grants when overlapping re-reads finish out of order', async () => {
+    const { session, remote, emit } = await connected();
+    let releaseOld!: (value: any) => void;
+    remote.getPermissions.mockImplementationOnce(() => new Promise(resolve => (releaseOld = resolve)) as any);
+    remote.getPermissions.mockResolvedValueOnce({
+      categories: {},
+      tools: {},
+      grants: { categories: [], tools: [] },
+    } as any);
+    emit({ type: 'thread_changed', threadId: 'thread-2' });
+    emit({ type: 'state_changed', state: { yolo: false } });
+    await vi.waitFor(() => expect(remote.getPermissions).toHaveBeenCalledTimes(3));
+    releaseOld({ categories: {}, tools: {}, grants: { categories: ['edit'], tools: [] } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(session.getGrants().categories).toEqual([]);
+  });
+
+  it('keeps an applied grant change apart from a failed re-read of the grants', async () => {
+    const { session, remote } = await connected();
+    const errors: string[] = [];
+    session.subscribe(event => {
+      if (event.type === 'error') errors.push(String((event as any).error?.message ?? (event as any).error));
+    });
+    remote.getPermissions.mockRejectedValue(new Error('network down'));
+
+    (remote as any).revokeCategoryGrant = vi.fn(async () => ({ revoked: true }));
+    await expect(session.revokeCategoryGrant('edit')).resolves.toBe(true);
+
+    session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: 'call-1' });
+    await vi.waitFor(() => expect(remote.getPermissions).toHaveBeenCalledTimes(3));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([]);
+  });
+
   it('resolves the mode name and metadata from the controller modes', async () => {
     const { session } = await connected();
     session.setModes([{ id: 'build', name: 'Build', metadata: { color: '#fff' } } as any]);
@@ -69,6 +140,46 @@ describe('RemoteSession', () => {
     const files = [{ data: 'aGk=', mediaType: 'text/plain', filename: 'a.txt' }];
     session.sendSignal({ type: 'user', content: 'see file', files } as any);
     expect(remote.sendMessage).toHaveBeenCalledWith({ content: 'see file', files });
+  });
+
+  it('lets callers await abort until the Factory abort request settles', async () => {
+    const { session, remote } = await connected();
+    let stop!: () => void;
+    (remote as any).abort = vi.fn(() => new Promise<void>(resolve => (stop = resolve)));
+    let settled = false;
+    const done = session.abort().then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    stop();
+    await done;
+    expect(settled).toBe(true);
+  });
+
+  it('resolves abort and reports an error event when the Factory abort fails', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('resolves abort when the Factory abort fails and a subscriber throws, and still calls later subscribers', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    session.subscribe(() => {
+      throw new Error('listener broke');
+    });
+    const later = vi.fn();
+    session.subscribe(later);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    errorSpy.mockRestore();
   });
 
   it('surfaces a rejected tool approval as an error event', async () => {
@@ -102,6 +213,57 @@ describe('RemoteSession', () => {
     expect(session.mode.get()).toBe('build');
     expect(session.model.get()).toBe('anthropic/claude-opus-4-5');
     expect(session.identity.getResourceId()).toBe('res-1');
+  });
+
+  it('reports branching as unavailable instead of an empty branch history', async () => {
+    const { session } = await connected();
+    const unavailable = /Thread branching is not available when connected to a Factory session/;
+
+    await expect(session.thread.branch({ branchPointMessageId: 'm1' })).rejects.toThrow(unavailable);
+    await expect(session.thread.getParent()).rejects.toThrow(unavailable);
+    await expect(session.thread.getBranchInfo()).rejects.toThrow(unavailable);
+    await expect(session.thread.listBranches({ perPage: false })).rejects.toThrow(unavailable);
+  });
+
+  // The route returns a thread newest first unless asked otherwise, while a session's thread
+  // reads return it oldest first. A resumed thread rendered from the newest-first list showed
+  // its history upside down.
+  it('reads a whole thread oldest first and a limited window as the route returns it', async () => {
+    const requests: URL[] = [];
+    const message = (id: string, minute: number) => ({
+      id,
+      role: 'user',
+      threadId: 'thread-1',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+      content: { format: 2, parts: [{ type: 'text', text: id }] },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        requests.push(url);
+        const messages = url.searchParams.has('limit') ? [message('m2', 2), message('m3', 3)] : [message('m1', 1)];
+        return new Response(JSON.stringify({ messages, total: 3, page: 0, perPage: false, hasMore: false }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    try {
+      const session = new RemoteSession(address, 'res-1');
+
+      const whole = await session.thread.listMessages({ threadId: 'thread-1' });
+      expect(whole.map(m => m.id)).toEqual(['m1']);
+      expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+        perPage: 'false',
+        orderBy: JSON.stringify({ field: 'createdAt', direction: 'ASC' }),
+      });
+
+      const window = await session.thread.listMessages({ threadId: 'thread-1', limit: 2 });
+      expect(window.map(m => m.id)).toEqual(['m2', 'm3']);
+      expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({ limit: '2' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('mirrors stream events and forwards them to listeners', async () => {

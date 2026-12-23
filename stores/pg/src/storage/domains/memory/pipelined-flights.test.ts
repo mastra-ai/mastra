@@ -6,12 +6,13 @@ import {
   createSampleMessageV2,
   createSampleThread,
 } from '@internal/storage-test-utils';
+import { ErrorCategory, ErrorDomain } from '@mastra/core/error';
 import type { MastraDBMessage } from '@mastra/core/memory';
 import { isRunFenceConflictError, setRunFenceContext, TABLE_MEMORY_RUN_FENCES } from '@mastra/core/storage';
 import type { MemoryStorage, RunFence, RunFenceScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 import type { Sent } from '../../test-utils';
 
@@ -328,7 +329,7 @@ describe.each([
   });
 
   describe('saveMessages', () => {
-    it('reads the thread, then BEGIN, the check and the lock, then the writes with COMMIT', async () => {
+    it('BEGIN, the check and the lock, then the writes with COMMIT, without reading the thread first', async () => {
       const { current } = await takenOver();
       const thread = await storedThread();
       const messages = [message(thread), message(thread)];
@@ -336,7 +337,7 @@ describe.each([
       const { trips, error } = await tripsOf(() => memory.saveMessages({ messages, fence: current }));
 
       expect(error).toBeUndefined();
-      expect(beforeBegin(sent)).toEqual(['read']);
+      expect(beforeBegin(sent)).toEqual([]);
       expect(trips).toEqual(
         expectedKinds([
           ['BEGIN', 'fence', 'lock'],
@@ -346,22 +347,32 @@ describe.each([
       expect((await messageIdsOf(thread.id)).sort()).toEqual(messages.map(m => m.id).sort());
     });
 
-    it('updates each thread of a save across threads in the commit flight', async () => {
-      const first = await storedThread();
-      const second = await storedThread();
-
-      const { trips, error } = await tripsOf(() =>
-        memory.saveMessages({ messages: [message(first), message(second)] }),
+    it('updates every thread of a save across threads with one statement in the commit flight', async () => {
+      // Stored with an old updatedAt so the save's stamp is later on every thread.
+      const longAgo = new Date('2020-01-01T00:00:00.000Z');
+      const saved = await Promise.all(
+        [1, 2, 3].map(async () => {
+          const thread = createSampleThread({ date: longAgo });
+          await memory.saveThread({ thread });
+          return thread;
+        }),
       );
+      const savedAt = Date.now();
+
+      const { trips, error } = await tripsOf(() => memory.saveMessages({ messages: saved.map(t => message(t)) }));
 
       expect(error).toBeUndefined();
-      expect(beforeBegin(sent)).toEqual(['read', 'read']);
+      expect(beforeBegin(sent)).toEqual([]);
       expect(trips).toEqual(
         expectedKinds([
           ['BEGIN', 'lock'],
-          ['upsert', 'update', 'update', 'COMMIT'],
+          ['upsert', 'update', 'COMMIT'],
         ]),
       );
+      for (const thread of saved) {
+        const stored = await memory.getThreadById({ threadId: thread.id });
+        expect(new Date(stored!.updatedAt).getTime()).toBeGreaterThanOrEqual(savedAt);
+      }
     });
 
     it("rejects a stale writer's fence once and saves nothing", async () => {
@@ -433,32 +444,59 @@ describe.each([
       }
     });
 
-    it('throws not found for a thread deleted after its read, and saves nothing', async () => {
+    // The thread lock is the only existence check, so a missing thread costs no read before BEGIN and
+    // still fails with the error the read used to raise.
+    it('throws not found for a missing thread at its lock, and saves nothing', async () => {
+      const thread = createSampleThread();
+      const messages = [message(thread)];
+
+      const { trips, error } = await tripsOf(() => memory.saveMessages({ messages }));
+
+      expect(error).toMatchObject({
+        id: 'MASTRA_STORAGE_PG_SAVE_MESSAGES_FAILED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.THIRD_PARTY,
+        message: `Thread ${thread.id} not found`,
+        details: { threadId: thread.id },
+      });
+      expect(beforeBegin(sent)).toEqual([]);
+      expect(trips).toEqual(expectedKinds([['BEGIN', 'lock'], ['ROLLBACK']]));
+      expect(await messageIdsOf(thread.id)).toEqual([]);
+    });
+
+    it('throws not found for a thread deleted while its save waits on the lock, and saves nothing', async () => {
       const thread = await storedThread();
       const messages = [message(thread)];
-      // Deletes the thread once the save's own read of it has come back.
-      const admin = new Pool({ connectionString });
-      const read = pool.query.bind(pool);
-      const spy = vi.spyOn(pool, 'query').mockImplementation(((text: string, values: unknown[]) => {
-        const result = read(text, values);
-        if (typeof text === 'string' && /^SELECT \* FROM \S*mastra_threads" WHERE id = \$1$/.test(text)) {
-          return result.then(async (reply: unknown) => {
-            await admin.query(`DELETE FROM ${threads} WHERE id = $1`, [thread.id]);
-            return reply;
-          });
-        }
-        return result;
-      }) as typeof pool.query);
-
+      const holder = new Pool({ connectionString });
+      const lock = await holder.connect();
       try {
-        const { trips, error } = await tripsOf(() => memory.saveMessages({ messages }));
+        await lock.query('BEGIN');
+        await lock.query(`SELECT id FROM ${threads} WHERE id = $1 FOR UPDATE`, [thread.id]);
+        const save = memory.saveMessages({ messages }).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        // The save's thread lock is waiting on the row.
+        await vi.waitFor(
+          async () =>
+            expect(
+              await store.db.oneOrNone(
+                `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM "${schemaName}"."mastra_threads"%'`,
+              ),
+            ).not.toBeNull(),
+          { timeout: 5_000, interval: 20 },
+        );
+        await lock.query(`DELETE FROM ${threads} WHERE id = $1`, [thread.id]);
+        await lock.query('COMMIT');
 
-        expect(String((error as Error)?.message)).toMatch(/not found/);
-        expect(trips).toEqual(expectedKinds([['BEGIN', 'lock'], ['ROLLBACK']]));
+        expect(await save).toMatchObject({
+          message: `Thread ${thread.id} not found`,
+          details: { threadId: thread.id },
+        });
         expect(await messageIdsOf(thread.id)).toEqual([]);
       } finally {
-        spy.mockRestore();
-        await admin.end();
+        lock.release();
+        await holder.end();
       }
     });
 

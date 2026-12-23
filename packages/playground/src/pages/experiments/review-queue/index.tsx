@@ -2,7 +2,6 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { isDatasetTargetType } from '@mastra/playground-ui/domains/datasets';
 import { IconArrowUpRight } from '@mastra/playground-ui/icons/central/IconArrowUpRight';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
@@ -11,6 +10,7 @@ import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import { useExperimentsForDatasetFilter } from '@mastra/react/hooks/experiments';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { DatasetReview } from '@/domains/review/components/dataset-review';
 import type { ReviewListFilters } from '@/domains/review/components/dataset-review';
@@ -72,7 +72,7 @@ function ReviewQueuePage() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Review Queue</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }

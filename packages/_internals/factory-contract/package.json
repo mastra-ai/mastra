@@ -1,6 +1,6 @@
 {
   "name": "@internal/factory-contract",
-  "version": "0.0.1",
+  "version": "0.0.5",
   "description": "Browser-safe Factory types and helpers shared by Factory's server, clients and UI",
   "private": true,
   "type": "module",
@@ -32,11 +32,12 @@
   },
   "license": "Apache-2.0",
   "devDependencies": {
+    "@internal/icons": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
-    "@types/node": "22.19.15",
-    "tsdown": "0.23.1",
+    "@types/node": "22.20.8",
+    "tsdown": "0.23.10",
     "typescript": "catalog:",
     "typescript-classic": "npm:typescript@^6.0.3",
     "vitest": "catalog:",

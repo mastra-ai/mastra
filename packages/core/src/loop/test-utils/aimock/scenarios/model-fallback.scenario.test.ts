@@ -1,8 +1,10 @@
 import { createOpenAI } from '@ai-sdk/openai-v5';
-import { it, expect } from 'vitest';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v5';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
+import { z } from 'zod/v4';
 import type { LLMock } from '@copilotkit/aimock';
 import { MockMemory } from '../../../../memory/mock';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
 /**
  * Model-list fallback across engines (moved from durable-agent-model-fallback,
@@ -23,6 +25,11 @@ const FAILED = {
 const RATE_LIMITED = {
   error: { message: 'rate limited', type: 'rate_limit_error', code: 'rate_limit_exceeded' },
   status: 429,
+} as const;
+
+const UNAUTHORIZED = {
+  error: { message: 'bad key', type: 'invalid_request_error', code: 'invalid_api_key' },
+  status: 401,
 } as const;
 
 const SHORT_TIMEOUT_MS = 200;
@@ -116,6 +123,64 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(await output.text).toBe('Fallback used');
     expect(calledModels(requests)).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+  });
+
+  // #33459: a non-retryable error skips the entry's retries; a retryable one uses them.
+  describe.each(['stream', 'generate'] as const)('through %s', method => {
+    async function callAgent(fixtures: (llm: LLMock) => void, expectStreamError: boolean) {
+      const llm = getMock();
+      const model = modelList(llm, [
+        { id: 'primary-model', maxRetries: 1 },
+        { id: 'fallback-model', maxRetries: 1 },
+      ]);
+      if (method === 'stream') {
+        const { output, requests, streamError } = await runLoopScenario({
+          engine,
+          errorProcessors: [],
+          llm,
+          prompt: 'hi',
+          model,
+          fixtures,
+          expectStreamError,
+        });
+        const text = expectStreamError ? undefined : await output.text;
+        return { called: calledModels(requests), text, error: streamError ?? output.error };
+      }
+      fixtures(llm);
+      const shared = await createSharedAgent(llm, { engine, errorProcessors: [], model });
+      let text: string | undefined;
+      let error: unknown;
+      try {
+        const result = await shared.agent.generate('hi', { errorProcessors: [] });
+        text = result.text;
+        error = result.error;
+      } catch (e) {
+        error = e;
+      } finally {
+        if (engine !== 'inngest') await shared.mastra.shutdown({ drainTimeout: 1000 });
+      }
+      return { called: calledModels(llm.getRequests()), text, error };
+    }
+
+    it('moves straight to the next model on a non-retryable error', async () => {
+      const { called, text, error } = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, UNAUTHORIZED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, UNAUTHORIZED);
+      }, true);
+      expect(called).toEqual(['primary-model', 'fallback-model']);
+      expect(text).toBeUndefined();
+      expect(String((error as any)?.message ?? JSON.stringify(error))).toContain('bad key');
+    });
+
+    it('uses the entry retries on a retryable error before falling back', async () => {
+      const { called, text, error } = await callAgent(llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, RATE_LIMITED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: 'Fallback used' });
+      }, false);
+      expect(called).toEqual(['primary-model', 'primary-model', 'fallback-model']);
+      expect(error).toBeUndefined();
+      expect(text).toBe('Fallback used');
+    });
   });
 
   it('never calls a disabled entry', async () => {
@@ -299,5 +364,331 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(await output.text).toBe('Primary response');
     expect(calledModels(requests)).toEqual(['primary-model']);
+  });
+
+  it('drops null optional keys when prepareStep returns the caller schema to a strict model', async () => {
+    // A step that hands back the caller's own schema object keeps the run's null conversion.
+    const schema = z.object({ reply: z.string(), note: z.string().optional() });
+    const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema },
+      prepareStep: async () => ({ structuredOutput: { schema } }),
+      model: () => [{ id: 'primary-model', model: openai('primary-model'), maxRetries: 0 }],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ reply: 'hi' });
+  });
+
+  it('drops null optional keys when a strict fallback model answers structured output', async () => {
+    // The primary sends a non-strict schema; the OpenAI fallback sends a strict one and answers
+    // optional keys with null, which the schema only accepts once nulls become undefined.
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().optional() }) },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(object).toEqual({ reply: 'hi' });
+  });
+
+  it('drops null optional keys when a non-strict fallback answers after a strict primary', async () => {
+    // A strict primary has always turned nulls into undefined for the whole run, so a non-strict
+    // fallback answering an optional key with null still passes validation.
+    const primary = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().optional() }) },
+      model: () => [
+        { id: 'primary-model', model: primary('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback.chatModel('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(object).toEqual({ reply: 'hi' });
+  });
+
+  it('drops null optional keys when prepareStep puts a non-strict model in place of a strict primary', async () => {
+    const primary = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const vllm = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const replacement = vllm.chatModel('replacement-model');
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().optional() }) },
+      model: () => [{ id: 'primary-model', model: primary('primary-model'), maxRetries: 0 }],
+      prepareStep: ({ model }: any) => (model.modelId === 'primary-model' ? { model: replacement } : undefined),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', model: 'replacement-model' },
+          { content: JSON.stringify({ reply: 'hi', note: null }) },
+        );
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['replacement-model']);
+    expect(object).toEqual({ reply: 'hi' });
+  });
+
+  it('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
+    const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().optional() }) },
+      model: () => [{ id: 'primary-model', model: openai('primary-model'), maxRetries: 0 }],
+      prepareStep: ({ structuredOutput }: any) => ({
+        structuredOutput: { ...structuredOutput, schema: z.object({ answer: z.string() }) },
+      }),
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ answer: 'hi' }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model']);
+    expect(object).toEqual({ answer: 'hi' });
+  });
+
+  // Durable engines decide the null transform once per run, from every model in the list, so a
+  // configured strict fallback still turns the non-strict primary's null into undefined there.
+  const itKeepsNonStrictNull = engine === 'normal' || engine === 'fs' ? it : it.fails;
+  itKeepsNonStrictNull('keeps a non-strict model null when a strict fallback is configured', async () => {
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().nullish() }) },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model']);
+    expect(object).toEqual({ reply: 'hi', note: null });
+  });
+
+  itKeepsNonStrictNull(
+    'keeps the null of a non-strict model prepareStep puts in place of a strict fallback',
+    async () => {
+      const vllm = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+      const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+      const replacement = vllm.chatModel('replacement-model');
+      const { output, requests } = await runLoopScenario({
+        engine,
+        errorProcessors: [],
+        llm: getMock(),
+        prompt: 'Reply with a structured object.',
+        structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().nullish() }) },
+        model: () => [
+          { id: 'primary-model', model: vllm.chatModel('primary-model'), maxRetries: 0 },
+          { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+        ],
+        prepareStep: ({ model }: any) => (model.modelId === 'fallback-model' ? { model: replacement } : undefined),
+        fixtures: llm => {
+          llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+          llm.on(
+            { endpoint: 'chat', model: 'replacement-model' },
+            { content: JSON.stringify({ reply: 'hi', note: null }) },
+          );
+        },
+      });
+
+      const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+      expect(calledModels(requests)).toEqual(['primary-model', 'replacement-model']);
+      expect(object).toEqual({ reply: 'hi', note: null });
+    },
+  );
+
+  itKeepsNonStrictNull(
+    'keeps the null of a non-strict model prepareStep puts in place with a copy of the structured output',
+    async () => {
+      const vllm = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+      const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+      const replacement = vllm.chatModel('replacement-model');
+      const { output, requests } = await runLoopScenario({
+        engine,
+        errorProcessors: [],
+        llm: getMock(),
+        prompt: 'Reply with a structured object.',
+        structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().nullish() }) },
+        model: () => [
+          { id: 'primary-model', model: vllm.chatModel('primary-model'), maxRetries: 0 },
+          { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+        ],
+        prepareStep: ({ model, structuredOutput }: any) =>
+          model.modelId === 'fallback-model'
+            ? { model: replacement, structuredOutput: { ...structuredOutput } }
+            : undefined,
+        fixtures: llm => {
+          llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+          llm.on(
+            { endpoint: 'chat', model: 'replacement-model' },
+            { content: JSON.stringify({ reply: 'hi', note: null }) },
+          );
+        },
+      });
+
+      const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+      expect(calledModels(requests)).toEqual(['primary-model', 'replacement-model']);
+      expect(object).toEqual({ reply: 'hi', note: null });
+    },
+  );
+
+  itKeepsNonStrictNull('keeps the null of an OpenAI-compatible fallback that turns strict mode off', async () => {
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAICompatible({
+      name: 'openai-compatible',
+      apiKey: 'test-key',
+      baseURL: `${getMock().url}/v1`,
+      supportsStructuredOutputs: true,
+    });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().nullish() }) },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        {
+          id: 'fallback-model',
+          model: fallback.chatModel('fallback-model'),
+          maxRetries: 0,
+          providerOptions: { openaiCompatible: { strictJsonSchema: false } },
+        },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(object).toEqual({ reply: 'hi', note: null });
+  });
+
+  // AIMock's journal drops the response format of Responses API calls, so read the format the provider sends.
+  function fallbackFormat() {
+    const sent: any[] = [];
+    const realFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (typeof init?.body === 'string' && init.body.startsWith('{')) sent.push(JSON.parse(init.body));
+      return realFetch(input, init);
+    });
+    onTestFinished(() => spy.mockRestore());
+    return () => {
+      const body = sent.find(b => b.model === 'fallback-model');
+      expect(body).toBeDefined();
+      return body.text?.format ?? body.response_format;
+    };
+  }
+
+  // An OpenAI fallback can send strict json_schema, but these requests do not, so its nulls are real values.
+
+  itKeepsNonStrictNull('keeps the null of an OpenAI fallback whose schema is injected into the prompt', async () => {
+    const sentFormat = fallbackFormat();
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: {
+        schema: z.object({ reply: z.string(), note: z.string().nullish() }),
+        jsonPromptInjection: true,
+      },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(sentFormat()).toBeUndefined();
+    expect(object).toEqual({ reply: 'hi', note: null });
+  });
+
+  itKeepsNonStrictNull('keeps the null of an OpenAI fallback that sends a free-form schema non-strict', async () => {
+    const sentFormat = fallbackFormat();
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: {
+        schema: z.object({ reply: z.string(), note: z.string().nullish(), tags: z.record(z.string(), z.string()) }),
+      },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILED);
+        llm.on(
+          { endpoint: 'chat', model: 'fallback-model' },
+          { content: JSON.stringify({ reply: 'hi', note: null, tags: { tone: 'warm' } }) },
+        );
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    const format = sentFormat();
+    expect(format?.strict ?? format?.json_schema?.strict).toBe(false);
+    expect(object).toEqual({ reply: 'hi', note: null, tags: { tone: 'warm' } });
   });
 });

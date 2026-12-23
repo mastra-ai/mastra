@@ -1,10 +1,10 @@
 import { MastraConnectError } from '@mastra/connect';
-
 import type { MastraWorker } from '@mastra/core/worker';
+
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntegrationContext } from '../../base.js';
 import { GitLabApiClient, GitLabApiError } from '../../gitlab/api.js';
-import type { GitLabRuleOverrides } from '../../gitlab/default-rules.js';
 import { gitlabConnection, GitLabIntegrationBase, normalizeGitLabHost } from '../../gitlab/integration.js';
 import type { GitLabStatusConnection } from '../../gitlab/integration.js';
 import { attachGitLabRules } from '../../gitlab/rules.js';
@@ -35,7 +35,6 @@ const GITLAB_SELF_HOSTED_INTEGRATION_ID = 'gitlab-self-hosted';
 const GITLAB_INTEGRATION_IDS = [GITLAB_INTEGRATION_ID, GITLAB_SELF_HOSTED_INTEGRATION_ID];
 
 export interface PlatformGitLabIntegrationConfig {
-  rules?: GitLabRuleOverrides;
   /** The Connect client, or options to build one; defaults to the platform environment. */
   connect?: PlatformConnectOption;
   connectionId?: string;
@@ -75,7 +74,8 @@ export class PlatformGitLabIntegration
   readonly #instances = new Map<string, string>();
 
   constructor(config: PlatformGitLabIntegrationConfig = {}) {
-    super(config.rules);
+    assertNoRuleOverrides('PlatformGitLabIntegration', config);
+    super();
     const connectionId = config.connectionId?.trim() || process.env.MASTRA_GITLAB_CONNECTION_ID?.trim() || undefined;
     this.binding = new PlatformConnectBinding({
       integrationId: 'gitlab',

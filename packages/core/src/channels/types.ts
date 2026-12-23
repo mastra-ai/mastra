@@ -10,9 +10,11 @@ import type {
   Thread,
 } from 'chat';
 
+import type { Agent } from '../agent/agent';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
+import type { MastraCompositeStore } from '../storage';
 import type { InlineLinkEntry } from './inline-media';
 import type { ChannelReplyMode, ChannelThreadLink } from './reply-mode';
 import type { TypingStatusFn } from './typing-status';
@@ -62,11 +64,13 @@ export interface ChannelAdapterBaseConfig {
    * Override how errors are rendered in the chat.
    * Return a user-friendly message instead of exposing the raw error.
    * `context.requestContext` is the failed run's request context, so a host can
-   * link the message back to whatever the run belongs to.
+   * link the message back to whatever the run belongs to. Return `null` to post
+   * nothing, e.g. when the thread already shows the same error, or `undefined`
+   * to post the default message.
    *
    * @default `"❌ Error: <error.message>"`
    */
-  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage;
+  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage | null | undefined;
 
   /**
    * Dialect for the agent's final reply text.
@@ -156,7 +160,13 @@ export interface ChannelAdapterBaseConfig {
    */
   approvalButtons?: boolean;
 
-  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
+  /**
+   * Who may approve or deny a tool call in a shared channel: anyone who can
+   * see the card (default), or only the person whose message led to the call.
+   * For anything else, gate approvals in an `onAction` handler.
+   *
+   * @default 'anyone'
+   */
   toolApprovers?: 'requester' | 'anyone';
 
   /**
@@ -590,6 +600,24 @@ export interface ResolveThreadIdContext {
  */
 export type ResolveThreadId = (ctx: ResolveThreadIdContext) => string | Promise<string>;
 
+/** Context passed to {@link ChannelConfig.dispatchAgent}. */
+export interface ResolveDispatchAgentContext {
+  /** The mapped Mastra thread id. */
+  threadId: string;
+  /** The mapped thread's resourceId. */
+  resourceId: string;
+  /** The per-event request context. */
+  requestContext: RequestContext;
+}
+
+/**
+ * Pick the agent that runs a channel thread. Return `undefined` to use the
+ * channel's default execution target.
+ */
+export type ResolveDispatchAgent = (
+  ctx: ResolveDispatchAgentContext,
+) => Agent<any, any, any, any> | undefined | Promise<Agent<any, any, any, any> | undefined>;
+
 /** Handler overrides for built-in channel event handlers. */
 export interface ChannelHandlers {
   /**
@@ -835,6 +863,35 @@ export interface ChannelConfig {
   resolveThreadId?: ResolveThreadId;
 
   /**
+   * Pick the agent that runs each channel thread, after the chat thread is
+   * mapped to a Mastra thread. Inbound messages, tool approval and decline
+   * clicks, attachment saving, and thread history all go through the agent it
+   * returns, so a host can run different threads on different agents (for
+   * example a default and an evented durable agent) behind one bot.
+   *
+   * Return `undefined` to use the channel's default target. Channel ownership
+   * (webhook routes, stored-thread ownership) is unchanged, and the returned
+   * agent's own channels are never rebound. The returned agent needs channel
+   * processors equivalent to this channel's: wrap the agent that owns it, or
+   * give it its own channels on the same adapters and storage.
+   * Errors propagate as dispatch errors.
+   *
+   * Return an equivalent agent (same execution engine and configuration) for
+   * a thread every time, based on stored thread state rather than the event.
+   * It needn't be the same instance. The hook runs once per inbound message and
+   * again on each approval click (possibly on another worker, with that
+   * click's request context); a different answer there resumes the paused run
+   * on the wrong agent. Not set: behavior is unchanged.
+   *
+   * @example
+   * ```ts
+   * dispatchAgent: async ({ threadId }) =>
+   *   (await isEventedThread(threadId)) ? eventedAgent : undefined
+   * ```
+   */
+  dispatchAgent?: ResolveDispatchAgent;
+
+  /**
    * Keep the serverless invocation alive while background work (agent stream → platform)
    * runs after the webhook returns 200. Required on Vercel/AWS Lambda — without it the
    * runtime freezes the function as soon as the response is sent, killing in-flight runs.
@@ -1031,6 +1088,20 @@ export interface ChannelProvider {
    * repair belongs in {@link reconcileInstallation}.
    */
   listInstallations?(): Promise<ChannelInstallationInfo[]>;
+
+  /**
+   * List installations straight from the given storage, without this
+   * provider's runtime.
+   *
+   * The listing is a storage read plus a public-field projection, so it needs
+   * no adapters, agents or config-drift checks — and, unlike
+   * {@link listInstallations}, it must work before {@link __attach} and
+   * {@link initialize} have run. The server's installations route prefers it
+   * when a provider implements it, so an interactive listing never waits on
+   * provider initialization. Returns the same public shape as
+   * {@link listInstallations} — never tokens or decrypted configuration.
+   */
+  listInstallationsFromStorage?(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]>;
 
   /**
    * Reconcile an agent's installation with external platform state — e.g.

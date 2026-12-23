@@ -17,6 +17,8 @@ import type {
   FeedbackEvent,
   ObservabilityEvent,
   ObservabilityDropEvent,
+  ObservabilityExporter,
+  SpanFilteredEvent,
 } from '@mastra/core/observability';
 import { TracingEventType } from '@mastra/core/observability';
 
@@ -150,6 +152,26 @@ export function routeDropToHandler(
     }
   } catch (err) {
     logger.error(`[Observability] Handler error [handler=${handler.name}]:`, err);
+  }
+}
+
+/**
+ * Route a span_filtered event to an exporter that can close the span.
+ *
+ * Like drop events, it has no span data, so it uses a dedicated hook instead of
+ * the tracing event router. Exporters without the hook never see it.
+ */
+export function routeSpanFilteredToHandler(
+  exporter: ObservabilityExporter,
+  event: SpanFilteredEvent,
+  logger: IMastraLogger,
+): void | Promise<void> {
+  try {
+    if (exporter.onSpanFilteredEvent) {
+      return catchAsyncResult(exporter.onSpanFilteredEvent(event), exporter.name, 'span filtered', logger);
+    }
+  } catch (err) {
+    logger.error(`[Observability] Handler error [handler=${exporter.name}]:`, err);
   }
 }
 

@@ -2,6 +2,8 @@ import React from 'react';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { stackedRowHeight, stackedRowsGap } from '@/ds/primitives/stack';
+import { textStyle } from '@/ds/primitives/text';
 import { VisuallyHidden } from '@/ds/primitives/visually-hidden';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/lib/utils';
@@ -20,6 +22,8 @@ export type KeyValueListItemData = {
   value: Value;
   icon?: React.ReactNode;
   separator?: React.ReactNode;
+  /** The value is a machine identifier (a commit, an id, a hash): set it in the mono face at the list's size. */
+  mono?: boolean;
 };
 
 type Value = React.ReactNode | KeyValueListItemValue[];
@@ -29,9 +33,26 @@ export type KeyValueListProps = {
   className?: string;
   isLoading?: boolean;
   LinkComponent?: LinkComponent;
+  /**
+   * How the width splits. `fit` (default): the labels take the width of the widest one and the values the rest.
+   * `even`: labels and values take half each, so short values line up as in a table of settings.
+   */
+  columns?: 'fit' | 'even';
 };
 
-export function KeyValueList({ data, className, labelsAreHidden, isLoading, LinkComponent: Link }: KeyValueListProps) {
+const columnStyles = {
+  fit: 'grid-cols-[auto_1fr]',
+  even: 'grid-cols-2',
+};
+
+export function KeyValueList({
+  data,
+  className,
+  labelsAreHidden,
+  isLoading,
+  LinkComponent: Link,
+  columns = 'fit',
+}: KeyValueListProps) {
   const LabelWrapper = ({ children }: { children: React.ReactNode }) => {
     return labelsAreHidden ? <VisuallyHidden>{children}</VisuallyHidden> : children;
   };
@@ -41,13 +62,18 @@ export function KeyValueList({ data, className, labelsAreHidden, isLoading, Link
   }
 
   return (
-    <dl className={cn('grid grid-cols-[auto_1fr] content-start items-start gap-x-4', className)}>
-      {data.map(({ key, label, value, icon, separator }, index) => {
+    <dl className={cn('grid content-start items-start gap-x-4', columnStyles[columns], stackedRowsGap, className)}>
+      {data.map(({ key, label, value, icon, separator, mono }, index) => {
         const isValueItemArray = Array.isArray(value);
 
         return (
           <React.Fragment key={key ?? index}>
-            <dt className={cn('flex min-h-9 items-center justify-between gap-8 text-body text-muted-foreground')}>
+            <dt
+              className={cn(
+                'flex items-center justify-between gap-8 text-body-sm text-muted-foreground',
+                stackedRowHeight,
+              )}
+            >
               <span
                 className={cn(
                   'flex items-center gap-2',
@@ -67,8 +93,10 @@ export function KeyValueList({ data, className, labelsAreHidden, isLoading, Link
             </dt>
             <dd
               className={cn(
-                'flex min-h-9 flex-wrap items-center gap-2 py-1 text-body text-wrap text-foreground',
-                'truncate [&>a]:flex [&>a]:min-h-7 [&>a]:w-auto [&>a]:max-w-full [&>a]:items-center [&>a]:gap-2 [&>a]:rounded-md [&>a]:bg-muted [&>a]:px-2 [&>a]:py-0.5 [&>a]:text-body [&>a]:leading-none [&>a]:text-foreground [&>a]:transition-colors',
+                'flex flex-wrap items-center gap-2 text-body-sm text-wrap text-foreground',
+                stackedRowHeight,
+                mono && textStyle({ font: 'mono' }),
+                'truncate [&>a]:flex [&>a]:min-h-6 [&>a]:w-auto [&>a]:max-w-full [&>a]:items-center [&>a]:gap-2 [&>a]:rounded-md [&>a]:bg-muted [&>a]:px-2 [&>a]:py-0.5 [&>a]:text-body-sm [&>a]:leading-none [&>a]:text-foreground [&>a]:transition-colors',
                 '[&>a:hover]:bg-fill-subtle [&>a:hover]:text-foreground',
                 '[&>a>svg]:ml-[-0.5em] [&>a>svg]:size-[1em] [&>a>svg]:text-muted-foreground',
               )}

@@ -4,6 +4,7 @@ import * as p from '@clack/prompts';
 import { config as loadDotenv } from 'dotenv';
 import pc from 'picocolors';
 
+import { isInteractive } from '../../utils/interactive.js';
 import { getToken, openBrowser } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
 import { resolveProject } from '../env/resolve-project.js';
@@ -78,10 +79,6 @@ async function resolveConnectContext(projectArg?: string): Promise<ConnectContex
   const { orgId } = await resolveCurrentOrg(token);
   const project = await resolveProject(token, orgId, projectArg);
   return { token, orgId, projectId: project.id, projectName: project.name };
-}
-
-function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 /**
@@ -360,7 +357,7 @@ export async function connectProviderAction(
     console.info(`\nOpening your browser to authorize ${pc.bold(integration.displayName)}…`);
     console.info(pc.dim(`If it doesn't open, visit:\n  ${url}\n`));
     try {
-      openBrowser(url);
+      void openBrowser(url);
     } catch {
       // URL is printed above; the user can open it manually.
     }

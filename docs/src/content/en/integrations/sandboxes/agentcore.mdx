@@ -40,12 +40,23 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   instructions: 'You are a helpful development assistant.',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
 })
 ```
 
@@ -65,131 +76,170 @@ if (!result?.success) {
 }
 ```
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/your-runtime
+```
+
+The script uses the AWS SDK default credential provider chain, so run it with AWS credentials that can invoke the runtime.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.stop()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.stop()` stops it afterward.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'agentRuntimeArn',
-    type: 'string',
-    description: 'AgentCore Runtime ARN where commands execute.',
-  },
-  {
-    name: 'region',
-    type: 'string',
-    description: 'AWS region for the Bedrock AgentCore client. Falls back to the AWS SDK default region chain.',
-    isOptional: true,
-  },
-  {
-    name: 'runtimeSessionId',
-    type: 'string',
-    description:
-      'AgentCore Runtime session ID. Defaults to a generated UUID, which satisfies AgentCore Runtime session ID length requirements.',
-    isOptional: true,
-    defaultValue: 'Generated UUID',
-  },
-  {
-    name: 'qualifier',
-    type: 'string',
-    description: 'Agent runtime qualifier or endpoint.',
-    isOptional: true,
-    defaultValue: 'DEFAULT',
-  },
-  {
-    name: 'contentType',
-    type: 'string',
-    description: 'MIME type sent for command requests.',
-    isOptional: true,
-    defaultValue: 'application/json',
-  },
-  {
-    name: 'accept',
-    type: 'string',
-    description: 'Accept header used for command event streams.',
-    isOptional: true,
-    defaultValue: 'application/vnd.amazon.eventstream',
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given, applied as a shell `cd` prefix. A per-command `cwd` always wins. The path is shell-quoted, so `~` is not expanded — use an absolute path.',
-    isOptional: true,
-  },
-  {
-    name: 'commandTimeout',
-    type: 'number',
-    description: 'Default command timeout in milliseconds.',
-    isOptional: true,
-    defaultValue: '300000',
-  },
-  {
-    name: 'stopSessionOnLifecycle',
-    type: 'boolean',
-    description:
-      'Whether `stop()` and `destroy()` should call `StopRuntimeSession`. Defaults to false because AgentCore Runtime sessions are often shared with agent invocations outside the sandbox instance.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'stopClientToken',
-    type: 'string',
-    description: 'Client token used when `StopRuntimeSession` is called.',
-    isOptional: true,
-    defaultValue: 'Generated UUID',
-  },
-  {
-    name: 'client',
-    type: 'BedrockAgentCoreClient',
-    description: 'Preconfigured AWS SDK client. Use this for custom credentials, retry behavior, or tests.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((opts) => string)',
-    description:
-      'Custom instructions that override the default instructions returned by `getInstructions()`. Pass a string to replace the defaults, or a function to extend them.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'agentRuntimeArn',
+      type: 'string',
+      description: 'AgentCore Runtime ARN where commands execute.',
+    },
+    {
+      name: 'region',
+      type: 'string',
+      description: 'AWS region for the Bedrock AgentCore client. Falls back to the AWS SDK default region chain.',
+      isOptional: true,
+    },
+    {
+      name: 'runtimeSessionId',
+      type: 'string',
+      description:
+        'AgentCore Runtime session ID. Defaults to a generated UUID, which satisfies AgentCore Runtime session ID length requirements.',
+      isOptional: true,
+      defaultValue: 'Generated UUID',
+    },
+    {
+      name: 'qualifier',
+      type: 'string',
+      description: 'Agent runtime qualifier or endpoint.',
+      isOptional: true,
+      defaultValue: 'DEFAULT',
+    },
+    {
+      name: 'contentType',
+      type: 'string',
+      description: 'MIME type sent for command requests.',
+      isOptional: true,
+      defaultValue: 'application/json',
+    },
+    {
+      name: 'accept',
+      type: 'string',
+      description: 'Accept header used for command event streams.',
+      isOptional: true,
+      defaultValue: 'application/vnd.amazon.eventstream',
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given, applied as a shell `cd` prefix. A per-command `cwd` always wins. The path is shell-quoted, so `~` is not expanded — use an absolute path.',
+      isOptional: true,
+    },
+    {
+      name: 'commandTimeout',
+      type: 'number',
+      description: 'Default command timeout in milliseconds.',
+      isOptional: true,
+      defaultValue: '300000',
+    },
+    {
+      name: 'stopSessionOnLifecycle',
+      type: 'boolean',
+      description:
+        'Whether `stop()` and `destroy()` should call `StopRuntimeSession`. Defaults to false because AgentCore Runtime sessions are often shared with agent invocations outside the sandbox instance.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'stopClientToken',
+      type: 'string',
+      description: 'Client token used when `StopRuntimeSession` is called.',
+      isOptional: true,
+      defaultValue: 'Generated UUID',
+    },
+    {
+      name: 'client',
+      type: 'BedrockAgentCoreClient',
+      description: 'Preconfigured AWS SDK client. Use this for custom credentials, retry behavior, or tests.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((opts) => string)',
+      description:
+        'Custom instructions that override the default instructions returned by `getInstructions()`. Pass a string to replace the defaults, or a function to extend them.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Runtime session ID used by this sandbox instance.',
-  },
-  {
-    name: 'name',
-    type: "'AgentCoreRuntimeSandbox'",
-    description: 'Human-readable name.',
-  },
-  {
-    name: 'provider',
-    type: "'agentcore'",
-    description: 'Provider type identifier.',
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description:
-      "Current lifecycle status: `'pending'`, `'initializing'`, `'ready'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
-  },
-  {
-    name: 'runtimeSessionId',
-    type: 'string',
-    description: 'AgentCore Runtime session ID used for command execution.',
-  },
-  {
-    name: 'agentRuntimeArn',
-    type: 'string',
-    description: 'AgentCore Runtime ARN where commands execute.',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Runtime session ID used by this sandbox instance.',
+    },
+    {
+      name: 'name',
+      type: "'AgentCoreRuntimeSandbox'",
+      description: 'Human-readable name.',
+    },
+    {
+      name: 'provider',
+      type: "'agentcore'",
+      description: 'Provider type identifier.',
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description:
+        "Current lifecycle status: `'pending'`, `'initializing'`, `'ready'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
+    },
+    {
+      name: 'runtimeSessionId',
+      type: 'string',
+      description: 'AgentCore Runtime session ID used for command execution.',
+    },
+    {
+      name: 'agentRuntimeArn',
+      type: 'string',
+      description: 'AgentCore Runtime ARN where commands execute.',
+    },
+  ]}
 />
 
 ## Methods

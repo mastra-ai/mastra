@@ -117,7 +117,7 @@ export function ConditionRowEditor({
           <SelectTrigger size="sm" variant="ghost" aria-label="Field" className="max-w-full min-w-0">
             <span className="flex min-w-0 items-center gap-1.5">
               {field && <FieldIcon id={field.id} />}
-              <Txt as="span" variant="body-sm" tone={row.field ? undefined : 'muted'} className="truncate">
+              <Txt as="span" variant="body-sm" tone={row.field ? undefined : 'muted'} truncate>
                 {field?.label ?? (row.field || 'Choose a field')}
               </Txt>
             </span>

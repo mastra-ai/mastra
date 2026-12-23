@@ -79,20 +79,18 @@ The `cache` is what makes resumable streams work across pods. A reconnecting cli
 
 A plain [`Agent`](/docs/agents/overview) keeps its stream and approval state in one pod's memory, so those don't survive a request landing on another pod. A [durable agent](/docs/harness/durable-agents) runs the agentic loop inside a workflow and persists its state, so any pod can observe or resume the same run.
 
-Wrap the agent with `createDurableAgent()`:
+Set `durable.executionEngine` on the agent:
 
 ```typescript title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
-import { createDurableAgent } from '@mastra/core/agent/durable'
 
-const agent = new Agent({
+export const durableAssistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
+  durable: { executionEngine: 'default' },
 })
-
-export const durableAssistant = createDurableAgent({ agent })
 ```
 
 Register the durable agent with the `Mastra` instance above. Its run state now lives in Postgres and its events flow through Redis, so the run is reachable from every pod.
@@ -226,33 +224,36 @@ Register the durable agent with the `Mastra` instance above. Its run state now l
     CPU-based autoscaling needs the [metrics-server](https://github.com/kubernetes-sigs/metrics-server) running in the cluster. Managed clusters like GKE, EKS, and AKS include it. Local clusters like kind and minikube don't, so enable it there first (for example, `minikube addons enable metrics-server`).
     :::
   </StepItem>
-
-  <StepItem>
-    Verify the pods are running:
-
-    ```bash
-    kubectl get pods -l app=mastra
-    ```
-
-    Forward the service in one terminal. This command stays in the foreground:
-
-    ```bash
-    kubectl port-forward service/mastra 8080:80
-    ```
-
-    In a second terminal, call the API:
-
-    ```bash
-    curl http://localhost:8080/api/agents
-    ```
-
-    A JSON list of your agents means the deployment is serving.
-
-    :::warning
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-    :::
-  </StepItem>
 </Steps>
+
+:::warning
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
+
+## Verify the deployment
+
+Check that the pods are running:
+
+```bash
+kubectl get pods -l app=mastra
+```
+
+Every pod shows `Running` with `1/1` containers ready.
+
+Forward the service in one terminal. This command stays in the foreground:
+
+```bash
+kubectl port-forward service/mastra 8080:80
+```
+
+In a second terminal, call the health check and the agents endpoint:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/api/agents
+```
+
+The health check returns `{"success":true}`. The agents endpoint returns a JSON object keyed by agent ID with one entry for each registered agent, which means the deployment is serving. If you configured authentication, add your credentials to the second request.
 
 ## Streaming and reconnection
 

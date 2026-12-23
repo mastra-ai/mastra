@@ -5,7 +5,7 @@ description: Produce a phased implementation plan for a Factory work item, submi
 
 # Factory Plan
 
-Produce a phased, verifiable implementation plan for this Factory work item, then submit it with `submit_plan`. Once the plan is approved, Factory moves the card on to the board's build phase (the `build` phase in the `factory-phase` signal's `Board phases by part:` line; Building on the default board) when your run ends; the approved plan is the builder's handoff. You never move the card yourself.
+Produce a phased, verifiable implementation plan for this Factory work item, then submit it with `submit_plan`. Once the plan is approved, Factory moves the card on to the phase the approval's outcome goes to (Building on the default board) when your run ends; the approved plan is the builder's handoff. You never move the card yourself.
 
 You are working in a bound Factory session. The `factory-work-item` signal describes the card: its sources, labels, author and whether that author is trusted, the provider tool to fetch the issue with, and the card's Factory state. Complete the full planning pass in one run, then make `submit_plan` your terminal step. Never wait for or solicit human input mid-run; every design decision is yours to resolve.
 
@@ -64,7 +64,7 @@ Either way, submit the same relative path you wrote. If `submit_plan` rejects th
 
 Submit the plan with a single `submit_plan` call carrying the plan file. Planning holds the card until `submit_plan` comes back with an approved plan: a person approves it unless the card's Planning phase auto-approves it, and while it waits the run is parked and the plan shows in Factory's attention list. No outcome moves the card before then.
 
-When `submit_plan` returns `Plan approved.`, the approval is the phase's outcome: the `factory-phase` signal says which outcome it reports. Report the plan headline and stop; Factory moves the card when your run ends. Only when the signal says the approval reports no outcome, report the one going to the board's build phase (the `build` phase in the `factory-phase` signal's `Board phases by part:` line) with `factory_report_outcome`, then stop. If the plan is rejected or comes back with feedback, address it and submit again; report no outcome.
+When `submit_plan` returns `Plan approved.`, read the `factory-phase` signal's exit line. When it names the outcome an approved call reports, the approval is the phase's outcome: report the plan headline and stop, and never report that outcome with `factory_report_outcome`; Factory moves the card when your run ends. When it says an approved call names none, report the outcome that sends the card to the phase that builds the plan with one `factory_report_outcome` call (its key from the `Outcomes:` line, and the plan headline as the reason), then stop. A rejected plan is a refusal: unless the signal names an outcome for it, the card stays in Planning, so address the rejection or feedback and submit again. A `submit_plan` call that fails reports nothing: fix what it names and call it again.
 
 The builder implements the plan and pushes the branch, then opens the pull or merge request, or sends the branch to self-review first on a board that has a self-review phase and a project that turned it on; do not plan a PR-opening step.
 

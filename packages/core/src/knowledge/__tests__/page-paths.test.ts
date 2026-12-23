@@ -121,9 +121,11 @@ describe('Knowledge results name pages by full ref', () => {
   it('names close matches by full ref when a guessed path is not found', async () => {
     const { read } = await nested();
     await expect(read('org:acme#logging')).rejects.toThrow(
-      'Knowledge page "org:acme#logging" not found. Close matches: org:acme#guides/observability/logging (Logging).',
+      'Knowledge page "org:acme#logging" not found or not readable. Check the reference and your held scopes and access. Close matches: org:acme#guides/observability/logging (Logging). Use knowledge_read without a page to list your held scopes and access.',
     );
-    await expect(read('org:acme#no-such-page')).rejects.toThrow('Knowledge page "org:acme#no-such-page" not found.');
+    await expect(read('org:acme#no-such-page')).rejects.toThrow(
+      'Knowledge page "org:acme#no-such-page" not found or not readable.',
+    );
   });
 
   it('lists an ambiguous name by full refs', async () => {
@@ -152,6 +154,21 @@ describe('Knowledge template pages belong to config', () => {
       /"org:acme#policies" is declared in config/,
     );
     expect((await read('org:acme#policies/refund')).id).toBe(refund.id);
+  });
+
+  it('creates under a template page by a path in name, as with an explicit parent', async () => {
+    const { call, read } = setup();
+    const byPath = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'policies/refund/Exceptions' });
+    expect(byPath.page.ref).toBe('org:acme#policies/refund/Exceptions');
+    const byParent = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      parent: 'org:acme#policies',
+      name: 'Travel',
+      key: 'travel',
+    });
+    expect(byParent.page.ref).toBe('org:acme#policies/travel');
+    expect((await read('org:acme#policies/refund')).name).toBe('Refund policy');
   });
 
   it('keeps a template page editable: body, name, description and notes', async () => {

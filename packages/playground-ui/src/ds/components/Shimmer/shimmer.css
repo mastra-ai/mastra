@@ -11,9 +11,14 @@
  * is relative to the inherited color, so muted text stays muted and only
  * brightens as the highlight passes through it.
  *
+ * It is a mask, not a background clipped to the text: a mask covers everything
+ * the element paints, so words that move inside it on a layer of their own, or
+ * leave on an absolutely positioned copy, stay under the one sweep. A line can
+ * then shimmer once, whatever rolls inside it.
+ *
  * Landing is a fade, not a stop: the band freezes where it stands and the dim
- * ends of the gradient rise to the text colour, so the highlight dissolves
- * rather than snapping off mid-sweep. Registering the colour is what makes it
+ * ends of the mask rise to opaque, so the highlight dissolves rather than
+ * snapping off mid-sweep. Registering the colour is what makes it
  * transitionable at all. */
 @property --shimmer-dim {
   syntax: '<color>';
@@ -23,46 +28,39 @@
 
 .shimmer-text {
   --shimmer-travel: 300%;
-  --shimmer-dim: var(--placeholder);
+  /* How much of the text's own colour shows outside the band. */
+  --shimmer-dim: rgb(0 0 0 / 0.8);
 
-  background-image: linear-gradient(90deg, var(--shimmer-dim) 42%, currentcolor 50%, var(--shimmer-dim) 58%);
-  background-size: var(--shimmer-travel) 100%;
-  background-repeat: no-repeat;
-  /* Chrome < 120 and Safari < 14 only clip to text prefixed. */
-  -webkit-background-clip: text;
-  background-clip: text;
-  /* Zeroing the fill rather than `color` keeps `currentcolor` resolvable above. */
-  -webkit-text-fill-color: transparent;
+  mask-image: linear-gradient(90deg, var(--shimmer-dim) 42%, #000 50%, var(--shimmer-dim) 58%);
+  mask-size: var(--shimmer-travel) 100%;
+  mask-repeat: no-repeat;
   animation: shimmer-text 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
   transition: --shimmer-dim 320ms cubic-bezier(0.33, 1, 0.68, 1);
 }
 
 .shimmer-settled {
-  --shimmer-dim: currentcolor;
+  --shimmer-dim: #000;
   animation-play-state: paused;
 }
 
-/* A shimmer inside another owns its text: the outer one would paint the same glyphs twice,
- * and paints none of them while the inner one moves on a layer of its own. */
+/* A shimmer inside another owns its sweep: masks multiply, so the outer one would dim the same words twice. */
 .shimmer-text:has(.shimmer-text) {
-  background-image: none;
-  -webkit-text-fill-color: currentcolor;
+  mask-image: none;
 }
 
 @keyframes shimmer-text {
   from {
-    background-position: 100% 0;
+    mask-position: 100% 0;
   }
 
   to {
-    background-position: 0 0;
+    mask-position: 0 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .shimmer-text {
-    background-image: none;
-    -webkit-text-fill-color: currentcolor;
+    mask-image: none;
     animation: none;
     transition: none;
   }

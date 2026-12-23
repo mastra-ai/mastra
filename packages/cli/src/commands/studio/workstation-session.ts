@@ -1,9 +1,10 @@
+import { startBrowserLogin } from '@mastra/platform/auth';
 import type { WorkstationAuth } from '@mastra/workstation';
+import { MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import {
   loadCredentials,
   openBrowser as openInBrowser,
   saveCredentials,
-  startBrowserLogin,
   tryRefreshToken,
 } from '../auth/credentials.js';
 import type { Credentials } from '../auth/credentials.js';
@@ -21,26 +22,41 @@ export function workstationSession(
 ): { fetch: typeof fetch; auth: WorkstationAuth } {
   const launchToken = credentials.token;
   let session = { token: credentials.token, userId: credentials.user.id };
-  let refreshing: Promise<string | null> | undefined;
+  /** The refresh in flight, for the session it renews; only requests sent with that session share it. */
+  let refreshing: Refresh | undefined;
 
-  /** A token to send again with, after `used` was refused; null when only signing in can help. */
-  const renew = (used: string): Promise<string | null> => {
-    // Refused on a token already replaced: send it again with the replacement.
-    if (used !== session.token) return Promise.resolve(session.token);
-    refreshing ??= (async () => {
-      const before = session;
-      const saved = await loadCredentials();
-      // Signed out, or signed in as someone else, since launch: leave that login as it is.
-      if (saved?.user.id !== before.userId) return null;
-      let token: string | null = saved.token;
-      // Another command refreshed or signed in since; its refresh token replaced ours.
-      if (token === used) token = await tryRefreshToken(saved);
-      if (token && session === before) session = { token, userId: before.userId };
-      return token;
-    })().finally(() => {
-      refreshing = undefined;
-    });
-    return refreshing;
+  /**
+   * A token to send again with, after the request sent with `used` was refused; null when only
+   * signing in can help. A replacement is only ever for the account the request was sent as.
+   */
+  const renew = (used: typeof session): Promise<string | null> => {
+    if (used !== session) {
+      // Refused on a session already replaced: send it again with the replacement, unless
+      // someone else signed in since, whose session this request never belonged to.
+      return Promise.resolve(session.userId === used.userId ? session.token : null);
+    }
+    if (refreshing?.for === used) return refreshing.token;
+    const abort = new AbortController();
+    const entry: Refresh = {
+      for: used,
+      abort,
+      token: (async () => {
+        const saved = await loadCredentials();
+        // Signed out, or signed in as someone else, since launch: leave that login as it is.
+        if (abort.signal.aborted || saved?.user.id !== used.userId) return null;
+        let token: string | null = saved.token;
+        // Another command refreshed or signed in since; its refresh token replaced ours.
+        if (token === used.token) token = await tryRefreshToken(saved, abort.signal);
+        // A sign-in while this ran replaced the session: its result is no one's to use now.
+        if (abort.signal.aborted) return null;
+        if (token && session === used) session = { token, userId: used.userId };
+        return token;
+      })().finally(() => {
+        if (refreshing === entry) refreshing = undefined;
+      }),
+    };
+    refreshing = entry;
+    return entry.token;
   };
 
   const sessionFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -48,11 +64,12 @@ export function workstationSession(
     if (request.headers.get('authorization') !== `Bearer ${launchToken}`) return fetch(request);
     // Kept unread, so a refused request with a body can still go again.
     const again = request.clone();
-    const used = session.token;
-    const response = await fetch(withToken(request, used));
+    const used = session;
+    const response = await fetch(withToken(request, used.token));
     if (response.status !== 401) return response;
     const token = await renew(used);
-    if (!token) return response;
+    // Signed in as someone else while this was refused: never send it again as them.
+    if (!token || session.userId !== used.userId) return response;
     await response.body?.cancel();
     return fetch(withToken(again, token));
   };
@@ -60,21 +77,33 @@ export function workstationSession(
   const auth: WorkstationAuth = {
     async signIn(signal) {
       const before = await loadCredentials();
-      const login = await startBrowserLogin({ signal, source: 'mastra-cli' });
+      const login = await startBrowserLogin({
+        apiUrl: MASTRA_PLATFORM_API_URL,
+        source: 'mastra-cli',
+        signal,
+        openBrowser: false,
+      });
       try {
-        (options.openBrowser ?? openInBrowser)(login.url);
+        if (options.openBrowser) options.openBrowser(login.url);
+        else void openInBrowser(login.url);
       } catch {
         // The Workstation shows the address for a browser that didn't open.
       }
       return {
         url: login.url,
-        paste: address => login.paste(address),
+        paste: address => login.complete(address),
         done: login.credentials.then(async signedIn => {
+          // A refresh still in flight was for the session this sign-in replaces: stop it and let it
+          // settle, so it neither hands its token to this session's requests nor leaves its login
+          // saved over this one.
+          const pending = refreshing;
+          refreshing = undefined;
+          pending?.abort.abort();
+          await pending?.token;
           // The login replaced the saved credentials; keep the organization this person last chose.
-          if (before?.currentOrgId && before.user.id === signedIn.user.id) {
-            signedIn.currentOrgId = before.currentOrgId;
-            await saveCredentials(signedIn);
-          }
+          const keepOrg = !!before?.currentOrgId && before.user.id === signedIn.user.id;
+          if (keepOrg) signedIn.currentOrgId = before!.currentOrgId;
+          await saveCredentials(signedIn);
           session = { token: signedIn.token, userId: signedIn.user.id };
           return {
             id: signedIn.user.id,
@@ -87,6 +116,13 @@ export function workstationSession(
   };
 
   return { fetch: sessionFetch, auth };
+}
+
+/** A refresh of the session `for`, with its result for the requests that session's refusal held. */
+interface Refresh {
+  for: { token: string; userId: string };
+  abort: AbortController;
+  token: Promise<string | null>;
 }
 
 function withToken(request: Request, token: string): Request {

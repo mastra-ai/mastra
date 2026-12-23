@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
 import { IconCircleX } from '@/ds/icons/central/IconCircleX';
+import { textStyle } from '@/ds/primitives/text';
 import { cn } from '@/lib/utils';
 
 type EmptyStateTone = 'default' | 'error';
@@ -33,6 +34,8 @@ export type EmptyStateProps = {
    */
   variant?: 'inline' | 'fill';
   layout?: 'stacked' | 'split';
+  /** Draws a dashed frame around the block, for an empty list: it marks the spot its first item will take. */
+  framed?: boolean;
 };
 
 export function EmptyState({
@@ -46,21 +49,26 @@ export function EmptyState({
   as: HeadingTag = 'h3',
   variant = 'inline',
   layout = 'stacked',
+  framed = false,
 }: EmptyStateProps) {
   const split = layout === 'split';
   const text = (
     <>
       <HeadingTag className={cn('text-foreground', split ? 'text-heading' : 'text-subheading')}>{titleSlot}</HeadingTag>
       {descriptionSlot && (
-        <Txt variant={split ? 'body' : 'caption'} tone="muted" className="mt-1.5 max-w-md wrap-anywhere">
+        // 4px under the title, like every title over its description (`titleGap`).
+        <Txt variant={split ? 'body' : 'caption'} tone="muted" className="mt-1 max-w-md wrap-anywhere">
           {descriptionSlot}
         </Txt>
       )}
       {actionSlot && <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>{actionSlot}</div>}
       {statusSlot && (
-        <Txt as="p" variant="caption" tone="muted" className="mt-2 flex max-w-full items-center gap-2">
+        // A div, not a paragraph: the status is often a Spinner or a loader beside its text.
+        <div
+          className={cn(textStyle({ variant: 'caption', tone: 'muted' }), 'mt-2 flex max-w-full items-center gap-2')}
+        >
           {statusSlot}
-        </Txt>
+        </div>
       )}
     </>
   );
@@ -74,6 +82,7 @@ export function EmptyState({
         'group/empty-state flex max-w-full px-4 py-6',
         split ? '@container w-full justify-center' : 'flex-col items-center justify-center text-center',
         'transition-opacity duration-normal ease-out-custom',
+        framed && 'rounded-xl border border-dashed border-border-strong',
         className,
       )}
     >

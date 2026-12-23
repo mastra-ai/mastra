@@ -19,7 +19,7 @@ export function ScoresSummary({ scores }: { scores: ExperimentResultsListItem['s
   }
   return (
     <div className="flex items-center gap-1">
-      <Icon size="xs" className="text-muted-foreground">
+      <Icon size="xs" tone="muted">
         <IconGauge />
       </Icon>
       <Txt variant="meta" tone="muted" font="mono">

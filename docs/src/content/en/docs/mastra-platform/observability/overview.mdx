@@ -117,7 +117,7 @@ Browse hosted traces from the terminal with the Mastra CLI:
 npx mastra api trace list
 ```
 
-The CLI reads `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from your project environment and targets the US observability endpoint by default. See [CLI target resolution](/reference/cli/mastra#target-resolution) for other authentication options and regional endpoints.
+The CLI reads `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from your project environment and targets the US observability endpoint by default. When a local `mastra dev` server is running, the CLI queries it instead, unless the project has hosted configuration: a `.mastra-project.json` file, `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` in the environment, or an `X-Mastra-Project-Id` header. See [CLI target resolution](/reference/cli/mastra#target-resolution) for other authentication options and regional endpoints.
 
 Use `mastra api trace query` to find completed traces by their fields or related spans. For example, find traces whose root span took more than five seconds:
 

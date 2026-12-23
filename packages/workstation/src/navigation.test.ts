@@ -160,9 +160,8 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('half-written');
     app.stdin.write(keys.escape);
     await gone(app, 'will be discarded');
-    expect(frame(app)).toContain(
-      'Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure',
-    );
+    // The thread's hints are back; at 100 columns the later ones give way to Go to and Quit.
+    expect(frame(app)).toContain('Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules');
     expect(frame(app)).toMatch(/half-written\s/);
 
     await press(app, keys.ctrlQ, 'Ctrl+Q again to quit');
@@ -393,6 +392,25 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('▸ Local project');
     await press(app, keys.ctrlP, 'Project: Second project');
     expect(frame(app)).toContain('Project: Local project');
+  });
+
+  it('keeps Go to and Quit in the Mastra Code rail footer at 70 and 80 columns', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }));
+    await press(app, '', "doesn't say how to start Mastra Code");
+    // Escape moves to the rail, whose footer has the most hints of the section.
+    await press(app, keys.escape, '↑↓ move');
+    for (const columns of [70, 80]) {
+      resize(app, columns, 30);
+      await vi.waitFor(() => {
+        const footer = frame(app).split('\n').at(-1)!;
+        expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+        expect(footer.trimEnd().length).toBeLessThanOrEqual(columns);
+      });
+    }
+    // With room, every hint shows again.
+    resize(app, 160, 30);
+    await vi.waitFor(() => expect(frame(app).split('\n').at(-1)).toContain('Ctrl+P projects · Ctrl+E editor'));
   });
 
   it('collapses the rail when narrow and keeps the chat and draft through a too-small terminal', async () => {
@@ -708,6 +726,26 @@ describe('Signing in again', () => {
     expect(frame(app)).not.toContain('Finish in your browser');
     // Same person, same workspace: the draft is where it was left.
     expect(frame(app)).toContain('half a thought');
+  });
+
+  it('keeps Go to and Quit beside a long sign-in notice at 70 columns', async () => {
+    const { app, login, server } = await expiredSession();
+    await jump(app, 'Sign in', 'Finish in your browser');
+    server.expireSession(false);
+    login.finish({ id: resourceId, name: 'Alexandria Montgomery-Fitzgerald' });
+    await vi.waitFor(() => expect(frame(app)).toContain('Signed in as Alexandria'));
+    resize(app, 70, 30);
+    await vi.waitFor(() => {
+      const footer = frame(app).split('\n').at(-1)!;
+      expect(footer).toContain('Signed in as');
+      expect(footer).toContain('Ctrl+K go to · Ctrl+Q quit');
+      expect(footer.trimEnd().length).toBeLessThanOrEqual(70);
+    });
+    // With room, the whole notice shows again.
+    resize(app, 160, 40);
+    await vi.waitFor(() =>
+      expect(frame(app).split('\n').at(-1)).toContain('Signed in as Alexandria Montgomery-Fitzgerald'),
+    );
   });
 
   it('stops the sign-in on Escape, and finishes it from an address pasted from another machine', async () => {

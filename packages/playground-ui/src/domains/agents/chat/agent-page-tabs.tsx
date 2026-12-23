@@ -44,9 +44,7 @@ function AgentTab({ href, active, icon, label }: { href: string; active: boolean
       )}
     >
       <Icon size="xs">{icon}</Icon>
-      <Txt variant="caption" className="text-inherit">
-        {label}
-      </Txt>
+      <Txt variant="caption">{label}</Txt>
     </Link>
   );
 }

@@ -2,15 +2,11 @@
 
 import { CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { quietTextHover } from '@/ds/primitives/typography';
-import { cn } from '@/utils/cn';
 
 export function SchemaConfigSectionTrigger({ disabled }: { disabled?: boolean }) {
   return (
-    <CollapsibleTrigger
-      disabled={disabled}
-      className={cn(quietTextHover, 'flex w-full items-center gap-2 py-2', 'text-subheading')}
-    >
+    // A 36px row, so the section heading is as easy to hit as the fields under it.
+    <CollapsibleTrigger disabled={disabled} variant="subheading" tone="muted" className="min-h-9">
       <DisclosureChevron direction="right" className="size-4" />
       {SECTION_TITLE}
     </CollapsibleTrigger>

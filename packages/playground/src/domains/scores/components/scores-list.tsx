@@ -146,7 +146,7 @@ export function ScoresList({
             <ScoresDataList.RowButton
               key={score.id}
               onClick={() => handleScoreClick(score.id)}
-              className={selectedScoreId === score.id ? 'bg-fill-hover' : ''}
+              featured={selectedScoreId === score.id}
               {...getRowProps(index)}
             >
               <ScoresDataList.DateCell timestamp={score.createdAt} />

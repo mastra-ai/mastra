@@ -4,9 +4,9 @@ import type { MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/stor
 import oracledb from 'oracledb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { OracleStore } from '../..';
 import { createObservationalMemoryConcurrencyTests } from '../../../../../_test-utils/src';
 import { OraclePoolManager } from '../../../shared/connection';
+import { OracleStore } from '../../index';
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 

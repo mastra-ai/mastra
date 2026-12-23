@@ -147,6 +147,35 @@ A run keeps its signals in storage when the agent's memory uses storage that kee
 
 A stored signal that the run never takes waits for the thread's next run. The process that started the run starts that next run with the signal when the run ends, if that process is still up. When another run already holds the thread and reads the same storage, that run takes the signal at its next model request, or, if it already made its last one, the signal starts the thread's next turn when that run ends. Otherwise the signal waits for the thread's next run that reads the same storage. A run that fails deletes the signals its failed turn took, whether it fails in the process that started it or on a worker, and the thread's next run receives only the ones it never took. A failure that carries no saved progress is the exception, such as a step that runs out of deliveries with `storageVersion: 2`: the run then puts back the signals it took and never saved, and the thread's next run receives them again. When a run's `modelSettings.timeout.totalMs` deadline fires in the process that started it while another process executes its steps, the starting process saves only the turn's input, and the signals the interrupted step took and never saved go back to pending, so the thread's next run receives them again, also when the run saved earlier progress. A suspended run stops receiving signals once another run uses its thread, and signals sent to it afterwards wait for the thread's next run or are answered `blocked`, as [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) describes. A signal taken by a step that crashes before the run saves its progress is taken again by the thread's next run if the crashed run never recovers or ends.
 
+### Thread streams of evented agent runs
+
+Clients that call [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) follow a thread's runs on its thread stream. An evented agent run is written to the thread stream by the processes that run it when both of these hold:
+
+- The `Mastra` instance's PubSub backend delivers to other processes.
+- The agent uses that backend for its thread stream, which it does unless you give the agent a `pubsub` of its own.
+
+Then every process that executes a step of the run writes that step's output to the thread stream, and the process that ends the run writes its end.
+
+Whether the clients following the thread keep receiving the run after the process that started it stops depends on the workflows store. With a store that has [workflow step guards](#evented-workflows-and-agents) and run fencing, such as `@mastra/pg` and `@mastra/libsql`, the workers keep the run's claim, and the clients receive the rest of the run and its end. With step guards but no run fencing, the process that started the run keeps the run's claim. The run then stops when that process stops.
+
+A client following such a run receives what the caller's own stream shows, with these differences:
+
+- Parts carry no `index` field.
+- A `step-finish` part carries no response messages, and output processors don't run on it. Its usage is kept.
+- The `finish` part also says why the loop stopped (`stopCause`).
+- A resumed tool call can arrive without its `tool-call-resumed` part, when the process that runs the resume can't read the thread's messages.
+
+The process that started the run writes it to the thread stream itself, as for any other agent, in these cases:
+
+- The `stream()` or `generate()` call passed its own `outputProcessors`, or the run being resumed was started with them. Only that process holds those processors.
+- The agent isn't evented, the PubSub backend delivers only inside one process, or the agent has a `pubsub` of its own.
+
+In these cases the clients following the thread stop receiving the run if that process stops.
+
+A resume that passes its own `outputProcessors` and opens a new thread stream works the same way: the resuming process writes that stream, and the clients following the thread depend on it staying up, with workflow step guards too. A resume that continues the stream the run is parked in keeps how that stream is written.
+
+Options that only the calling process holds, such as `experimentalTransform`, apply to the caller's own stream. When the processes that run the run write it to the thread stream, clients following the thread from other processes receive its parts without them.
+
 ### Warning for unsupported setups
 
 Mastra logs a warning when a setup can't support several processes:

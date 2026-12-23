@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe('listScorers', () => {
   it('should execute listAllScorers with analytics tracking', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -66,7 +66,7 @@ describe('listScorers', () => {
   });
 
   it('should handle empty args object', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -90,7 +90,7 @@ describe('listScorers', () => {
 
     // Re-import to get fresh module with new env var
     vi.resetModules();
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -108,7 +108,7 @@ describe('listScorers', () => {
   });
 
   it('should execute the analytics tracking execution function', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -127,7 +127,7 @@ describe('listScorers', () => {
   });
 
   it('should handle complex args object with multiple properties', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -155,7 +155,7 @@ describe('listScorers', () => {
   });
 
   it('should handle listAllScorers throwing an error', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -173,7 +173,7 @@ describe('listScorers', () => {
   });
 
   it('should handle analytics tracking errors', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listScorers } = await import('./list-scorers');
 
     const analyticsError = new Error('Analytics service unavailable');
@@ -184,7 +184,7 @@ describe('listScorers', () => {
   });
 
   it('should not modify the original args object', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -201,7 +201,7 @@ describe('listScorers', () => {
   });
 
   it('should handle null and undefined args', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -234,7 +234,7 @@ describe('listScorers', () => {
     process.env.MASTRA_ANALYTICS_ORIGIN = 'cli';
 
     vi.resetModules();
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 
@@ -252,7 +252,7 @@ describe('listScorers', () => {
   });
 
   it('should always call listAllScorers without any arguments', async () => {
-    const { analytics } = await import('../..');
+    const { analytics } = await import('../../index');
     const { listAllScorers } = await import('../scorers/list-all-scorers');
     const { listScorers } = await import('./list-scorers');
 

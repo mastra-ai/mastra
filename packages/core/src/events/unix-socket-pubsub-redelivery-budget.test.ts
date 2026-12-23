@@ -8,20 +8,25 @@
  * consumer exhausts its budget, the consumer never sees attempt N and never
  * publishes the terminal `workflow.fail`, leaving the run silently hung.
  *
- * This test reads the consumer constant via reflection so changing either side
- * surfaces as a test failure rather than a runtime hang.
+ * UnixSocketPubSub reports no `maxDeliveryAttempts`, so the consumer uses its
+ * default budget. This test reads that constant via reflection so changing
+ * either side surfaces as a test failure rather than a runtime hang.
  */
 import { describe, expect, it } from 'vitest';
 import { WorkflowEventProcessor } from '../workflows/evented/workflow-event-processor';
-import { MAX_LOCAL_REDELIVERIES } from './unix-socket-pubsub';
+import { MAX_LOCAL_REDELIVERIES, UnixSocketPubSub } from './unix-socket-pubsub';
 
 describe('UnixSocketPubSub local-redelivery budget', () => {
-  it('is at least as large as WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS', () => {
-    // `MAX_DELIVERY_ATTEMPTS` is `private static readonly` on the consumer.
+  it('reports no delivery cap, so the consumer uses its default budget', () => {
+    expect(Reflect.get(UnixSocketPubSub.prototype, 'maxDeliveryAttempts')).toBeUndefined();
+  });
+
+  it('is at least as large as WorkflowEventProcessor.DEFAULT_MAX_DELIVERY_ATTEMPTS', () => {
+    // `DEFAULT_MAX_DELIVERY_ATTEMPTS` is `private static readonly` on the consumer.
     // Reflection access is intentional — the goal is to pin the cross-layer
     // ordering, not to expose the consumer constant publicly.
-    const consumerBudget = (WorkflowEventProcessor as unknown as { MAX_DELIVERY_ATTEMPTS: number })
-      .MAX_DELIVERY_ATTEMPTS;
+    const consumerBudget = (WorkflowEventProcessor as unknown as { DEFAULT_MAX_DELIVERY_ATTEMPTS: number })
+      .DEFAULT_MAX_DELIVERY_ATTEMPTS;
 
     expect(typeof consumerBudget).toBe('number');
     expect(consumerBudget).toBeGreaterThan(0);

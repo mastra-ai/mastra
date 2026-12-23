@@ -36,40 +36,40 @@ When a classifier instance is passed, question keys and choice literals are infe
 
 <PropertiesTable
   content={[
-  {
-    name: 'classifierOrId',
-    type: 'Classifier<QUESTIONS> | string',
-    description:
-      'A configured classifier instance, or the ID of a classifier registered on the Mastra instance. String references are resolved at execution time.',
-    isOptional: false,
-  },
-  {
-    name: 'options',
-    type: 'ClassifierStepOptions',
-    description:
-      'Classifier and step options, including model-call maxRetries, providerOptions, workflow retries, metadata, and an optional id.',
-    isOptional: true,
-  },
-  {
-    name: 'stepOptions',
-    type: '{ id?: string }',
-    description:
-      "The step's call-site ID within the workflow. Defaults to the classifier ID. This value takes precedence over options.id.",
-    isOptional: true,
-  },
-]}
+    {
+      name: 'classifierOrId',
+      type: 'Classifier<QUESTIONS> | string',
+      description:
+        'A configured classifier instance, or the ID of a classifier registered on the Mastra instance. String references are resolved at execution time.',
+      isOptional: false,
+    },
+    {
+      name: 'options',
+      type: 'ClassifierStepOptions',
+      description:
+        'Classifier and step options, including model-call maxRetries, providerOptions, workflow retries, metadata, and an optional id.',
+      isOptional: true,
+    },
+    {
+      name: 'stepOptions',
+      type: '{ id?: string }',
+      description:
+        "The step's call-site ID within the workflow. Defaults to the classifier ID. This value takes precedence over options.id.",
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'workflow',
-    type: 'Workflow',
-    description: 'The workflow instance for method chaining',
-  },
-]}
+    {
+      name: 'workflow',
+      type: 'Workflow',
+      description: 'The workflow instance for method chaining',
+    },
+  ]}
 />
 
 ## Input mapping

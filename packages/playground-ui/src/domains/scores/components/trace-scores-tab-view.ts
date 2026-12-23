@@ -3,8 +3,8 @@ import { TraceScoresTabViewRoot } from './trace-scores-tab-view-root';
 import { TraceScoresTabViewSkeleton } from './trace-scores-tab-view-skeleton';
 
 /**
- * Scores for the trace's anchor span, one card per scoring. It never fetches: the host loads a page of the span's
- * scores (`useTraceSpanScores`), owns the page index, and picks the part.
+ * Scores for the trace, one card per scoring. It never fetches: the host loads a page of the trace's
+ * scores (`useTraceScores`), owns the page index, and picks the part.
  *
  * @example
  * if (scores.isLoading) return <TraceScoresTabView.Skeleton />;

@@ -39,68 +39,68 @@ const filterWithCompactToolHistory = new ToolCallFilter({
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'Options',
-    description: 'Configuration options for the tool call filter',
-    isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'exclude',
-            type: 'string[]',
-            description:
-              'List of specific tool names to exclude. If not provided or undefined, all tool calls are excluded',
-            isOptional: true,
-          },
-          {
-            name: 'filterAfterToolSteps',
-            type: 'number',
-            description:
-              'Enables filtering during agent loops and preserves tool calls and results from this many recent tool-producing steps. If undefined, step filtering is disabled',
-            isOptional: true,
-          },
-          {
-            name: 'preserveModelOutput',
-            type: 'boolean',
-            description:
-              'Preserves compact model-facing output from completed filtered tool results with providerMetadata.mastra.modelOutput. Raw tool args and raw results are removed',
-            isOptional: true,
-            defaultValue: 'false',
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'Options',
+      description: 'Configuration options for the tool call filter',
+      isOptional: true,
+      properties: [
+        {
+          type: 'Options',
+          parameters: [
+            {
+              name: 'exclude',
+              type: 'string[]',
+              description:
+                'List of specific tool names to exclude. If not provided or undefined, all tool calls are excluded',
+              isOptional: true,
+            },
+            {
+              name: 'filterAfterToolSteps',
+              type: 'number',
+              description:
+                'Enables filtering during agent loops and preserves tool calls and results from this many recent tool-producing steps. If undefined, step filtering is disabled',
+              isOptional: true,
+            },
+            {
+              name: 'preserveModelOutput',
+              type: 'boolean',
+              description:
+                'Preserves compact model-facing output from completed filtered tool results with providerMetadata.mastra.modelOutput. Raw tool args and raw results are removed',
+              isOptional: true,
+              defaultValue: 'false',
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: "Processor identifier set to 'tool-call-filter'",
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Processor display name set to 'ToolCallFilter'",
-    isOptional: false,
-  },
-  {
-    name: 'processLLMRequest',
-    type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult | undefined>',
-    description:
-      'Filters tool calls and results out of the model prompt before it is sent to the provider. Returns undefined when nothing is filtered. Changes are transient and are not persisted to the message list or memory',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: "Processor identifier set to 'tool-call-filter'",
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Processor display name set to 'ToolCallFilter'",
+      isOptional: false,
+    },
+    {
+      name: 'processLLMRequest',
+      type: '(args: ProcessLLMRequestArgs) => Promise<ProcessLLMRequestResult | undefined>',
+      description:
+        'Filters tool calls and results out of the model prompt before it is sent to the provider. Returns undefined when nothing is filtered. Changes are transient and are not persisted to the message list or memory',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Step filtering
@@ -148,7 +148,7 @@ export const agent = new Agent({
   id: 'filtered-agent',
   name: 'filtered-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     searchDatabase,
     sendEmail,
@@ -174,7 +174,7 @@ export const agent = new Agent({
   id: 'no-tools-context-agent',
   name: 'no-tools-context-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     searchDatabase,
     sendEmail,

@@ -11,6 +11,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn(),
   toolRequiresApproval: vi.fn().mockResolvedValue(false),
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({
@@ -65,6 +68,8 @@ describe('durable agent-as-tool nested approval details', () => {
           args: INNER_APPROVAL.args,
         }),
       }),
+      // The entry names no output processors, so this process leaves them to the reader.
+      undefined,
     );
     expect(emitSuspendedEvent).toHaveBeenCalledWith(
       expect.anything(),

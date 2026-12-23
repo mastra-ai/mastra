@@ -351,6 +351,15 @@ export function untilIdleHandlesBackgroundTask(
 export interface IdleLoopDeps {
   activeStreams: Map<string, () => void>;
   bgManager: BackgroundTaskManager | undefined;
+  /**
+   * The call's options merged with the agent's default options, used to pick the thread to watch. When set, the
+   * loop does not read `defaultOptions` again.
+   */
+  resolvedOptions?: Record<string, any>;
+  /** The thread to watch, when the caller already knows it. */
+  scope?: ResolvedScope;
+  /** Options every continuation turn gets on top of the caller's, e.g. to keep it on the watched thread. */
+  continuationOptions?: Record<string | symbol, unknown>;
 }
 
 /**
@@ -421,15 +430,13 @@ export async function runIdleLoop<
   // Inner calls re-merge defaultOptions; force false so an inherited default cannot re-enter the wrapper.
   (restStreamOptions as Record<string, any>).untilIdle = false;
 
-  const defaultOptions = await agent.getDefaultOptions({
-    requestContext: streamOptions?.requestContext,
-  });
-  const mergedOptions = deepMerge(
-    defaultOptions as Record<string, unknown>,
-    (restStreamOptions ?? {}) as Record<string, unknown>,
-  ) as Record<string, any>;
-
-  const scope = await resolveScope(agent, mergedOptions);
+  const effectiveOptions =
+    deps.resolvedOptions ??
+    (deepMerge(
+      (await agent.getDefaultOptions({ requestContext: streamOptions?.requestContext })) as Record<string, unknown>,
+      restStreamOptions as Record<string, unknown>,
+    ) as Record<string, any>);
+  const scope = deps.scope ?? (await resolveScope(agent, effectiveOptions));
 
   // Without a background task manager or memory, there's no continuation to
   // orchestrate — fall through to the plain underlying call with no wrapping.
@@ -439,6 +446,9 @@ export async function runIdleLoop<
 
   const { threadId, resourceId, scopeKey } = scope;
   const maxIdleMs = _maxIdleMs ?? deps.bgManager.config.untilIdleMaxIdleMs ?? 5 * 60_000;
+  // The caller's signal, or else the default one. Each inner call gets it combined with its own signal, which
+  // would otherwise replace the default when the call merges defaultOptions.
+  const abortSignal = effectiveOptions.abortSignal as AbortSignal | undefined;
 
   // Continuation calls reuse the memory thread but drop segment-scoped options.
   // Omitting runId lets durable agents start a fresh stream segment instead of
@@ -446,15 +456,16 @@ export async function runIdleLoop<
   const { runId: _runId, ...continuationStreamOptions } = restStreamOptions as Record<string, any>;
   const baseContinuationOpts = {
     ...continuationStreamOptions,
+    ...deps.continuationOptions,
+    abortSignal,
     onFinish: undefined,
     _skipBgTaskWait: true,
   } as Record<string, any>;
 
   const initialAbort = new AbortController();
-  const callerAbortSignal = restStreamOptions.abortSignal as AbortSignal | undefined;
   const initialStreamOpts = {
     ...(restStreamOptions ?? {}),
-    abortSignal: callerAbortSignal ? AbortSignal.any([callerAbortSignal, initialAbort.signal]) : initialAbort.signal,
+    abortSignal: abortSignal ? AbortSignal.any([abortSignal, initialAbort.signal]) : initialAbort.signal,
     _skipBgTaskWait: true,
   } as Record<string, any>;
 
@@ -745,7 +756,7 @@ export async function runIdleLoop<
   acquireRunStreamSlot(deps.activeStreams, wrapperRunId, abortWrapper, runningTaskIds);
   acquireStreamSlot(deps.activeStreams, scopeKey, abortWrapper, runningTaskIds);
 
-  streamOptions?.abortSignal?.addEventListener('abort', detachOrAbort, { once: true });
+  abortSignal?.addEventListener('abort', detachOrAbort, { once: true });
 
   const combinedStream = new ReadableStream<any>({
     start(controller) {

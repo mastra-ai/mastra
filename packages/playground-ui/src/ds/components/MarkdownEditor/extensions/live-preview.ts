@@ -46,6 +46,18 @@ const touches = (selection: readonly SelectionRange[], scope: Span) =>
 
 const leadingBlanks = (text: string) => text.length - text.trimStart().length;
 
+/** How much of the line is an indented code block's own indentation: its first four columns, as the renderer drops. */
+function codeIndentLength(text: string) {
+  let column = 0;
+  let length = 0;
+  for (const char of text) {
+    if (column >= 4 || (char !== ' ' && char !== '\t')) break;
+    column = char === '\t' ? column + 4 - (column % 4) : column + 1;
+    length++;
+  }
+  return length;
+}
+
 function headerMarkSpan(state: EditorState, mark: SyntaxNode, heading: SyntaxNode): Span {
   const line = state.doc.lineAt(mark.from);
   if (mark.from === heading.from) {
@@ -79,11 +91,25 @@ function previewDecorations(view: EditorView): DecorationSet {
     if (!touches(selection, scope)) decorations.push(hiddenMark.range(span.from, span.to));
   };
 
-  // Block marks stay hidden while the caret is in the line, so its text doesn't jump sideways.
+  // Block marks stay hidden while the caret is in the line, so its text doesn't jump sideways, unless the editor
+  // reveals the markup of the lines being edited.
   const hideBlockMark = (span: Span, line: Line, decoration = hiddenMark) => {
     const end = blockMarksEnd(state, line);
     if (end === undefined || !blockMarksShown(state, line, end, selection)) {
       decorations.push(decoration.range(span.from, span.to));
+    }
+  };
+
+  // A top-level indented block's indentation is its markup, like a fence, so it hides unless the caret is on the line.
+  // Nested in a list or quote, the indentation is shared with the container, so it stays.
+  const hideCodeIndent = (block: SyntaxNode, visible: Span) => {
+    if (block.parent?.name !== 'Document') return;
+    const first = state.doc.lineAt(Math.max(block.from, visible.from));
+    const last = state.doc.lineAt(Math.min(block.to, visible.to));
+    for (let number = first.number; number <= last.number; number++) {
+      const line = state.doc.line(number);
+      const length = codeIndentLength(line.text);
+      if (length) hideUnlessTouched({ from: line.from, to: line.from + length }, line);
     }
   };
 
@@ -93,10 +119,12 @@ function previewDecorations(view: EditorView): DecorationSet {
       to: visible.to,
       enter: ref => {
         const { name } = ref;
-        if (name === 'FencedCode') {
+        // An indented code block draws as a fenced one: a block, not each line as inline code.
+        if (name === 'FencedCode' || name === 'CodeBlock') {
           decorateLines(ref, visible, 'cm-md-fence-line');
           if (ref.from >= visible.from) addLineClass(state.doc.lineAt(ref.from).from, 'cm-md-fence-start');
           if (ref.to <= visible.to) addLineClass(state.doc.lineAt(ref.to).from, 'cm-md-fence-end');
+          if (name === 'CodeBlock') hideCodeIndent(ref.node, visible);
           return false;
         }
         if (name === 'Blockquote') {
@@ -154,7 +182,16 @@ export const livePreview = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
-      if (update.docChanged || update.selectionSet || update.focusChanged || update.viewportChanged || treeChanged) {
+      // A reconfigure can switch the active-line markup on or off with the caret where it was.
+      const reconfigured = update.transactions.some(transaction => transaction.reconfigured);
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.focusChanged ||
+        update.viewportChanged ||
+        treeChanged ||
+        reconfigured
+      ) {
         this.decorations = previewDecorations(update.view);
       }
     }

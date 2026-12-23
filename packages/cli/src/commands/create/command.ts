@@ -70,7 +70,10 @@ export function configureCreateCommand(command: Command) {
       parseCreateLLMProvider,
     )
     .option('-k, --llm-api-key <key>', 'API key for the model provider; cannot be used with --empty or --template')
-    .option('--no-skills', 'Do not install Mastra skills')
+    .option(
+      '--no-skills',
+      'Skip installing Mastra skills. Coding agents use them for current Mastra APIs and model IDs; keep them unless you install skills another way',
+    )
     .option('--no-git', 'Do not initialize a git repository')
     .option('--no-install', 'Skip installing dependencies')
     .option(

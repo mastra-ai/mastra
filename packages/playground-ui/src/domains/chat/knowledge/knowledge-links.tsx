@@ -41,8 +41,10 @@ function PagePreviewContent({
   const card = usePagePreview(target);
   if (!card) return null;
   return (
-    <HoverCardContent data-testid="knowledge-link-card" className="flex w-max max-w-72 flex-col px-2 py-1">
-      <KnowledgePageCard {...card} />
+    <HoverCardContent data-testid="knowledge-link-card" className="w-max max-w-72">
+      <div className="flex flex-col">
+        <KnowledgePageCard {...card} />
+      </div>
     </HoverCardContent>
   );
 }

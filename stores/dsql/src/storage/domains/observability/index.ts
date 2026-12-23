@@ -37,6 +37,7 @@ import { splitIntoBatches, DEFAULT_MAX_ROWS_PER_BATCH } from '../../../shared/ba
 import { withRetry } from '../../../shared/retry';
 import { DsqlDB, resolveDsqlConfig } from '../../db';
 import type { DsqlDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { transformFromSqlRow, getTableName, getSchemaName } from '../utils';
 
 export class ObservabilityDSQL extends ObservabilityStorage {
@@ -89,7 +90,7 @@ export class ObservabilityDSQL extends ObservabilityStorage {
    */
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
     const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_ai_spans_startedatz_idx`,
         table: TABLE_SPANS,
@@ -132,7 +133,7 @@ export class ObservabilityDSQL extends ObservabilityStorage {
         table: TABLE_SPANS,
         columns: ['organizationId', 'userId'],
       },
-    ];
+    ]);
   }
 
   /**

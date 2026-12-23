@@ -222,10 +222,10 @@ describe('DataListRowHeaderCell', () => {
 });
 
 describe('DataListNumberCell', () => {
-  it('is right-aligned with tabular figures', () => {
+  it('is end-aligned with tabular figures', () => {
     const { container } = render(<DataListNumberCell>1,200</DataListNumberCell>);
 
-    expect(cellOf(container).classList.contains('text-right')).toBe(true);
+    expect(cellOf(container).classList.contains('text-end')).toBe(true);
     expect(cellOf(container).classList.contains('tabular-nums')).toBe(true);
   });
 });

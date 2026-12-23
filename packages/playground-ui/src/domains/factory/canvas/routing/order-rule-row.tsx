@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { BoardStageIcon } from '../../board/board-icons';
-import type { BoardPhaseKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
+import type { PhaseLook } from '../../board/board-icons';
 import { Txt } from '@/ds/components/Txt';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { focusRing } from '@/ds/primitives/transitions';
@@ -26,7 +26,7 @@ export function OrderRuleRow({
   /** Off, never reached, or filing no new items: the row dims. */
   skipped: boolean;
   /** The phase it files into, for its icon; unset when the board isn't known. */
-  stage?: { key: string; kind: BoardPhaseKind | undefined };
+  stage?: PhaseLook & { key: string };
   /** The name of the phase it files into. */
   phase: string | null | undefined;
   /** Items it filed in the last 30 days. */
@@ -48,26 +48,29 @@ export function OrderRuleRow({
       >
         {icon}
         {rank}
-        <Txt as="span" variant="caption" tone="ink" className="min-w-0 flex-1 truncate">
+        <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0 flex-1">
           {label}
         </Txt>
-        <span className="flex min-w-0 shrink-0 items-center gap-1.25">
-          {stage && <BoardStageIcon stage={stage.key} kind={stage.kind} decorative />}
-          <Txt as="span" variant="caption" tone="muted" className="truncate">
+        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+          {stage && <PhaseIcon kind={stage.kind} icon={stage.icon} decorative />}
+          <Txt as="span" variant="caption" tone="muted" truncate>
             {phase}
           </Txt>
         </span>
-        <Txt as="span" variant="caption" tone="muted" className="w-7.5 shrink-0 text-right tabular-nums">
+        <Txt as="span" variant="caption" tone="muted" numeric align="end" className="w-7.5 shrink-0">
           {filed}
         </Txt>
       </button>
       {notes.map(note => (
-        <Txt key={note.text} as="span" variant="caption" tone="muted" className="flex items-center gap-1.5 pl-4.5">
+        // Indented past the trigger icon and its gap, so a note starts under the rule's name.
+        <span key={note.text} className="flex items-center gap-1.5 ps-[calc(var(--spacing-icon-xs)+--spacing(1.5))]">
           {note.tone === 'warning' && (
-            <IconExclamationTriangle className="size-icon-xs shrink-0 text-warning-indicator" aria-hidden />
+            <IconExclamationTriangle tone="warning" className="size-icon-xs shrink-0" aria-hidden />
           )}
-          {note.text}
-        </Txt>
+          <Txt as="span" variant="caption" tone="muted">
+            {note.text}
+          </Txt>
+        </span>
       ))}
     </li>
   );

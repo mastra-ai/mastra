@@ -66,7 +66,7 @@ export function VirtualBoardWindow({
             <div
               ref={virtualizer.measureElement}
               data-index={row.index}
-              className={cn(listGrid, row.index < count - 1 && (layout === 'list' ? 'pb-px' : 'pb-2.5'))}
+              className={cn(listGrid, row.index < count - 1 && (layout === 'list' ? 'pb-px' : 'pb-3'))}
               onFocus={() => setFocusedKey(key)}
               onBlur={event => {
                 if (event.currentTarget.contains(event.relatedTarget)) return;

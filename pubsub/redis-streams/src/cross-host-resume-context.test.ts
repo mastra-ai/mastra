@@ -117,15 +117,25 @@ describe('evented resume claimed by another host', () => {
         controllerState: 'A',
         closureResult: 'A',
       });
-      expect(resumed.every(entry => entry.host === 'A' && entry.pid === process.pid)).toBe(true);
+      // The resuming host builds tools to prepare its resume request; every resumed step runs on A.
+      expect(
+        resumed
+          .filter(entry => entry.event !== 'tools-built')
+          .every(entry => entry.host === 'A' && entry.pid === process.pid),
+      ).toBe(true);
 
       const toolExecution = resumed.find(entry => entry.event === 'tool-execute');
-      // COR-1660: tool execution still uses the starting caller's live context on this host.
-      expect(toolExecution).toMatchObject({ user: 'alice', controllerState: 'A', closureResult: 'A' });
+      // The approved tool runs with tools rebuilt for the resuming caller, so the starting caller's
+      // live handles do not reach it. Ordinary keys come from the run snapshot, as in finalization.
+      expect(toolExecution).toMatchObject({ user: 'bob' });
+      expect(toolExecution?.controllerState).toBeUndefined();
+      expect(toolExecution?.closurePresent).toBe(false);
 
-      const resumedSteps = resumed.filter(entry => entry.event !== 'tool-execute');
+      // The resumed segment acts as the resuming caller under the resume's own claim, never as the
+      // caller who started the run.
+      expect(resumed.some(entry => entry.event === 'tool-execute')).toBe(true);
       const initialExecutions = new Set(initial.flatMap(entry => entry.executionIds));
-      for (const entry of resumedSteps) {
+      for (const entry of resumed) {
         expect(entry.user, entry.event).toBe('bob');
         expect(
           entry.executionIds.some(id => initialExecutions.has(id)),
@@ -135,7 +145,7 @@ describe('evented resume claimed by another host', () => {
       // The LLM-step processors see the resume's own values. Finalization restores ordinary keys from the
       // run snapshot by design, so the output processor is only checked for identity above.
       expect(
-        resumedSteps
+        resumed
           .filter(entry => entry.event === 'input-step' || entry.event === 'llm-request')
           .map(({ event, marker }) => ({ event, marker })),
       ).toEqual([
@@ -154,6 +164,95 @@ describe('evented resume claimed by another host', () => {
       // The model step after the approved tool is offered the resuming caller's tools only.
       expect(offeredTools(initial)).toEqual([['alice_only', 'approve']]);
       expect(offeredTools(resumed)).toEqual([['approve', 'bob_only']]);
+    } finally {
+      if (hostB) await killProcess(hostB);
+      await mastra.shutdown();
+      const cleanup = new PostgresStore({ id: `${schemaName}_cleanup`, schemaName, connectionString: POSTGRES });
+      await cleanup.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      await cleanup.close();
+      rmSync(logFile, { force: true });
+    }
+  }, 120_000);
+
+  it('runs an approved tool as a resuming caller who sets only the legacy user key', async () => {
+    mock.on(
+      { endpoint: 'chat', hasToolResult: false },
+      { toolCalls: [{ id: 'approval-one', name: 'approve', arguments: {} }] },
+    );
+    mock.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Approved.' });
+
+    const schemaName = `xhost_${randomUUID().slice(0, 8)}`;
+    const logFile = join(tmpdir(), `${schemaName}.jsonl`);
+    const runId = randomUUID();
+    const { agent, mastra, storage } = createCrossHostRuntime({
+      host: 'A',
+      schemaName,
+      connectionString: POSTGRES,
+      redisUrl: REDIS_URL,
+      modelUrl: mock.url,
+      logFile,
+      worker: true,
+    });
+    const read = (): Observation[] =>
+      readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
+    let hostB: ReturnType<typeof spawnFixture> | undefined;
+    try {
+      await storage.init();
+      // Started through the server auth middleware, which writes `mastra__user` and the legacy `user` alias.
+      const requestContext = new RequestContext();
+      requestContext.set('mastra__user', { id: 'alice' });
+      requestContext.set('user', { id: 'alice' });
+      const output = await agent.stream('Ask for approval.', {
+        runId,
+        memory: { thread: runId, resource: 'cross-host' },
+        requestContext,
+      });
+      void output.consumeStream().catch(() => {});
+      const workflows = (await storage.getStore('workflows'))!;
+      await waitFor(async () => {
+        const snapshot = await workflows.loadWorkflowSnapshot({ workflowName: 'durable-agentic-loop', runId });
+        return snapshot?.status === 'suspended';
+      });
+      const beforeResume = read().length;
+
+      // Answered on another process the way Mastra Code's controller does: only the legacy `user` key.
+      hostB = spawnFixture({
+        entry: 'test-fixtures/cross-host-resume.entry.ts',
+        env: {
+          MASTRA_EVENTED_EXECUTION: 'true',
+          MASTRA_WORKERS: 'false',
+          CROSS_HOST_LEGACY_USER_ONLY: 'true',
+          CROSS_HOST_SCHEMA: schemaName,
+          CROSS_HOST_MODEL_URL: mock.url,
+          CROSS_HOST_LOG: logFile,
+          CROSS_HOST_RUN_ID: runId,
+          POSTGRES_CONNECTION_STRING: POSTGRES,
+          REDIS_URL,
+        },
+      });
+      await waitForLine(hostB, /host-b-text:/, 60_000);
+      await waitFor(async () =>
+        read()
+          .slice(beforeResume)
+          .some(entry => entry.event === 'tool-execute'),
+      );
+
+      const resumed = read().slice(beforeResume);
+      const executions = resumed.filter(entry => entry.event === 'tool-execute');
+      // The tool runs once, on the holding host, as the person who answered — never as the starter.
+      expect(executions).toHaveLength(1);
+      expect(executions[0]).toMatchObject({ host: 'A', legacyUser: 'bob' });
+      expect(executions[0]?.user).toBeUndefined();
+      // The holding host rebuilds the run's tools for the person who answered before running the call.
+      // Dynamic tools and memory resolve with that context, so it must carry bob rather than no user:
+      // Mastra Code resolves model credentials from `user` there and fails the step without one.
+      const rebuilds = resumed.filter(entry => entry.event === 'tools-built' && entry.host === 'A');
+      expect(rebuilds.length).toBeGreaterThan(0);
+      expect(rebuilds.map(entry => entry.legacyUser)).toEqual(rebuilds.map(() => 'bob'));
     } finally {
       if (hostB) await killProcess(hostB);
       await mastra.shutdown();
@@ -260,6 +359,10 @@ describe('evented resume claimed by another host', () => {
         expect(entry.controllerState).toBeUndefined();
         expect(entry.closurePresent).toBe(false);
       }
+      // The approved tool runs as the resuming caller too.
+      const executions = resumed.filter(entry => entry.event === 'tool-execute');
+      expect(executions.length).toBeGreaterThan(0);
+      for (const entry of executions) expect(entry.user).toBe('bob');
       // The model step after the approved tool is offered the resuming caller's tools only.
       expect(offeredTools(initial)).toEqual([['alice_only', 'approve']]);
       expect(offeredTools(resumed)).toEqual([['approve', 'bob_only']]);

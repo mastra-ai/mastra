@@ -1,19 +1,14 @@
-import { isImageFile, useWorkspaceFileContent } from '@mastra/react/hooks/workspace';
+import { isImageFile } from '@mastra/react/hooks/workspace';
+import { useContext } from 'react';
 import type { ComponentProps } from 'react';
 import type { ExtraProps } from 'react-markdown';
 import { resolveRelativePath } from '../path';
-import { useWorkspaceContext } from './use-workspace-context';
+import { MarkdownImageContext } from './markdown-image-context';
 
-export function WorkspaceMarkdownImage({ node: _node, src, alt, ...props }: ComponentProps<'img'> & ExtraProps) {
-  const { activeFilePath } = useWorkspaceContext();
-  const imagePath = activeFilePath && src ? resolveRelativePath(activeFilePath, src) : undefined;
-  if (!imagePath || !isImageFile(imagePath)) return <img src={src} alt={alt} {...props} />;
-  return <WorkspaceImage path={imagePath} alt={alt} {...props} />;
-}
-
-function WorkspaceImage({ path, alt, ...props }: ComponentProps<'img'> & { path: string }) {
-  const { workspaceId } = useWorkspaceContext();
-  const { data } = useWorkspaceFileContent({ workspaceId, path });
-  if (!data?.content || !data.mimeType?.startsWith('image/')) return <span>{alt}</span>;
-  return <img src={`data:${data.mimeType};base64,${data.content}`} alt={alt} {...props} />;
+/** A markdown image: one linked inside the workspace goes to the host's loader, any other is drawn as written. */
+export function MarkdownImage({ node: _node, src, ...props }: ComponentProps<'img'> & ExtraProps) {
+  const context = useContext(MarkdownImageContext);
+  const imagePath = context && src ? resolveRelativePath(context.filePath, src) : undefined;
+  if (!context?.WorkspaceImage || !imagePath || !isImageFile(imagePath)) return <img src={src} {...props} />;
+  return <context.WorkspaceImage path={imagePath} {...props} />;
 }

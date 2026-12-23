@@ -289,61 +289,61 @@ Returns `{ accepted: true, runId: string }`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'signal',
-    type: "{ type: 'user' | 'reactive' | 'notification' | string; tagName?: string; contents: string | Array<TextPart | FilePart>; attributes?: Record<string, JSONValue>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata }",
-    description:
-      'Lower-level signal payload. Use `type` for the semantic signal category and `tagName` for the XML tag shown to the model. `providerOptions` is attached to the resulting prompt turn and persisted on the stored signal message.',
-  },
-  {
-    name: 'runId',
-    type: 'string',
-    isOptional: true,
-    description: 'Run ID to target directly.',
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Resource ID for the memory thread. Use with `threadId` for thread-targeted signals.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    isOptional: true,
-    description: 'Thread ID to target. Use with `resourceId` for thread-targeted signals.',
-  },
-  {
-    name: 'ifActive.behavior',
-    type: "'deliver' | 'persist' | 'discard'",
-    isOptional: true,
-    description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
-  },
-  {
-    name: 'ifActive.attributes',
-    type: 'Record<string, string | number | boolean>',
-    isOptional: true,
-    description: 'Attributes merged into the signal when Mastra accepts it while the target thread is active.',
-  },
-  {
-    name: 'ifIdle.behavior',
-    type: "'wake' | 'persist' | 'discard'",
-    isOptional: true,
-    description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
-  },
-  {
-    name: 'ifIdle.streamOptions',
-    type: "Omit<AgentExecutionOptions, 'messages'>",
-    isOptional: true,
-    description: 'Options for the stream that starts when `ifIdle.behavior` is `wake`.',
-  },
-  {
-    name: 'ifIdle.attributes',
-    type: 'Record<string, string | number | boolean>',
-    isOptional: true,
-    description: 'Attributes merged into the signal when Mastra accepts it while the target thread is idle.',
-  },
-]}
+    {
+      name: 'signal',
+      type: "{ type: 'user' | 'reactive' | 'notification' | string; tagName?: string; contents: string | Array<TextPart | FilePart>; attributes?: Record<string, JSONValue>; metadata?: Record<string, unknown>; providerOptions?: ProviderMetadata }",
+      description:
+        'Lower-level signal payload. Use `type` for the semantic signal category and `tagName` for the XML tag shown to the model. `providerOptions` is attached to the resulting prompt turn and persisted on the stored signal message.',
+    },
+    {
+      name: 'runId',
+      type: 'string',
+      isOptional: true,
+      description: 'Run ID to target directly.',
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Resource ID for the memory thread. Use with `threadId` for thread-targeted signals.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      isOptional: true,
+      description: 'Thread ID to target. Use with `resourceId` for thread-targeted signals.',
+    },
+    {
+      name: 'ifActive.behavior',
+      type: "'deliver' | 'persist' | 'discard'",
+      isOptional: true,
+      description: 'Controls what happens when the target thread is active. Defaults to `deliver`.',
+    },
+    {
+      name: 'ifActive.attributes',
+      type: 'Record<string, string | number | boolean>',
+      isOptional: true,
+      description: 'Attributes merged into the signal when Mastra accepts it while the target thread is active.',
+    },
+    {
+      name: 'ifIdle.behavior',
+      type: "'wake' | 'persist' | 'discard'",
+      isOptional: true,
+      description: 'Controls what happens when the target thread is idle. Defaults to `wake`.',
+    },
+    {
+      name: 'ifIdle.streamOptions',
+      type: "Omit<AgentExecutionOptions, 'messages'>",
+      isOptional: true,
+      description: 'Options for the stream that starts when `ifIdle.behavior` is `wake`.',
+    },
+    {
+      name: 'ifIdle.attributes',
+      type: 'Record<string, string | number | boolean>',
+      isOptional: true,
+      description: 'Attributes merged into the signal when Mastra accepts it while the target thread is idle.',
+    },
+  ]}
 />
 
 ### `subscribeToThread()`
@@ -392,40 +392,40 @@ const { messages, initialHistoryPagination } = useChat({
 
 <PropertiesTable
   content={[
-  {
-    name: 'resourceId',
-    type: 'string',
-    isOptional: true,
-    description: 'Resource ID for the memory thread.',
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'Thread ID to subscribe to.',
-  },
-  {
-    name: 'withRunStatus',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Emit live and retained thread-run-status outcomes. Callback types include these chunks only when requested. useChat enables this for its thread subscription.',
-  },
-  {
-    name: 'processDataStream().reconnect',
-    type: 'boolean | { maxRetries?: number; delayMs?: number }',
-    isOptional: true,
-    description:
-      'Reconnects the subscription stream after it closes or a reconnect request fails. `true` retries indefinitely with a one-second delay. A 4xx (other than `408` and `429`) or `501` response stops reconnecting and rejects with that error.',
-  },
-  {
-    name: 'processDataStream().idleTimeoutMs',
-    type: 'number',
-    isOptional: true,
-    description:
-      'Closes the subscription stream when it sends nothing, heartbeats included, for this many milliseconds. `processDataStream()` then rejects, or reconnects with `reconnect`. The Mastra server sends a heartbeat every 25 seconds on an idle thread stream, so `60_000` detects a connection that stopped without closing. Without it, `processDataStream()` waits however long the stream stays silent.',
-  },
-]}
+    {
+      name: 'resourceId',
+      type: 'string',
+      isOptional: true,
+      description: 'Resource ID for the memory thread.',
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'Thread ID to subscribe to.',
+    },
+    {
+      name: 'withRunStatus',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Emit live and retained thread-run-status outcomes. Callback types include these chunks only when requested. useChat enables this for its thread subscription.',
+    },
+    {
+      name: 'processDataStream().reconnect',
+      type: 'boolean | { maxRetries?: number; delayMs?: number }',
+      isOptional: true,
+      description:
+        'Reconnects the subscription stream after it closes or a reconnect request fails. `true` retries indefinitely with a one-second delay. A 4xx (other than `408` and `429`) or `501` response stops reconnecting and rejects with that error.',
+    },
+    {
+      name: 'processDataStream().idleTimeoutMs',
+      type: 'number',
+      isOptional: true,
+      description:
+        'Closes the subscription stream when it sends nothing, heartbeats included, for this many milliseconds. `processDataStream()` then rejects, or reconnects with `reconnect`. The Mastra server sends a heartbeat every 25 seconds on an idle thread stream, so `60_000` detects a connection that stopped without closing. Without it, `processDataStream()` waits however long the stream stays silent.',
+    },
+  ]}
 />
 
 The subscription also exposes `abort(options?)` and `unsubscribe()`. `await subscription.abort({ clearPendingSignals: true })` requests an abort and clears pending signals without closing the subscription. Omit the flag to preserve pending input. `unsubscribe()` closes the subscription without aborting the run.
@@ -461,24 +461,24 @@ const { aborted } = await agent.abortThread({
 
 <PropertiesTable
   content={[
-  { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
-  { name: 'threadId', type: 'string', description: 'Thread to abort.' },
-  {
-    name: 'clearPendingSignals',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description:
-      'Clear pending signals across Agents sharing the thread before aborting. Continuations from continueWithMessages() are excluded.',
-  },
-  {
-    name: 'expectedRunId',
-    type: 'string',
-    isOptional: true,
-    description:
-      'The run the caller means to abort. The server only reports a finished run back when the run record belongs to this thread (and to the caller’s resource, when the record carries one).',
-  },
-]}
+    { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
+    { name: 'threadId', type: 'string', description: 'Thread to abort.' },
+    {
+      name: 'clearPendingSignals',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description:
+        'Clear pending signals across Agents sharing the thread before aborting. Continuations from continueWithMessages() are excluded.',
+    },
+    {
+      name: 'expectedRunId',
+      type: 'string',
+      isOptional: true,
+      description:
+        'The run the caller means to abort. The server only reports a finished run back when the run record belongs to this thread (and to the caller’s resource, when the record carries one).',
+    },
+  ]}
 />
 
 Returns `{ aborted: boolean; reason?: 'finished' }`. For a remote active owner, `aborted: true` means the request was sent, not acknowledged. When `expectedRunId` is set and the server can read that exact run's record and confirm it already finished on this thread (the record's `threadId` matches and its `resourceId`, when present, matches the caller's), the response carries `reason: 'finished'` so callers can stop retrying instead of waiting out their own cancellation timeout. A record on another thread or resource, a run that hasn't finished, or an unreadable record stays `{ aborted: false }`, and callers should keep their bounded retry. Clear-on-abort affects the receiving server's local queues and is forwarded to the active owner, and the process that holds the run also deletes its [stored signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) that the run hasn't taken. It isn't a global queue clear, and the response doesn't wait for the deletes in storage. Local pending signals are still cleared if no active run is found and `aborted` is `false`.
@@ -497,14 +497,14 @@ const { cancelledSignalIds } = await agent.cancelQueuedMessages({
 
 <PropertiesTable
   content={[
-  { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
-  { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
-  {
-    name: 'signalIds',
-    type: 'string[]',
-    description: 'Between 1 and 1,000 nonempty signal IDs. Duplicate and unknown IDs are ignored.',
-  },
-]}
+    { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
+    { name: 'threadId', type: 'string', description: 'Thread containing the pending signals.' },
+    {
+      name: 'signalIds',
+      type: 'string[]',
+      description: 'Between 1 and 1,000 nonempty signal IDs. Duplicate and unknown IDs are ignored.',
+    },
+  ]}
 />
 
 Returns `{ cancelledSignalIds: string[] }` with each ID cancelled on the receiving server process once. For an evented agent whose run keeps its signals in [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), the list also includes signals the server process cancelled in storage, in the cases [`Agent.cancelQueuedMessages()`](/reference/agents/agent#cancelqueuedmessagesoptions) lists. Remote acknowledgements aren't part of the response. Signals already handed to execution or another owner aren't included. Missing, empty, or oversized ID lists return HTTP 400. Thread ownership restrictions apply to both cancellation routes.
@@ -583,6 +583,8 @@ const result = await agent.executeTool('tool-id', {
   data: { input: 'value' },
 })
 ```
+
+This calls `POST /agents/:agentId/tools/:toolId/execute`, which runs the tool immediately. Tools with [`requireApproval`](/reference/tools/create-tool) aren't paused for approval, because approval only applies to calls the agent makes. Use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga) to control who can run a tool.
 
 ### `network()`
 
@@ -957,7 +959,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
 })
 ```
@@ -971,7 +973,7 @@ const draft = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: '__AI_SDK_OPENAI_MODEL_BASE__',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   autoPublish: false,
 })
@@ -989,7 +991,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   tools: { calculator: {}, weather: {} },
   workflows: { 'data-processing': {} },
@@ -1027,7 +1029,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   durable: { cleanupTimeoutMs: 0 },
 })
@@ -1123,7 +1125,7 @@ List all versions for an agent:
 
 ```typescript
 const versions = await agent.listVersions()
-console.log(versions.items) // Array of version snapshots
+console.log(versions.versions) // Array of version snapshots
 console.log(versions.total)
 ```
 
@@ -1191,7 +1193,7 @@ Compare two versions and return their differences:
 
 ```typescript
 const diff = await agent.compareVersions('version-123', 'version-456')
-console.log(diff.changes) // Fields that changed between versions
+console.log(diff.diffs) // Fields that changed between versions
 ```
 
 ### React SDK

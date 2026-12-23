@@ -86,8 +86,14 @@ export function SidebarReveal({ children, className, onClick }: SidebarRevealPro
         data-sidebar-reveal-layer="panel"
         tabIndex={-1}
         onClick={onClick}
+        // Alone, the reveal covers the viewport like any drawer. Inside a container that opts in, such as AppShell's
+        // frame, it fills that container instead; the container's owner paints behind it and clears the notch.
+        // Each case sets its own position with a variant, never by overriding the other: an app that compiles its own
+        // Tailwind after this stylesheet emits a later `.fixed` that would beat the override.
         className={cn(
-          'fixed inset-y-0 left-0 w-(--sidebar-reveal-width) bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
+          'inset-y-0 left-0 w-(--sidebar-reveal-width) pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
+          'not-in-data-[sidebar-reveal-container]:fixed not-in-data-[sidebar-reveal-container]:bg-sidebar not-in-data-[sidebar-reveal-container]:pt-[env(safe-area-inset-top)]',
+          'in-data-[sidebar-reveal-container]:absolute',
           className,
         )}
       >
@@ -99,7 +105,10 @@ export function SidebarReveal({ children, className, onClick }: SidebarRevealPro
         aria-label="Close navigation menu"
         data-sidebar-reveal-layer="scrim"
         onClick={() => setOpenMobile(false)}
-        className={cn('fixed inset-0 z-2 bg-fill', focusRingInset)}
+        className={cn(
+          'inset-0 z-2 bg-fill not-in-data-[sidebar-reveal-container]:fixed in-data-[sidebar-reveal-container]:absolute',
+          focusRingInset,
+        )}
       />
       <span tabIndex={0} className="sr-only" onFocus={() => focusFirstIn(panelRef.current)} />
     </div>

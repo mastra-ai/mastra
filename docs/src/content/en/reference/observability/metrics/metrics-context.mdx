@@ -120,53 +120,53 @@ Records one observation of a metric. Each call stores a separate row, and aggreg
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'string',
-    description:
-      'Metric name. Use the same name every time you record the same measurement, and pass it to the query APIs to read the metric back. Use lowercase snake case, and avoid the `mastra_` prefix used by automatic metrics.',
-  },
-  {
-    name: 'value',
-    type: 'number',
-    description:
-      'The observed value, such as `1` for a count or a duration in milliseconds. Mastra drops the observation if the value is negative, `NaN`, or infinite.',
-  },
-  {
-    name: 'labels',
-    type: 'Record<string, string>',
-    description:
-      'Dimensions to filter and group the metric by. Mastra removes labels that the [cardinality settings](#cardinality-protection) block before it stores the metric.',
-    isOptional: true,
-  },
-  {
-    name: 'options',
-    type: 'MetricEmitOptions',
-    description: 'Cost attribution for the observation. Most custom metrics omit it.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'MetricEmitOptions',
-        parameters: [
-          {
-            name: 'costContext',
-            type: 'CostContext',
-            description:
-              'Cost data stored with the observation: `provider`, `model`, `estimatedCost`, `costUnit`, and `costMetadata`, all optional.',
-            isOptional: true,
-          },
-          {
-            name: 'usageId',
-            type: 'string',
-            description:
-              'Groups observations that come from the same model usage, so token and cost rows for one model call can be matched.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'name',
+      type: 'string',
+      description:
+        'Metric name. Use the same name every time you record the same measurement, and pass it to the query APIs to read the metric back. Use lowercase snake case, and avoid the `mastra_` prefix used by automatic metrics.',
+    },
+    {
+      name: 'value',
+      type: 'number',
+      description:
+        'The observed value, such as `1` for a count or a duration in milliseconds. Mastra drops the observation if the value is negative, `NaN`, or infinite.',
+    },
+    {
+      name: 'labels',
+      type: 'Record<string, string>',
+      description:
+        'Dimensions to filter and group the metric by. Mastra removes labels that the [cardinality settings](#cardinality-protection) block before it stores the metric.',
+      isOptional: true,
+    },
+    {
+      name: 'options',
+      type: 'MetricEmitOptions',
+      description: 'Cost attribution for the observation. Most custom metrics omit it.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'MetricEmitOptions',
+          parameters: [
+            {
+              name: 'costContext',
+              type: 'CostContext',
+              description:
+                'Cost data stored with the observation: `provider`, `model`, `estimatedCost`, `costUnit`, and `costMetadata`, all optional.',
+              isOptional: true,
+            },
+            {
+              name: 'usageId',
+              type: 'string',
+              description:
+                'Groups observations that come from the same model usage, so token and cost rows for one model call can be matched.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 ### Deprecated methods
@@ -210,22 +210,22 @@ export const mastra = new Mastra({
 
 <PropertiesTable
   content={[
-  {
-    name: 'blockedLabels',
-    type: 'string[]',
-    description:
-      'Label names to remove. Setting it replaces the default list. To keep the defaults, spread `DEFAULT_BLOCKED_LABELS` from `@mastra/core/observability` into your list. Pass `[]` to allow every label name.',
-    isOptional: true,
-    defaultValue: 'DEFAULT_BLOCKED_LABELS',
-  },
-  {
-    name: 'blockUUIDs',
-    type: 'boolean',
-    description: 'Remove labels whose value is a UUID.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-]}
+    {
+      name: 'blockedLabels',
+      type: 'string[]',
+      description:
+        'Label names to remove. Setting it replaces the default list. To keep the defaults, spread `DEFAULT_BLOCKED_LABELS` from `@mastra/core/observability` into your list. Pass `[]` to allow every label name.',
+      isOptional: true,
+      defaultValue: 'DEFAULT_BLOCKED_LABELS',
+    },
+    {
+      name: 'blockUUIDs',
+      type: 'boolean',
+      description: 'Remove labels whose value is a UUID.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+  ]}
 />
 
 ## Related

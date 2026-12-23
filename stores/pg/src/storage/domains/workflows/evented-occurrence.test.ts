@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { PostgresStore } from '../..';
 import { Mastra } from '../../../../../../packages/core/src/mastra';
 import type { WorkflowOptions } from '../../../../../../packages/core/src/workflows';
 import {
@@ -12,6 +11,7 @@ import {
 import { describeOccurrenceReplayCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
 import { RedeliveryDriver } from '../../../../../../packages/core/src/workflows/evented/test-utils/redelivery-driver';
 import { describeResumeOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
+import { PostgresStore } from '../../index';
 import { connectionString, TEST_CONFIG } from '../../test-utils';
 
 describe.each([1, 2] as const)('Postgres evented occurrence replay on storage v%i', storageVersion => {
@@ -110,7 +110,7 @@ describe.each([1, 2] as const)('Postgres evented occurrence replay on storage v%
       const completed = await store.loadWorkflowSnapshot({ workflowName: workflow.id, runId: run.runId });
       expect(completed).toMatchObject({
         status: 'success',
-        result: { output: { n: 1 } },
+        result: { n: 1 },
         context: {
           finish: {
             output: storageVersion === 1 ? {} : { n: 1 },

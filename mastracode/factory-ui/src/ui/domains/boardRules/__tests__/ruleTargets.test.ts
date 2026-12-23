@@ -16,7 +16,6 @@ function seededRoutes(): IntakeRouteInfo[] {
     target: {
       boardKey: route.target.boardKey,
       phaseKey: route.target.phaseKey ?? null,
-      joinClosedIssue: route.target.joinClosedIssue ?? false,
       moveToBoardKey: null,
     },
     on: [...(route.on ?? ['work_item.opened'])],

@@ -15,7 +15,7 @@ const meta: Meta<typeof Input> = {
   argTypes: {
     variant: {
       control: { type: 'select' },
-      options: ['default', 'unstyled'],
+      options: ['default', 'unstyled', 'inline'],
     },
     size: {
       control: { type: 'select' },
@@ -46,6 +46,28 @@ export const Variants: Story = {
     <div className="flex w-64 flex-col gap-3">
       <Input variant="default" placeholder="Default" />
       <Input variant="unstyled" placeholder="Unstyled" />
+      <Input variant="inline" defaultValue="Support agent" aria-label="Agent name" />
+    </div>
+  ),
+};
+
+/** `inline` edits a value where it is shown: no frame at rest, a light fill on hover, and the focus rim. */
+export const InlineEdit: Story = {
+  render: () => (
+    <div className="flex w-80 flex-col gap-2">
+      <Input variant="inline" size="lg" textVariant="subheading" defaultValue="Support agent" aria-label="Name" />
+      <Input variant="inline" defaultValue="Answers billing questions" aria-label="Description" />
+    </div>
+  ),
+};
+
+/** `font="mono"` for a value read as code (a header name, an ID); `align` places the value in the box. */
+export const FontAndAlign: Story = {
+  render: () => (
+    <div className="flex w-64 flex-col gap-3">
+      <Input font="mono" defaultValue="x-request-id" aria-label="Header" />
+      <Input align="center" defaultValue="482913" aria-label="Code" />
+      <Input align="end" type="number" defaultValue={12} aria-label="Quantity" />
     </div>
   ),
 };

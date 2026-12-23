@@ -25,7 +25,7 @@ export type {
 } from '@mastra/playground-ui/domains/instruction-blocks';
 export { createInstructionBlock, createRefInstructionBlock } from '@mastra/playground-ui/domains/instruction-blocks';
 
-const ruleSchema = z.object({
+const valueRuleSchema = z.object({
   field: z.string(),
   operator: z.enum([
     'equals',
@@ -43,6 +43,15 @@ const ruleSchema = z.object({
   ]),
   value: z.unknown().optional(),
 });
+
+const ruleSchema = z.union([
+  valueRuleSchema,
+  z.object({
+    field: z.string(),
+    operator: z.enum(['some', 'every']),
+    value: z.object({ operator: z.enum(['AND', 'OR']), conditions: z.array(valueRuleSchema) }),
+  }),
+]);
 
 const ruleGroupDepth2Schema: z.ZodType<RuleGroupDepth2> = z.object({
   operator: z.enum(['AND', 'OR']),

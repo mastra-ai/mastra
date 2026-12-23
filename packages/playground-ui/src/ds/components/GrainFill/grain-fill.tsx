@@ -26,7 +26,10 @@ interface GrainFillStyle extends CSSProperties {
   '--grain-ink'?: string;
 }
 
-/** A static, decorative gradient. CSS owns the theme and shares procedural SVG grain. */
+/**
+ * A static, decorative gradient. CSS owns the theme and shares procedural SVG grain. It fills its nearest
+ * positioned ancestor: give the parent `relative` and a size.
+ */
 export function GrainFill({ tone, width, height, className }: GrainFillProps) {
   const statusTone = isStatusTone(tone);
   const style: GrainFillStyle = {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import type { MastraPackage } from '../schemas/system';
+import type { ApiSchemaManifestResponse, MastraPackage } from '../schemas/system';
 import { apiSchemaManifestResponseSchema, systemPackagesResponseSchema } from '../schemas/system';
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { handleError } from './error';
@@ -137,7 +137,8 @@ export const GET_API_SCHEMA_ROUTE = createRoute({
   handler: async () => {
     // Dynamic import to avoid circular dependency issues
     const { buildApiSchemaManifest } = await import('../server-adapter/api-schema-manifest');
-    return buildApiSchemaManifest();
+    // JSONSchema7 is an interface without an index signature, so it needs an explicit widening to the record schema.
+    return buildApiSchemaManifest() as ApiSchemaManifestResponse;
   },
 });
 

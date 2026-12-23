@@ -5,7 +5,14 @@ import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'os';
 import getPort from 'get-port';
 import { execa, execaNode } from 'execa';
-import { timeout, activeProcesses, waitForServer } from './helpers';
+import {
+  timeout,
+  activeProcesses,
+  waitForServer,
+  transpiledRouteSource,
+  transpiledRouteBody,
+  withTranspiledRoute,
+} from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
   beforeAll(() => {
@@ -46,6 +53,49 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
           expect(await readFile(join(outputDir, 'pnpm-lock.yaml'), 'utf-8')).toBe(
             await readFile(join(isolatedFixturePath, 'pnpm-lock.yaml'), 'utf-8'),
           );
+        } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+
+    // https://github.com/mastra-ai/mastra/issues/33452
+    it(
+      'should write a dependency declared as a tarball URL to the output manifest as-is',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-url-spec-${pkgManager}-`));
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          // The registry has no such version, so skip the output install and check what was written.
+          const binDir = join(isolatedFixturePath, 'stub-bin');
+          await mkdir(binDir);
+          const realPackageManager = (await execa('which', [pkgManager])).stdout;
+          await writeFile(
+            join(binDir, pkgManager),
+            `#!/bin/sh\nif [ "$1" = install ]; then exit 0; fi\nexec "${realPackageManager}" "$@"\n`,
+          );
+          await chmod(join(binDir, pkgManager), 0o755);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const tarballUrl = 'https://example.com/pino-pretty-13.2.0.tgz';
+          const appPackageJsonPath = join(appDir, 'package.json');
+          const appPackageJson = JSON.parse(await readFile(appPackageJsonPath, 'utf-8'));
+          appPackageJson.dependencies['pino-pretty'] = tarballUrl;
+          await writeFile(appPackageJsonPath, JSON.stringify(appPackageJson, null, 2));
+
+          const buildResult = await execa(join(appDir, 'node_modules', '.bin', 'mastra'), ['build'], {
+            cwd: appDir,
+            reject: false,
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+          });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const outputPackageJson = JSON.parse(
+            await readFile(join(appDir, '.mastra', 'output', 'package.json'), 'utf-8'),
+          );
+          expect(outputPackageJson.dependencies['pino-pretty']).toBe(tarballUrl);
         } finally {
           await rm(isolatedFixturePath, { recursive: true, force: true });
         }
@@ -251,7 +301,7 @@ assert.equal(subpathOnlyValue, 'c');`,
     );
 
     it(
-      'should build a workspace subpath imported transitively when the app imports the package root',
+      'should build a workspace subpath imported transitively when the app imports the package root and bundle transpilePackages (#19380)',
       async () => {
         const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-subpath-test-${pkgManager}-`));
         await setupMonorepo(isolatedFixturePath, pkgManager);
@@ -271,7 +321,16 @@ assert.equal(subpathOnlyValue, 'c');`,
         let proc: ReturnType<typeof execaNode> | undefined;
 
         try {
-          await writeFile(mastraConfigPath, originalMastraConfig.replace(/externals:\s*\[[^\]]*\]/, 'externals: true'));
+          // `externals: true` is what `mastra build` uses when the project sets no externals, so a listed
+          // package must still be bundled instead of left external (#19380).
+          await writeFile(
+            join(isolatedFixturePath, 'apps', 'custom', 'src', 'mastra', 'api', 'route', 'transpiled.ts'),
+            transpiledRouteSource,
+          );
+          await writeFile(
+            mastraConfigPath,
+            withTranspiledRoute(originalMastraConfig.replace(/externals:\s*\[[^\]]*\]/, 'externals: true')),
+          );
 
           const buildResult = await execa(pkgManager, ['build'], {
             cwd: join(isolatedFixturePath, 'apps', 'custom'),
@@ -323,6 +382,10 @@ assert.equal(subpathOnlyValue, 'c');`,
             root: 'external-workspace-root-implementation-marker',
             app: 'App value is BEFORE.',
           });
+
+          const transpiledRes = await fetch(`http://localhost:${port}/transpiled`);
+          expect(transpiledRes.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
+          await expect(transpiledRes.json()).resolves.toEqual(transpiledRouteBody);
         } finally {
           if (proc) {
             try {

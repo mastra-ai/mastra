@@ -19,7 +19,7 @@ import dotenv from 'dotenv';
 import { Miniflare } from 'miniflare';
 import { vi } from 'vitest';
 
-import { CloudflareStore } from '..';
+import { CloudflareStore } from '../index';
 import { MemoryStorageCloudflare } from './domains/memory';
 import { ScoresStorageCloudflare } from './domains/scores';
 import { WorkflowsStorageCloudflare } from './domains/workflows';

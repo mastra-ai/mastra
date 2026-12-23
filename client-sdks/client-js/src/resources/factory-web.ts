@@ -206,8 +206,9 @@ export class FactoryWeb extends BaseResource {
     return this.request<SaveProviderKeyResponse>(`${provider(id)}/connect`, { method: 'POST', body: { scope } });
   }
 
-  providerCredits(id: string, { signal }: Read = {}) {
-    return this.request<MastraGatewayCredits>(`${provider(id)}/credits`, { signal });
+  /** The credits behind the gateway key a Factory's runs use, or the caller's when no Factory is given. */
+  providerCredits(id: string, { signal, factoryProjectId }: Read & { factoryProjectId?: string } = {}) {
+    return this.request<MastraGatewayCredits>(`${provider(id)}/credits${forFactory(factoryProjectId)}`, { signal });
   }
 
   /**

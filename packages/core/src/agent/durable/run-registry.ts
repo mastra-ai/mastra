@@ -294,6 +294,99 @@ export function clearResumeInFlight(runId: string, toolCallId: string): void {
   if (current.size === 0) inFlightResumes.delete(runId);
 }
 
+interface PendingColdBuild {
+  promise: Promise<unknown>;
+  /** Callers that joined the caller that started the build. */
+  joiners: number;
+  /** Callers still waiting for the build, the starter included. */
+  waiting: number;
+}
+
+/** Cold rebuilds in flight, per unwrapped instance, by run id and build key. */
+const pendingColdBuilds = new WeakMap<Mastra, Map<string, PendingColdBuild>>();
+
+/**
+ * Runs `start` once for concurrent callers: a caller that arrives while a build with the same run and
+ * key is pending gets that build's promise instead of starting another. The slot is dropped when the
+ * build settles, before any caller resumes, so a later caller reads the registry entry the build wrote,
+ * and a failed build is never handed to a caller that did not wait for it.
+ *
+ * A caller whose `signal` aborts stops waiting and gets the abort reason; the build and the other callers
+ * go on. When every caller has stopped waiting, the slot is dropped too, so a build that never settles
+ * is not joined by the steps that come after it. A caller whose signal has already aborted neither starts
+ * nor joins a build.
+ *
+ * @param key - Everything the build depends on that can differ between steps of the run
+ * @param start - Must not reject: callers apply their own rules to a failure, so it resolves to one. It
+ * receives `abandoned`, true once every caller stopped waiting, so it can skip writing what nobody will use
+ * @param signal - The caller's own abort signal
+ * @returns The build as this caller waits for it; `started`, the build itself regardless of the caller's
+ * signal, only for the caller that started it; and how many callers joined it
+ */
+export function shareColdBuild<T>(
+  runId: string,
+  mastra: Mastra,
+  key: string,
+  start: (abandoned: () => boolean) => Promise<T>,
+  signal?: AbortSignal,
+): { build: Promise<T>; started?: Promise<T>; joiners: () => number } {
+  if (signal?.aborted) return { build: Promise.reject(signal.reason), joiners: () => 0 };
+  const instance = unwrapMastraTracingProxy(mastra);
+  let builds = pendingColdBuilds.get(instance);
+  if (!builds) pendingColdBuilds.set(instance, (builds = new Map()));
+  const slotKey = `${runId}\u0000${key}`;
+  const dropSlot = (slot: PendingColdBuild) => {
+    if (builds.get(slotKey) === slot) builds.delete(slotKey);
+  };
+  const stopWaiting = (slot: PendingColdBuild) => {
+    slot.waiting--;
+    if (slot.waiting === 0) dropSlot(slot);
+  };
+
+  const pending = builds.get(slotKey);
+  if (pending) {
+    pending.joiners++;
+    pending.waiting++;
+    const build = untilAborted(pending.promise as Promise<T>, signal, () => stopWaiting(pending));
+    return { build, joiners: () => pending.joiners };
+  }
+
+  const slot: PendingColdBuild = { promise: Promise.resolve(), joiners: 0, waiting: 1 };
+  slot.promise = start(() => slot.waiting === 0).finally(() => dropSlot(slot));
+  builds.set(slotKey, slot);
+  const started = slot.promise as Promise<T>;
+  const build = untilAborted(started, signal, () => stopWaiting(slot));
+  return { build, started, joiners: () => slot.joiners };
+}
+
+/** Tests only: how many callers wait for cold builds of `runId` on `mastra`, the starters included. */
+export function __coldBuildWaitersForTests(runId: string, mastra: Mastra): number {
+  const builds = pendingColdBuilds.get(unwrapMastraTracingProxy(mastra));
+  let waiting = 0;
+  for (const [slotKey, slot] of builds ?? []) {
+    if (slotKey.startsWith(`${runId}\u0000`)) waiting += slot.waiting;
+  }
+  return waiting;
+}
+
+/** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort();
+      reject(signal.reason);
+    };
+    // The caller's `start` may have aborted the signal before this listener existed; it would never fire.
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 /**
  * Hold a run's registry entry alive while an operation is in flight.
  *

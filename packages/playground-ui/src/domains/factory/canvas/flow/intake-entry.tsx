@@ -15,7 +15,7 @@ const FADE =
   'duration-normal ease-out-custom transition-opacity motion-reduce:transition-none group-data-dragging/flow:opacity-0';
 
 /** The intake card's box, shared with the canvas skeleton so a loading board holds the same shape. */
-export const INTAKE_CARD = 'relative mb-8 flex w-89.5 flex-col gap-1 rounded-2xl px-3.25 pt-2.75 pb-3 max-sm:w-full';
+export const INTAKE_CARD = 'relative mb-8 flex w-89.5 flex-col gap-1 rounded-2xl p-3 max-sm:w-full';
 
 /**
  * Where new issues and pull requests come onto the board: where it stands in the intake order, and a port the
@@ -37,8 +37,8 @@ export function IntakeEntry({
   return (
     <section data-intake-start="" aria-labelledby="canvas-intake" className={cn(raisedSurfaceStyle, INTAKE_CARD)}>
       <div className="flex min-h-5.5 items-center gap-2">
-        <IconArrowInbox className="size-icon-sm shrink-0 text-muted-foreground" aria-hidden />
-        <Txt as="h2" id="canvas-intake" variant="card-title-strong" tone="ink" className="min-w-0 flex-1 truncate">
+        <IconArrowInbox tone="muted" className="size-icon-sm shrink-0" aria-hidden />
+        <Txt as="h2" id="canvas-intake" variant="card-title-strong" tone="ink" truncate className="min-w-0 flex-1">
           New issues and pull requests
         </Txt>
         <Link
@@ -53,7 +53,7 @@ export function IntakeEntry({
         </Link>
       </div>
       {sentence !== undefined && (
-        <Txt variant="caption" tone="muted" className="pl-6 text-pretty">
+        <Txt variant="caption" tone="muted" wrap="pretty" className="ml-6">
           {sentence}
         </Txt>
       )}

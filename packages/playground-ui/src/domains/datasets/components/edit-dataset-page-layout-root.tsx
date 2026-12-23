@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Card } from '@/ds/components/Card';
+import { Card, CardContent } from '@/ds/components/Card';
 import { MainHeader } from '@/ds/components/MainHeader';
 import { PageLayout } from '@/ds/components/PageLayout';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
@@ -19,8 +19,8 @@ export function EditDatasetPageLayoutRoot({ breadcrumbs, name, children }: EditD
       <h1 className="sr-only">Edit dataset</h1>
       <div />
       <div className="flex h-full items-center justify-center">
-        <div className="w-full max-w-2xl overflow-y-auto px-4 py-5">
-          <MainHeader className="mb-6 p-0">
+        <div className="w-full max-w-2xl overflow-y-auto">
+          <MainHeader className="mb-6">
             <MainHeader.Column>
               <MainHeader.Title>
                 <IconServer1 /> Edit dataset
@@ -28,7 +28,9 @@ export function EditDatasetPageLayoutRoot({ breadcrumbs, name, children }: EditD
               <MainHeader.Description>{name}</MainHeader.Description>
             </MainHeader.Column>
           </MainHeader>
-          <Card className="p-4">{children}</Card>
+          <Card>
+            <CardContent>{children}</CardContent>
+          </Card>
         </div>
       </div>
     </PageLayout>

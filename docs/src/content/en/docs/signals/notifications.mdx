@@ -35,7 +35,7 @@ const ciAgent = new Agent({
   id: 'ci-agent',
   name: 'CI Agent',
   instructions: 'Triage CI failures and explain what broke.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
 })
 
@@ -95,6 +95,32 @@ Use `dedupeKey` to identify one event that may arrive more than once. Use `coale
 
 Merging only considers records on the same thread, source, kind, agent, and resource that are still pending. The [Notifications reference](/reference/signals/notifications#coalescing-pending-records) documents the fields that merge and their precedence.
 
+### Send an event once
+
+Use `idempotencyKey` when several senders can report the same event, for example two processes that both see a job finish. The send that stores the record first handles it as its delivery policy decides. A later send with the same key on that thread isn't stored or delivered again and returns the stored record with `duplicate: true`:
+
+```typescript
+const result = await agent.sendNotificationSignal(
+  {
+    source: 'jobs',
+    kind: 'job-finished',
+    summary: 'Nightly export finished.',
+    idempotencyKey: 'jobs:nightly-export:2026-12-11:finished',
+  },
+  thread,
+)
+
+if (result.duplicate) {
+  console.log('Already reported', result.record.id, result.record.status)
+}
+```
+
+This holds while the stored record is in any status other than `failed`. A record that ended `failed` is sent again, on a storage adapter that implements `createNotificationOnce()` (see below). The key deduplicates the record, and a failed delivery attempt can still be retried. Keys are unique per thread, so prefix them with your own namespace. You can't combine `idempotencyKey` with `dedupeKey` or `coalesceKey`. `sendNotificationSignal()` throws before storing anything.
+
+The guarantee for sends at the same moment needs a storage adapter that implements it and a unique key on `("threadId", "id")` in the notifications table. The libSQL, PostgreSQL, and MongoDB adapters released with this feature create that key, except on an older table that holds duplicate rows, on an older PostgreSQL table whose owner isn't the store's database role, and on MongoDB with `skipDefaultIndexes: true`. There, as with older adapters, repeated keys are collapsed only when the sends don't race. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record. Sending a `failed` record again needs an adapter that implements `createNotificationOnce()`, and an older adapter returns it as a duplicate. The same happens on a PostgreSQL or libSQL table without the key.
+
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. Only the send that stores the record handles it. When a send throws, the keyed records it had stored but not yet handled are marked `failed`, and a retry with the same key handles them. If the store can't record that either, the record stays `pending` and a retry is a duplicate. If that sender stops before sending it, the record stays `pending` and later sends with the same key are duplicates, as with any notification whose sender stops mid-send.
+
 ## Storage and dispatcher setup
 
 Notification records require a storage adapter with the `notifications` domain: [libSQL](/integrations/databases/libsql), [PostgreSQL](/integrations/databases/postgresql), or [MongoDB](/integrations/databases/mongodb). Without it, `sendNotificationSignal()` throws instead of silently dropping the record.
@@ -141,7 +167,7 @@ export const ciAgent = new Agent({
   id: 'ci-agent',
   name: 'CI Agent',
   instructions: 'Triage CI failures and explain what broke.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
   notifications: {
     deliveryPolicy: {
@@ -226,9 +252,13 @@ export const ciAgent = new Agent({
 })
 ```
 
-The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. Listing and searching mark returned unread records `seen`, including `failed` records so the agent learns delivery gave up. `list` defaults to pending, delivered, and failed records. `search` spans all statuses. `read` only acts on pending and delivered records, so it skips `failed` ones. A record `read` can't deliver, because neither the record nor the calling agent supplies a `resourceId`, stays pending.
+The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. `list`, `search`, and `read` without `id` return oldest-first pages by default. Set `order: 'newest'` to sort by last update instead. Pages mark only returned unread records `seen`. `list` and `read` default to pending, delivered, and failed records. `search` spans all statuses. Summaries leave records unread until the agent views them.
 
-`read` matters after a summary. It delivers the selected records' full contents as notification signals rather than ordinary tool output. The agent sees the context on the thread even though the call returned a short status message.
+Pages default to 20 records. Pass the returned `nextCursor` as `cursor` with the same order and filters to fetch the next page. Changing order requires starting without a cursor. `hasMore` indicates whether another page exists. In newest-first order, concurrent updates can move records ahead of a cursor, so restart without a cursor to check new activity.
+
+The oldest-first default applies to the inbox tool. Direct `listNotifications()` storage calls default to newest-first by `updatedAt`, then ID descending. Pass `order: 'oldest'` for creation-time ordering in storage calls.
+
+Use `read` with a notification `id` to deliver that record's full contents as a notification signal. This works after viewing its page, even though the record is now `seen`. Records with a recorded full delivery aren't delivered again. Dismissed, archived, and discarded records aren't expanded.
 
 ## Agent and client surfaces
 

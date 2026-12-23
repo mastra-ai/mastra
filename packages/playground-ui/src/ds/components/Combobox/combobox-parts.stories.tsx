@@ -462,7 +462,7 @@ export const InDialog: Story = {
             <DialogHeader>
               <DialogTitle>New experiment</DialogTitle>
             </DialogHeader>
-            <DialogBody className="grid gap-4">
+            <DialogBody>
               <Field>
                 <FieldLabel>Target</FieldLabel>
                 <TargetPicker />

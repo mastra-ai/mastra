@@ -44,7 +44,7 @@ export const AgentProfileLibraryStep = ({ agentId }: AgentProfileLibraryStepProp
         className="relative flex h-full w-full flex-col items-center justify-center gap-4 px-4 py-4 text-center"
         data-testid="agent-builder-library-step"
       >
-        <Icon size="lg" className="text-muted-foreground">
+        <Icon size="lg" tone="muted">
           <IconLibrary />
         </Icon>
         {isInLibrary ? (

@@ -34,7 +34,7 @@ const { mastra, controller } = await mountRestrictedAgentControllerOnMastra({
     rootPath: project.workspacePath,
     gitBranch: project.branch,
   },
-  model: openai('__AI_SDK_OPENAI_MODEL_BASE__'),
+  model: openai('__AI_SDK_OPENAI_MODEL__'),
   instructions: 'Work only through the tools and workspace provided by this server.',
   modes: [
     {
@@ -89,111 +89,111 @@ The factory also skips gateway synchronization, local thread locks, model usage 
 
 <PropertiesTable
   content={[
-  {
-    name: 'project',
-    type: 'RestrictedProjectMetadata',
-    description:
-      'Explicit resource id, display name, workspace path, and optional branch. The factory does not verify these values against the host.',
-  },
-  {
-    name: 'model',
-    type: 'RestrictedModel',
-    description: 'Pre-resolved model instance or resolver. Construct the model with host-owned credentials.',
-  },
-  {
-    name: 'instructions',
-    type: 'AgentConfig["instructions"]',
-    description: 'Complete system instructions. Repository and global instruction files are not appended.',
-  },
-  {
-    name: 'modes',
-    type: 'RestrictedMode[]',
-    description:
-      "Explicit controller modes. At least one mode is required. A mode can't define its own `agent`, because it would replace the host model, instructions, and tools.",
-  },
-  {
-    name: 'allowedTools',
-    type: 'string[]',
-    description: 'Global allowlist for host and workspace tools. An empty array creates a tool-free agent.',
-  },
-  {
-    name: 'tools',
-    type: 'RestrictedToolProvider',
-    description: 'Host-supplied non-workspace tools. Entries outside allowedTools are removed.',
-    isOptional: true,
-  },
-  {
-    name: 'workspace',
-    type: 'Workspace',
-    description: 'Host-supplied workspace. The factory has no local workspace fallback.',
-  },
-  {
-    name: 'storage',
-    type: 'MastraCompositeStore',
-    description: 'Host-supplied storage. The factory has no settings-based storage fallback.',
-  },
-  {
-    name: 'memory',
-    type: 'AgentControllerConfig["memory"] | false',
-    description: 'Host-supplied memory, or false to disable memory.',
-  },
-  {
-    name: 'initialState',
-    type: 'Partial<MastraCodeState>',
-    description:
-      'Host-supplied initial state. Values in project take precedence over matching state fields. The factory always sets `yolo` to false, skips global instructions, clears plugin paths, and disables observational memory model selection. Session state can only use the `allow` permission rules set here.',
-    isOptional: true,
-  },
-  {
-    name: 'inputProcessors',
-    type: 'InputProcessor[]',
-    description: 'Trusted host-supplied input processors. No processors are discovered or added by default.',
-    isOptional: true,
-  },
-  {
-    name: 'postToolObserver',
-    type: '(context: ToolAfterHookContext) => void | Promise<void>',
-    description: 'Trusted host callback invoked after tool calls. It cannot add or replace tools.',
-    isOptional: true,
-  },
-  {
-    name: 'pubsub',
-    type: 'PubSub',
-    description: 'Host-supplied event transport.',
-    isOptional: true,
-  },
-  {
-    name: 'idGenerator',
-    type: 'AgentControllerConfig["idGenerator"]',
-    description: 'Host-supplied identifier generator for controller resources.',
-    isOptional: true,
-  },
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'Existing Mastra instance to mount onto. When omitted, the function creates one.',
-    isOptional: true,
-  },
-  {
-    name: 'controllerId',
-    type: 'string',
-    description: 'Registration key for the controller. Defaults to the controller id.',
-    isOptional: true,
-  },
-  {
-    name: 'buildApiRoutes',
-    type: '(deps: { controller: AgentController }) => ApiRoute[]',
-    description: 'Builds explicit server API routes from the restricted controller. Ignored when `mastra` is provided.',
-    isOptional: true,
-  },
-  {
-    name: 'buildServerConfig',
-    type: '(deps: { controller: AgentController }) => ServerConfig',
-    description:
-      'Builds additional server configuration from the restricted controller. Ignored when `mastra` is provided.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'project',
+      type: 'RestrictedProjectMetadata',
+      description:
+        'Explicit resource id, display name, workspace path, and optional branch. The factory does not verify these values against the host.',
+    },
+    {
+      name: 'model',
+      type: 'RestrictedModel',
+      description: 'Pre-resolved model instance or resolver. Construct the model with host-owned credentials.',
+    },
+    {
+      name: 'instructions',
+      type: 'AgentConfig["instructions"]',
+      description: 'Complete system instructions. Repository and global instruction files are not appended.',
+    },
+    {
+      name: 'modes',
+      type: 'RestrictedMode[]',
+      description:
+        "Explicit controller modes. At least one mode is required. A mode can't define its own `agent`, because it would replace the host model, instructions, and tools.",
+    },
+    {
+      name: 'allowedTools',
+      type: 'string[]',
+      description: 'Global allowlist for host and workspace tools. An empty array creates a tool-free agent.',
+    },
+    {
+      name: 'tools',
+      type: 'RestrictedToolProvider',
+      description: 'Host-supplied non-workspace tools. Entries outside allowedTools are removed.',
+      isOptional: true,
+    },
+    {
+      name: 'workspace',
+      type: 'Workspace',
+      description: 'Host-supplied workspace. The factory has no local workspace fallback.',
+    },
+    {
+      name: 'storage',
+      type: 'MastraCompositeStore',
+      description: 'Host-supplied storage. The factory has no settings-based storage fallback.',
+    },
+    {
+      name: 'memory',
+      type: 'AgentControllerConfig["memory"] | false',
+      description: 'Host-supplied memory, or false to disable memory.',
+    },
+    {
+      name: 'initialState',
+      type: 'Partial<MastraCodeState>',
+      description:
+        'Host-supplied initial state. Values in project take precedence over matching state fields. The factory always sets `yolo` to false, skips global instructions, clears plugin paths, and disables observational memory model selection. Session state can only use the `allow` permission rules set here.',
+      isOptional: true,
+    },
+    {
+      name: 'inputProcessors',
+      type: 'InputProcessor[]',
+      description: 'Trusted host-supplied input processors. No processors are discovered or added by default.',
+      isOptional: true,
+    },
+    {
+      name: 'postToolObserver',
+      type: '(context: ToolAfterHookContext) => void | Promise<void>',
+      description: 'Trusted host callback invoked after tool calls. It cannot add or replace tools.',
+      isOptional: true,
+    },
+    {
+      name: 'pubsub',
+      type: 'PubSub',
+      description: 'Host-supplied event transport.',
+      isOptional: true,
+    },
+    {
+      name: 'idGenerator',
+      type: 'AgentControllerConfig["idGenerator"]',
+      description: 'Host-supplied identifier generator for controller resources.',
+      isOptional: true,
+    },
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'Existing Mastra instance to mount onto. When omitted, the function creates one.',
+      isOptional: true,
+    },
+    {
+      name: 'controllerId',
+      type: 'string',
+      description: 'Registration key for the controller. Defaults to the controller id.',
+      isOptional: true,
+    },
+    {
+      name: 'buildApiRoutes',
+      type: '(deps: { controller: AgentController }) => ApiRoute[]',
+      description: 'Builds explicit server API routes from the restricted controller. Ignored when `mastra` is provided.',
+      isOptional: true,
+    },
+    {
+      name: 'buildServerConfig',
+      type: "(deps: { controller: AgentController }) => Omit<ServerConfig, 'apiRoutes'>",
+      description:
+        'Builds additional server configuration from the restricted controller. Ignored when `mastra` is provided.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns

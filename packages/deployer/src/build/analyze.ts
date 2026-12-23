@@ -415,7 +415,7 @@ export async function analyzeBundle(
     isDev?: boolean;
     bundlerOptions?: Pick<
       InternalBundlerOptions,
-      'externals' | 'externalsPreset' | 'enableSourcemap' | 'dynamicPackages' | 'alias'
+      'externals' | 'externalsPreset' | 'enableSourcemap' | 'dynamicPackages' | 'transpilePackages' | 'alias'
     > | null;
     env?: Record<string, string>;
     /**
@@ -449,6 +449,10 @@ export async function analyzeBundle(
     bundlerOptions?.externalsPreset,
   );
   const userDynamicPackages = bundlerOptions?.dynamicPackages ?? [];
+  const transpilePackages = bundlerOptions?.transpilePackages ?? [];
+  // Listed packages are bundled even when every other non-workspace dependency stays external,
+  // because Node can't load the TypeScript they ship from node_modules (#19380).
+  const isTranspilePackage = (dep: string) => transpilePackages.some(pkg => isDependencyPartOfPackage(dep, pkg));
 
   let index = 0;
   const depsToOptimize = new Map<string, DependencyMetadata>();
@@ -499,7 +503,7 @@ export async function analyzeBundle(
     // Merge dependencies from each entry (main, tools, etc.)
     for (const [dep, metadata] of analyzeResult.dependencies.entries()) {
       const isPartOfExternals = mergedExternals.some(external => isDependencyPartOfPackage(dep, external));
-      if (isPartOfExternals || (externalsPreset && !metadata.isWorkspace)) {
+      if (isPartOfExternals || (externalsPreset && !metadata.isWorkspace && !isTranspilePackage(dep))) {
         // Add all packages coming from src/mastra with their version info
         const pkgName = getPackageName(dep);
         if (pkgName) {
@@ -543,7 +547,7 @@ export async function analyzeBundle(
    */
   if (isDev || externalsPreset) {
     for (const [dep, metadata] of depsToOptimize.entries()) {
-      if (!metadata.isWorkspace) {
+      if (!metadata.isWorkspace && !isTranspilePackage(dep)) {
         depsToOptimize.delete(dep);
       }
     }
@@ -558,6 +562,7 @@ export async function analyzeBundle(
       externalsPreset,
       mergedExternals,
       isDev,
+      transpilePackages,
       alias: bundlerOptions?.alias,
     },
     projectRoot,
@@ -572,6 +577,8 @@ export async function analyzeBundle(
   const relativeWorkspaceFolderPaths = Array.from(workspaceMap.values()).map(pkgInfo =>
     slash(relative(workspaceRoot || projectRoot, pkgInfo.location)),
   );
+
+  const outputFileNames = new Set(output.map(o => o.fileName));
 
   for (const o of output) {
     if (o.type === 'asset') {
@@ -594,8 +601,8 @@ export async function analyzeBundle(
         continue;
       }
 
-      // Do not include workspace packages
-      if (relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
+      // Do not include workspace packages, or chunks emitted next to a transpiled package (`<pkg>/node_modules/.cache`)
+      if (outputFileNames.has(i) || relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
         continue;
       }
 

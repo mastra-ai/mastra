@@ -64,7 +64,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
           <DataList.TopCell>Name</DataList.TopCell>
         )}
         <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" className="text-center" />
+        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" align="center" />
         <DataList.TopCellSmart
           long="Input Step"
           short={
@@ -73,7 +73,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains input step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Step"
@@ -83,7 +83,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Stream"
@@ -93,7 +93,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output stream phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Result"
@@ -103,14 +103,19 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output result phase"
-          className="text-center"
+          align="center"
         />
         {onSortChange ? (
-          <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+          <DataList.SortableTopCell
+            sortKey="agents"
+            sort={sortFor('agents')}
+            onSortChange={onSortChange}
+            align="center"
+          >
             Used by
           </DataList.SortableTopCell>
         ) : (
-          <DataList.TopCellSmart short="Used by" long="Used by Agents" className="text-center" />
+          <DataList.TopCellSmart short="Used by" long="Used by Agents" align="center" />
         )}
       </DataList.Top>
 
@@ -131,11 +136,11 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             <DataList.NameCell>{name}</DataList.NameCell>
             <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
             {phaseKeys.map(key => (
-              <DataList.TextCell key={key} className="text-center">
+              <DataList.TextCell key={key} align="center">
                 {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
               </DataList.TextCell>
             ))}
-            <DataList.TextCell className="text-center">{agentsCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
           </DataList.RowLink>
         );
       })}

@@ -131,54 +131,56 @@ export function SchemaConfigSection({
     <Collapsible open={isOpen} onOpenChange={setIsOpen}>
       <SchemaConfigSectionTrigger />
 
-      <CollapsibleContent className="space-y-4 pt-4">
-        <Notice variant="info" title="JSON Schema Format">
-          <Notice.Message>
-            Schemas use{' '}
-            <a
-              href="https://json-schema.org/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-info-indicator"
-            >
-              JSON Schema
-            </a>{' '}
-            for validation and type checking.
-          </Notice.Message>
-        </Notice>
+      <CollapsibleContent gap="blocks">
+        <div className="flex flex-col gap-4">
+          <Notice variant="info" title="JSON Schema Format">
+            <Notice.Message>
+              Schemas use{' '}
+              <a
+                href="https://json-schema.org/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:text-info-indicator"
+              >
+                JSON Schema
+              </a>{' '}
+              for validation and type checking.
+            </Notice.Message>
+          </Notice>
 
-        <SchemaSourcePicker
-          source={source}
-          importFrom={importFrom}
-          workflows={workflows}
-          onLoadWorkflowSchema={onLoadWorkflowSchema}
-          onImport={importSchemas}
-          onStartImport={startImport}
-          disabled={disabled}
-        />
+          <SchemaSourcePicker
+            source={source}
+            importFrom={importFrom}
+            workflows={workflows}
+            onLoadWorkflowSchema={onLoadWorkflowSchema}
+            onImport={importSchemas}
+            onStartImport={startImport}
+            disabled={disabled}
+          />
 
-        <SchemaField
-          label="Input Schema"
-          value={value.inputSchema}
-          onChange={inputSchema => onChange(current => ({ ...current, inputSchema }))}
-          sourceSchema={offered && toSchemaValue(offered.inputSchema)}
-          autoPopulate={offered !== undefined}
-        />
+          <SchemaField
+            label="Input Schema"
+            value={value.inputSchema}
+            onChange={inputSchema => onChange(current => ({ ...current, inputSchema }))}
+            sourceSchema={offered && toSchemaValue(offered.inputSchema)}
+            autoPopulate={offered !== undefined}
+          />
 
-        <SchemaField
-          label="Ground Truth Schema"
-          value={value.outputSchema}
-          onChange={outputSchema => onChange(current => ({ ...current, outputSchema }))}
-          sourceSchema={offered && toSchemaValue(offered.outputSchema)}
-          autoPopulate={offered !== undefined}
-        />
+          <SchemaField
+            label="Ground Truth Schema"
+            value={value.outputSchema}
+            onChange={outputSchema => onChange(current => ({ ...current, outputSchema }))}
+            sourceSchema={offered && toSchemaValue(offered.outputSchema)}
+            autoPopulate={offered !== undefined}
+          />
 
-        <SchemaField
-          label="Request Context Schema"
-          value={value.requestContextSchema}
-          onChange={requestContextSchema => onChange(current => ({ ...current, requestContextSchema }))}
-          autoPopulate={false}
-        />
+          <SchemaField
+            label="Request Context Schema"
+            value={value.requestContextSchema}
+            onChange={requestContextSchema => onChange(current => ({ ...current, requestContextSchema }))}
+            autoPopulate={false}
+          />
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );

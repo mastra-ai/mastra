@@ -24,7 +24,7 @@ export function ScoresTools({ onEntityChange, onReset, selectedEntity, entityOpt
         }}
         disabled={isLoading}
       >
-        <SelectTrigger aria-label="Filter by entity" size="sm" className="w-auto whitespace-nowrap">
+        <SelectTrigger aria-label="Filter by entity" size="sm" className="w-auto">
           <SelectValue placeholder="Select" />
         </SelectTrigger>
         <SelectContent>

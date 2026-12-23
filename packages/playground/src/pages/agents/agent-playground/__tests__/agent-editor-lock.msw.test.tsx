@@ -8,7 +8,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import AgentPlayground from '..';
+import AgentPlayground from '../index';
 import {
   AGENT_ID,
   DRAFT_VERSION_ID,

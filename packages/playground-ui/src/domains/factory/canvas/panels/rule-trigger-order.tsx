@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import type { RuleOrderLine, RuleTargetBoard } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
@@ -54,10 +54,12 @@ export function TriggerOrder({
         {label}
       </Txt>
       {after.length > 0 && (
-        <Txt as="p" variant="caption" tone="muted" className="flex items-center gap-1.5">
-          <IconArrowCornerDownRight className="size-icon-xs shrink-0" aria-hidden />
-          After {listed(after)}
-        </Txt>
+        <p className="flex items-center gap-1.5">
+          <IconArrowCornerDownRight tone="muted" className="size-icon-xs shrink-0" aria-hidden />
+          <Txt as="span" variant="caption" tone="muted">
+            After {listed(after)}
+          </Txt>
+        </p>
       )}
       <ol className="flex flex-col">
         {lines.map((line, index) => {
@@ -69,33 +71,31 @@ export function TriggerOrder({
           const where = away ?? board;
           const stage = target.phaseKey ?? where.initialPhase;
           const phase = where.phases.find(candidate => candidate.id === stage);
-          const kind = phase?.kind;
           const content = (
             <>
-              <Txt as="span" variant="caption" tone="muted" className="w-3 shrink-0 tabular-nums">
+              <Txt as="span" variant="caption" tone="muted" numeric className="w-3 shrink-0">
                 {line.rank}
               </Txt>
               <Txt
                 as="span"
                 variant={current ? 'label' : 'body-sm'}
                 tone={current ? undefined : 'muted'}
-                className="min-w-0 flex-1 truncate text-left"
+                truncate
+                align="start"
+                className="min-w-0 flex-1"
               >
                 {line.label}
               </Txt>
-              <Txt as="span" variant="caption" tone="muted" className="flex min-w-0 shrink items-center gap-1">
+              <span className="flex min-w-0 shrink items-center gap-1.5">
                 {away ? (
-                  <>
-                    <IconArrowUpRight className="size-icon-xs shrink-0" aria-hidden />
-                    <span className="truncate">{away.name}</span>
-                  </>
+                  <IconArrowUpRight tone="muted" className="size-icon-xs shrink-0" aria-hidden />
                 ) : (
-                  <>
-                    {kind && <BoardStageIcon stage={stage} kind={phaseIconKind(where.id, kind)} decorative />}
-                    <span className="truncate">{phase?.name ?? stage}</span>
-                  </>
+                  phase && <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
                 )}
-              </Txt>
+                <Txt as="span" variant="caption" tone="muted" truncate>
+                  {away ? away.name : (phase?.name ?? stage)}
+                </Txt>
+              </span>
             </>
           );
           return (
@@ -146,10 +146,12 @@ export function TriggerOrder({
       {(fallback || canEdit) && (
         <div className="flex min-h-7.5 items-center gap-2 px-2">
           {fallback && (
-            <Txt as="p" variant="caption" tone="muted" className="flex min-w-0 flex-1 items-center gap-1.5">
-              <IconArrowCornerDownRight className="size-icon-xs shrink-0" aria-hidden />
-              <span className="truncate">{fallback}</span>
-            </Txt>
+            <p className="flex min-w-0 flex-1 items-center gap-1.5">
+              <IconArrowCornerDownRight tone="muted" className="size-icon-xs shrink-0" aria-hidden />
+              <Txt as="span" variant="caption" tone="muted" truncate>
+                {fallback}
+              </Txt>
+            </p>
           )}
           {canEdit && (
             <Button

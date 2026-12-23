@@ -1,9 +1,13 @@
 @layer properties, theme, base, components, utilities;
 
-/* Utilities can override this default with absolute/fixed positioning. */
+/* The fill covers its nearest positioned ancestor, so a band or a card header only
+ * needs `relative` (and its own size) to show it. It used to sit in place at no size,
+ * which drew nothing unless every caller remembered `absolute inset-0`. Utilities can
+ * still override it. */
 @layer components {
   [data-grain-tone] {
-    position: relative;
+    position: absolute;
+    inset: 0;
   }
 }
 

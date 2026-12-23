@@ -54,7 +54,7 @@ export async function moveCardToBoard({
   // Planning moved to the `work` context still hold their planner under `plan`.
   const movable = item.stages.every(currentStage => {
     if (current.phases[currentStage]?.kind === 'terminal') return false;
-    const role = current.roleForPhase(currentStage);
+    const role = current.contextForPhase(currentStage);
     if (holdsLegacyPlanner(currentBoard, currentStage, item.sessions)) return false;
     return role === undefined || item.sessions[role] === undefined;
   });

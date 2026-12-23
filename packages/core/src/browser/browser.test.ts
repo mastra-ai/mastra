@@ -127,6 +127,54 @@ describe('killProcessGroup', () => {
   });
 });
 
+describe('MastraBrowser.createErrorFromException', () => {
+  class TestBrowser extends MastraBrowser {
+    readonly id = 'test';
+    readonly name = 'Test';
+    readonly provider = 'test';
+    protected async doLaunch() {}
+    protected async doClose() {}
+    protected async getActivePage() {
+      return null;
+    }
+    protected getBrowserStateForThread() {
+      return null;
+    }
+    getTools() {
+      return {};
+    }
+    classifySnapshotError(message: string) {
+      return this.createErrorFromException(new Error(message), 'Snapshot');
+    }
+  }
+
+  it.each([
+    'page.evaluate: Execution context was destroyed, most likely because of a navigation',
+    'Protocol error (Runtime.callFunctionOn): Cannot find context with specified id',
+  ])('offers a snapshot retry without disconnecting the browser for %s', message => {
+    const browser = new TestBrowser({ headless: true });
+    const onDisconnect = vi.spyOn(browser, 'handleBrowserDisconnected');
+
+    expect(browser.classifySnapshotError(message)).toMatchObject({
+      success: false,
+      code: 'navigation_interrupted',
+      canRetry: true,
+      message: expect.stringContaining('Snapshot'),
+      recoveryHint: 'Retry once the page has settled. If the operation used element refs, take a fresh snapshot first.',
+    });
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Target closed', 'browser_closed', false],
+    ['Timeout 30000ms exceeded', 'timeout', true],
+    ['Unexpected browser failure', 'browser_error', false],
+  ])('preserves the classification for %s', (message, code, canRetry) => {
+    const browser = new TestBrowser({ headless: true });
+    expect(browser.classifySnapshotError(message)).toMatchObject({ code, canRetry });
+  });
+});
+
 describe('MastraBrowser retire', () => {
   class ClosableBrowser extends MastraBrowser {
     readonly id = 'closable';

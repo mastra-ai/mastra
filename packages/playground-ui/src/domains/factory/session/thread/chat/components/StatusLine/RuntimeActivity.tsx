@@ -4,10 +4,9 @@ import type { OMWorkByBudget } from '../../services/om';
 import { omWork } from '../../services/om';
 import { agentGlyph } from '@/ds/components/AgentIndicator';
 import { Shimmer } from '@/ds/components/Shimmer';
+import { Icon } from '@/ds/icons/Icon';
 
 const MemoryGlyph = agentGlyph('memory');
-
-const statusItem = 'inline-flex items-center gap-1 text-muted-foreground [&_svg]:text-subtle-foreground';
 
 function holdingLabel({ messages, observations }: OMWorkByBudget): string | undefined {
   if (messages === 'blocking') return 'saving memory';
@@ -22,11 +21,14 @@ export function RuntimeActivity() {
   return (
     <>
       {label && (
-        <span className={statusItem}>
-          <MemoryGlyph size={13} /> <Shimmer>{label}</Shimmer>
+        <span className="inline-flex items-center gap-1">
+          <Icon size="xs" tone="faint">
+            <MemoryGlyph />
+          </Icon>
+          <Shimmer>{label}</Shimmer>
         </span>
       )}
-      {runtime.tokensPerSec > 0 && <span className={statusItem}>{runtime.tokensPerSec} tok/s</span>}
+      {runtime.tokensPerSec > 0 && <span>{runtime.tokensPerSec} tok/s</span>}
     </>
   );
 }

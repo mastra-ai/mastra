@@ -56,6 +56,8 @@ const MASTRA_CODE_LEAVE = 'Ctrl+\\ navigation';
 const EDITOR_THREAD_LEAVE = 'Ctrl+\\ back to the thread';
 /** Every footer ends with these, so they are where the eye expects them from any section. */
 const GLOBAL_KEYS = 'Ctrl+K go to · Ctrl+Q quit';
+/** Footer hints that never give way to a narrow terminal: the ways to leave where you are. */
+const KEPT_HINTS = [GLOBAL_KEYS, EDITOR_LEAVE, MASTRA_CODE_LEAVE, 'Esc close'];
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -130,6 +132,11 @@ export interface ProjectWorkspaceHandlers {
 export class ProjectWorkspace extends Screen {
   /** Shown in the footer while a guarded action waits for confirmation. */
   notice?: string;
+  /**
+   * Set while `notice` asks for a key, such as a guarded action's confirmation. It then shows
+   * whole, since it names its own keys; any other notice is shortened before Go to and Quit drop.
+   */
+  prompting = false;
   #domain: DomainId = 'mastra-code';
   #focus: Focus = 'content';
   /** Index into `railEntries` the rail cursor sits on while the sections part has focus. */
@@ -859,7 +866,7 @@ export class ProjectWorkspace extends Screen {
       return `Ctrl+A agents · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#threadEditor()) return `${EDITOR_THREAD_LEAVE} · Ctrl+Q quit`;
     if (this.#domain === 'agents' && this.#agentId)
-      return `Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure · Ctrl+F files · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
+      return `Tab threads · Ctrl+N new thread · Ctrl+O sandbox · Ctrl+T schedules · Ctrl+E configure · Ctrl+A agents · Esc navigation · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents' && this.#agentTabs?.tab === 'fleet')
       return `←→ tabs · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
     if (this.#domain === 'agents') return `←→ tabs · Esc navigation · Ctrl+R refresh · ${GLOBAL_KEYS}`;
@@ -871,15 +878,41 @@ export class ProjectWorkspace extends Screen {
     return `${this.#mastraCode.startable ? 'Enter start Mastra Code · ' : ''}${EDITOR_OPEN} · Ctrl+D diff · Esc navigation · ${GLOBAL_KEYS}`;
   }
 
+  /**
+   * The notice and hints that fit the footer in `width` columns. Hints drop from the end of the
+   * section's own keys first, so Go to, Quit and the way back from Mastra Code or Neovim always show;
+   * a notice too long for what is left is shortened rather than pushing those off the line, unless
+   * it is a prompt (`prompting`).
+   */
+  #fittedFooter(width: number): { notice?: string; hints: string } {
+    const room = width - 2;
+    const full = this.notice || this.#localNotice;
+    const notice = full ? safeText(full) : '';
+    const beside = (hints: string) => room - visibleWidth(hints) - visibleWidth(' · ');
+    const parts = this.#hints().split(' · ');
+    const kept = (part: string) => KEPT_HINTS.some(hint => part === hint || hint.split(' · ').includes(part));
+    while (visibleWidth(parts.join(' · ')) > room - (notice ? visibleWidth(`${notice} · `) : 0)) {
+      const drop = parts.findLastIndex(part => !kept(part));
+      if (drop < 0) break;
+      parts.splice(drop, 1);
+    }
+    const hints = parts.join(' · ');
+    if (!notice || this.prompting) return { notice: notice || undefined, hints };
+    const left = beside(hints);
+    if (visibleWidth(notice) <= left) return { notice, hints };
+    // Too little room to say anything readable: the keys matter more than a cut-off notice.
+    if (left < 8) return { hints };
+    return { notice: fitLine(notice, left), hints };
+  }
+
   /** A press on the footer's way into or back from Neovim; `col` is 1-based. */
-  #footerToggle(col: number): boolean {
+  #footerToggle(col: number, width: number): boolean {
     if (this.#domain !== 'mastra-code' || this.#focus !== 'content') return false;
     const label = this.#editing ? EDITOR_LEAVE : EDITOR_OPEN;
-    const hints = this.#hints();
+    const { notice, hints } = this.#fittedFooter(width);
     const at = hints.indexOf(label);
     if (at < 0) return false;
-    const notice = this.notice || this.#localNotice;
-    const start = 2 + (notice ? visibleWidth(`${safeText(notice)} · `) : 0) + visibleWidth(hints.slice(0, at));
+    const start = 2 + (notice ? visibleWidth(`${notice} · `) : 0) + visibleWidth(hints.slice(0, at));
     if (col < start || col >= start + visibleWidth(label)) return false;
     this.#showEditor(!this.#editing);
     return true;
@@ -888,7 +921,8 @@ export class ProjectWorkspace extends Screen {
   /** Routes a mouse event using the last render's geometry. Rows and columns are 1-based. */
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
-    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
+    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col, width))
+      return;
     const terminal =
       this.#domain === 'mastra-code' ? (this.#editing ? this.#editor : this.#mastraCode) : this.#threadEditor();
     if (terminal && event.col > railWidth(width)) {
@@ -1031,10 +1065,11 @@ export class ProjectWorkspace extends Screen {
       ],
       bodyHeight,
     );
+    const fitted = this.#fittedFooter(width);
     return [
       ...header(theme, width, this.projectName, `${scopeLabel(this.#scope)}${environmentContext}`),
       ...body,
-      footer(theme, width, this.#hints(), this.notice || this.#localNotice),
+      footer(theme, width, fitted.hints, fitted.notice),
     ];
   }
 

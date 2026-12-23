@@ -14,6 +14,7 @@ export const TABLE_INDEX_MAP: Record<string, Array<{ name: string; fields: strin
     { name: 'by_thread_created', fields: ['thread_id', 'createdAt'] },
     { name: 'by_thread', fields: ['thread_id'] },
     { name: 'by_resource', fields: ['resourceId'] },
+    { name: 'by_resource_created', fields: ['resourceId', 'createdAt'] },
     { name: 'by_record_id', fields: ['id'] },
   ],
   mastra_threads: [

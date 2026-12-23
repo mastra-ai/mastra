@@ -34,7 +34,7 @@ export function ExperimentRunProgress({ experiment }: ExperimentRunProgressProps
       descriptionSlot={
         <span className="flex flex-col items-center gap-1">
           <span>{isQueued ? QUEUED_MESSAGE : <RotatingText messages={RUNNING_MESSAGES} />}</span>
-          <Metadata className="justify-center tabular-nums">
+          <Metadata align="center" numeric>
             <Metadata.Item>
               {finishedCount} / {totalItems} {noun} finished
             </Metadata.Item>

@@ -36,7 +36,7 @@ A subagent's `config.ts` must set a non-empty `description`. The parent model re
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   description: 'Researches a topic and returns cited findings.',
 })
 ```
@@ -99,7 +99,7 @@ src/mastra/agents/
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -113,7 +113,7 @@ Delegate fact gathering to `researcher`. Delegate final drafting to `writer`.
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   description: 'Use to gather facts, sources, and concise research notes for a topic.',
 })
 ```
@@ -122,7 +122,7 @@ export default agentConfig({
 import { agentConfig } from '@mastra/core/agent'
 
 export default agentConfig({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   description: 'Use to turn research notes into a structured draft.',
 })
 ```

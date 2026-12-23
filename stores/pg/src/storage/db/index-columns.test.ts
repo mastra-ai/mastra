@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { TABLE_THREADS } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresStore } from '..';
 import { PoolAdapter } from '../client';
+import { PostgresStore } from '../index';
 import { PgDB, generateIndexSQL } from './index';
 
 const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';

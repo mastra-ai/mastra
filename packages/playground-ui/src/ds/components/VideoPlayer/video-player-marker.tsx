@@ -40,7 +40,6 @@ export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPla
         render={
           <button
             type="button"
-            tabIndex={-1}
             data-slot="video-player-marker"
             data-time={time}
             style={{ left: `${position}%` }}

@@ -2,7 +2,6 @@ import { TraceMessagesSkeleton } from './trace-messages-skeleton';
 import { TraceSpanTreeSkeleton } from './trace-span-tree-skeleton';
 import { Card } from '@/ds/components/Card';
 import { Skeleton } from '@/ds/components/Skeleton';
-import { controlSizeClasses } from '@/ds/primitives/control-size';
 import { cn } from '@/lib/utils';
 
 const ROWS = [0, 1, 2];
@@ -34,14 +33,15 @@ export function ThreadViewSkeleton({ withFeedback = false }: ThreadViewSkeletonP
             <div className="flex min-w-0 items-center gap-3 py-3 pl-4">
               <span className="h-px flex-1 bg-border" />
               <div className="flex shrink-0 items-center gap-2">
-                <Skeleton className={cn('w-26 rounded-md', controlSizeClasses.sm)} />
+                <Skeleton shape="pill" className="h-control-sm w-26" />
                 <span className="h-4 w-px bg-border" />
                 <div className="flex items-center gap-0.5">
                   {tabWidths.map(width => (
                     <Skeleton
                       key={width}
                       data-slot="thread-tab-skeleton"
-                      className={cn('rounded-full', controlSizeClasses.sm, width)}
+                      shape="pill"
+                      className={cn('h-control-sm', width)}
                     />
                   ))}
                 </div>
@@ -56,7 +56,7 @@ export function ThreadViewSkeleton({ withFeedback = false }: ThreadViewSkeletonP
             <div data-slot="thread-messages-skeleton" className="min-w-0 px-4">
               <TraceMessagesSkeleton delayed={false} />
             </div>
-            <Card elevation="raised" className="mx-4 h-0 min-h-full min-w-0 overflow-hidden">
+            <Card elevation="raised" clip className="mx-4 h-0 min-h-full min-w-0">
               <div className="px-4 pt-2 pb-4">
                 <TraceSpanTreeSkeleton />
               </div>

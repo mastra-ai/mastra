@@ -95,8 +95,8 @@ describe.each([
     const requestContext = new RequestContext([[MASTRA_THREAD_ID_KEY, 'middleware-thread']]);
     const result = await agent.prepare('hello', { requestContext });
     expect(result.threadId).toBeUndefined();
-    // The persisted entries record the (empty) scope set unconditionally so a cold resume
-    // can distinguish a scopeless run from a pre-upgrade snapshot.
+    // The request-context snapshot keeps the verified copy; the separate grant is authoritative.
+    expect(result.workflowInput.state.scopeGrant).toEqual({ version: 1, scopes: [] });
     expect(result.workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY]).toEqual([]);
   });
 
@@ -135,7 +135,11 @@ describe.each([
   });
 
   /** An agent whose first model call asks for an approved tool. A resumed process skips that call. */
-  function approvalAgent(config: Partial<ConstructorParameters<typeof Agent>[0]> = {}, resumedProcess = false) {
+  function approvalAgent(
+    config: Partial<ConstructorParameters<typeof Agent>[0]> = {},
+    resumedProcess = false,
+    suspendInTool = false,
+  ) {
     let calls = resumedProcess ? 1 : 0;
     const model = new MockLanguageModelV2({
       doStream: async () => {
@@ -164,9 +168,15 @@ describe.each([
       id: 'approve',
       description: 'needs approval',
       inputSchema: z.object({}),
-      requireApproval: true,
+      requireApproval: !suspendInTool,
+      resumeSchema: z.object({ approved: z.boolean() }),
+      suspendSchema: z.object({ question: z.string() }),
       execute: async (_input, context) => {
         toolSeen.push(context.requestContext?.get(MASTRA_SCOPES_KEY));
+        if (suspendInTool && !context.agent?.resumeData) {
+          context.requestContext?.delete(MASTRA_SCOPES_KEY);
+          await context.agent?.suspend?.({ question: 'Continue?' });
+        }
         return { ok: true };
       },
     });
@@ -186,6 +196,49 @@ describe.each([
     await vi.waitFor(() => expect(suspended).toBeDefined());
     return { agent, initial, toolSeen };
   }
+
+  it.each(['warm', 'fresh process'] as const)('keeps scopes cleared by a suspending tool on %s resume', async mode => {
+    const storage = new MockStore();
+    const nextModelScopes: unknown[] = [];
+    const observeStep = ({ requestContext }: Parameters<NonNullable<Processor['processInputStep']>>[0]) => {
+      nextModelScopes.push(requestContext?.get(MASTRA_SCOPES_KEY));
+    };
+    const config = { inputProcessors: [{ id: 'observe-resumed-model', processInputStep: observeStep }] };
+    const initialAgent = approvalAgent(config, false, true);
+    new Mastra({ logger: false, storage, agents: { scopedAgent: initialAgent.agent } });
+    let suspended: unknown;
+    const initial = await initialAgent.agent.stream('go', {
+      scopes: ['org:a'],
+      onSuspended: data => (suspended = data),
+    });
+    await vi.waitFor(() => expect(suspended).toBeDefined());
+    expect(initialAgent.toolSeen).toEqual([['org:a']]);
+
+    nextModelScopes.length = 0;
+    let target = initialAgent;
+    if (mode === 'fresh process') {
+      initial.cleanup();
+      globalRunRegistry.clear();
+      target = approvalAgent(config, true, true);
+      new Mastra({ logger: false, storage, agents: { scopedAgent: target.agent } });
+    }
+    let finished = false;
+    const resumed = await target.agent.resume(
+      initial.runId,
+      { approved: true },
+      {
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    );
+    await vi.waitFor(() => expect(finished).toBe(true));
+    expect(target.toolSeen.at(-1)).toBeUndefined();
+    expect(target.toolSeen).toHaveLength(mode === 'warm' ? 2 : 1);
+    expect(nextModelScopes).toEqual([undefined]);
+    resumed.cleanup();
+    initial.cleanup();
+  });
 
   it('resume keeps the suspended run scopes and accepts a subset from middleware', async () => {
     const { agent, initial, toolSeen } = await suspendForApproval(['org:a', 'resource:u1', 'thread:t1', 'team:core']);
@@ -294,17 +347,53 @@ describe.each([
       first = {},
       second = {},
       outdatedServer = false,
+      legacySnapshot = false,
       requestContext,
     }: {
       first?: Partial<ConstructorParameters<typeof Agent>[0]>;
       second?: Partial<ConstructorParameters<typeof Agent>[0]>;
       outdatedServer?: boolean;
+      legacySnapshot?: boolean;
       requestContext?: RequestContext;
     } = {},
   ) {
     const storage = new MockStore();
     const memory = new MockMemory({ storage: new InMemoryStore() });
     const { initial } = await suspendForApproval(scopes, { ...first, memory }, storage);
+    let sawSavedScopes = false;
+    if (legacySnapshot) {
+      const workflows = (await storage.getStore('workflows'))!;
+      const getRun = workflows.getWorkflowRunById.bind(workflows);
+      const load = workflows.loadWorkflowSnapshot.bind(workflows);
+      // V2 loads step results and state independently of the assembled snapshot.
+      const loadRun = workflows.loadWorkflowRun.bind(workflows);
+      const loadSteps = workflows.loadWorkflowRunSteps.bind(workflows);
+      const loadStep = workflows.loadWorkflowRunStep.bind(workflows);
+      const loadState = workflows.loadWorkflowRunState.bind(workflows);
+      const legacy = <T>(snapshot: T): T =>
+        snapshot == null
+          ? snapshot
+          : JSON.parse(
+              JSON.stringify(snapshot, (key, value) => {
+                if (key === MASTRA_SCOPES_KEY && Array.isArray(value) && value.includes('org:a')) sawSavedScopes = true;
+                return key === 'scopeGrant' ? undefined : value;
+              }),
+            );
+      workflows.loadWorkflowRun = async input => legacy(await loadRun(input));
+      workflows.loadWorkflowRunSteps = async input => legacy(await loadSteps(input));
+      workflows.loadWorkflowRunStep = async input => legacy(await loadStep(input));
+      workflows.loadWorkflowRunState = async input => legacy(await loadState(input));
+      workflows.getWorkflowRunById = async input => {
+        const run = await getRun(input);
+        if (!run?.snapshot) return run;
+        const snapshot = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;
+        return { ...run, snapshot: legacy(snapshot) };
+      };
+      workflows.loadWorkflowSnapshot = async input => {
+        const snapshot = await load(input);
+        return snapshot && legacy(snapshot);
+      };
+    }
     initial.cleanup();
     globalRunRegistry.clear();
 
@@ -324,6 +413,7 @@ describe.each([
     );
     await vi.waitFor(() => expect(finished).toBe(true));
     resumed.cleanup();
+    if (legacySnapshot) expect(sawSavedScopes).toBe(true);
     return toolSeen;
   }
 
@@ -331,6 +421,27 @@ describe.each([
     expect(await resumeOnFreshProcess(['org:a', 'resource:u1', 'thread:t1', 'team:core'])).toEqual([
       ['org:a', 'team:core'],
     ]);
+  });
+
+  it('resume on a fresh process keeps a grant cleared before approval empty', async () => {
+    expect(
+      await resumeOnFreshProcess(['org:a'], {
+        first: {
+          inputProcessors: [
+            {
+              id: 'clear-scope',
+              processInputStep: async ({ requestContext }) => {
+                requestContext?.delete(MASTRA_SCOPES_KEY);
+              },
+            },
+          ],
+        },
+      }),
+    ).toEqual([undefined]);
+  });
+
+  it('resume on a fresh process does not restore a legacy scope entry without a grant', async () => {
+    expect(await resumeOnFreshProcess(['org:a'], { legacySnapshot: true })).toEqual([undefined]);
   });
 
   it('resume on a fresh process keeps the persisted scopes when the caller passes its own context', async () => {
@@ -362,7 +473,7 @@ describe('restoreRequestContext', () => {
 
   it('restores persisted run scopes as Core-written, unlike a context built from the same JSON', () => {
     const entries = JSON.parse(JSON.stringify({ [MASTRA_SCOPES_KEY]: ['org:a'] })) as Record<string, unknown>;
-    const restored = restoreRequestContext(entries);
+    const restored = restoreRequestContext(entries, undefined, undefined, { version: 1, scopes: ['org:a'] });
     expect(restored.get(MASTRA_SCOPES_KEY)).toEqual(['org:a']);
     expect(() => resolveAgentScopes({ requestContext: restored, mastra: outdated })).not.toThrow();
     expect(() =>

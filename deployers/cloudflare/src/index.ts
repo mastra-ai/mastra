@@ -211,6 +211,23 @@ throw new Error('@opentelemetry/api is not installed');
       await writeFile(join(outputDirectory, this.outputDir, otelApiStubPath), otelApiStub);
     }
 
+    // Stub files written above, keyed by the import they replace. Paths are relative to the output directory.
+    const stubAliases: Record<string, string> = {
+      typescript: typescriptStubPath,
+      execa: execaStubPath,
+      'readable-stream': readableStreamStubPath,
+      module: moduleStubPath,
+      'node:module': moduleStubPath,
+      ...(stubOtelApi ? { '@opentelemetry/api': otelApiStubPath } : {}),
+    };
+    const stubAliasesFrom = (directory: string) =>
+      Object.fromEntries(
+        Object.entries(stubAliases).map(([name, stubPath]) => [
+          name,
+          `./${relative(directory, join(outputDirectory, this.outputDir, stubPath))}`,
+        ]),
+      );
+
     const wranglerConfig: Unstable_RawConfig = {
       name: 'mastra',
       // WeakRef and FinalizationRegistry are available from this date.
@@ -230,12 +247,7 @@ throw new Error('@opentelemetry/api is not installed');
       vars: envsAsObject,
       // Alias stubs to prevent wrangler from bundling unavailable libraries
       alias: {
-        typescript: `./${typescriptStubPath}`,
-        execa: `./${execaStubPath}`,
-        'readable-stream': `./${readableStreamStubPath}`,
-        module: `./${moduleStubPath}`,
-        'node:module': `./${moduleStubPath}`,
-        ...(stubOtelApi ? { '@opentelemetry/api': `./${otelApiStubPath}` } : {}),
+        ...stubAliasesFrom(join(outputDirectory, this.outputDir)),
         ...userAlias,
       },
     };
@@ -246,9 +258,6 @@ throw new Error('@opentelemetry/api is not installed');
     const projectRoot = join(outputDirectory, '../');
     const jsoncFilePath = join(projectRoot, 'wrangler.jsonc');
     const mainFilePath = join(outputDirectory, this.outputDir, 'index.mjs');
-    const tsStubFilePath = join(outputDirectory, this.outputDir, typescriptStubPath);
-    const moduleStubFilePath = join(outputDirectory, this.outputDir, moduleStubPath);
-    const otelApiStubFilePath = join(outputDirectory, this.outputDir, otelApiStubPath);
 
     const wranglerJsoncConfig: Unstable_RawConfig & { placeholder: string } = {
       placeholder: 'PLACEHOLDER',
@@ -256,11 +265,8 @@ throw new Error('@opentelemetry/api is not installed');
       ...wranglerConfig,
       main: `./${relative(projectRoot, mainFilePath)}`,
       alias: {
-        ...wranglerConfig.alias,
-        typescript: `./${relative(projectRoot, tsStubFilePath)}`,
-        module: `./${relative(projectRoot, moduleStubFilePath)}`,
-        'node:module': `./${relative(projectRoot, moduleStubFilePath)}`,
-        ...(stubOtelApi ? { '@opentelemetry/api': `./${relative(projectRoot, otelApiStubFilePath)}` } : {}),
+        ...stubAliasesFrom(projectRoot),
+        ...userAlias,
       },
     };
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { createSignal } from '../agent/signals';
 import type { AgentSignalAttributes, CreatedAgentSignal } from '../agent/signals';
 import { stripNotificationRoutingRequirement } from './routing';
@@ -72,12 +74,31 @@ export function notificationSummarySignalMetadata(summary: NotificationSummary):
   };
 }
 
+// The ID depends only on the thread and what the model reads (record IDs are
+// unique per thread, not globally). A retry with unchanged content
+// reuses it, so the saved copy is overwritten instead of repeated; a same-key
+// update that changed the content gets a new ID, so the model sees the new text.
+// Attributes are hashed in key order and without empty values because stores may
+// return them reordered, and some (MongoDB) read an `undefined` back as `null`;
+// neither is rendered to the model.
+function notificationSignalId(notification: NotificationRecord, attributes: AgentSignalAttributes): string {
+  const sortedAttributes = Object.entries(attributes)
+    .filter(([, value]) => value !== undefined && value !== null)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const hex = createHash('sha256')
+    .update(JSON.stringify([notification.resourceId, notification.threadId, notification.summary, sortedAttributes]))
+    .digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16)}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function createNotificationSignal(notification: NotificationRecord): CreatedAgentSignal {
+  const attributes = notificationSignalAttributes(notification);
   return createSignal({
+    id: notificationSignalId(notification, attributes),
     type: 'notification',
     tagName: 'notification',
     contents: notification.summary,
-    attributes: notificationSignalAttributes(notification),
+    attributes,
     // The routing requirement is Core's own bookkeeping, not part of the signal
     // the recipient reads.
     metadata: {

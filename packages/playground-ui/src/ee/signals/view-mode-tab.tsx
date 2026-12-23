@@ -8,9 +8,7 @@ export function ViewModeTab({ value, icon, label }: { value: SignalsViewMode; ic
   return (
     <Tab value={value}>
       <Icon size="xs">{icon}</Icon>
-      <Txt variant="caption" className="text-inherit">
-        {label}
-      </Txt>
+      <Txt variant="caption">{label}</Txt>
     </Tab>
   );
 }

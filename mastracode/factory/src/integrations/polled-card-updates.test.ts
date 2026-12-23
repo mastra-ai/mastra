@@ -4,11 +4,11 @@ import type { BoardRegistry } from '../boards/index.js';
 import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { resolveIncidentioRules } from './incidentio/default-rules.js';
+import { defaultIncidentioRules } from './incidentio/default-rules.js';
 import { IncidentioRules } from './incidentio/rules.js';
-import { resolveJiraRules } from './jira/default-rules.js';
+import { defaultJiraRules } from './jira/default-rules.js';
 import { JiraRules } from './jira/rules.js';
-import { resolveLinearRules } from './linear/default-rules.js';
+import { defaultLinearRules } from './linear/default-rules.js';
 import { LinearRules } from './linear/rules.js';
 
 type Seeded = Awaited<ReturnType<typeof createFactoryStorageForTests>>;
@@ -28,19 +28,19 @@ const PROVIDERS: Provider[] = [
     name: 'Linear',
     item: { ...common, id: 'issue-1', identifier: 'ENG-42', url: 'https://linear.app/acme/issue/ENG-42', state: 'Todo', assignee: 'ada', creator: 'grace', team: 'ENG', createdAt: created, updatedAt: created },
     sync: (seeded, boards, scope, item) =>
-      new LinearRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, linearRules: resolveLinearRules() }).ingest({ ...scope, issues: [item as never] }),
+      new LinearRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, linearRules: defaultLinearRules }).ingest({ ...scope, issues: [item as never] }),
   },
   {
     name: 'Jira',
     item: { ...common, id: 'jira-issue:conn-1:ENG-42:10001', identifier: 'ENG-42', url: 'https://acme.atlassian.net/browse/ENG-42', state: 'To Do', assignee: 'ada', author: 'grace', project: 'ENG', site: 'acme.atlassian.net', createdAt: created, updatedAt: created },
     sync: (seeded, boards, scope, item) =>
-      new JiraRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, jiraRules: resolveJiraRules() }).ingest({ ...scope, issues: [item as never] }),
+      new JiraRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, jiraRules: defaultJiraRules }).ingest({ ...scope, issues: [item as never] }),
   },
   {
     name: 'incident.io',
     item: { ...common, id: 'incidentio:follow-up:01HFOLLOWUP', identifier: 'INC-42', url: 'https://app.incident.io/org/follow-ups/01HFOLLOWUP', state: 'outstanding', assignee: 'Grace Hopper', author: 'Ada Lovelace', incident: 'INC-42', createdAt: created, updatedAt: created },
     sync: (seeded, boards, scope, item) =>
-      new IncidentioRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, incidentioRules: resolveIncidentioRules() }).ingest({ ...scope, issues: [item as never] }),
+      new IncidentioRules({ projects: seeded.projects, storage: seeded.workItems, configVersion: 'v1', boards, incidentioRules: defaultIncidentioRules }).ingest({ ...scope, issues: [item as never] }),
   },
 ];
 
@@ -78,7 +78,6 @@ async function setup(provider: Provider, options: { onlyShipFiles?: boolean } = 
     boards,
     transitionService: new FactoryTransitionService({ storage: seeded.workItems, boards, configVersion: 'v1' }),
     intakeRoutes: seeded.boards,
-    intakeEvaluator: 'intake-order',
     ownerId: 'polled-updates',
   });
   const scope = { orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id };

@@ -137,7 +137,7 @@ export function SessionNavRow({
         {label ?? name}
       </Sidebar.NavLabel>
       {pinned && !loading ? (
-        <IconPin aria-label={`${name} pinned`} className="size-icon-xs shrink-0 rotate-45 text-subtle-foreground" />
+        <IconPin aria-label={`${name} pinned`} tone="faint" className="size-icon-xs shrink-0" />
       ) : null}
       {linkExtras}
     </Link>
@@ -155,7 +155,7 @@ export function SessionNavRow({
       {actions}
       <span className={cn(trailingSlot, trailingShown ? 'grid' : revealedSlot)}>
         {loading ? (
-          <Spinner size="sm" aria-label={`Opening ${name}`} className="text-muted-foreground" />
+          <Spinner size="sm" aria-label={`Opening ${name}`} tone="muted" />
         ) : (
           <>
             {badge === undefined ? null : <span className={cn('flex', yieldsToActions)}>{badge}</span>}

@@ -4,11 +4,11 @@ import { cn } from '@/utils/cn';
 
 /** Scorer key that opens the score in the sibling drawer instead of linking to the scorer page. */
 export function ExperimentResultPanelScoreButton({
-  scorerId,
+  scorerName,
   featured,
   onClick,
 }: {
-  scorerId: string;
+  scorerName: string;
   featured: boolean;
   onClick: () => void;
 }) {
@@ -22,7 +22,7 @@ export function ExperimentResultPanelScoreButton({
         featured && 'text-foreground',
       )}
     >
-      {scorerId}
+      {scorerName}
     </button>
   );
 }

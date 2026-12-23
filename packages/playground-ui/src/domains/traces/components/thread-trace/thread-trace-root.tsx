@@ -154,8 +154,8 @@ export function ThreadTraceRoot({
               <Panel id="thread-trace-main" minSize={320} className="flex min-h-0 min-w-0 flex-col">
                 {/* Visible-row tracking observes `[data-trace-id]` inside this viewport. */}
                 <MessageScroller data-slot="thread-trace-list" className="min-h-0 flex-1">
-                  <MessageScrollerViewport ref={listRef} className="overflow-x-hidden">
-                    <MessageScrollerContent data-slot="thread-trace-list-inner" className="relative min-h-full gap-0">
+                  <MessageScrollerViewport ref={listRef}>
+                    <MessageScrollerContent data-slot="thread-trace-list-inner" flush className="relative">
                       {children}
                     </MessageScrollerContent>
                   </MessageScrollerViewport>

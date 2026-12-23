@@ -9,7 +9,7 @@ import { createClient } from '@clickhouse/client';
 import { createObservabilityVNextTests } from '@internal/storage-test-utils';
 import type { ObservabilityStorage } from '@mastra/core/storage';
 import { vi } from 'vitest';
-import { ObservabilityStorageClickhouseVNext } from '.';
+import { ObservabilityStorageClickhouseVNext } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

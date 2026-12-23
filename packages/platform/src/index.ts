@@ -61,6 +61,7 @@ export type {
 } from './gateway/index';
 export { PlatformDatasets } from './datasets/platform-datasets';
 export { PlatformDataset } from './datasets/platform-dataset';
+export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './datasets/storage/errors';
 export { PlatformAgent } from './agents/platform-agent';
 export type {
   CreatePlatformAgentInput,

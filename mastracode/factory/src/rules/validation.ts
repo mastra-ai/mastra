@@ -497,6 +497,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'precedingMessage',
           'cancelInFlight',
           'startsAfterOwnMove',
+          // Older releases stamped this on runs and wakes they queued; it is read and dropped.
           'untrustedPullRequestEvent',
           'resume',
           'goal',
@@ -521,9 +522,6 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
       }
       if (value.startsAfterOwnMove !== undefined && typeof value.startsAfterOwnMove !== 'boolean') {
         throw new FactoryRuleValidationError('Factory skill startsAfterOwnMove must be a boolean.');
-      }
-      if (value.untrustedPullRequestEvent !== undefined && typeof value.untrustedPullRequestEvent !== 'boolean') {
-        throw new FactoryRuleValidationError('Factory skill untrustedPullRequestEvent must be a boolean.');
       }
       if (value.resume !== undefined && typeof value.resume !== 'boolean') {
         throw new FactoryRuleValidationError('Factory skill resume must be a boolean.');
@@ -553,7 +551,6 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         ...(precedingMessage ? { precedingMessage } : {}),
         ...(value.cancelInFlight === true ? { cancelInFlight: true } : {}),
         ...(value.startsAfterOwnMove === true ? { startsAfterOwnMove: true } : {}),
-        ...(value.untrustedPullRequestEvent === true ? { untrustedPullRequestEvent: true } : {}),
         ...(goal ? { goal } : {}),
       };
     }
@@ -568,6 +565,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'priority',
           'idleBehavior',
           'prepareBinding',
+          // Older releases stamped this on runs and wakes they queued; it is read and dropped.
           'untrustedPullRequestEvent',
         ],
         'Factory send message decision',
@@ -582,9 +580,6 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           : enumValue(value.idleBehavior, ['persist', 'wake'] as const, 'Factory message idle behavior');
       if (value.prepareBinding !== undefined && typeof value.prepareBinding !== 'boolean') {
         throw new FactoryRuleValidationError('Factory message prepareBinding must be a boolean.');
-      }
-      if (value.untrustedPullRequestEvent !== undefined && typeof value.untrustedPullRequestEvent !== 'boolean') {
-        throw new FactoryRuleValidationError('Factory message untrustedPullRequestEvent must be a boolean.');
       }
       if (value.prepareBinding === true && value.role === undefined) {
         throw new FactoryRuleValidationError('Factory message prepareBinding requires a role.');
@@ -601,7 +596,6 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         ...(priority ? { priority } : {}),
         ...(idleBehavior ? { idleBehavior } : {}),
         ...(value.prepareBinding === true ? { prepareBinding: true } : {}),
-        ...(value.untrustedPullRequestEvent === true ? { untrustedPullRequestEvent: true } : {}),
       };
     }
     case 'notify': {

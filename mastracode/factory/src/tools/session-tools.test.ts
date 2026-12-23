@@ -363,7 +363,7 @@ describe('factory_switch_session_model', () => {
     ).resolves.toMatchObject({ modelId: 'openai/gpt-5.6:fast', live: true });
   });
 
-  it('switches a running session immediately, a stopped one for its next run, and rejects unavailable models or other users', async () => {
+  it('switches a loaded session and a stopped one, and rejects unavailable models or other users', async () => {
     const env = await setup();
     const started = (await env.start({ prompt: 'Investigate the build.' })) as { sessionId: string };
     const live = env.created[0]!.session;

@@ -2,11 +2,12 @@
  * Reports from sessions doing the work back to whoever follows it: a side
  * session's origin, or every subscriber of a work item. The agent reports with
  * `factory_message_origin`; when a run ends without one, the run-end backstop
- * sends it, so each run produces exactly one final report per recipient.
+ * sends it.
  */
 
 import type {
   NotificationPriority,
+  NotificationRecord,
   NotificationsStorage,
   SendNotificationSignalInput,
 } from '@mastra/core/notifications';
@@ -34,6 +35,95 @@ export const FACTORY_REPORT_FORMS: Record<
 
 /** How many recent `factory-session` notifications on a recipient thread the final-report check reads. */
 const FINAL_REPORT_SCAN = 100;
+
+/**
+ * How long a follower can go without being woken by a session that keeps
+ * reporting progress. Progress is `low` so it doesn't wake an idle follower on
+ * every plan step, but a follower talking to a person (a Slack thread) then
+ * says nothing for as long as the work takes, and people nudge it to ask why.
+ */
+export const PROGRESS_WAKE_INTERVAL_MS = 15 * 60 * 1000;
+
+/** Priorities that wake an idle follower. */
+export const WAKING_PRIORITIES: NotificationPriority[] = ['urgent', 'high', 'medium'];
+
+/**
+ * Whether a progress report should wake the follower on `recipientThreadId`:
+ * no session has put a report there that could wake it (anything not `low`)
+ * for {@link PROGRESS_WAKE_INTERVAL_MS}, and the sender started at least that
+ * long ago. Counting every sender keeps a follower running many sessions to
+ * one progress wake per interval. When the sender's start isn't known, it
+ * doesn't wake.
+ */
+export async function progressWakesFollower(
+  notifications: FactoryReporting['notifications'],
+  {
+    recipientThreadId,
+    senderStartedAt,
+    now = Date.now(),
+  }: { recipientThreadId: string; senderStartedAt?: Date; now?: number },
+): Promise<boolean> {
+  if (!senderStartedAt || now - senderStartedAt.getTime() < PROGRESS_WAKE_INTERVAL_MS) return false;
+  return !(await reachedSince(notifications, {
+    threadId: recipientThreadId,
+    // A wake exactly one interval ago no longer holds the next one back.
+    since: new Date(now - PROGRESS_WAKE_INTERVAL_MS + 1),
+  }));
+}
+
+/**
+ * When a notification reached its thread: delivered in full, taken mid-run in
+ * a summary, or read from the inbox. One still waiting in the queue, such as a
+ * report held past the signal cap, hasn't, whatever its scheduled time.
+ */
+export function reachedAt(
+  record: Pick<
+    NotificationRecord,
+    'deliveredAt' | 'summarySignalId' | 'lastDeliveryAttemptAt' | 'updatedAt' | 'seenAt'
+  >,
+): Date | undefined {
+  if (record.deliveredAt) return record.deliveredAt;
+  if (record.summarySignalId) return record.lastDeliveryAttemptAt ?? record.updatedAt;
+  return record.seenAt;
+}
+
+/**
+ * Whether a Factory session notification that could wake `threadId` (not
+ * `low`) and matches `match` reached it at or after `since`. Reads the most
+ * recently updated first and stops at the first record last updated before
+ * `since`: a record is updated when it reaches the thread, so nothing older
+ * can match, and records still queued can't push a delivered one out of the
+ * scan. It reads only what was updated since `since`, so it ends without a
+ * page cap; a cap would let enough newer records hide a delivered one.
+ */
+export async function reachedSince(
+  notifications: FactoryReporting['notifications'],
+  {
+    threadId,
+    since,
+    match = () => true,
+  }: { threadId: string; since: Date; match?: (record: NotificationRecord) => boolean },
+): Promise<boolean> {
+  let cursor: { order: 'newest'; updatedAt: Date; id: string } | undefined;
+  for (;;) {
+    const records = await notifications.listNotifications({
+      order: 'newest',
+      threadId,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      priority: WAKING_PRIORITIES,
+      limit: FINAL_REPORT_SCAN,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const record of records) {
+      if (record.updatedAt < since) return false;
+      const at = reachedAt(record);
+      if (at && at >= since && match(record)) return true;
+    }
+    const last = records.at(-1);
+    if (!last || records.length < FINAL_REPORT_SCAN) return false;
+    cursor = { order: 'newest', updatedAt: last.updatedAt, id: last.id };
+  }
+}
 
 export interface FactoryReportSender {
   sessionId: string;
@@ -77,6 +167,7 @@ export async function hasFinalReport(
   },
 ): Promise<boolean> {
   const records = await notifications.listNotifications({
+    order: 'newest',
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
     limit: FINAL_REPORT_SCAN,
@@ -99,18 +190,36 @@ export async function hasFinalReport(
   return false;
 }
 
-/** The newest report `senderSessionId` put on the recipient thread. */
+/** Notification metadata key holding a run-end report's idempotency key. Metadata, so the follower's model never reads it. */
+const RUN_END_KEY_METADATA = 'factoryRunEndKey';
+
+/**
+ * The newest report `senderSessionId` put on the recipient thread. With
+ * `resending`, the `failed` row of that same keyed report is left out: the
+ * follower may never have received it, and the new send revives it. Any other
+ * `failed` row still counts, because a wake that failed after storing the
+ * signal leaves the follower holding the report.
+ */
 async function lastReport(
   notifications: FactoryReporting['notifications'],
-  { senderSessionId, recipientThreadId }: { senderSessionId: string; recipientThreadId: string },
+  {
+    senderSessionId,
+    recipientThreadId,
+    resending,
+  }: { senderSessionId: string; recipientThreadId: string; resending?: string },
 ) {
   const records = await notifications.listNotifications({
+    order: 'newest',
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
     limit: FINAL_REPORT_SCAN,
   });
   return records
-    .filter(record => record.attributes?.['from-session'] === senderSessionId)
+    .filter(
+      record =>
+        record.attributes?.['from-session'] === senderSessionId &&
+        !(resending && record.status === 'failed' && record.metadata?.[RUN_END_KEY_METADATA] === resending),
+    )
     .reduce<(typeof records)[number] | undefined>(
       (newest, record) => (!newest || reportedAt(record) > reportedAt(newest) ? record : newest),
       undefined,
@@ -149,10 +258,13 @@ export async function repeatsLastFailure(
  * already says it is done. A session woken again after it finished (a PR it
  * subscribed to gets comments, reviews and CI results) ends each of those runs
  * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * Skipped for a run that took a kickoff: a card runs all its stages in one
+ * session, so that `done` belongs to an earlier stage. `resending` is the key
+ * of the report about to be sent (see {@link lastReport}).
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
-  target: { senderSessionId: string; recipientThreadId: string },
+  target: { senderSessionId: string; recipientThreadId: string; resending?: string },
 ): Promise<boolean> {
   const last = await lastReport(notifications, target);
   return last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
@@ -227,7 +339,11 @@ export async function workItemReportAttributes(
 }
 
 export type FactoryRunOutcome =
-  | { status: 'done' }
+  | {
+      status: 'done';
+      /** The run took a board kickoff, so its end is a stage's end and not a wake's. */
+      boardStarted?: boolean;
+    }
   | { status: 'failed'; reason: string; failureCode?: string }
   | {
       status: 'blocked';
@@ -262,6 +378,7 @@ export async function sendRunEndReport(
     outcome,
     subject,
     attributes = {},
+    runId,
   }: {
     sender: FactoryReportSender;
     recipients: FactoryDeliveryTarget[];
@@ -270,6 +387,8 @@ export async function sendRunEndReport(
     /** Who finished, e.g. "The work session for #12". */
     subject: string;
     attributes?: Record<string, string>;
+    /** The run that ended. Keys a finished run's report, so a follower gets it once however many processes hold the session. */
+    runId?: string;
   },
 ): Promise<FactoryRunEndResult> {
   const kinds = outcome.status === 'blocked' ? ['blocked'] : ['done', 'failed'];
@@ -298,6 +417,7 @@ export async function sendRunEndReport(
       ...(outcome.status === 'blocked' && (outcome.approval || outcome.decision) ? { 'waiting-for': 'approval' } : {}),
     },
   });
+  const idempotencyKey = runId ? runEndReportKey(sender.sessionId, runId, outcome) : undefined;
   const report = (recipient: FactoryDeliveryTarget, reportKinds: string[], agentOnly = false) =>
     hasFinalReport(reporting.notifications, {
       senderSessionId: sender.sessionId,
@@ -319,9 +439,11 @@ export async function sendRunEndReport(
     }
     if (
       outcome.status === 'done' &&
+      !outcome.boardStarted &&
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
+        resending: idempotencyKey,
       }))
     ) {
       continue;
@@ -336,9 +458,38 @@ export async function sendRunEndReport(
     ) {
       continue;
     }
-    deliveries.push(await reporting.deliver(recipient, notification));
+    deliveries.push(
+      await reporting.deliver(
+        recipient,
+        idempotencyKey
+          ? {
+              ...notification,
+              idempotencyKey,
+              metadata: { ...notification.metadata, [RUN_END_KEY_METADATA]: idempotencyKey },
+            }
+          : notification,
+      ),
+    );
   }
   return { waiting, deliveries };
+}
+
+/**
+ * The idempotency key of a run-end report, `factory:run-end:<session>:<run>:done`,
+ * or nothing. Every process that holds the session builds the same key for a
+ * finished run, whatever text it words the report with, so core stores that
+ * report once per follower thread and only the first send wakes the follower.
+ * A run finishes once per run id, so the key never holds back a later report.
+ *
+ * `blocked` and `failed` reports go out unkeyed, as before. Nothing every
+ * process sees tells two pauses or two failures of one run id apart: a resumed
+ * run keeps its id, a tool can pause itself or ask for approval again on the
+ * same call, and a run can fail twice with the same text after another report.
+ * A key built from what one process saw would then drop a report that has to
+ * arrive.
+ */
+function runEndReportKey(senderSessionId: string, runId: string, outcome: FactoryRunOutcome): string | undefined {
+  return outcome.status === 'done' ? `factory:run-end:${senderSessionId}:${runId}:done` : undefined;
 }
 
 export interface FactoryRunEndInput {
@@ -349,6 +500,8 @@ export interface FactoryRunEndInput {
   sender: FactoryReportSender;
   since: Date;
   outcome: FactoryRunOutcome;
+  /** The run that ended. Unset for a board run that failed before it ran. */
+  runId?: string;
 }
 
 export type FactoryRunEndReporter = (input: FactoryRunEndInput) => Promise<FactoryRunEndResult>;
@@ -384,6 +537,7 @@ export function createWorkItemRunEndReporter({
         outcome: input.outcome,
         subject: `The ${input.role} session for ${label}`,
         attributes,
+        ...(input.runId ? { runId: input.runId } : {}),
       });
     } catch (error) {
       console.warn('[Factory reports] Unable to send the run-end report.', error);
@@ -511,6 +665,8 @@ export type FactorySessionRunEndReporter = (input: {
   threadId: string | null;
   outcome: FactoryRunOutcome;
   since: Date;
+  /** The run that ended, when the session knows it. */
+  runId?: string;
 }) => Promise<void>;
 
 /** A tool call a session's run is holding until someone approves or declines it. */
@@ -608,7 +764,7 @@ async function sessionAudience(
 /** Reports each run end of a work or side session to whoever follows it. */
 export function createSessionRunEndReporter(deps: SessionReportDependencies): FactorySessionRunEndReporter {
   const workItemRunEnd = createWorkItemRunEndReporter(deps);
-  return async ({ sessionId, threadId, outcome, since }) => {
+  return async ({ sessionId, threadId, outcome, since, runId }) => {
     const audience = await sessionAudience(deps, sessionId, threadId, since);
     if (!audience) return;
     if (audience.kind === 'work-item') {
@@ -621,6 +777,7 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
         sender,
         since,
         outcome,
+        ...(runId ? { runId } : {}),
       });
       return;
     }
@@ -634,6 +791,7 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
       since,
       outcome,
       subject: audience.subject,
+      ...(runId ? { runId } : {}),
     });
   };
 }

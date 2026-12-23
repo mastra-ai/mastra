@@ -1,6 +1,6 @@
 import type { MastraLanguageModel } from '@mastra/core/agent';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { MastraAgentRelevanceScorer } from './';
+import { MastraAgentRelevanceScorer } from './index';
 
 const TEST_MODEL = {} as MastraLanguageModel;
 

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { X as Cross, CircleCheck as Check } from 'lucide-react'
+import { formatCost } from '../utils/format-cost'
 
 const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(({ ...props }, ref) => (
   <div className="relative w-full overflow-auto">
@@ -70,13 +71,6 @@ function ProviderModelsTable({ models, totalCount }: ProviderModelsTableProps) {
       return `${(tokens / 1000).toFixed(0)}K`
     }
     return `${tokens}`
-  }
-
-  const formatCost = (cost: number | null | undefined) => {
-    if (cost === null || cost === undefined) return '—'
-    if (cost === 0) return 'Free'
-    if (cost < 1) return `$${cost.toFixed(2)}`
-    return `$${cost.toFixed(0)}`
   }
 
   return (

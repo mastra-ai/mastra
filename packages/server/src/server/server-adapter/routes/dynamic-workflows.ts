@@ -4,7 +4,7 @@ import {
   LIST_DYNAMIC_WORKFLOWS_ROUTE,
   UPSERT_DYNAMIC_WORKFLOW_ROUTE,
 } from '../../handlers/dynamic-workflows';
-import type { ServerRoute } from '.';
+import type { ServerRoute } from './index';
 
 /**
  * Routes for dynamic workflow definitions: list / get / upsert / delete.

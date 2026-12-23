@@ -1,5 +1,4 @@
 import type { DatasetRecord } from '@mastra/client-js';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetItems,
   DatasetItemsLayout,
@@ -20,6 +19,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useDebounce } from 'use-debounce';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 const DATASET_ITEMS_SORT_KEYS = ['createdAt'] as const;
 
@@ -78,7 +78,7 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
     return (
       <DatasetItemsLayout
         toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
-        list={<DatasetItems.Error error={items.error} sessionExpired={<SessionExpired variant="fill" />} />}
+        list={<DatasetItems.Error error={items.error} sessionExpired={<StudioSessionExpired variant="fill" />} />}
       />
     );
   }

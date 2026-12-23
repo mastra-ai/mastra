@@ -62,6 +62,7 @@ export type DeleteTracesRequest = Body<'POST /observability/traces/delete'>;
 type AcceptedDeletionResponse = { accepted: true };
 export type DeleteTracesResponse = Response<'POST /observability/traces/delete'> | AcceptedDeletionResponse;
 export type ListScoresResponse = Response<'GET /observability/traces/:traceId/:spanId/scores'>;
+export type GetTraceScoreResponse = Response<'GET /observability/traces/:traceId/scores/:scoreId'>;
 export type Trajectory = Omit<Response<'GET /observability/traces/:traceId/trajectory'>, 'steps'> &
   Pick<CoreTrajectory, 'steps'>;
 export type ListLogsArgs = ListArgs<Query<'GET /observability/logs'>>;

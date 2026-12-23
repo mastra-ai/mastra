@@ -187,17 +187,17 @@ describe('ToolApprovalDialogComponent.handleInput', () => {
 });
 
 describe('ToolApprovalDialogComponent.render', () => {
-  it('renders one inline row with the four key choices', () => {
+  it('asks in the prompt slot with the four key choices, leaving the tool row above as the only thing in the chat', () => {
     const { dialog } = makeDialog();
-    const lines = dialog.render(120).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toBe('▎ Allow?   y yes  ·  a always allow Execute  ·  Y YOLO  ·  n no');
+    const plain = (lines: string[]) => lines.map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
+    expect(dialog.render(120)).toEqual([]);
+    expect(plain(dialog.renderChoices(120))).toEqual(['Allow?   y yes  ·  a always allow Execute  ·  Y YOLO  ·  n no']);
   });
 
   it('wraps the choices under the question on narrow terminals', () => {
     const { dialog } = makeDialog();
-    const lines = dialog.render(40).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
-    expect(lines).toEqual(['▎ Allow?', '▎ y yes  ·  a always allow Execute', '▎ Y YOLO  ·  n no']);
+    const lines = dialog.renderChoices(36).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
+    expect(lines).toEqual(['Allow?', 'y yes  ·  a always allow Execute', 'Y YOLO  ·  n no']);
   });
 
   it('names the tool and lists its arguments when showTarget is set', () => {
@@ -210,12 +210,7 @@ describe('ToolApprovalDialogComponent.render', () => {
       onAction: vi.fn(),
     });
     const lines = dialog.render(120).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
-    expect(lines).toEqual([
-      '▎ Allow write_file?',
-      '▎   path: src/auth.ts',
-      '▎   overwrite: true',
-      '▎ y yes  ·  a always allow Edit  ·  Y YOLO  ·  n no',
-    ]);
+    expect(lines).toEqual(['▎ Allow write_file?', '▎   path: src/auth.ts', '▎   overwrite: true']);
   });
 
   it('shows control characters in model arguments as visible escapes instead of sending them to the terminal', () => {
@@ -245,7 +240,7 @@ describe('ToolApprovalDialogComponent.render', () => {
     });
     const lines = dialog.render(60).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
     const shown = lines
-      .slice(1, -2)
+      .slice(1)
       .map(line => line.replace(/^▎ {3}/, ''))
       .join('');
     expect(shown).toContain('x'.repeat(150));
@@ -296,7 +291,7 @@ describe('ToolApprovalDialogComponent.render', () => {
 
   it('never renders wider than the terminal', () => {
     const { dialog } = makeDialog();
-    for (const line of dialog.render(20)) {
+    for (const line of [...dialog.render(20), ...dialog.renderChoices(20)]) {
       expect(line.replace(/\x1b\[[0-9;]*m/g, '').length).toBeLessThanOrEqual(20);
     }
   });

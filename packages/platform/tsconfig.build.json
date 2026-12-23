@@ -8,6 +8,7 @@
   "exclude": [
     "node_modules",
     "**/*.test.ts",
+    "src/**/__tests__/**",
     "src/knowledge/importer-contract.ts",
     "src/knowledge/test-service.ts",
     "src/connect-test-service.ts"

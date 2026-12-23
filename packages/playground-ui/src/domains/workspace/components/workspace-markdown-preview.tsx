@@ -11,12 +11,7 @@ export function WorkspaceMarkdownPreview({ content, image }: { content: string; 
     <>
       {frontmatter !== null && (
         <div data-testid="workspace-frontmatter" className="border-b border-border">
-          <CodeBlock
-            code={frontmatter}
-            lang="yaml"
-            overflow="wrap"
-            className="rounded-none border-0 bg-transparent [&_pre]:p-4"
-          />
+          <CodeBlock code={frontmatter} lang="yaml" overflow="wrap" flush />
         </div>
       )}
       <div className="p-4">

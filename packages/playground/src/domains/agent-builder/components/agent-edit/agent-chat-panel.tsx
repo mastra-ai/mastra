@@ -199,7 +199,7 @@ const AgentChatMessageList = ({ onStarterPromptSelect }: AgentChatMessageListPro
             ) : null}
           </div>
 
-          <div className="grid w-full max-w-2xl grid-cols-1 gap-5 sm:grid-cols-2">
+          <div className="grid w-full max-w-2xl grid-cols-1 gap-6 sm:grid-cols-2">
             {STARTER_PROMPTS.map((starterPrompt, index) => (
               <button
                 key={starterPrompt.title}
@@ -225,7 +225,7 @@ const AgentChatMessageList = ({ onStarterPromptSelect }: AgentChatMessageListPro
                   <Txt variant="column" tone="ink">
                     {starterPrompt.title}
                   </Txt>
-                  <Txt variant="meta" className={cn('mt-1', quietTextHoverInGroup, controlStateColorTransition)}>
+                  <Txt variant="meta" quiet="group" className="mt-1">
                     {starterPrompt.description}
                   </Txt>
                 </span>

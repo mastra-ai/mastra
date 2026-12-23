@@ -231,19 +231,34 @@ export const emptyMetricAggregate: MetricAggregateResponse = { value: null };
 /** `DELETE /api/experiments/:experimentId`. */
 export const experimentDeletedResponse: RouteResponse<'DELETE /experiments/:experimentId'> = { success: true };
 
-/** `POST /api/observability/metrics/breakdown` for the shared `TRACE_ID`: 1,200 in + 300 out tokens, $0.0015. */
+/**
+ * `POST /api/observability/metrics/breakdown` for the shared `TRACE_ID`: 1,200 in + 300 out tokens, $0.0015.
+ * Its LLM judge ran in its own scorer trace: 4,000 in + 1,000 out tokens, $0.006.
+ */
 export const experimentUsageBreakdown: MetricBreakdownResponse = {
   groups: [
     {
-      dimensions: { traceId: TRACE_ID, name: 'mastra_model_total_input_tokens' },
+      dimensions: { traceId: TRACE_ID, name: 'mastra_model_total_input_tokens', rootEntityType: 'agent' },
       value: 1200,
       estimatedCost: 0.001,
       costUnit: 'usd',
     },
     {
-      dimensions: { traceId: TRACE_ID, name: 'mastra_model_total_output_tokens' },
+      dimensions: { traceId: TRACE_ID, name: 'mastra_model_total_output_tokens', rootEntityType: 'agent' },
       value: 300,
       estimatedCost: 0.0005,
+      costUnit: 'usd',
+    },
+    {
+      dimensions: { traceId: 'judge-trace', name: 'mastra_model_total_input_tokens', rootEntityType: 'scorer' },
+      value: 4000,
+      estimatedCost: 0.004,
+      costUnit: 'usd',
+    },
+    {
+      dimensions: { traceId: 'judge-trace', name: 'mastra_model_total_output_tokens', rootEntityType: 'scorer' },
+      value: 1000,
+      estimatedCost: 0.002,
       costUnit: 'usd',
     },
   ],

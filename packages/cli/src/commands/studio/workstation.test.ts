@@ -38,10 +38,18 @@ const launched = vi.hoisted(() => ({
 }));
 // Opening a real browser is the other edge: record the address the launcher opened instead.
 const opened = vi.hoisted(() => [] as string[]);
-vi.mock('node:child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
-  execFileSync: (_command: string, args: string[]) => void opened.push(args.at(-1)!),
-}));
+vi.mock('node:child_process', async importOriginal => {
+  const { EventEmitter } = await import('node:events');
+  return {
+    ...(await importOriginal<typeof import('node:child_process')>()),
+    spawn: (_command: string, args: string[]) => {
+      opened.push(args.at(-1)!);
+      const child = Object.assign(new EventEmitter(), { unref: () => {} });
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    },
+  };
+});
 // Mastra Code's own terminal UI is an edge too; reading the launch from the environment is the real code.
 vi.mock('@mastra/workstation', async importOriginal => ({
   ...(await importOriginal<typeof import('@mastra/workstation')>()),
@@ -218,6 +226,11 @@ function platformAuth() {
     valid: new Set(['saved-token']),
     refreshToken: 'refresh-1',
     refreshes: 0,
+    refreshStarts: 0,
+    /** While set, project requests wait on it before they are answered. */
+    hold: undefined as Promise<void> | undefined,
+    /** While set, refresh requests wait on it before they are answered. */
+    refreshHold: undefined as Promise<void> | undefined,
     /** The authorization each project request carried, in order. */
     sent: [] as { method: string; authorization?: string; body: string }[],
   };
@@ -225,7 +238,7 @@ function platformAuth() {
   server.on('request', (req, res) => {
     let body = '';
     req.on('data', chunk => (body += chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       const reply = (status: number, json: unknown) => {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(json));
@@ -233,6 +246,8 @@ function platformAuth() {
       const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
       if (req.url === '/v1/auth/verify') return reply(auth.valid.has(token) ? 200 : 401, {});
       if (req.url === '/v1/auth/refresh-token') {
+        auth.refreshStarts++;
+        await auth.refreshHold;
         if (JSON.parse(body).refreshToken !== auth.refreshToken) return reply(401, { error: 'Invalid refresh token' });
         auth.refreshes++;
         const accessToken = `refreshed-${auth.refreshes}`;
@@ -241,6 +256,7 @@ function platformAuth() {
         return reply(200, { accessToken, refreshToken: auth.refreshToken });
       }
       auth.sent.push({ method: req.method!, authorization: req.headers.authorization, body });
+      await auth.hold;
       if (!auth.valid.has(token)) return reply(401, { error: 'Missing or invalid credentials' });
       if (req.method === 'POST') return reply(201, { project: { id: 'proj-new', ...JSON.parse(body) } });
       return reply(200, { projects: [] });
@@ -351,6 +367,96 @@ describe('mastra workstation, when the saved login expires mid-session', { timeo
     // The same client carries the new session from here on.
     await launched.options!.platform.projects.list();
     expect(auth.sent.at(-1)!.authorization).toBe('Bearer signed-in');
+  });
+
+  async function finishSignIn(
+    auth: ReturnType<typeof platformAuth>,
+    user: { id: string; email: string },
+    token: string,
+  ) {
+    const signIn = await launched.options!.auth!.signIn(new AbortController().signal);
+    const login = new URL(signIn.url);
+    const callback = new URL(`http://127.0.0.1:${login.searchParams.get('cli_port')}/callback`);
+    for (const [name, value] of Object.entries({
+      state: login.searchParams.get('state')!,
+      token,
+      refresh_token: `refresh-${token}`,
+      user: JSON.stringify({ firstName: null, lastName: null, ...user }),
+      org: 'org_other',
+    }))
+      callback.searchParams.set(name, value);
+    auth.valid.add(token);
+    expect((await fetch(callback)).status).toBe(200);
+    return signIn.done;
+  }
+
+  it('sends a request refused after signing in again as the same person with the new session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.hold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    // Requests the launch itself made are left out.
+    const before = auth.sent.length;
+    const listed = launched.options!.platform.projects.list();
+    await vi.waitFor(() => expect(auth.sent).toHaveLength(before + 1));
+    await finishSignIn(auth, { id: 'user_saved', email: 'saved@example.test' }, 'same-person');
+    auth.hold = undefined;
+    release();
+    await listed;
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual([
+      'Bearer saved-token',
+      'Bearer same-person',
+    ]);
+  });
+
+  it('never sends a request refused after signing in as someone else with their session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.hold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    // Requests the launch itself made are left out.
+    const before = auth.sent.length;
+    const listed = launched.options!.platform.projects.list();
+    await vi.waitFor(() => expect(auth.sent).toHaveLength(before + 1));
+    await finishSignIn(auth, { id: 'user_other', email: 'other@example.test' }, 'other-person');
+    auth.hold = undefined;
+    release();
+    await expect(listed).rejects.toMatchObject({ status: 401 });
+    // The refused request belonged to the first account, so it isn't replayed as the second.
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
+    expect(auth.refreshes).toBe(0);
+    // Requests made after the switch carry the new session.
+    await launched.options!.platform.projects.list();
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-person');
+  });
+
+  it('drops a refresh still in flight when someone else signs in, keeping their login and session', async () => {
+    const auth = platformAuth();
+    await savedLogin();
+    await launch();
+    let release = () => {};
+    auth.refreshHold = new Promise<void>(resolve => (release = resolve));
+    auth.valid.clear();
+    const before = auth.sent.length;
+    // Asserted now: the sign-in below settles it, before the test gets back to it.
+    const refused = expect(launched.options!.platform.projects.list()).rejects.toMatchObject({ status: 401 });
+    // Refused, and the saved login's refresh is on its way.
+    await vi.waitFor(() => expect(auth.refreshStarts).toBe(1));
+    await finishSignIn(auth, { id: 'user_other', email: 'other@example.test' }, 'other-person');
+    // The Platform answers the old refresh only after the switch.
+    auth.refreshHold = undefined;
+    release();
+    await refused;
+    // The first account's request isn't replayed, with its refreshed token or the new session.
+    expect(auth.sent.slice(before).map(request => request.authorization)).toEqual(['Bearer saved-token']);
+    // The stopped refresh doesn't put the first account's login back over the new one.
+    expect(await readLogin()).toMatchObject({ token: 'other-person', user: { id: 'user_other' } });
+    await launched.options!.platform.projects.list();
+    expect(auth.sent.at(-1)!.authorization).toBe('Bearer other-person');
   });
 
   it('sends requests that never carried the session as they were', async () => {

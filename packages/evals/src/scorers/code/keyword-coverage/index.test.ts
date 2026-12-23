@@ -138,3 +138,104 @@ describe('KeywordCoverageMetric', () => {
     expect(asMessages.analyzeStepResult).toEqual(asText.analyzeStepResult);
   });
 });
+
+describe('Japanese and Chinese keyword coverage', () => {
+  const scorer = createKeywordCoverageScorer();
+  const cases = [
+    {
+      language: 'Japanese',
+      input: '緑茶の健康効果は何ですか？',
+      relatedOutput: '緑茶には抗酸化物質などの健康効果があります。',
+      unrelatedOutput: '昨日、株式市場が急落しました。',
+      expectedRelatedScore: 0.625,
+    },
+    {
+      language: 'Chinese',
+      input: '绿茶对健康有什么好处？',
+      relatedOutput: '绿茶对健康有很多好处，比如抗氧化。',
+      unrelatedOutput: '昨天股市大幅下跌。',
+      expectedRelatedScore: 5 / 6,
+    },
+  ];
+
+  const runScorer = (input: string, output: string, id: string) =>
+    scorer.run(
+      createAgentTestRun({
+        inputMessages: [createTestMessage({ content: input, role: 'user', id: `${id}-input` })],
+        output: [createTestMessage({ content: output, role: 'assistant', id: `${id}-output` })],
+      }),
+    );
+
+  it.each(cases)('scores a related $language answer above an unrelated answer', async testCase => {
+    const related = await runScorer(testCase.input, testCase.relatedOutput, `${testCase.language}-related`);
+    const unrelated = await runScorer(testCase.input, testCase.unrelatedOutput, `${testCase.language}-unrelated`);
+
+    expect(related.score).toBe(testCase.expectedRelatedScore);
+    expect(unrelated.score).toBe(0);
+    expect(unrelated.analyzeStepResult?.matchedKeywordsLength).toBe(0);
+    expect(related.score).toBeGreaterThan(unrelated.score);
+  });
+
+  it.each(cases)('returns perfect coverage for identical $language text', async testCase => {
+    const result = await runScorer(testCase.input, testCase.input, `${testCase.language}-identical`);
+
+    expect(result.score).toBe(1);
+    expect(result.analyzeStepResult?.totalKeywordsLength).toBeGreaterThan(0);
+    expect(result.analyzeStepResult?.matchedKeywordsLength).toBe(result.analyzeStepResult?.totalKeywordsLength);
+  });
+
+  it.each([
+    { language: 'Japanese', input: '？？？', output: '。。。' },
+    { language: 'Chinese', input: '。。。', output: '？？？' },
+  ])('preserves the zero-keyword rule for punctuation-only $language text', async testCase => {
+    const result = await runScorer(testCase.input, testCase.output, `${testCase.language}-punctuation`);
+
+    expect(result.score).toBe(1);
+    expect(result.analyzeStepResult?.totalKeywordsLength).toBe(0);
+    expect(result.analyzeStepResult?.matchedKeywordsLength).toBe(0);
+  });
+
+  it('scores a Japanese answer with keywords but only punctuation above zero-keyword coverage', async () => {
+    const result = await runScorer(cases[0].input, '。。。', 'japanese-punctuation-output');
+
+    expect(result.score).toBe(0);
+    expect(result.analyzeStepResult?.totalKeywordsLength).toBeGreaterThan(0);
+    expect(result.analyzeStepResult?.matchedKeywordsLength).toBe(0);
+  });
+
+  it('ignores decimal-only tokens when extracting Japanese keywords', async () => {
+    const result = await runScorer('緑茶 123 健康', '緑茶 健康', 'japanese-decimals');
+
+    expect(result.score).toBe(1);
+  });
+});
+
+describe('Latin text that contains CJK punctuation', () => {
+  const scorer = createKeywordCoverageScorer();
+
+  const runScorer = (input: string, output: string, id: string) =>
+    scorer.run(
+      createAgentTestRun({
+        inputMessages: [createTestMessage({ content: input, role: 'user', id: `${id}-input` })],
+        output: [createTestMessage({ content: output, role: 'assistant', id: `${id}-output` })],
+      }),
+    );
+
+  it('keeps English stop-word filtering when the text carries CJK punctuation', async () => {
+    const plain = await runScorer(
+      'The quick brown fox jumps over the lazy dog',
+      'The quick brown fox jumps over the lazy dog',
+      'latin-cjk-plain',
+    );
+    const punctuated = await runScorer(
+      'The quick brown fox jumps over the lazy dog。',
+      'The quick brown fox jumps over the lazy dog。',
+      'latin-cjk-punctuated',
+    );
+
+    expect(punctuated.score).toBe(1);
+    expect(punctuated.analyzeStepResult?.totalKeywordsLength).toBe(6);
+    expect(punctuated.analyzeStepResult?.matchedKeywordsLength).toBe(6);
+    expect(punctuated.analyzeStepResult).toEqual(plain.analyzeStepResult);
+  });
+});

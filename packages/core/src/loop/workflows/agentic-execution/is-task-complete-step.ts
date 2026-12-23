@@ -24,6 +24,7 @@ export function createIsTaskCompleteStep<Tools extends ToolSet = ToolSet, OUTPUT
     messageList,
     requestContext,
     mastra,
+    snapshotMastra,
     controller,
     runId,
     _internal,
@@ -31,7 +32,7 @@ export function createIsTaskCompleteStep<Tools extends ToolSet = ToolSet, OUTPUT
     agentName,
   } = params;
 
-  const scopeCtx = { mastra, runId, _internal };
+  const scopeCtx = { mastra: mastra ?? snapshotMastra, runId, _internal };
 
   // Track iteration count across executions of this step
   let currentIteration = 0;

@@ -79,10 +79,8 @@ function GuideLayout({
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
-      <DialogBody className="flex flex-col gap-6">
-        <Steps headingLevel={3} className="text-foreground">
-          {children}
-        </Steps>
+      <DialogBody>
+        <Steps headingLevel={3}>{children}</Steps>
         {footer}
       </DialogBody>
     </>

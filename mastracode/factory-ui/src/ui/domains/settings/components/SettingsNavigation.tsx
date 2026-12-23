@@ -113,7 +113,7 @@ const SETTINGS_GROUPS: SettingsNavGroup[] = [
         label: SETTINGS_SECTION_LABELS.factory,
         icon: IconBuildings,
         searchText:
-          'factory project organization manage environment sandbox resources cpu memory workdir workspace setup builds templates triggers remove delete danger',
+          'factory project organization manage general name rename environment sandbox resources cpu memory workdir workspace setup builds templates triggers remove delete danger',
       },
       {
         id: 'debug',

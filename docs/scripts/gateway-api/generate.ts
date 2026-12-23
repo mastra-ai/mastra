@@ -4,17 +4,15 @@ import fs from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
 import { isDirectRun } from '../is-direct-run'
-import { API_HOST, DOCS_ROOT, PAGES_DIR, PLUGIN_ID, SPEC_OUTPUT, SPEC_URL } from './constants'
+import { API_HOST, DOCS_ROOT, PAGES_DIR, PLUGIN_ID, SPEC_OUTPUT } from './constants'
 import { GATEWAY_API_PAGES } from './pages'
 
 /**
- * Generates the Gateway API reference pages from the live OpenAPI document.
+ * Generates the Gateway API reference pages from the committed OpenAPI snapshot.
  *
- * 1. Fetches the spec (override with GATEWAY_OPENAPI_SPEC, a URL or a local file path).
- *    If the fetch fails, it falls back to `openapi.snapshot.json`. Refresh the snapshot (from `docs/`) with:
- *    curl -fsS https://gateway-api.mastra.ai/openapi.json -o /tmp/gateway-openapi.json \
- *      && node -e "if (!JSON.parse(require('fs').readFileSync('/tmp/gateway-openapi.json', 'utf8')).paths) process.exit(1)" \
- *      && mv /tmp/gateway-openapi.json scripts/gateway-api/openapi.snapshot.json
+ * 1. Reads `openapi.snapshot.json` by default. Set GATEWAY_OPENAPI_SPEC to a URL or local file to use another
+ *    document. Refresh the snapshot from the live API with `pnpm refresh:gateway-api-snapshot`; the scheduled
+ *    refresh-gateway-api-snapshot workflow runs it daily and opens a PR when the snapshot changes.
  * 2. Drops infrastructure operations and points `servers` at the public API host.
  * 3. Runs the `docusaurus-plugin-openapi-docs` CLI, which writes one `*.api.mdx` page per operation.
  *    `markdown.ts` gives each page its slug, title, and guide from `pages.ts`.
@@ -29,8 +27,7 @@ import { GATEWAY_API_PAGES } from './pages'
 
 const execFileAsync = promisify(execFile)
 
-/** Used when the live spec can't be fetched. */
-const SNAPSHOT_PATH = path.join(DOCS_ROOT, 'scripts/gateway-api/openapi.snapshot.json')
+export const SNAPSHOT_PATH = path.join(DOCS_ROOT, 'scripts/gateway-api/openapi.snapshot.json')
 
 /**
  * Operations that don't belong in the API reference. `createPrediction` serves custom models, which are
@@ -70,26 +67,37 @@ interface OpenApiDocument {
   [key: string]: unknown
 }
 
-export async function loadSpec(source = process.env.GATEWAY_OPENAPI_SPEC ?? SPEC_URL): Promise<OpenApiDocument> {
-  if (!/^https?:\/\//.test(source)) {
-    return JSON.parse(await fs.readFile(path.resolve(source), 'utf-8')) as OpenApiDocument
-  }
+/** Fetches an OpenAPI document over HTTP, retrying transient failures. */
+export async function fetchSpec(source: string): Promise<OpenApiDocument> {
   let lastError: unknown
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const response = await fetch(source, { signal: AbortSignal.timeout(15_000) })
       if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
-      return (await response.json()) as OpenApiDocument
+      const spec = (await response.json()) as OpenApiDocument
+      if (!spec.paths || typeof spec.paths !== 'object') throw new Error('OpenAPI document has no paths')
+      return spec
     } catch (error) {
       lastError = error
       if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 2000))
     }
   }
-  // Slightly stale reference pages are better than a failed docs build or deploy.
-  console.warn(
-    `[gateway-api] Could not fetch the Gateway OpenAPI document from ${source} (${String(lastError)}). Using ${SNAPSHOT_PATH}.`,
-  )
-  return JSON.parse(await fs.readFile(SNAPSHOT_PATH, 'utf-8')) as OpenApiDocument
+  throw lastError
+}
+
+export async function loadSpec(source = process.env.GATEWAY_OPENAPI_SPEC || SNAPSHOT_PATH): Promise<OpenApiDocument> {
+  if (!/^https?:\/\//.test(source)) {
+    return JSON.parse(await fs.readFile(path.resolve(source), 'utf-8')) as OpenApiDocument
+  }
+  try {
+    return await fetchSpec(source)
+  } catch (error) {
+    // An explicit override that can't be fetched shouldn't break the build; the snapshot is a safe fallback.
+    console.warn(
+      `[gateway-api] Could not fetch the Gateway OpenAPI document from ${source} (${String(error)}). Using ${SNAPSHOT_PATH}.`,
+    )
+    return JSON.parse(await fs.readFile(SNAPSHOT_PATH, 'utf-8')) as OpenApiDocument
+  }
 }
 
 export interface TransformResult {

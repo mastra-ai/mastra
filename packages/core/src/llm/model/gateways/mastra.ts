@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
+import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
 import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
@@ -84,6 +85,26 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
   // A revoked or downgraded key must stop listing models it can no longer call.
   discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
 });
+
+/** The gateway's `GET /v1/credits` answer. */
+const creditsResponseSchema = z.object({
+  out_of_credits: z.boolean(),
+  remaining_usd: z.number().nullish(),
+  byok: z.boolean().optional(),
+  top_up_url: z.url({ protocol: /^https?$/ }).optional(),
+});
+
+/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
+export interface MastraGatewayCredits {
+  /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
+  outOfCredits: boolean;
+  /** Dollars left after outstanding holds; null when unlimited or unknown. */
+  remainingUsd: number | null;
+  /** Some of the key's requests run on the organization's own provider keys, which skip the credit check. */
+  byok: boolean;
+  /** The dashboard's add-credits page for the key's organization; undefined from a gateway that doesn't send it. */
+  topUpUrl?: string;
+}
 
 export class MastraGateway extends MastraModelGateway {
   readonly id = 'mastra';
@@ -198,6 +219,33 @@ export class MastraGateway extends MastraModelGateway {
           item.endpoints.includes('chat'),
       )
       .map(item => item.id);
+  }
+
+  /**
+   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a v2 key,
+   * or when the gateway doesn't answer: callers then show no credits state rather than guess.
+   */
+  async fetchCredits(): Promise<MastraGatewayCredits | undefined> {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (!apiKey || !this.isV2()) return undefined;
+    try {
+      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/credits`, {
+        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return undefined;
+      const parsed = creditsResponseSchema.safeParse(await response.json());
+      if (!parsed.success) return undefined;
+      const { out_of_credits, remaining_usd, byok, top_up_url } = parsed.data;
+      return {
+        outOfCredits: out_of_credits,
+        remainingUsd: remaining_usd ?? null,
+        byok: byok ?? false,
+        topUpUrl: top_up_url,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   async buildUrl(_modelId: string): Promise<string> {
