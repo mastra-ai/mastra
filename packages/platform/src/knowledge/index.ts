@@ -367,6 +367,7 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  override pinnedMaxTokens: number | undefined = undefined;
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
@@ -565,7 +566,21 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       throw Object.assign(new Error(message), { status: response.status });
     }
     if (pageResults.has(operation)) return decodePages(text);
-    return decode<{ result?: unknown }>(text).result;
+    const { result, pinnedMaxTokens } = decode<{ result?: unknown; pinnedMaxTokens?: unknown }>(text);
+    // Older services omit the setting. Never replace a good cached budget with a malformed refresh.
+    if (
+      operation === 'getScopeDeclarations' &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      typeof pinnedMaxTokens === 'number' &&
+      Number.isInteger(pinnedMaxTokens) &&
+      pinnedMaxTokens >= 500 &&
+      pinnedMaxTokens <= 8000
+    ) {
+      this.pinnedMaxTokens = pinnedMaxTokens;
+    }
+    return result;
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {

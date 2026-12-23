@@ -1,5 +1,34 @@
 # @mastra/platform
 
+## 0.6.0-alpha.10
+
+### Minor Changes
+
+- Use the hosted Knowledge pin budget for project-token apps. Upgrading raises the default from 500 to 2,000 tokens across all pinned pages. Changes apply on the next run after the scope cache refreshes (up to about 30 seconds). Local stores and older services still default to 500. ([#34172](https://github.com/mastra-ai/mastra/pull/34172))
+
+  To keep the previous budget, set `pinnedContext: { maxTokens: 500 }` on `PlatformKnowledge`. An explicit token budget takes precedence over the hosted setting.
+
+- Added `project.agentTeam` to read a project's agent team and manage it. A project has one team, and its guidance applies to the whole team. `get()` returns the guidance, every agent (managed agents with their connections and settings), and the groups of agents that can reach each other. You can also read and set the notes agents keep about each other with `getRelationshipNote()`, `listRelationshipNotes()` and `setRelationshipNote()`, and set the team guidance. ([#34097](https://github.com/mastra-ai/mastra/pull/34097))
+
+  ```ts
+  import { MastraProject } from '@mastra/platform';
+
+  const project = new MastraProject();
+  const { guidance, agents, components } = await project.agentTeam.get();
+  const { own, about } = await project.agentTeam.listRelationshipNotes('triage');
+  await project.agentTeam.setRelationshipNote('triage', 'billing', 'Hand refund questions to Billing.');
+  await project.agentTeam.setGuidance('Escalate outages to on-call.');
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`0f06e84`](https://github.com/mastra-ai/mastra/commit/0f06e842854f46569941537aa2f87e5c973f3eb0), [`823093f`](https://github.com/mastra-ai/mastra/commit/823093f2f4ad3d96b4582e0eb26281e281d580af), [`236d3f9`](https://github.com/mastra-ai/mastra/commit/236d3f9829301774615d73a201b8bf29400b020f), [`5a82aae`](https://github.com/mastra-ai/mastra/commit/5a82aae7807eb40f0181dfad8819dee354fef2d6), [`2b07e29`](https://github.com/mastra-ai/mastra/commit/2b07e290531a34d7877bd0c13ed88db1b1d94b86), [`9b4bb7d`](https://github.com/mastra-ai/mastra/commit/9b4bb7dc795cd4c59891448348b13bf51977c060), [`d98a50b`](https://github.com/mastra-ai/mastra/commit/d98a50b2dce824e493670a088481b4d5e53dae66), [`339a939`](https://github.com/mastra-ai/mastra/commit/339a939d3144f845884ffa20ef6626c5b7411b5a), [`8df87e8`](https://github.com/mastra-ai/mastra/commit/8df87e8441295f77c50628d4119a82e80aa88a45), [`f29fe03`](https://github.com/mastra-ai/mastra/commit/f29fe03f8157046c0c4c77b8cdf941c00c4e3d57), [`fdd1d2d`](https://github.com/mastra-ai/mastra/commit/fdd1d2d6716538dd7b185ab1eaae85d19f2b5254), [`c86aad2`](https://github.com/mastra-ai/mastra/commit/c86aad2c0be3d3d71802099f7f237f41c4fabf2e), [`2772dc2`](https://github.com/mastra-ai/mastra/commit/2772dc2de133adcde3febf3ebc4992a5f6f24c99), [`157425a`](https://github.com/mastra-ai/mastra/commit/157425a4cb4fd3247bcf4ae52441fd591b762879), [`d7ce95a`](https://github.com/mastra-ai/mastra/commit/d7ce95a763e560ad10639d827c43534f58d752d9), [`051bd55`](https://github.com/mastra-ai/mastra/commit/051bd5523c46330fa93a1319654f5b0d78c6321f), [`53d1439`](https://github.com/mastra-ai/mastra/commit/53d14394c85401f176af4ef2502bf5abf98a8f97), [`997586a`](https://github.com/mastra-ai/mastra/commit/997586a7126e7f3edcb86e2564a2bb10ebd23d55), [`ea93c63`](https://github.com/mastra-ai/mastra/commit/ea93c6399f56f17a0481447b40c2463cb6f55d44), [`da9c22b`](https://github.com/mastra-ai/mastra/commit/da9c22bd974d7ac1fd245645220f0497a97f9ab0), [`520b73e`](https://github.com/mastra-ai/mastra/commit/520b73ee6b774d1ab53c35a06767e9d2285ce3a6), [`4f59d91`](https://github.com/mastra-ai/mastra/commit/4f59d9121de1b7ef1536eb1f5f85150c999739a9), [`c803749`](https://github.com/mastra-ai/mastra/commit/c803749d7577628dd1f48549bcd7eac2f8d7eb55), [`827c228`](https://github.com/mastra-ai/mastra/commit/827c2282eca1a3afd4a7850862ab7306ab094b33), [`9650a0f`](https://github.com/mastra-ai/mastra/commit/9650a0f1a5986ccc1db7096c36236b9c3182e901), [`4668025`](https://github.com/mastra-ai/mastra/commit/4668025dc0903d645169a9790f576a80a449c3ac), [`d9beb82`](https://github.com/mastra-ai/mastra/commit/d9beb824a5b6cdc8bf5c16e14f25e5071dc21131), [`f12dc21`](https://github.com/mastra-ai/mastra/commit/f12dc218b26384f46b640fcf8eb64f71848e26c3), [`c985913`](https://github.com/mastra-ai/mastra/commit/c98591370bce09f0821a00eb9b5974886e5b819e), [`e9aac71`](https://github.com/mastra-ai/mastra/commit/e9aac71b17a276b0ba3538737fe42530470eca75), [`ba3f866`](https://github.com/mastra-ai/mastra/commit/ba3f866abb53494830d089f90ffce09c1683e9b9), [`c90fd85`](https://github.com/mastra-ai/mastra/commit/c90fd85293f40599ba78af037a6871a5cad96c2d), [`35e192c`](https://github.com/mastra-ai/mastra/commit/35e192cd1cb1030b39228edf5feb396a77fee11e), [`b861414`](https://github.com/mastra-ai/mastra/commit/b861414164c32cbd7bc1b06b833a4b9fbef568cc), [`7bd1fce`](https://github.com/mastra-ai/mastra/commit/7bd1fceff42ae97372a2c0bfed66cda638ac8d44), [`41cbad8`](https://github.com/mastra-ai/mastra/commit/41cbad871952c5723584a10c123e04413ea51117), [`f453c7e`](https://github.com/mastra-ai/mastra/commit/f453c7e02ca800ecd9b79efc369672f199afd987), [`e42c3a9`](https://github.com/mastra-ai/mastra/commit/e42c3a9fb180f72ccfd755bcf272ff1f238b5b7d), [`fbcc359`](https://github.com/mastra-ai/mastra/commit/fbcc359e993033a3f1580f8283feab642768ed9f), [`14b9e08`](https://github.com/mastra-ai/mastra/commit/14b9e08a9b74cc84fd90e8aeec156690070744e1), [`5298ca1`](https://github.com/mastra-ai/mastra/commit/5298ca15bef345fe401000f29d28bd916ba77aa6), [`aaf0582`](https://github.com/mastra-ai/mastra/commit/aaf0582482c3ae2e9f9d474082f348d4340f3fb7), [`f1a4cb1`](https://github.com/mastra-ai/mastra/commit/f1a4cb14edbd8336f458227e130496410308fdf4)]:
+  - @mastra/core@1.92.0-alpha.10
+  - @mastra/pg@1.42.0-alpha.7
+  - @mastra/client-js@1.67.0-alpha.10
+  - @mastra/connect@1.7.2-alpha.1
+  - @mastra/libsql@1.36.0-alpha.7
+
 ## 0.6.0-alpha.9
 
 ### Patch Changes
