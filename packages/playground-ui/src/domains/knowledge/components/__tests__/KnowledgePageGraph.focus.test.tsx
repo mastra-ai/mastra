@@ -136,6 +136,28 @@ describe('KnowledgePageGraph focus on the selected page', () => {
       expect(y).toBeLessThan(HEIGHT);
     });
 
+    it("brings a deep page's parent into view along with it, when both fit", async () => {
+      const chain = [page('org', null), page('docs', 'org'), page('guide', 'docs'), page('leaf', 'guide')];
+      const { rerender } = renderWithProviders(
+        <KnowledgePageGraph pages={chain} edges={[]} selectedPageId="guide" onSelect={() => {}} />,
+      );
+      await screen.findAllByTestId('knowledge-page-node');
+      rerender(<KnowledgePageGraph pages={chain} edges={[]} selectedPageId="leaf" onSelect={() => {}} />);
+      await screen.findAllByTestId('knowledge-page-node');
+      // The leaf sits just inside the top edge, its parent above it, off screen.
+      currentZoom = 0.45;
+      const leaf = flowCentre('leaf');
+      currentPan = { x: WIDTH / 2 - leaf.x * 0.45, y: 60 - leaf.y * 0.45 };
+      setViewport.mockClear();
+      rerender(<KnowledgePageGraph pages={[...chain]} edges={[]} selectedPageId="leaf" onSelect={() => {}} />);
+      rerender(<KnowledgePageGraph pages={chain} edges={[]} selectedPageId="guide" onSelect={() => {}} />);
+      rerender(<KnowledgePageGraph pages={chain} edges={[]} selectedPageId="leaf" onSelect={() => {}} />);
+
+      const box = screenBox(['leaf', 'guide']);
+      expect(box.top).toBeGreaterThanOrEqual(0);
+      expect(box.bottom).toBeLessThanOrEqual(HEIGHT);
+    });
+
     it('does not move the view again when the same data is refetched', async () => {
       const { rerender } = renderWithProviders(
         <KnowledgePageGraph pages={pages} edges={mentions} selectedPageId="refunds" onSelect={() => {}} />,

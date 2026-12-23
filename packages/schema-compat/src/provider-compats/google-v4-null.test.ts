@@ -1,3 +1,4 @@
+import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { standardSchemaToJSONSchema } from '../standard-schema/standard-schema';
@@ -27,10 +28,16 @@ describe('GoogleSchemaCompatLayer for AI SDK 7 models (#33577)', () => {
       expect(JSON.stringify(json)).not.toContain('"nullable":true');
       expect(json.properties).toMatchObject({
         nullable: { type: 'boolean' },
-        list: { type: ['array', 'null'], items: { properties: { note: { type: ['string', 'null'] } } } },
-        either: { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'null' }] },
-        when: { type: ['string', 'null'] },
       });
+      const validate = new Ajv({ strict: false, validateFormats: false }).compile(json);
+      const input = { nullable: true, list: [{ note: null }], either: null, when: null };
+      expect(validate(input)).toBe(true);
+      expect(validate({ ...input, list: null })).toBe(true);
+      expect(validate({ ...input, list: [{ note: 'ok' }], either: 'text', when: '2026-01-02T00:00:00Z' })).toBe(true);
+      expect(validate({ ...input, either: 42 })).toBe(true);
+      expect(validate({ ...input, either: true })).toBe(false);
+      expect(validate({ ...input, list: [{ note: 42 }] })).toBe(false);
+      expect(validate({ ...input, when: 42 })).toBe(false);
     }
   });
 
@@ -40,10 +47,21 @@ describe('GoogleSchemaCompatLayer for AI SDK 7 models (#33577)', () => {
       io: 'input',
     });
 
-    expect(json.properties?.target).toMatchObject({
-      type: ['object', 'null'],
-      anyOf: [{ type: 'object' }, { type: 'object' }, { type: 'null' }],
-    });
+    const validate = new Ajv({ strict: false }).compile(json);
+    expect(validate({ target: null })).toBe(true);
+    expect(validate({ target: { id: '123' } })).toBe(true);
+    expect(validate({ target: { url: 'https://example.com' } })).toBe(true);
+    expect(validate({ target: {} })).toBe(false);
+    expect(validate({ target: 'not an object' })).toBe(false);
+  });
+
+  it('validates unrestricted arrays without changing nested values', async () => {
+    const compat = layer.processToCompatSchema(
+      z.object({ payload: z.any(), nested: z.object({ payload: z.any() }), resumeData: z.any().optional() }),
+    );
+    const data = [null, [], [1], { value: true }];
+    const input = { payload: data, nested: { payload: data }, resumeData: data };
+    expect(await compat['~standard'].validate(structuredClone(input))).toEqual({ value: input });
   });
 
   it('still validates null and converts dates', async () => {

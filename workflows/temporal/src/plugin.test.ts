@@ -511,6 +511,14 @@ describe('Temporal prebuild integration', () => {
           }),
         });
         export const currentSpanWorkflow = createWorkflow({ id: 'current-span-workflow' }).then(currentSpanStep).commit();
+        export const tracingContext = async ({ inputData }) => inputData,
+          namedMapWorkflow = createWorkflow({ id: 'named-map-workflow' }).map(tracingContext).commit();
+        export const mapWorkflow = createWorkflow({ id: 'map-workflow' })
+          .map(async ({ inputData, tracingContext }) => {
+            tracingContext.currentSpan.createChildSpan({ type: 'generic', name: 'inside map' }).end();
+            return inputData;
+          })
+          .commit();
       `,
         {
           'mastra.mjs': "export { mastra } from './app.mjs';",
@@ -618,6 +626,23 @@ describe('Temporal prebuild integration', () => {
       ]);
     });
 
+    it('gives the tracing options of a resume to the resumed run span', async () => {
+      const { workflows, exporter, handlers } = await buildWorker();
+
+      const run = workflows.tripWorkflow!({ inputData: { city: 'Delhi' }, tracing: {} });
+      await vi.waitFor(() => expect(handlers['mastra.status']![0]!()).toMatchObject({ status: 'suspended' }));
+      handlers['mastra.resume']![0]!({
+        step: 'approve',
+        resumeData: { ok: true },
+        tracingOptions: { metadata: { approvedBy: 'ops' } },
+      });
+
+      await expect(run).resolves.toMatchObject({ status: 'success' });
+      expect(exporter.getAllSpans().find(span => span.name.endsWith('(resumed)'))).toMatchObject({
+        metadata: { approvedBy: 'ops' },
+      });
+    });
+
     it('records a run when the entry re-exports its Mastra instance through other modules', async () => {
       const { workflows, exporter } = await buildWorker({ reExportMastra: true });
 
@@ -629,6 +654,28 @@ describe('Temporal prebuild integration', () => {
         `└── workflow_step: "workflow step: 'pack'"`,
         `    └── generic: "inside pack"`,
       ]);
+    });
+
+    it('gives a map callback its span as tracing context', async () => {
+      const { workflows, exporter } = await buildWorker();
+
+      await expect(workflows.mapWorkflow!({ inputData: {}, tracing: {} })).resolves.toMatchObject({
+        status: 'success',
+      });
+      expect(exporter.generateStructureGraph()).toEqual([
+        `workflow_run: "workflow run: 'map-workflow'"`,
+        `└── workflow_step: "workflow step: 'mapping_map-workflow_0'"`,
+        `    └── generic: "inside map"`,
+      ]);
+    });
+
+    it('runs a map callback that has the name of a value the callback receives', async () => {
+      const { workflows } = await buildWorker();
+
+      await expect(workflows.namedMapWorkflow!({ inputData: { city: 'Delhi' } })).resolves.toMatchObject({
+        status: 'success',
+        result: { city: 'Delhi' },
+      });
     });
 
     it('runs a step inside its span', async () => {

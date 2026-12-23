@@ -170,6 +170,23 @@ export interface ChannelAdapterBaseConfig {
   toolApprovers?: 'requester' | 'anyone';
 
   /**
+   * What a new message does while a run in its thread waits on a tool approval.
+   * Unset, the message waits with the run until someone answers the card.
+   *
+   * Set, the person who asked moves on by writing again: their pending approval
+   * is declined and their new message is answered. Anyone else is told, privately,
+   * that the run waits on the person who asked, until `ms` has passed since the
+   * card was posted; after that, their message declines the approval too.
+   * Checked when a message arrives, so nothing happens in a thread nobody writes in.
+   *
+   * Even unset, a `visibility: 'requester'` card keeps the thread moving: the
+   * person who asked moves on from a private one by writing again (Slack drops
+   * ephemeral messages when they reload), and anyone else who writes or presses
+   * its buttons is told privately who the run waits on.
+   */
+  approvalHold?: { ms: number };
+
+  /**
    * Show platform typing indicators (and adaptive status text where supported,
    * e.g. Slack Assistant mode displays `<App Name> <status>`).
    *
@@ -331,7 +348,24 @@ export interface ToolDisplayContext {
 
 /** Return value from a {@link ToolDisplayFn}. */
 export type ToolDisplayResult =
-  | { kind: 'post'; message: PostableMessage }
+  | {
+      kind: 'post';
+      message: PostableMessage;
+      /**
+       * Who sees the message. `'requester'` shows it only to the person whose
+       * message started the run, as an ephemeral message. It posts to everyone in
+       * a DM, when the run has no requester (schedules, Studio), and on platforms
+       * without ephemeral messages, where a card sent anywhere else could never
+       * resume the run. Wherever it posts, only the requester's Approve or Deny
+       * counts on the instance that posted it; set `toolApprovers: 'requester'`
+       * to hold that on every instance.
+       * Ephemeral messages are new posts: they can't replace a card posted to
+       * everyone, and only a button click can edit them afterwards.
+       *
+       * @default 'everyone'
+       */
+      visibility?: 'everyone' | 'requester';
+    }
   | {
       kind: 'stream';
       chunk: StreamChunk;

@@ -10,7 +10,7 @@
  * starts, and must not re-adopt a task whose terminal event it already saw.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { runIdleLoop } from './stream-until-idle-helpers';
+import { buildContinuationDirective, runIdleLoop } from './stream-until-idle-helpers';
 
 const textChunks = (text: string) => [
   { type: 'text-delta', payload: { text } },
@@ -41,7 +41,7 @@ function makeBgStream() {
       controller = c;
     },
   });
-  return { stream, push: (chunk: unknown) => controller.enqueue(chunk) };
+  return { stream, push: (chunk: unknown) => controller.enqueue(chunk), close: () => controller.close() };
 }
 
 const completedChunk = (taskId: string) => ({
@@ -52,18 +52,28 @@ const completedChunk = (taskId: string) => ({
 const runIdleLoopWithDeps = (deps: {
   listTasks: (filter: any) => Promise<{ tasks: Array<{ id: string }>; total: number }>;
   bgStream: ReadableStream<any>;
+  subscribeGate?: Promise<void>;
+  activeStreams?: Map<string, any>;
+  getTask?: (taskId: string) => Promise<Record<string, unknown> | null>;
+  maxIdleMs?: number;
   firstTurn?: () => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
   streamForContinuation: (opts: Record<string, any>) => Promise<{ fullStream: ReadableStream<any>; runId?: string }>;
+  streamOptions?: Record<string, any>;
 }) =>
   runIdleLoop(
     makeAgent(),
-    { memory: { thread: 'thread-1', resource: 'user-1' } },
+    deps.streamOptions ?? { memory: { thread: 'thread-1', resource: 'user-1' } },
     {
-      activeStreams: new Map(),
+      activeStreams: deps.activeStreams ?? new Map(),
       bgManager: {
-        config: {},
+        config: { untilIdleMaxIdleMs: deps.maxIdleMs },
         listTasks: deps.listTasks,
-        stream: () => deps.bgStream,
+        getTask: deps.getTask ?? (async () => null),
+        stream: (opts?: { onSubscribed?: () => void }) => {
+          if (deps.subscribeGate) void deps.subscribeGate.then(() => opts?.onSubscribed?.());
+          else opts?.onSubscribed?.();
+          return deps.bgStream;
+        },
       } as any,
     },
     deps.firstTurn ?? (async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' })),
@@ -108,7 +118,7 @@ describe('runIdleLoop detaches pending durable continuations (COR-1489)', () => 
           bgManager: {
             config: {},
             listTasks: async () => ({ tasks: [{ id: 'task-1' }], total: 1 }),
-            stream: () => bg.stream,
+            stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
           } as any,
         },
         async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'first-run' }),
@@ -274,7 +284,11 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
       {},
       {
         activeStreams: new Map(),
-        bgManager: { config: {}, listTasks, stream: () => bg.stream } as any,
+        bgManager: {
+          config: {},
+          listTasks,
+          stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
+        } as any,
       },
       async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' }),
       continuation,
@@ -327,7 +341,14 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
     const ctx = await runIdleLoop(
       makeAgent(),
       {},
-      { activeStreams: new Map(), bgManager: { config: {}, listTasks: vi.fn(), stream: () => bg.stream } as any },
+      {
+        activeStreams: new Map(),
+        bgManager: {
+          config: {},
+          listTasks: vi.fn(),
+          stream: (opts?: { onSubscribed?: () => void }) => (opts?.onSubscribed?.(), bg.stream),
+        } as any,
+      },
       async () => ({ fullStream: firstStream, runId: 'run-1' }),
       continuation,
       (_first: unknown, loopCtx: any) => loopCtx,
@@ -343,6 +364,30 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
     const chunks = await drain(ctx.combinedStream);
     expect(chunks.filter(c => c?.type === 'background-task-completed')).toEqual([]);
     expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('reads prior tasks and starts the first turn only after the result subscription is in place', async () => {
+    const bg = makeBgStream();
+    const gate = Promise.withResolvers<void>();
+    const listTasks = vi.fn(async () => ({ tasks: [], total: 0 }));
+    const firstTurn = vi.fn(async () => ({ fullStream: streamOf(textChunks('first answer')), runId: 'run-1' }));
+
+    const started = runIdleLoopWithDeps({
+      listTasks,
+      bgStream: bg.stream,
+      subscribeGate: gate.promise,
+      firstTurn,
+      streamForContinuation: vi.fn(),
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(firstTurn).not.toHaveBeenCalled();
+
+    gate.resolve();
+    const ctx = await started;
+    expect(listTasks).toHaveBeenCalledTimes(1);
+    expect(firstTurn).toHaveBeenCalledTimes(1);
+    await drain(ctx.combinedStream);
   });
 
   it('continues event-only when the adoption lookup hangs, and ignores a late result', async () => {
@@ -376,6 +421,364 @@ describe('runIdleLoop adopts tasks started by a prior wrapper (#26841)', () => {
       resolveLookup({ tasks: [{ id: 'task-late' }], total: 1 });
       await vi.advanceTimersByTimeAsync(0);
       expect(continuation).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('runIdleLoop settles tracked tasks that finished before its subscription', () => {
+  const startedChunk = (taskId: string) => ({
+    type: 'background-task-started',
+    payload: { taskId, toolCallId: `call-${taskId}`, toolName: 'long-job' },
+  });
+  const completedTask = (id: string) => ({
+    id,
+    status: 'completed',
+    toolName: 'long-job',
+    toolCallId: `call-${id}`,
+    agentId: 'idle-agent',
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    runId: 'run-1',
+    result: { done: true },
+    completedAt: new Date(),
+  });
+
+  it('does not report an inherited task from another thread', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('reply')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-foreign'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask: async id => ({ ...completedTask(id), threadId: 'thread-other', result: { secret: true } }),
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(0);
+    expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('does not report a scoped task to an unscoped wrapper that reuses its run id', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('reply')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-scoped'), ...textChunks('dispatched')]),
+        runId: 'shared-run',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      streamOptions: { runId: 'shared-run' },
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask: async id => ({ ...completedTask(id), result: { secret: true } }),
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'shared-run' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(0);
+    expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('reports a task inherited from a replaced wrapper that finished before the new subscription', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({
+      fullStream: streamOf(textChunks('continuation answer')),
+      runId: 'run-3',
+    }));
+
+    // The first wrapper starts a task and is then replaced while it runs.
+    const firstBg = makeBgStream();
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: firstBg.stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-inherited'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await vi.waitFor(() => expect(activeStreams.size).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // The task finished before the new wrapper subscribed: no live event will
+    // ever reach it, and it is no longer running, so adoption cannot find it.
+    const getTask = vi.fn(async (id: string) => completedTask(id));
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask,
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    expect(getTask).toHaveBeenCalledWith('task-inherited');
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    expect(continuation).toHaveBeenCalledTimes(1);
+    const texts = chunks.filter(c => c.type === 'text-delta').map(c => c.payload.text);
+    expect(texts).toEqual(['second answer', 'continuation answer']);
+  });
+
+  it('rechecks tracked tasks when the subscription arrives after the readiness bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<void>();
+      const continuation = vi.fn(async () => ({
+        fullStream: streamOf(textChunks('continuation answer')),
+        runId: 'run-2',
+      }));
+      const getTask = vi.fn(async (id: string) => completedTask(id));
+
+      const ctxPromise = runIdleLoopWithDeps({
+        listTasks: async () => ({ tasks: [], total: 0 }),
+        getTask,
+        maxIdleMs: 60_000,
+        subscribeGate: gate.promise,
+        bgStream: makeBgStream().stream,
+        firstTurn: async () => ({
+          fullStream: streamOf([startedChunk('task-late'), ...textChunks('dispatched')]),
+          runId: 'run-1',
+        }),
+        streamForContinuation: continuation,
+      });
+
+      // The first turn starts past the bound and dispatches a task, which
+      // finishes before the subscription is finally in place.
+      await vi.advanceTimersByTimeAsync(5_001);
+      const ctx = await ctxPromise;
+      const drainPromise = drain(ctx.combinedStream);
+      expect(continuation).not.toHaveBeenCalled();
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = await drainPromise;
+      expect(getTask).toHaveBeenCalledWith('task-late');
+      expect(continuation).toHaveBeenCalledTimes(1);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('rechecks tasks adopted by a lookup that started before a late subscription', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<void>();
+      const lookup = Promise.withResolvers<{ tasks: Array<{ id: string }>; total: number }>();
+      const continuation = vi.fn(async () => ({
+        fullStream: streamOf(textChunks('continuation answer')),
+        runId: 'run-2',
+      }));
+      const listTasks = vi.fn(() => lookup.promise);
+      const getTask = vi.fn(async (id: string) => completedTask(id));
+
+      const ctxPromise = runIdleLoopWithDeps({
+        listTasks,
+        getTask,
+        maxIdleMs: 60_000,
+        subscribeGate: gate.promise,
+        bgStream: makeBgStream().stream,
+        streamForContinuation: continuation,
+      });
+      // Past the bound the lookup starts and sees a running task; the task
+      // finishes and the subscription connects before the lookup returns.
+      await vi.advanceTimersByTimeAsync(5_001);
+      const ctx = await ctxPromise;
+      const drainPromise = drain(ctx.combinedStream);
+      expect(listTasks).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      lookup.resolve({ tasks: [{ id: 'task-adopted' }], total: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = await drainPromise;
+      expect(getTask).toHaveBeenCalledWith('task-adopted');
+      expect(continuation).toHaveBeenCalledTimes(1);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('still reports a task that suspends, resumes and then completes', async () => {
+    const bg = makeBgStream();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('reply')), runId: 'run-n' }));
+    const listTasks = vi.fn(async () => ({ tasks: [{ id: 'task-s' }, { id: 'task-other' }], total: 2 }));
+    const ctx = await runIdleLoopWithDeps({ listTasks, bgStream: bg.stream, streamForContinuation: continuation });
+    const drainPromise = drain(ctx.combinedStream);
+    await vi.waitFor(() => expect(listTasks).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    const base = { toolCallId: 'call-task-s', toolName: 'long-job' };
+    bg.push({ type: 'background-task-suspended', payload: { taskId: 'task-s', ...base, suspendPayload: {} } });
+    bg.push({ type: 'background-task-resumed', payload: { taskId: 'task-s', ...base } });
+    bg.push(completedChunk('task-s'));
+    bg.push(completedChunk('task-other'));
+
+    const chunks = await drainPromise;
+    const completed = chunks.filter(c => c.type === 'background-task-completed').map(c => c.payload.taskId);
+    expect(completed).toEqual(['task-s', 'task-other']);
+  });
+
+  it('reports a tracked task that suspended before the subscription, with its suspend payload', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('parked')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-parked'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask: async id => ({
+        ...completedTask(id),
+        status: 'suspended',
+        suspendPayload: { ask: 'later' },
+        suspendedAt: new Date('2026-01-01T00:00:00Z'),
+        args: { topic: 'later' },
+      }),
+      maxIdleMs: 60_000,
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const chunks = await drain(second.combinedStream);
+    await firstDrain;
+
+    const suspended = chunks.filter(c => c.type === 'background-task-suspended');
+    expect(suspended).toHaveLength(1);
+    expect(suspended[0].payload).toMatchObject({
+      taskId: 'task-parked',
+      suspendPayload: { ask: 'later' },
+      suspendedAt: new Date('2026-01-01T00:00:00Z'),
+      args: { topic: 'later' },
+    });
+    expect(buildContinuationDirective(suspended)).toContain('are suspended');
+    expect(continuation).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a suspension read from storage after the task resumed', async () => {
+    const activeStreams = new Map();
+    const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('done')), runId: 'run-3' }));
+    const first = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      bgStream: makeBgStream().stream,
+      firstTurn: async () => ({
+        fullStream: streamOf([startedChunk('task-parked'), ...textChunks('dispatched')]),
+        runId: 'run-1',
+      }),
+      streamForContinuation: continuation,
+    });
+    const firstDrain = drain(first.combinedStream);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const read = Promise.withResolvers<Record<string, unknown> | null>();
+    const getTask = vi.fn((_id: string) => read.promise);
+    const bg = makeBgStream();
+    const second = await runIdleLoopWithDeps({
+      activeStreams,
+      listTasks: async () => ({ tasks: [], total: 0 }),
+      getTask,
+      maxIdleMs: 60_000,
+      bgStream: bg.stream,
+      firstTurn: async () => ({ fullStream: streamOf(textChunks('second answer')), runId: 'run-2' }),
+      streamForContinuation: continuation,
+    });
+    const drainPromise = drain(second.combinedStream);
+    await vi.waitFor(() => expect(getTask).toHaveBeenCalledWith('task-parked'));
+
+    // The task resumes while the read is pending; the read returns the
+    // suspension the resume already ended.
+    const base = { toolCallId: 'call-task-parked', toolName: 'long-job' };
+    bg.push({ type: 'background-task-resumed', payload: { taskId: 'task-parked', ...base } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    read.resolve({ ...completedTask('task-parked'), status: 'suspended', suspendedAt: new Date(), suspendPayload: {} });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    bg.push(completedChunk('task-parked'));
+
+    const chunks = await drainPromise;
+    await firstDrain;
+    expect(chunks.filter(c => c.type === 'background-task-suspended')).toHaveLength(0);
+    expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
+    expect(continuation).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks a task whose start is reported after a late subscription connected', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = Promise.withResolvers<void>();
+      const firstTurnStream = makeBgStream();
+      const continuation = vi.fn(async () => ({ fullStream: streamOf(textChunks('late reply')), runId: 'run-2' }));
+      const getTask = vi.fn(async (id: string) => completedTask(id));
+      const ctxPromise = runIdleLoopWithDeps({
+        listTasks: async () => ({ tasks: [], total: 0 }),
+        getTask,
+        maxIdleMs: 60_000,
+        subscribeGate: gate.promise,
+        bgStream: makeBgStream().stream,
+        firstTurn: async () => ({ fullStream: firstTurnStream.stream, runId: 'run-1' }),
+        streamForContinuation: continuation,
+      });
+      await vi.advanceTimersByTimeAsync(5_001);
+      const ctx = await ctxPromise;
+      const drainPromise = drain(ctx.combinedStream);
+      // The subscription connects, then the start of a task that already
+      // finished reaches the wrapper.
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      firstTurnStream.push(startedChunk('task-late-start'));
+      for (const chunk of textChunks('dispatched')) firstTurnStream.push(chunk);
+      firstTurnStream.close();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const chunks = await drainPromise;
+      expect(getTask).toHaveBeenCalledWith('task-late-start');
+      expect(continuation).toHaveBeenCalledTimes(1);
+      expect(chunks.filter(c => c.type === 'background-task-completed')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
