@@ -204,6 +204,7 @@ const durableAgenticInputSchema = z.object({
   agentId: z.string(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   // Exact stored version id the run resolved to at start time; resume()/recover()
   // read it from the persisted workflow input to pin the run to that version
   // (#22128). Absent for purely code-defined agents.
@@ -612,6 +613,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           ...(await storeAccumulatedSteps(params, accumulatedSteps)),
           agentVersionId: initData.agentVersionId,
           ...(initData.signalsStored ? { signalsStored: true } : {}),
+          ...(initData.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
           modelList: initData.modelList,
         });
       }
@@ -686,6 +688,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               agentVersionId: state.agentVersionId,
               agentName: state.agentName,
               ...(state.signalsStored ? { signalsStored: true } : {}),
+              ...(state.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
               messageListState: state.messageListState,
               initialUntaggedSystemMessages: state.initialUntaggedSystemMessages,
               modelConfig: state.modelConfig,
@@ -809,6 +812,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               ...(await storeAccumulatedSteps(params, accumulatedSteps)),
               agentVersionId: initData.agentVersionId,
               ...(initData.signalsStored ? { signalsStored: true } : {}),
+              ...(initData.holdsThreadInStorage ? { holdsThreadInStorage: true } : {}),
               modelList: initData.modelList,
             };
 
@@ -1320,7 +1324,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               // A follow-up turn starts with its first signal as input. When memory didn't save that
               // signal's row before the start, the run's first request claims it with the rest, so
               // listing it here keeps it from being added twice and lets the run's close settle it.
-              ...(input.signalsStored ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList) } : {}),
+              ...(input.signalsStored
+                ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList, messageListState) }
+                : {}),
             });
             const iterationState: IterationState = {
               ...input,

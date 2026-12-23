@@ -311,6 +311,177 @@ describe('provisioning protocol', () => {
       }
     });
 
+    describe('deleting a managed index', () => {
+      /** A managed index whose two search indexes are READY, and their ids. */
+      async function readyManaged(name: string): Promise<string[]> {
+        colls.push(name);
+        await a.createIndex({ indexName: name, dimension: 4 });
+        let rows: Document[] = [];
+        await waitFor(async () => {
+          rows = await db.collection(name).listSearchIndexes().toArray();
+          return rows.length === 2 && rows.every(row => row.status === 'READY');
+        });
+        return rows.map(row => row.id);
+      }
+
+      it('leaves nothing behind that a new index with the same name attaches to and then loses', async () => {
+        // The old search indexes usually, but not always, come back with the collection.
+        for (let i = 0; i < 3; i++) {
+          const name = uniqueName('recreate');
+          const oldIds = await readyManaged(name);
+          await a.deleteIndex({ indexName: name });
+          await a.createIndex({ indexName: name, dimension: 4 });
+          const vectorId = await listedId(db, name, `${name}_vector_index`);
+          expect(vectorId).toBeDefined();
+          expect(oldIds).not.toContain(vectorId);
+          // A search index that came back is removed for good a few seconds later.
+          await new Promise(r => setTimeout(r, 10_000));
+          expect(await listedId(db, name, `${name}_vector_index`)).toBe(vectorId);
+          await a.upsert({ indexName: name, vectors: [[1, 0, 0, 0]], ids: ['kept'] });
+        }
+      });
+
+      it('succeeds when its search indexes are already gone', async () => {
+        const name = uniqueName('nosearch');
+        await readyManaged(name);
+        for (const row of await db.collection(name).listSearchIndexes().toArray())
+          await db.collection(name).dropSearchIndex(row.name);
+        await waitFor(async () => (await searchIndexNames(db, name)).length === 0);
+        await a.deleteIndex({ indexName: name });
+        expect(await entry(name)).toBeNull();
+        expect(await db.listCollections({ name }).toArray()).toEqual([]);
+      });
+
+      it('succeeds when its collection is already gone', async () => {
+        const name = uniqueName('nocoll');
+        await readyManaged(name);
+        await dropCollectionWithSearchIndexes(db, name);
+        await a.deleteIndex({ indexName: name });
+        expect(await entry(name)).toBeNull();
+      });
+
+      it('succeeds on a server without search', async () => {
+        const uri = 'mongodb://localhost:27017';
+        const dbName = uniqueName('nosearch');
+        const store = new MongoDBVector({ uri, dbName, id: 'no-search' });
+        await store.connect();
+        const raw = await new MongoClient(uri).connect();
+        try {
+          const sdb = raw.db(dbName);
+          await seedCollection(sdb, 'docs', [{ embedding: [1, 0, 0, 0] }]);
+          await seedRegistry(sdb, { _id: 'docs', indexName: 'docs', collectionName: 'docs', ownsCollection: true });
+          await store.deleteIndex({ indexName: 'docs' });
+          expect(await sdb.collection(REGISTRY).findOne({ _id: 'docs' as any })).toBeNull();
+          expect(await sdb.listCollections({ name: 'docs' }).toArray()).toEqual([]);
+        } finally {
+          await raw.db(dbName).dropDatabase();
+          await raw.close();
+          await store.disconnect();
+        }
+      });
+
+      it('stops waiting for search indexes that stay listed, and says so', async () => {
+        const name = uniqueName('stuck');
+        const rows = (await readyManaged(name)).map((id, i) => ({ name: `s${i}`, id, status: 'DELETING' }));
+        const logs = captureLogs(a);
+        hooks(a, {
+          dropWaitMs: 600,
+          listSearchIndexesStub: (_n: string | undefined, phase: string) => (phase === 'delete' ? rows : undefined),
+        });
+        await a.deleteIndex({ indexName: name });
+        expect(await entry(name)).toBeNull();
+        expect(await db.listCollections({ name }).toArray()).toEqual([]);
+        expect(logs.warn).toEqual([expect.stringContaining('are still being removed')]);
+      });
+
+      it('leaves a recreated index alone when another delete finishes first', async () => {
+        const name = uniqueName('overlap');
+        await readyManaged(name);
+        // `b` finishes the same delete and creates the index again right before `a` lists the search indexes.
+        const list = (a as any).listSearchIndexRows.bind(a);
+        let newId: string | undefined;
+        (a as any).listSearchIndexRows = async (collection: unknown, only: string | undefined, phase: string) => {
+          if (phase === 'delete' && !newId) {
+            await b.deleteIndex({ indexName: name });
+            await b.createIndex({ indexName: name, dimension: 4 });
+            newId = await listedId(db, name, `${name}_vector_index`);
+          }
+          return list(collection, only, phase);
+        };
+        try {
+          await a.deleteIndex({ indexName: name });
+        } finally {
+          delete (a as any).listSearchIndexRows;
+        }
+        expect(newId).toBeDefined();
+        expect(await listedId(db, name, `${name}_vector_index`)).toBe(newId);
+        expect((await entry(name))?.deleting).toBeUndefined();
+      });
+
+      describe.each([
+        ['listing', 'list'],
+        ['dropping', 'drop'],
+      ])('when %s its search indexes fails', (_label, step) => {
+        const failWith = (error: Error) =>
+          hooks(
+            a,
+            step === 'list'
+              ? {
+                  listSearchIndexesStub: (_n: string | undefined, phase: string) => {
+                    if (phase === 'delete') throw error;
+                    return undefined;
+                  },
+                }
+              : { beforeSearchIndexDrop: () => Promise.reject(error) },
+          );
+
+        it.each([
+          { code: 13, codeName: 'Unauthorized', message: 'not authorized on db to execute command' },
+          { code: 8000, codeName: 'AtlasError', message: 'user is not allowed to do action [listSearchIndexes]' },
+        ])('drops the collection and warns if the user has no permission ($codeName)', async error => {
+          const name = uniqueName('forbidden');
+          await readyManaged(name);
+          const logs = captureLogs(a);
+          failWith(new MongoServerError(error));
+          await a.deleteIndex({ indexName: name });
+          expect(await entry(name)).toBeNull();
+          expect(await db.listCollections({ name }).toArray()).toEqual([]);
+          expect(logs.warn).toEqual([expect.stringContaining('not allowed to')]);
+        });
+
+        it('throws any other error and finishes on a retry', async () => {
+          const name = uniqueName('otherr');
+          await readyManaged(name);
+          failWith(new MongoServerError({ code: 8000, codeName: 'AtlasError', message: 'internal error' }));
+          await expect(a.deleteIndex({ indexName: name })).rejects.toThrow('internal error');
+          expect(await db.listCollections({ name }).toArray()).toHaveLength(1);
+          checker.restoreHooks();
+          await a.deleteIndex({ indexName: name });
+          expect(await entry(name)).toBeNull();
+        });
+      });
+
+      it('keeps the collection when another index starts using it during the wait', async () => {
+        const name = uniqueName('attached');
+        const ids = await readyManaged(name);
+        const other = `${name}_other`;
+        hooks(a, {
+          beforeSearchIndexDrop: async (_c: string, _n: string, id: string) => {
+            if (id === ids[1])
+              await seedRegistry(db, { _id: other, indexName: other, collectionName: name, isByo: true });
+          },
+        });
+        const err = await a.deleteIndex({ indexName: name }).catch(e => e);
+        expect(err?.id).toBe(createVectorErrorId('MONGODB', 'DELETE_INDEX', 'IN_USE'));
+        expect(err?.message).toContain('Its search indexes were dropped, but its documents were not.');
+        expect(await db.listCollections({ name }).toArray()).toHaveLength(1);
+        await db.collection(REGISTRY).deleteOne({ _id: other as any });
+        checker.restoreHooks();
+        await a.deleteIndex({ indexName: name });
+        expect(await entry(name)).toBeNull();
+      });
+    });
+
     describe('stale delete and refresh across a delete and recreate', () => {
       /** Park `store`'s delete inside its first transaction attempt, after it read the entry. */
       function parkDelete(store: MongoDBVector) {
@@ -327,28 +498,13 @@ describe('provisioning protocol', () => {
         const name = uniqueName('psdm');
         colls.push(name);
         await a.createIndex({ indexName: name, dimension: 4 });
-        // Atlas Local keeps listing a search index that was still building when its collection was
-        // dropped as DOES_NOT_EXIST once the collection is recreated, until it is dropped by hand, so
-        // the recreate below would never succeed. Let the build finish first.
-        await waitFor(async () => {
-          const rows = await db.collection(name).listSearchIndexes().toArray();
-          return rows.length > 0 && rows.every(row => row.status === 'READY');
-        });
         const original = (await entry(name))?.generation;
         const p = parkDelete(a);
         try {
           const del = a.deleteIndex({ indexName: name }).catch(e => e);
           await reached(p);
           await b.deleteIndex({ indexName: name });
-          // Atlas Local can briefly list the dropped collection's indexes as DOES_NOT_EXIST, a
-          // retryable CONFLICT; retry as the error says.
-          const stuck = createVectorErrorId('MONGODB', 'CREATE_INDEX', 'CONFLICT');
-          await waitFor(() =>
-            b.createIndex({ indexName: name, dimension: 4 }).then(
-              () => true,
-              e => (e?.id === stuck ? false : Promise.reject(e)),
-            ),
-          );
+          await b.createIndex({ indexName: name, dimension: 4 });
           await b.upsert({ indexName: name, vectors: [[1, 0, 0, 0]], ids: ['kept'] });
           p.release.resolve();
           expect(await del).toBeUndefined();
@@ -362,9 +518,6 @@ describe('provisioning protocol', () => {
         expect(replacement?.generation).not.toBe(original);
         expect(await db.collection(name).countDocuments({ _id: 'kept' as any })).toBe(1);
         expect(await searchIndexNames(db, name)).toContain(`${name}_vector_index`);
-        // Atlas Local revives a dropped collection's search indexes when it is recreated, so the
-        // replacement attaches them without recording ownership; a real cluster drops them.
-        clean.opts = { expectedLeaks: [`${name}_vector_index`, `${name}_search_index`] };
       });
 
       it('P-STALE-DEL-byo: a delete that read the old lifetime leaves a recreated BYO registration and its search index alone', async () => {

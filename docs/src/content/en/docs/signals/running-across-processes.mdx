@@ -12,7 +12,7 @@ packages:
 
 When you run more than one Mastra process, a signal may arrive at a different process from the one running the agent. The processes need to pass input to each other and agree on which one may run a [thread](/docs/memory/message-history#threads-and-resources).
 
-Mastra uses a shared [PubSub](/docs/server/pubsub) backend to carry signals between processes. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, gives one process responsibility for the thread. Shared storage holds the conversation history. You need all three when several processes can handle the same thread.
+Mastra carries signals between processes over a shared [PubSub](/docs/server/pubsub) backend and keeps the conversation history in shared storage. A [lease](/reference/pubsub/lease-provider), a time-limited ownership claim, tells the processes which one is responsible for a thread. [Durable agents on shared storage](#durable-agents-on-shared-storage) record that in the database instead.
 
 ## Why you need a shared backend
 
@@ -20,7 +20,7 @@ The default [`EventEmitterPubSub`](/reference/pubsub/event-emitter) delivers eve
 
 Consider two API instances sharing a database. A user starts a run on A, then their next message hits B. Without a shared backend, B can't publish to A's run and starts a second run on the same thread. Both call the model and write messages, leaving competing runs.
 
-A shared backend fixes delivery: B publishes on the thread topic and A consumes. A lease ensures only one process claims the thread. The other routes to it.
+A shared backend fixes delivery: B publishes on the thread topic and A consumes. The lease tells B that A holds the thread, so B routes the message to A.
 
 Every instance that can handle the same thread needs the same PubSub backend and storage. Different backends can't coordinate against the same database.
 
@@ -39,11 +39,13 @@ Choose a backend based on where the processes run.
 
 This table covers signal delivery and thread leases. Evented workflows and agents that run on several processes have stricter requirements, which `EventEmitterPubSub` and `UnixSocketPubSub` don't meet. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
-[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Mastra can't tell which instance owns a thread, so any instance receiving a signal can try to run it. Use it only when another layer guarantees one process per thread.
+[`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub) delivers events across processes but doesn't implement leases. Use it with [durable agents on shared storage](#durable-agents-on-shared-storage), which don't need a lease. For other agents, any instance that receives a signal can try to run the thread, so ensure that only one process handles each thread.
 
 ## Thread ownership and leases
 
-Mastra acquires a lease before starting a run. Only the holder may run that thread, and other processes route signals to it.
+A run takes its thread's lease, and other processes route signals to it. [Durable agents on shared storage](#durable-agents-on-shared-storage) don't use this lease.
+
+Thread leases are legacy. They remain for agents that aren't durable and for storage that can't coordinate threads yet. For new apps that run on several processes, use [durable agents](/docs/harness/durable-agents).
 
 By default, a lease lasts 15 seconds and the owner renews it every 5 seconds. The renewal interval is one-third of the lease's time to live (TTL). This gives the owner time to recover from a missed renewal before its claim expires. See [Configuration](#configuration) to change these values.
 
@@ -51,13 +53,87 @@ If renewal fails and the local deadline passes, the owner stops the run. It can 
 
 [Durable agents](/docs/harness/durable-agents#run-ownership) use the same lease when their workflows store doesn't support run fencing. Stores that support fencing record the claim and reject writes from an execution that lost it. The [`LeaseProvider` reference](/reference/pubsub/lease-provider) documents the contract.
 
+## Durable agents on shared storage
+
+A durable agent can record in its memory storage which run has a thread, instead of taking a lease. A new run then waits for the current one, on any server, and reads its messages before it answers.
+
+The thread is in the agent's memory storage, and the claim that tells whether its run is still alive is in the `storage` on `Mastra`, so every server must share both. A `Memory` without its own `storage` uses the one on `Mastra`, which means a single `PostgresStore` is enough:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { PostgresStore } from '@mastra/pg'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+
+const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You help customers with their orders.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory(),
+  durable: { executionEngine: 'default' },
+})
+
+export const mastra = new Mastra({
+  agents: { assistant },
+  storage: new PostgresStore({
+    id: 'mastra-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+})
+```
+
+Mastra coordinates a thread through storage when all of these are true:
+
+- The agent is registered with Mastra and runs on the `'default'` or `'evented'` execution engine. Inngest agents aren't included.
+- The `storage` on `Mastra` supports [run fencing](/docs/harness/durable-agents#run-ownership) for workflows. Without `storage` there, claims stay in the server's memory, and an agent with a shared memory store takes a lease.
+- The agent has its own `memory`, a `Memory` instance or a function that returns one, on a store from the following table.
+- The call has a `threadId` and a `resourceId`.
+
+| Store | When it applies |
+| - | - |
+| `PostgresStore` | Always |
+| `LibSQLStore` | With a database file or a remote database, but not with an in-memory database, an embedded replica (`syncUrl`), or a local database passed in as `client` |
+| `InMemoryStore` | When Mastra uses the same store and every PubSub backend stays in the process |
+
+:::warning
+
+All servers that share threads must run a version of `@mastra/core` that coordinates them through storage. Older versions only check the lease, so an old and a new server can both answer on the same thread. When you upgrade from an older version, stop the old servers before the new ones take traffic.
+
+:::
+
+### Start a run on a busy thread
+
+A new run waits while another run executes on the thread. Pass an `abortSignal` to stop waiting.
+
+If the other run waits for an approval, a new `stream()` call starts at once, and the approval can still be answered. The approved run then waits its turn if the thread is busy.
+
+Runs with `readOnly` memory write nothing to the thread. They don't wait for its current run, and runs on other servers don't wait for them.
+
+### Reach the current run
+
+Mastra saves a signal for the current run in memory storage. The run reads it at its next model request, or when it resumes after an approval. If the run has already ended, the signal starts a new one.
+
+[`abortThreadStream()`](/reference/agents/durable-agent#abortthreadstream-threadid-resourceid-expectedrunid-) finds the current run in the same storage.
+
+When `memory` is a function, Mastra calls it with the request context of the call. For a signal, that's `ifIdle.streamOptions.requestContext`. Every server must resolve a thread to the same database.
+
+### Crashes and recovery
+
+When a server crashes, new runs on its threads wait until the crashed run's [claim](/docs/harness/durable-agents#run-ownership) expires. What follows depends on `recovery.durableAgents`:
+
+- With `'auto'`, Mastra recovers the crashed run first, then starts the new one. If the crashed run saved no checkpoint or can't be recovered on this server, the new run takes over the thread.
+- Without it, the new run takes over the thread.
+
 ## Route signals to another process
 
 When a signal arrives, the runtime looks for the thread's current owner. If one is advertised, the signal is published on the thread topic and the owner joins its active run or starts one from its queue.
 
 If no owner is advertised, the receiving process tries to claim the thread. Winning means this process runs the agent. Losing means another process claimed it first, so this process forwards the signal and `accepted` resolves to `deliver` rather than `wake`. [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) documents the accepted result.
 
-When an evented agent's run keeps its signals in [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), a process that doesn't hold the run can write a signal to that storage itself. It does so only when the agent's `memory` is a `Memory` instance and the process was already following the thread's events when the run started. Otherwise, and always when `memory` is a function, it forwards the signal, and the process that holds the run stores it when the event arrives.
+When an evented agent's run takes the thread lease and keeps its signals in [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), a process that doesn't hold the run can write a signal to that storage itself. It does so only when the agent's `memory` is a `Memory` instance and the process was already following the thread's events when the run started. Otherwise, and always when `memory` is a function, it forwards the signal, and the process that holds the run stores it when the event arrives.
 
 Set `ifIdle.requireClaimedOwner: true` when an idle wake must not start a run on an arbitrary instance. The wake only reaches an advertised owner, and `accepted` rejects if none responds within the discovery window.
 
@@ -106,6 +182,8 @@ Use a shared PubSub backend and shared storage on serverless platforms too. Shor
 ## Graceful shutdown
 
 Stop accepting new webhook or signal requests, then let in-flight work settle. The generated Mastra server handles `SIGINT` and `SIGTERM`, stops accepting connections, drains active requests, and calls [`mastra.shutdown()`](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys). If you embed Mastra in your own server, call it from your shutdown hook.
+
+A rolling deploy runs old and new servers side by side. Don't use one for the upgrade that moves your durable agents from leases to [shared storage](#durable-agents-on-shared-storage).
 
 Signal providers have their own lifecycle. Call [`provider.stop()`](/reference/signals/signal-provider#stop) to stop polling and clear in-memory subscriptions. Stop routing webhooks to a [`WebhookSignalProvider`](/reference/signals/webhook-signal-provider) before shutdown so new requests don't arrive while the process exits.
 

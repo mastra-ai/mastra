@@ -190,6 +190,7 @@ const durableLLMInputSchema = z.object({
   agentVersionId: z.string().optional(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
   modelConfig: z.object({
