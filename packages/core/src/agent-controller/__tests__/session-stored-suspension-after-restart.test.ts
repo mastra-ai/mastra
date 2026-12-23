@@ -34,7 +34,7 @@ function modelStream(parts: unknown[]) {
   });
 }
 
-async function setup() {
+async function setup({ parallel = false } = {}) {
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
   const resumed: unknown[] = [];
@@ -52,6 +52,12 @@ async function setup() {
       return 'unreachable';
     },
   });
+  const lookup = createTool({
+    id: 'lookup',
+    description: 'Look something up.',
+    inputSchema: z.object({ q: z.string() }),
+    execute: async () => 'found',
+  });
   // Shared across controllers so a resumed run continues the conversation.
   const model = new MastraLanguageModelV2Mock({
     doStream: async ({ prompt }) => {
@@ -66,6 +72,9 @@ async function setup() {
             ])
           : modelStream([
               { type: 'tool-call', toolCallId: 'call-1', toolName: 'requestAccess', input: '{"path":"/x"}' },
+              ...(parallel
+                ? [{ type: 'tool-call', toolCallId: 'call-2', toolName: 'lookup', input: '{"q":"y"}' }]
+                : []),
               { type: 'finish', finishReason: 'tool-calls', usage },
             ]),
       };
@@ -80,7 +89,7 @@ async function setup() {
       instructions: 'You help.',
       memory,
       model,
-      tools: { requestAccess },
+      tools: { requestAccess, lookup },
     });
     const mastra = new Mastra({ agents: { agent }, logger: false, storage, pubsub });
     const registered = mastra.getAgent('agent');
@@ -101,8 +110,11 @@ async function setup() {
 }
 
 describe('a suspension stored by a process that is gone', () => {
-  it('can be claimed and answered from a session on a fresh controller', async () => {
-    const { makeController, resumed } = await setup();
+  it.each([
+    ['a single call', false],
+    ['one of two parallel calls', true],
+  ])('can be claimed and answered from a session on a fresh controller (%s)', async (_, parallel) => {
+    const { makeController, resumed } = await setup({ parallel });
 
     const first = await makeController('code');
     const parked = await first.createSession({ id: 'session-1', ownerId: 'owner-1' });
