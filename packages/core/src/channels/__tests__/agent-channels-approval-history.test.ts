@@ -6,6 +6,7 @@ import { z } from 'zod/v4';
 import { Agent } from '../../agent';
 import { createDurableAgent, DurableAgent } from '../../agent/durable';
 import type { MastraDBMessage } from '../../agent/message-list';
+import { createSignal } from '../../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -117,15 +118,27 @@ function user(id: string, n: number, userId: string): MastraDBMessage {
 }
 
 // The same message as a live agent-controller session stores it.
-function userSignal(id: string, n: number, userId: string): MastraDBMessage {
-  const message = user(id, n, userId);
-  return {
-    ...message,
-    role: 'signal',
+function userSignal(id: string, n: number, userId: string, attributes?: Record<string, string>): MastraDBMessage {
+  return createSignal({
+    id,
     type: 'user',
-    content: { ...message.content, metadata: { signal: { id, type: 'user', tagName: 'user' } } },
-  };
+    tagName: 'user',
+    contents: id,
+    createdAt: when(n),
+    attributes,
+    providerOptions: { mastra: { channels: { mock: { author: { userId } } } } },
+  }).toDBMessage({ threadId: THREAD_ID, resourceId: RESOURCE_ID });
 }
+
+// A message that was in the platform thread before the agent was first mentioned there.
+function threadHistory(id: string, n: number, userId: string): MastraDBMessage {
+  return userSignal(id, n, userId, { source: 'thread-history' });
+}
+
+const storedAsks = [
+  ['a user row', user],
+  ['a user signal', userSignal],
+] as const;
 
 function pending(toolCallId: string, runId: string) {
   return { pendingToolApprovals: { [toolCallId]: { toolCallId, runId, toolName: 'refund', args: { amount: 10 } } } };
@@ -430,6 +443,28 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
 
     expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'clear-pending', runId: 'clear-run' }]);
   });
+
+  it.each(storedAsks)(
+    'lets only the requester in a shared channel answer after thread history, asking with %s',
+    async (_label, ask) => {
+      const { replacement, click } = await setup(
+        [
+          threadHistory('older-1', 0, 'bob'),
+          threadHistory('older-2', 1, 'carol'),
+          ask('ask', 2, 'alice'),
+          pendingToolCall('approval-metadata', 3, 'call-1', 'run-1'),
+        ],
+        'requester',
+        { isDM: false },
+      );
+
+      await click('tool_approve:call-1', 'bob');
+      expect(replacement.decisions).toEqual([]);
+
+      await click('tool_approve:call-1', 'alice');
+      expect(replacement.decisions).toEqual([{ kind: 'approve', toolCallId: 'call-1', runId: 'run-1' }]);
+    },
+  );
 
   it('lets the person in a direct message answer when part of their request names no author', async () => {
     const { replacement, click } = await setup(partlyUnattributed(), 'requester');
@@ -1399,6 +1434,24 @@ describe('approvalHold: a message while a run waits on an approval', () => {
     await write('alice', waitingSince + 2_000);
     expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
     expect(notices).toHaveLength(1);
+  });
+
+  it.each(storedAsks)('leaves thread history out of who asked when they are stored as %s', async (_label, ask) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { channels, notices, write } = await waiting([
+      threadHistory('older-1', 0, 'bob'),
+      threadHistory('older-2', 1, 'carol'),
+      ask('ask', 2, 'alice'),
+      pendingToolCall('approval', 3, 'call-1', 'run-1'),
+    ]);
+    const waitingSince = when(3).getTime();
+
+    await write('bob', waitingSince + 1_000);
+    expect(channels.decisions).toEqual([]);
+    expect(notices).toEqual([{ user: 'bob', text: 'Waiting on <@alice> to answer the refund request.' }]);
+
+    await write('alice', waitingSince + 2_000);
+    expect(channels.decisions).toEqual([{ kind: 'deny', toolCallId: 'call-1', runId: 'run-1' }]);
   });
 
   it('declines the approval for anyone once the hold has run out', async () => {

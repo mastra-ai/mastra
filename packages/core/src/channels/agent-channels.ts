@@ -219,6 +219,16 @@ const MAX_ATTACHMENT_DOWNLOAD_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024;
 const ATTACHMENT_DIR = 'channel-attachments';
 
+const THREAD_HISTORY_SOURCE = 'thread-history';
+
+/** A person's message to the agent, not one copied in from the platform thread as context. */
+function isMessageToAgent(message: MastraDBMessage): boolean {
+  if (!isUserAuthoredMessage(message)) return false;
+  // SAFETY: signals store their attributes here; optional chaining and the `unknown` source handle any other shape.
+  const signal = message.content?.metadata?.signal as { attributes?: { source?: unknown } } | undefined;
+  return signal?.attributes?.source !== THREAD_HISTORY_SOURCE;
+}
+
 /**
  * Manages a single Chat SDK instance for an agent, wiring all adapters
  * to the Mastra pipeline (thread mapping → agent.stream → thread.post).
@@ -2470,7 +2480,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts,
-          attributes: { ...attributes, source: 'thread-history' },
+          attributes: { ...attributes, source: THREAD_HISTORY_SOURCE },
           providerOptions,
           createdAt,
         });
@@ -2483,7 +2493,7 @@ export class AgentChannels {
           type: 'user',
           tagName: 'user',
           contents: formatOmittedMarker(platform, omitted),
-          attributes: { platform, source: 'thread-history', kind: 'gap', omitted },
+          attributes: { platform, source: THREAD_HISTORY_SOURCE, kind: 'gap', omitted },
           // Channel context without an author: clients render the platform
           // badge on the marker without attributing it to anyone.
           providerOptions: { mastra: { channels: { [platform]: {} } } },
@@ -3021,8 +3031,8 @@ export class AgentChannels {
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
     const turnBounds = () => {
-      const start = earlier.findIndex(isUserAuthoredMessage);
-      const end = earlier.findIndex((m, i) => i > start && !isUserAuthoredMessage(m));
+      const start = earlier.findIndex(isMessageToAgent);
+      const end = earlier.findIndex((m, i) => i > start && !isMessageToAgent(m));
       return { start, end };
     };
     for (let page = 0; ; page++) {
