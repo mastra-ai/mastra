@@ -92,6 +92,21 @@ describe('#27261 messages saved in the same millisecond as the observation bound
       expect(unobserved([message('b', T)], record)).toEqual([]);
     });
 
+    it('leaves out the cursor message when a buffered chunk supplies the only recorded ids', () => {
+      const record = {
+        lastObservedAt: T,
+        observedMessageIds: [],
+        bufferedObservationChunks: [{ messageIds: ['c'] }],
+      };
+      const later = new Date(T.getTime() + 5);
+      const messages = [message('a', T), message('b', T), message('c', later), message('d', later)];
+      const remaining = om.getUnobservedMessages(messages, record as never, {
+        excludeBuffered: true,
+        fallbackCursor: { createdAt: T.toISOString(), id: 'a' },
+      });
+      expect(remaining.map(m => m.id)).toEqual(['b', 'd']);
+    });
+
     it('keeps excluding messages at the boundary when the record lists no observed ids', () => {
       expect(unobserved([message('x', T)], { lastObservedAt: T })).toEqual([]);
       expect(unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: [] })).toEqual([]);
