@@ -98,5 +98,5 @@ export {
   KnowledgeScopeDeclarationUnsupportedError,
   PlatformKnowledge,
 } from './knowledge/index';
-export type { PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
+export type { KnowledgeCodeScopes, PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
 export * from '@mastra/platform-workspace';

@@ -196,7 +196,7 @@ describe('scopes declared in code through PlatformKnowledge', () => {
 
   it('sends every declared scope, not only the ones that changed', async () => {
     const { calls, connect } = await service(answer);
-    const declarations = { ...scopes, 'team:$teamId': { exclusive: true, access: [] }, 'notes:$noteId': {} };
+    const declarations = { ...scopes, 'team:$teamId': { exclusive: true as const, access: [] }, 'notes:$noteId': {} };
     const storage = await connect({ codeScopes: { app: 'support-app', declarations, expectedVersion: 3 } });
 
     await storage.getPage({ id: 'p1', read: 'all' });

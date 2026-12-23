@@ -118,19 +118,24 @@ Set `scopes` on the agent to choose which scopes its runs hold. The `scopes` opt
 
 ## Declare scopes in code
 
-By default you declare scope types in Platform's Knowledge settings. You can declare them in your app instead and keep them in version control. Pass them to the `scopes` option on `PlatformKnowledge`, in the same shape as the [`scopes` option on `Knowledge`](/docs/knowledge/scopes-and-access):
+By default you declare scope types in Platform's Knowledge settings. You can declare them in your app instead and keep them in version control. Pass them to the `codeScopes` option on `PlatformKnowledge`, with a name for your app. `declarations` has the same shape as the [`scopes` option on `Knowledge`](/docs/knowledge/scopes-and-access):
 
 ```typescript title="src/mastra/knowledge.ts"
 import { PlatformKnowledge } from '@mastra/platform'
 
 export const knowledge = new PlatformKnowledge({
-  scopes: {
-    'support:$orgId': { access: [{ principal: 'self', role: 'editor' }] },
+  codeScopes: {
+    app: 'support-app',
+    declarations: {
+      'support:$orgId': { access: [{ principal: 'self', role: 'editor' }] },
+    },
   },
 })
 ```
 
 Before its first Knowledge call, `PlatformKnowledge` stores these declarations on the instance. Platform then shows them as managed in code, and you change them in your app, not in Platform. Each start sends the declarations again. When nothing changed, the instance stays as it is.
+
+`app` is required. It can have up to 64 letters, digits, dots, dashes or underscores, and starts with a letter or digit. Keep the name the same across deploys. If several apps share an instance, give each its own name, because the instance compares an app's declarations with the last ones sent under that name.
 
 Declaring a new scope type needs an organization access token with the `org:settings:manage` permission and write access to the instance. Without it, Knowledge calls fail with `KnowledgeScopeDeclarationForbiddenError`.
 
@@ -139,20 +144,25 @@ Declaring a new scope type needs an organization access token with the `org:sett
 - The key already exists in Platform's settings. Use another key, or remove the scope type in Platform first.
 - You changed a scope type that your app declared before. The error reports the instance's config version.
 
-Removing a key from the option leaves its scope type and pages on the instance.
+When you remove a key from `declarations`, its scope type and pages stay on the instance. If no other app declares that scope type, Platform shows it as no longer in code, and admins can edit or delete it there. This happens when the declaring token has the `org:settings:manage` permission.
 
-To apply a change to a scope type your app manages, set `updateScopes` to the config version from the error, and deploy once:
+An app can't remove its last scope type this way yet. `PlatformKnowledge` refuses an empty `declarations` object, and if you remove `codeScopes`, the scope types it declared stay managed in code.
+
+To apply a change to a scope type your app manages, set `expectedVersion` to the config version from the error, and deploy once:
 
 ```typescript title="src/mastra/knowledge.ts"
 export const knowledge = new PlatformKnowledge({
-  scopes: {
-    'support:$orgId': { access: [{ principal: 'self', role: 'viewer' }] },
+  codeScopes: {
+    app: 'support-app',
+    declarations: {
+      'support:$orgId': { access: [{ principal: 'self', role: 'viewer' }] },
+    },
+    expectedVersion: 12,
   },
-  updateScopes: { expectedVersion: 12 },
 })
 ```
 
-The instance refuses an outdated version, so two deploys can't overwrite each other's changes. Remove `updateScopes` after the change is applied.
+The instance refuses an outdated version, so two deploys can't overwrite each other's changes. Remove `expectedVersion` after the change is applied.
 
 A Knowledge service that can't store declared scopes refuses them with `KnowledgeScopeDeclarationUnsupportedError`. `PlatformKnowledge` never drops your declarations without telling you.
 

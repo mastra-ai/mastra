@@ -43,6 +43,32 @@ export interface PlatformKnowledgeImporterClass {
   toManifest(): { readonly id: string; readonly label: string };
 }
 
+/**
+ * The scopes one app declares in code, with their access rules. Sending the same declarations again, as
+ * every boot does, changes nothing. A key that already exists in Platform, or a scope whose rules changed,
+ * is refused with `KnowledgeScopeDeclarationConflictError`, and Knowledge calls fail until that is
+ * resolved. Declaring new scopes needs an organization key with `org:settings:manage`.
+ *
+ * @experimental
+ */
+export interface KnowledgeCodeScopes {
+  /**
+   * This app's name on the instance: up to 64 letters, digits, dots, dashes or underscores, starting with
+   * a letter or digit. Keep it the same across deploys, and give each app that shares the instance its
+   * own: when an app's new declarations leave out a scope it declared before, and no other app declares
+   * it, the scope is no longer managed in code.
+   */
+  app: string;
+  /** Every scope the app declares, keyed by scope pattern. At least one. */
+  declarations: KnowledgeScopeDeclarations;
+  /**
+   * Applies changes to scopes already managed in code. Set it to the config version a conflict reported;
+   * a stale version is refused, so two deploys can't overwrite each other. Remove it once the change is
+   * applied.
+   */
+  expectedVersion?: number;
+}
+
 export interface PlatformKnowledgeOptions extends Omit<
   KnowledgeConfig,
   'storage' | 'vector' | 'embedder' | 'embedderOptions' | 'scopes' | 'importers'
@@ -51,27 +77,15 @@ export interface PlatformKnowledgeOptions extends Omit<
   accessToken?: PlatformAccessToken;
   /** A scoped app token, instead of accessToken. Never falls back to host credentials. */
   appToken?: string;
+  /** Concrete scopes for this app token run. Omit for all grants, or pass [] for none. */
+  scopes?: readonly string[];
   /**
-   * With `appToken`: the concrete scopes for this run, as an array. Omit for all grants, or pass [] for none.
-   *
-   * Without it: scopes this app declares in code, with their access rules. They are stored on the Knowledge
-   * instance and shown there as managed in code. Sending the same declarations again, as every boot
-   * does, changes nothing. A key that already exists in Platform, or a code-managed scope whose rules
-   * changed, is refused with `KnowledgeScopeDeclarationConflictError`, and Knowledge calls fail until
-   * that is resolved. Scopes left out of this option are never deleted. Declaring new scopes needs an
-   * organization key with `org:settings:manage`.
+   * Scopes this app declares in code. They are stored on the Knowledge instance before the first
+   * Knowledge call and shown there as managed in code. Can't be combined with `appToken`.
    *
    * @experimental
    */
-  scopes?: readonly string[] | KnowledgeScopeDeclarations;
-  /**
-   * Applies changes to scopes this app already manages in code. Set `expectedVersion` to the config
-   * version a conflict reported; a stale version is refused, so two deploys can't overwrite each
-   * other. Remove it once the change is applied.
-   *
-   * @experimental
-   */
-  updateScopes?: { expectedVersion: number };
+  codeScopes?: KnowledgeCodeScopes;
   projectId?: string;
   instanceId?: string;
   /**
@@ -409,14 +423,14 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
  * Scopes the app declares in code conflict with the instance's. Each conflict names the scope key and
  * why: `changed` (the code changed a scope it declared earlier), `manual` (the scope was created in
  * Platform, not in code), `not-code-owned` (the key is Platform's), or `stale-version` (the
- * `updateScopes.expectedVersion` the app sent is no longer the instance's config version).
+ * `codeScopes.expectedVersion` the app sent is no longer the instance's config version).
  *
  * @experimental
  */
 export class KnowledgeScopeDeclarationConflictError extends Error {
   override readonly name = 'KnowledgeScopeDeclarationConflictError';
   constructor(
-    /** The instance's config version now; pass it as `updateScopes.expectedVersion` to change code-owned scopes. */
+    /** The instance's config version now; pass it as `codeScopes.expectedVersion` to change code-owned scopes. */
     readonly configVersion: number | undefined,
     readonly conflicts: ReadonlyArray<{ key: string; reason: string }>,
     detail?: string,
@@ -451,7 +465,7 @@ export class KnowledgeScopeDeclarationUnsupportedError extends Error {
   override readonly name = 'KnowledgeScopeDeclarationUnsupportedError';
   constructor() {
     super(
-      "This Knowledge service can't store scopes declared in code. Remove the PlatformKnowledge `scopes` option " +
+      "This Knowledge service can't store scopes declared in code. Remove the PlatformKnowledge `codeScopes` option " +
         'and manage these scopes in Platform, or wait for the service to support it.',
     );
   }
@@ -464,10 +478,10 @@ function scopeConflictMessage(
 ): string {
   const lines = conflicts.map(({ key, reason }) => {
     if (reason === 'changed') {
-      return `- "${key}" is managed in code and the app changed it. To apply the change, set \`updateScopes: { expectedVersion: ${configVersion} }\` in PlatformKnowledge for one deploy.`;
+      return `- "${key}" is managed in code and the app changed it. To apply the change, set \`codeScopes.expectedVersion\` to ${configVersion} in PlatformKnowledge for one deploy.`;
     }
     if (reason === 'stale-version') {
-      return `- "${key}": the instance config changed since the version the app sent; read it again and set \`updateScopes: { expectedVersion: ${configVersion} }\`.`;
+      return `- "${key}": the instance config changed since the version the app sent; read it again and set \`codeScopes.expectedVersion\` to ${configVersion}.`;
     }
     if (reason === 'manual' || reason === 'not-code-owned') {
       return `- "${key}" is managed in Platform, not in code. Declare it under another key, or remove it from Platform's Knowledge settings first.`;
@@ -481,7 +495,33 @@ function scopeConflictMessage(
   ].join('\n');
 }
 
-type ScopeDeclaration = { scopes: KnowledgeScopeDeclarations; expectedVersion?: number };
+/** The input of the service's `declareScopes` operation; `source` is the declaring app's name. */
+type ScopeDeclaration = { source: string; scopes: KnowledgeScopeDeclarations; expectedVersion?: number };
+
+const CODE_SCOPES_APP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function scopeDeclaration(codeScopes: KnowledgeCodeScopes): ScopeDeclaration {
+  const { app, declarations, expectedVersion } = codeScopes ?? {};
+  if (typeof app !== 'string' || !CODE_SCOPES_APP.test(app)) {
+    throw new TypeError(
+      'PlatformKnowledge `codeScopes.app` takes the name of the app that declares the scopes: up to 64 letters, ' +
+        'digits, dots, dashes or underscores, starting with a letter or digit.',
+    );
+  }
+  if (!declarations || typeof declarations !== 'object' || Array.isArray(declarations)) {
+    throw new TypeError('PlatformKnowledge `codeScopes.declarations` takes scope declarations keyed by scope pattern.');
+  }
+  if (Object.keys(declarations).length === 0) {
+    // The service refuses an empty set. Sending nothing would look as if the last scope had been dropped.
+    throw new TypeError(
+      "PlatformKnowledge `codeScopes.declarations` needs at least one scope: an app can't drop its last one yet.",
+    );
+  }
+  if (expectedVersion !== undefined && (!Number.isInteger(expectedVersion) || expectedVersion < 0)) {
+    throw new TypeError('PlatformKnowledge `codeScopes.expectedVersion` takes the config version a conflict reported.');
+  }
+  return { source: app, scopes: declarations, ...(expectedVersion !== undefined && { expectedVersion }) };
+}
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
@@ -1032,8 +1072,8 @@ export class PlatformKnowledge extends Knowledge {
     // `MASTRA_KNOWLEDGE_ACCESS_TOKEN` is a Knowledge-only credential, narrower than the general
     // Platform token, so it's preferred when set.
     const scoped = 'appToken' in options;
-    if (options.scopes !== undefined && scoped !== Array.isArray(options.scopes))
-      throw new TypeError('Pass scopes as an array with appToken, or as declarations without it');
+    if (options.scopes !== undefined && (!scoped || !Array.isArray(options.scopes)))
+      throw new TypeError('Pass scopes as an array with appToken');
     if (scoped && (!options.appToken?.startsWith('mkt_') || 'accessToken' in options))
       throw new TypeError('Pass a valid appToken instead of accessToken');
     if (scoped)
@@ -1064,33 +1104,20 @@ export class PlatformKnowledge extends Knowledge {
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
-      scopes: _scopes,
-      updateScopes,
+      scopes,
+      codeScopes,
       importers = [],
       deniedCredentialEnv = [],
       ...config
     } = options;
-    const runScopes = Array.isArray(options.scopes) ? [...options.scopes] : undefined;
-    const scopes = runScopes ? undefined : (options.scopes as KnowledgeScopeDeclarations | undefined);
-    if (scopes !== undefined && (!scopes || typeof scopes !== 'object')) {
-      throw new TypeError('PlatformKnowledge `scopes` takes scope declarations keyed by scope pattern.');
-    }
-    if (updateScopes !== undefined) {
-      if (!scopes || Object.keys(scopes).length === 0) {
-        throw new TypeError('PlatformKnowledge `updateScopes` needs the `scopes` it updates.');
-      }
-      if (!Number.isInteger(updateScopes?.expectedVersion) || updateScopes.expectedVersion < 0) {
-        throw new TypeError(
-          'PlatformKnowledge `updateScopes.expectedVersion` takes the config version a conflict reported.',
-        );
-      }
-    }
-    const declaration =
-      scopes && Object.keys(scopes).length > 0
-        ? { scopes, ...(updateScopes && { expectedVersion: updateScopes.expectedVersion }) }
-        : undefined;
+    const declaration = codeScopes === undefined ? undefined : scopeDeclaration(codeScopes);
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
-    const remote = new RemoteKnowledgeStorage(scoped ? `${endpoint}/app` : endpoint, token, runScopes, declaration);
+    const remote = new RemoteKnowledgeStorage(
+      scoped ? `${endpoint}/app` : endpoint,
+      token,
+      scopes && [...scopes],
+      declaration,
+    );
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
       domains: { knowledge: remote },
@@ -1101,7 +1128,7 @@ export class PlatformKnowledge extends Knowledge {
       id: config.id ?? `platform-knowledge-${instanceId}`,
       tools: config.tools ?? { read: true },
       // The instance serves every scope declaration and access grant through `getScopeDeclarations`, so
-      // there is one place that says who reads what. Scopes from the `scopes` option are stored on the
+      // there is one place that says who reads what. Scopes from the `codeScopes` option are stored on the
       // instance first (see RemoteKnowledgeStorage) and come back through it; giving them to Core here
       // too would let code rules silently win over the instance's for a key both declare.
       scopes: {},
