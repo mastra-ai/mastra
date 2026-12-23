@@ -61,15 +61,24 @@ function createContext(
       prompt: s.prompt ?? '',
     }),
   );
-  const scheduler = new ThreadScheduler({ assemblePrompt, deliver });
+  const scheduler = new ThreadScheduler({
+    assemblePrompt,
+    deliver,
+    schedules: undefined,
+    consentDir: path.join(workspaceDir, 'consent'),
+    projectPath: workspaceDir,
+    isSelected: () => true,
+  });
   schedulers.push(scheduler);
   let threadId = 'threadId' in options ? options.threadId : 'thread-1';
+  scheduler.activate(threadId ?? null, 'resource-1');
   const session = {
     identity: { getResourceId: vi.fn(() => 'resource-1') },
     thread: {
       getId: vi.fn(() => threadId),
       create: vi.fn(async () => {
         threadId = 'thread-new';
+        scheduler.activate(threadId, 'resource-1');
         return { id: threadId };
       }),
       list: vi.fn(async () => [
@@ -115,7 +124,7 @@ describe('/schedules guards', () => {
     await handleSchedulesCommand(ctx, ['create', '5m', './check.sh']);
     expect(showError).toHaveBeenCalledWith(expect.stringContaining('takes no arguments'));
     expect(modal.askModalQuestion).not.toHaveBeenCalled();
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
   });
 });
 
@@ -143,8 +152,10 @@ describe('formatNextFire', () => {
 describe('/schedules picker', () => {
   it('offers Create first, then one row per schedule on this thread', async () => {
     const { ctx, scheduler } = createContext();
-    scheduler.create({ ...every5m, prompt: 'mine' }, { threadId: 'thread-1', resourceId: 'resource-1' });
-    scheduler.create({ ...every5m, prompt: 'theirs' }, { threadId: 'other', resourceId: 'resource-1' });
+    scheduler.activate('other', 'resource-1');
+    await scheduler.create({ ...every5m, prompt: 'theirs' }, { threadId: 'other', resourceId: 'resource-1' });
+    scheduler.activate('thread-1', 'resource-1');
+    await scheduler.create({ ...every5m, prompt: 'mine' }, { threadId: 'thread-1', resourceId: 'resource-1' });
     answer(null);
     await handleSchedulesCommand(ctx, []);
     const [picker] = asked;
@@ -184,7 +195,7 @@ describe('/schedules create', () => {
     const { ctx, scheduler, showInfo } = createContext();
     answer('Create schedule', 'Prompt', 'check CI', '5m', 'Create');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()).toEqual([
+    expect(await scheduler.list()).toEqual([
       expect.objectContaining({
         threadId: 'thread-1',
         resourceId: 'resource-1',
@@ -204,14 +215,14 @@ describe('/schedules create', () => {
     const { ctx, scheduler } = createContext();
     answer('Create schedule', 'Prompt', '"./check.sh"', '5m', 'Create');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()[0]).toMatchObject({ prompt: '"./check.sh"' });
+    expect((await scheduler.list())[0]).toMatchObject({ prompt: '"./check.sh"' });
   });
 
   it('creates a script schedule with an extra prompt', async () => {
     const { ctx, scheduler } = createContext();
     answer('Create schedule', 'Script', './check.sh', 'Report it', '1h', 'Create');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()[0]).toMatchObject({
+    expect((await scheduler.list())[0]).toMatchObject({
       file: { path: path.join(workspaceDir, 'check.sh'), displayPath: './check.sh', mode: 'script' },
       extraPrompt: 'Report it',
     });
@@ -222,8 +233,8 @@ describe('/schedules create', () => {
     answer('Create schedule', 'Script', 'notes.md', './check.sh', '', '5m', 'Create');
     await handleSchedulesCommand(ctx, []);
     expect(asked[3]!.question).toContain('is not executable and has no known interpreter');
-    expect(scheduler.list()).toHaveLength(1);
-    expect(scheduler.list()[0]).toMatchObject({ file: { displayPath: './check.sh', mode: 'script' } });
+    expect(await scheduler.list()).toHaveLength(1);
+    expect((await scheduler.list())[0]).toMatchObject({ file: { displayPath: './check.sh', mode: 'script' } });
   });
 
   it('creates a prompt-file schedule, asking again until the path exists', async () => {
@@ -231,10 +242,10 @@ describe('/schedules create', () => {
     answer('Create schedule', 'Prompt file', 'missing.md', 'notes.md', '1d', 'Create');
     await handleSchedulesCommand(ctx, []);
     expect(asked[3]!.question).toContain(`No file at ${path.join(workspaceDir, 'missing.md')}`);
-    expect(scheduler.list()[0]).toMatchObject({
+    expect((await scheduler.list())[0]).toMatchObject({
       file: { path: path.join(workspaceDir, 'notes.md'), mode: 'prompt' },
     });
-    expect(scheduler.list()[0]!.extraPrompt).toBeUndefined();
+    expect((await scheduler.list())[0]!.extraPrompt).toBeUndefined();
   });
 
   it('accepts a custom cadence and asks again with a suggestion for an unsupported one', async () => {
@@ -243,14 +254,14 @@ describe('/schedules create', () => {
     await handleSchedulesCommand(ctx, []);
     expect(asked[3]!.allowCustomResponse).toBe(true);
     expect(asked[4]!.question).toContain('Try 2h.');
-    expect(scheduler.list()[0]!.trigger.interval.label).toBe('20m');
+    expect((await scheduler.list())[0]!.trigger.interval.label).toBe('20m');
   });
 
   it('creates nothing when cancelled', async () => {
     const { ctx, scheduler, session } = createContext({ threadId: undefined });
     answer('Create schedule', 'Prompt', 'hi', '5m', 'Cancel');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
     expect(session.thread.create).not.toHaveBeenCalled();
   });
 
@@ -259,7 +270,7 @@ describe('/schedules create', () => {
     answer('Create schedule', 'Prompt', 'hi', '5m', 'Create');
     await handleSchedulesCommand(ctx, []);
     expect(session.thread.create).toHaveBeenCalledTimes(1);
-    expect(scheduler.list()).toEqual([expect.objectContaining({ threadId: 'thread-new' })]);
+    expect(await scheduler.list()).toEqual([expect.objectContaining({ threadId: 'thread-new' })]);
   });
 });
 
@@ -270,12 +281,12 @@ describe('/schedules after /new', () => {
     await handleSchedulesCommand(ctx, []);
     expect(session.thread.create).toHaveBeenCalledTimes(1);
     expect(ctx.state.pendingNewThread).toBe(false);
-    expect(scheduler.list()).toEqual([expect.objectContaining({ threadId: 'thread-new' })]);
+    expect(await scheduler.list()).toEqual([expect.objectContaining({ threadId: 'thread-new' })]);
   });
 
   it("does not list the previous thread's schedules", async () => {
     const { ctx, scheduler } = createContext({ pendingNewThread: true });
-    scheduler.create({ ...every5m, prompt: 'old' }, { threadId: 'thread-1', resourceId: 'resource-1' });
+    await scheduler.create({ ...every5m, prompt: 'old' }, { threadId: 'thread-1', resourceId: 'resource-1' });
     answer(null);
     await handleSchedulesCommand(ctx, []);
     expect(asked[0]!.options).toHaveLength(1);
@@ -283,9 +294,9 @@ describe('/schedules after /new', () => {
 });
 
 describe('/schedules manage', () => {
-  function withSchedule() {
+  async function withSchedule() {
     const setup = createContext();
-    const schedule = setup.scheduler.create(
+    const schedule = await setup.scheduler.create(
       { ...every5m, prompt: 'ping' },
       { threadId: 'thread-1', resourceId: 'resource-1' },
     );
@@ -302,11 +313,11 @@ describe('/schedules manage', () => {
   }
 
   it('pauses and resumes', async () => {
-    const { ctx, scheduler, schedule, showInfo } = withSchedule();
+    const { ctx, scheduler, schedule, showInfo } = await withSchedule();
     pickRow('Pause');
     await handleSchedulesCommand(ctx, []);
     expect(optionLabels(asked[1]!)).toEqual(['Pause', 'Run now', 'Delete']);
-    expect(scheduler.list()[0]!.status).toBe('paused');
+    expect((await scheduler.list())[0]!.status).toBe('paused');
     expect(showInfo).toHaveBeenLastCalledWith(`Paused schedule ${schedule.id.slice(0, 8)}.`);
 
     asked = [];
@@ -314,21 +325,23 @@ describe('/schedules manage', () => {
     await handleSchedulesCommand(ctx, []);
     expect(asked[0]!.options![1]!.label).toContain('paused');
     expect(optionLabels(asked[1]!)).toEqual(['Resume', 'Run now', 'Delete']);
-    expect(scheduler.list()[0]!.status).toBe('active');
+    expect((await scheduler.list())[0]!.status).toBe('active');
   });
 
   it('runs now, even while paused', async () => {
-    const { ctx, scheduler, schedule, deliver, showInfo } = withSchedule();
-    scheduler.pause(schedule.id);
+    const { ctx, scheduler, schedule, deliver, showInfo } = await withSchedule();
+    await scheduler.pause(schedule.id);
     pickRow('Run now');
     await handleSchedulesCommand(ctx, []);
     expect(showInfo).toHaveBeenLastCalledWith(`Triggered schedule ${schedule.id.slice(0, 8)}.`);
-    await vi.waitFor(() => expect(deliver).toHaveBeenCalledWith(expect.anything(), { prompt: 'ping' }));
-    expect(scheduler.list()[0]!.status).toBe('paused');
+    await vi.waitFor(() =>
+      expect(deliver).toHaveBeenCalledWith(expect.anything(), { prompt: 'ping' }, expect.any(Function)),
+    );
+    expect((await scheduler.list())[0]!.status).toBe('paused');
   });
 
   it('reports a run that never reached the agent', async () => {
-    const { ctx, schedule, deliver, showError } = withSchedule();
+    const { ctx, schedule, deliver, showError } = await withSchedule();
     deliver.mockRejectedValueOnce(new Error('thread blocked'));
     pickRow('Run now');
     await handleSchedulesCommand(ctx, []);
@@ -338,7 +351,7 @@ describe('/schedules manage', () => {
   });
 
   it('skips a run while the schedule is still firing', async () => {
-    const { ctx, assemblePrompt, showInfo } = withSchedule();
+    const { ctx, assemblePrompt, showInfo } = await withSchedule();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'x' }))));
     pickRow('Run now');
@@ -352,14 +365,14 @@ describe('/schedules manage', () => {
   });
 
   it('deletes only after confirmation', async () => {
-    const { ctx, scheduler } = withSchedule();
+    const { ctx, scheduler } = await withSchedule();
     pickRow('Delete', 'Cancel');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()).toHaveLength(1);
+    expect(await scheduler.list()).toHaveLength(1);
 
     asked = [];
     pickRow('Delete', 'Delete');
     await handleSchedulesCommand(ctx, []);
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
   });
 });

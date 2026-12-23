@@ -4,12 +4,12 @@
  * shifted so the next minute boundary is a few seconds away.
  */
 import { LibSQLStore } from '@mastra/libsql';
-import { ActiveThreadScheduler } from '../store.js';
+import { ThreadScheduler } from '../store.js';
 
 const [url, consentDir, threadId] = process.argv.slice(2) as [string, string, string];
 const store = new LibSQLStore({ id: `window-${process.pid}`, url });
 await store.init();
-const scheduler = new ActiveThreadScheduler({
+const scheduler = new ThreadScheduler({
   schedules: await store.getStore('schedules'),
   consentDir,
   projectPath: '/project',

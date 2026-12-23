@@ -152,7 +152,6 @@ import {
   ThreadScheduler,
 } from './schedules/index.js';
 import type { ThreadSchedulerOptions } from './schedules/index.js';
-import { ActiveThreadScheduler } from './schedules/store.js';
 import { stateSchema } from './schema.js';
 import type { MastraCodeState } from './schema.js';
 
@@ -1351,16 +1350,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     };
   };
 
-  // Server controllers have no single selected thread. Only the local boot path
-  // binds a durable scheduler to the session that owns the thread picker.
-  const schedulerOptions: ThreadSchedulerOptions = {
+  const schedulerOptions: Omit<ThreadSchedulerOptions, 'isSelected'> = {
+    schedules: await storage.getStore('schedules'),
+    consentDir: path.join(getAppDataDir(), 'schedule-consent'),
+    projectPath: project.rootPath,
     assemblePrompt: schedule =>
       assembleSchedulePrompt(schedule, {
         cwd: project.rootPath,
         runScript,
         readFile: absPath => readFile(absPath, 'utf8'),
       }),
-    deliver: async (schedule, assembled, isCurrent = () => true) => {
+    deliver: async (schedule, assembled, isCurrent) => {
       const target = { resourceId: schedule.resourceId, threadId: schedule.threadId };
       const owner = await resolveWakeOwner(target);
       const streamOptions =
@@ -1395,12 +1395,15 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       console.warn(`Schedule ${shortScheduleId(schedule.id)} failed to fire:`, error);
     },
   };
-  const threadScheduler = new ThreadScheduler(schedulerOptions);
-  let localScheduler: ActiveThreadScheduler | undefined;
+  // One per open session, for the thread that session has selected.
+  const threadSchedulers = new Map<Session<MastraCodeState>, ThreadScheduler>();
   const scheduleTools = useScheduleTools
     ? createScheduleTools({
-        get scheduler() {
-          return localScheduler ?? threadScheduler;
+        schedulerFor: ({ threadId, resourceId }) => {
+          for (const [session, scheduler] of threadSchedulers) {
+            if (session.thread.getId() === threadId && session.identity.getResourceId() === resourceId)
+              return scheduler;
+          }
         },
         fileOptions: () => ({
           cwd: project.rootPath,
@@ -2195,6 +2198,29 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     sessionDeleted.get(session)?.resolve();
   });
 
+  controller.onSessionCreated(session => {
+    const scheduler = new ThreadScheduler({
+      ...schedulerOptions,
+      isSelected: ({ threadId, resourceId }) =>
+        session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
+    });
+    threadSchedulers.set(session, scheduler);
+    const select = () => scheduler.activate(session.thread.getId(), session.identity.getResourceId());
+    scheduler.unsubscribe = session.subscribe(event => {
+      if (event.type === 'thread_changed' || event.type === 'thread_created') select();
+      if (event.type !== 'thread_deleted') return;
+      if (!session.thread.getId()) select();
+      scheduler
+        .deleteThread(event.threadId, session.identity.getResourceId())
+        .catch(error => console.warn('Could not remove the schedules of a deleted thread:', error));
+    });
+    select();
+  });
+  controller.onSessionDeleted(session => {
+    threadSchedulers.get(session)?.stop();
+    threadSchedulers.delete(session);
+  });
+
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
   // Thread ownership advertisement is part of experimental cross-agent
   // communication: without it, sessions never claim or advertise their thread to
@@ -2283,11 +2309,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
 
     // Claims first, so a restarted process can take the thread while the slower steps run.
     await settle(releaseThreadClaims);
-    await settle(
-      stopPluginSignalProviders,
-      () => threadScheduler.stop(),
-      () => localScheduler?.stop(),
-    );
+    await settle(stopPluginSignalProviders, ...[...threadSchedulers.values()].map(scheduler => () => scheduler.stop()));
     // A start still in flight finishes against open storage, then all polling stops. The wait is
     // bounded by its storage reads: starting polling schedules the first poll without awaiting it.
     await Promise.all(pendingGithubPollingStarts);
@@ -2465,29 +2487,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
      * keeps firing for a controller that is gone.
      */
     stopPluginSignalProviders,
-    async bindLocalSchedules(session: Session<MastraCodeState>) {
-      const scheduler = new ActiveThreadScheduler({
-        ...schedulerOptions,
-        consentDir: path.join(getAppDataDir(), 'schedule-consent'),
-        schedules: await storage.getStore('schedules'),
-        projectPath: project.rootPath,
-        isSelected: ({ threadId, resourceId }) =>
-          session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
-      });
-      localScheduler = scheduler;
-      const select = () => scheduler.activate(session.thread.getId(), session.identity.getResourceId());
-      scheduler.unsubscribe = session.subscribe(event => {
-        if (event.type === 'thread_changed' || event.type === 'thread_created') select();
-        if (event.type !== 'thread_deleted') return;
-        if (!session.thread.getId()) select();
-        scheduler
-          .deleteThread(event.threadId, session.identity.getResourceId())
-          .catch(error => console.warn('Could not remove the schedules of a deleted thread:', error));
-      });
-      select();
-      return scheduler;
-    },
-    threadScheduler,
+    /** The scheduler running the schedules of an open session's selected thread. */
+    getThreadScheduler: (session: Session<MastraCodeState>) => threadSchedulers.get(session),
     /**
      * Starts delivering the due notifications of this controller's sessions'
      * resources from this process. Called by the composition layer once the
@@ -2649,7 +2650,8 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
 
   return {
     ...base,
-    threadScheduler: await base.bindLocalSchedules(session),
+    /** Runs `/schedules` for this session's selected thread. `shutdown()` stops it. */
+    threadScheduler: base.getThreadScheduler(session),
     session,
     knowledgeInspector,
     knowledgeInspectorUnavailableReason,

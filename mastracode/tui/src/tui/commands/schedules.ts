@@ -12,7 +12,7 @@ import type {
   ScheduleFile,
   ScheduleTrigger,
   ThreadSchedule,
-  ScheduleManager,
+  ThreadScheduler,
   ThreadScheduleSource,
 } from '@mastra/code-sdk/schedules';
 import { formatDuration } from '../format-duration.js';
@@ -115,7 +115,7 @@ export async function handleSchedulesCommand(ctx: SlashCommandContext, args: str
   if (schedule) await manageScheduleFlow(ctx, scheduler, schedule);
 }
 
-async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ScheduleManager): Promise<void> {
+async function createScheduleFlow(ctx: SlashCommandContext, scheduler: ThreadScheduler): Promise<void> {
   const kind = (await askModalQuestion(ctx.state.ui, {
     title: 'Schedules',
     question: 'What should each fire send?',
@@ -248,7 +248,7 @@ async function askTrigger(ctx: SlashCommandContext): Promise<ScheduleTrigger | n
 
 async function manageScheduleFlow(
   ctx: SlashCommandContext,
-  scheduler: ScheduleManager,
+  scheduler: ThreadScheduler,
   schedule: ThreadSchedule,
 ): Promise<void> {
   const id = shortScheduleId(schedule.id);

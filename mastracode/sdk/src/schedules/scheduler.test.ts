@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  describeScheduleSource,
-  LATE_FIRE_GRACE_MS,
-  scheduleSignalAttributes,
-  shortScheduleId,
-  ThreadScheduler,
-} from './scheduler.js';
+import { describeScheduleSource, LATE_FIRE_GRACE_MS, scheduleSignalAttributes, shortScheduleId } from './scheduler.js';
+import { ThreadScheduler } from './store.js';
 
 const target = { threadId: 'thread-1', resourceId: 'resource-1' };
 const every = (ms: number, label: string) => ({ kind: 'every' as const, interval: { ms, label } });
 const every5m = { trigger: every(5 * 60_000, '5m'), prompt: 'ping' };
 
-function setup(now?: () => number) {
+function setup() {
   const deliver = vi.fn(async (_schedule: unknown, _assembled: { prompt: string }) => {});
   const onError = vi.fn();
   const assemblePrompt = vi.fn(
@@ -19,7 +14,16 @@ function setup(now?: () => number) {
       prompt: schedule.prompt ?? '',
     }),
   );
-  const scheduler = new ThreadScheduler({ assemblePrompt, deliver, onError, ...(now ? { now } : {}) });
+  const scheduler = new ThreadScheduler({
+    assemblePrompt,
+    deliver,
+    onError,
+    schedules: undefined,
+    consentDir: '/unused',
+    projectPath: '/project',
+    isSelected: () => true,
+  });
+  scheduler.activate(target.threadId, target.resourceId);
   return { scheduler, deliver, onError, assemblePrompt };
 }
 
@@ -34,48 +38,53 @@ describe('ThreadScheduler', () => {
 
   it('fires on clock boundaries and re-arms', async () => {
     const { scheduler, deliver } = setup();
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     expect(schedule.nextFireAt).toBe(new Date(2026, 0, 15, 10, 10).getTime());
 
     await vi.advanceTimersByTimeAsync(2.5 * 60_000 - 1);
     expect(deliver).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ id: schedule.id, ...target }), { prompt: 'ping' });
+    expect(deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ id: schedule.id, ...target }),
+      { prompt: 'ping' },
+      expect.any(Function),
+    );
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(deliver).toHaveBeenCalledTimes(3);
-    expect(scheduler.list()[0]!.nextFireAt).toBe(new Date(2026, 0, 15, 10, 25).getTime());
+    expect((await scheduler.list())[0]!.nextFireAt).toBe(new Date(2026, 0, 15, 10, 25).getTime());
   });
 
-  it('lists per thread in creation order', () => {
+  it('lists the selected thread in creation order', async () => {
     const { scheduler } = setup();
-    const a = scheduler.create(every5m, target);
-    const b = scheduler.create({ ...every5m, prompt: 'pong' }, target);
-    scheduler.create(every5m, { threadId: 'other', resourceId: 'resource-1' });
-    expect(scheduler.list({ threadId: 'thread-1' }).map(s => s.id)).toEqual([a.id, b.id]);
-    expect(scheduler.list()).toHaveLength(3);
+    const a = await scheduler.create(every5m, target);
+    await vi.advanceTimersByTimeAsync(1);
+    const b = await scheduler.create({ ...every5m, prompt: 'pong' }, target);
+    await expect(scheduler.create(every5m, { ...target, threadId: 'other' })).rejects.toThrow(/active thread/);
+    expect((await scheduler.list({ threadId: 'thread-1' })).map(s => s.id)).toEqual([a.id, b.id]);
+    expect(await scheduler.list({ threadId: 'other' })).toEqual([]);
   });
 
   it('delete stops future fires', async () => {
     const { scheduler, deliver } = setup();
-    const schedule = scheduler.create(every5m, target);
-    expect(scheduler.delete(schedule.id)).toBe(true);
-    expect(scheduler.delete(schedule.id)).toBe(false);
+    const schedule = await scheduler.create(every5m, target);
+    expect(await scheduler.delete(schedule.id)).toBe(true);
+    expect(await scheduler.delete(schedule.id)).toBe(false);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(deliver).not.toHaveBeenCalled();
   });
 
   it('pause skips fires and resume re-arms from now', async () => {
     const { scheduler, deliver } = setup();
-    const schedule = scheduler.create(every5m, target);
-    scheduler.pause(schedule.id);
-    expect(scheduler.list()[0]!.status).toBe('paused');
+    const schedule = await scheduler.create(every5m, target);
+    await scheduler.pause(schedule.id);
+    expect((await scheduler.list())[0]!.status).toBe('paused');
     await vi.advanceTimersByTimeAsync(20 * 60_000); // now 10:27:30
     expect(deliver).not.toHaveBeenCalled();
 
-    scheduler.resume(schedule.id);
-    expect(scheduler.list()[0]).toMatchObject({
+    await scheduler.resume(schedule.id);
+    expect((await scheduler.list())[0]).toMatchObject({
       status: 'active',
       nextFireAt: new Date(2026, 0, 15, 10, 30).getTime(),
     });
@@ -85,10 +94,10 @@ describe('ThreadScheduler', () => {
 
   it('run fires immediately without changing the cadence', async () => {
     const { scheduler, deliver } = setup();
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'fired' });
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(scheduler.list()[0]!.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await scheduler.list())[0]!.nextFireAt).toBe(schedule.nextFireAt);
     await expect(scheduler.run('missing')).resolves.toEqual({ status: 'not-found' });
   });
 
@@ -101,13 +110,13 @@ describe('ThreadScheduler', () => {
           release = () => resolve({ prompt: 'slow' });
         }),
     );
-    scheduler.create({ trigger: every(60_000, '1m'), prompt: 'ping' }, target);
+    await scheduler.create({ trigger: every(60_000, '1m'), prompt: 'ping' }, target);
     await vi.advanceTimersByTimeAsync(30_000); // 10:08 fire starts and hangs
     await vi.advanceTimersByTimeAsync(60_000); // 10:09 boundary skipped
     expect(assemblePrompt).toHaveBeenCalledTimes(1);
     release();
     await vi.advanceTimersByTimeAsync(0);
-    expect(deliver).toHaveBeenCalledWith(expect.anything(), { prompt: 'slow' });
+    expect(deliver).toHaveBeenCalledWith(expect.anything(), { prompt: 'slow' }, expect.any(Function));
     await vi.advanceTimersByTimeAsync(60_000); // 10:10 fires normally
     expect(assemblePrompt).toHaveBeenCalledTimes(2);
   });
@@ -115,7 +124,7 @@ describe('ThreadScheduler', () => {
   it('reports delivery failures and keeps firing', async () => {
     const { scheduler, deliver, onError } = setup();
     deliver.mockRejectedValueOnce(new Error('agent missing'));
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     await vi.advanceTimersByTimeAsync(2.5 * 60_000);
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'agent missing' }),
@@ -129,36 +138,38 @@ describe('ThreadScheduler', () => {
     const { scheduler, deliver, assemblePrompt } = setup();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'late' }))));
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     const run = scheduler.run(schedule.id);
-    scheduler.delete(schedule.id);
+    await vi.advanceTimersByTimeAsync(0);
+    await scheduler.delete(schedule.id);
     release();
     await run;
     expect(deliver).not.toHaveBeenCalled();
   });
 
-  it('rejects unsupported intervals when called directly', () => {
+  it('rejects unsupported intervals when called directly', async () => {
     const { scheduler } = setup();
     for (const ms of [0, -60_000, Number.NaN, Number.POSITIVE_INFINITY, 30_000, 90_000, 7 * 60_000, 2 * 86_400_000]) {
-      expect(() => scheduler.create({ trigger: every(ms, 'x'), prompt: 'ping' }, target)).toThrow(
+      await expect(scheduler.create({ trigger: every(ms, 'x'), prompt: 'ping' }, target)).rejects.toThrow(
         /Invalid schedule interval/,
       );
     }
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
   });
 
-  it('records who created a schedule', () => {
+  it('records who created a schedule', async () => {
     const { scheduler } = setup();
-    expect(scheduler.create(every5m, target).createdBy).toBe('user');
-    expect(scheduler.create({ ...every5m, createdBy: 'agent' }, target).createdBy).toBe('agent');
+    expect((await scheduler.create(every5m, target)).createdBy).toBe('user');
+    expect((await scheduler.create({ ...every5m, createdBy: 'agent' }, target)).createdBy).toBe('agent');
   });
 
   it('reports busy instead of overlapping two manual runs', async () => {
     const { scheduler, assemblePrompt, deliver } = setup();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'a' }))));
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     const first = scheduler.run(schedule.id);
+    await vi.advanceTimersByTimeAsync(0);
     expect(scheduler.isFiring(schedule.id)).toBe(true);
     await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'busy' });
     release();
@@ -172,7 +183,7 @@ describe('ThreadScheduler', () => {
     const { scheduler, assemblePrompt } = setup();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'a' }))));
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     await vi.advanceTimersByTimeAsync(2.5 * 60_000); // 10:10 timer fire hangs
     await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'busy' });
     release();
@@ -180,6 +191,7 @@ describe('ThreadScheduler', () => {
 
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'b' }))));
     const manual = scheduler.run(schedule.id); // hangs across the 10:15 boundary
+    await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(assemblePrompt).toHaveBeenCalledTimes(2);
     release();
@@ -187,27 +199,25 @@ describe('ThreadScheduler', () => {
   });
 
   it('skips a fire whose timer ran long after its boundary', async () => {
-    let skew = 0;
-    const { scheduler, deliver } = setup(() => Date.now() + skew);
-    scheduler.create(every5m, target); // due 10:10
-    skew = 17 * 60_000 + 30_000; // machine slept: the 10:10 timer runs at 10:27:30
+    const { scheduler, deliver } = setup();
+    await scheduler.create(every5m, target); // due 10:10
+    vi.setSystemTime(Date.now() + 17 * 60_000 + 30_000); // machine slept: the 10:10 timer runs at 10:27:30
     await vi.advanceTimersByTimeAsync(2.5 * 60_000);
     expect(deliver).not.toHaveBeenCalled();
-    expect(scheduler.list()[0]!.nextFireAt).toBe(new Date(2026, 0, 15, 10, 30).getTime());
+    expect((await scheduler.list())[0]!.nextFireAt).toBe(new Date(2026, 0, 15, 10, 30).getTime());
   });
 
   it('still fires a timer that is only slightly late', async () => {
-    let skew = 0;
-    const { scheduler, deliver } = setup(() => Date.now() + skew);
-    scheduler.create(every5m, target);
-    skew = LATE_FIRE_GRACE_MS - 1_000;
+    const { scheduler, deliver } = setup();
+    await scheduler.create(every5m, target);
+    vi.setSystemTime(Date.now() + LATE_FIRE_GRACE_MS - 1_000);
     await vi.advanceTimersByTimeAsync(2.5 * 60_000);
     expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   it('reports a manual run that never reached the agent as failed, without onError', async () => {
     const { scheduler, deliver, onError, assemblePrompt } = setup();
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     deliver.mockRejectedValueOnce(new Error('thread blocked'));
     await expect(scheduler.run(schedule.id)).resolves.toEqual({
       status: 'failed',
@@ -222,36 +232,37 @@ describe('ThreadScheduler', () => {
     const { scheduler, assemblePrompt } = setup();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'x' }))));
-    const schedule = scheduler.create(every5m, target);
+    const schedule = await scheduler.create(every5m, target);
     const run = scheduler.run(schedule.id);
-    scheduler.delete(schedule.id);
+    await vi.advanceTimersByTimeAsync(0);
+    await scheduler.delete(schedule.id);
     release();
     await expect(run).resolves.toEqual({ status: 'not-found' });
   });
 
   it('fires a paused schedule manually without resuming it', async () => {
     const { scheduler, deliver } = setup();
-    const schedule = scheduler.create(every5m, target);
-    scheduler.pause(schedule.id);
+    const schedule = await scheduler.create(every5m, target);
+    await scheduler.pause(schedule.id);
     await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'fired' });
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(scheduler.list()[0]!.status).toBe('paused');
+    expect((await scheduler.list())[0]!.status).toBe('paused');
   });
 
-  it('rejects an empty prompt', () => {
+  it('rejects an empty prompt', async () => {
     const { scheduler } = setup();
-    expect(() => scheduler.create({ trigger: every(60_000, '1m'), prompt: '  ' }, target)).toThrow(/empty/);
+    await expect(scheduler.create({ trigger: every(60_000, '1m'), prompt: '  ' }, target)).rejects.toThrow(/empty/);
   });
 
   it('stop drops a fire still assembling and clears its rearmed timer', async () => {
     const { scheduler, deliver, assemblePrompt } = setup();
     let release!: () => void;
     assemblePrompt.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ prompt: 'late' }))));
-    scheduler.create(every5m, target);
+    await scheduler.create(every5m, target);
     await vi.advanceTimersByTimeAsync(2.5 * 60_000);
     expect(assemblePrompt).toHaveBeenCalledOnce();
     scheduler.stop();
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
     release();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
@@ -261,9 +272,9 @@ describe('ThreadScheduler', () => {
 
   it('stop clears every schedule', async () => {
     const { scheduler, deliver } = setup();
-    scheduler.create(every5m, target);
+    await scheduler.create(every5m, target);
     scheduler.stop();
-    expect(scheduler.list()).toEqual([]);
+    expect(await scheduler.list()).toEqual([]);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(deliver).not.toHaveBeenCalled();
   });

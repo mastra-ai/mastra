@@ -14,7 +14,7 @@ import { resolveScriptCommand } from './run-script.js';
 import { describeScheduleSource, shortScheduleId } from './scheduler.js';
 import type { ScheduleFile, ThreadSchedule } from './scheduler.js';
 
-import type { ScheduleManager } from './store.js';
+import type { ThreadScheduler } from './store.js';
 
 export const SCHEDULE_TOOL_IDS = {
   create: 'schedule_create',
@@ -32,7 +32,8 @@ export type ScheduleFileOptions = {
 };
 
 export type ScheduleToolsOptions = {
-  scheduler: ScheduleManager;
+  /** The scheduler of the open session that has this thread selected. */
+  schedulerFor: (target: { threadId: string; resourceId: string }) => ThreadScheduler | undefined;
   fileOptions: () => ScheduleFileOptions;
 };
 
@@ -80,6 +81,10 @@ function threadOf(context: unknown): { threadId: string; resourceId: string } | 
 }
 
 const NO_THREAD: ScheduleToolResult = { content: 'Schedules require a memory-backed thread.', isError: true };
+const NOT_SELECTED: ScheduleToolResult = {
+  content: 'Schedules require an open session with this thread selected.',
+  isError: true,
+};
 
 function resolveFile(
   token: string,
@@ -105,7 +110,7 @@ function errorMessage(error: unknown): string {
 }
 
 async function findOne(
-  scheduler: ScheduleManager,
+  scheduler: ThreadScheduler,
   threadId: string,
   id: string,
 ): Promise<{ schedule: ThreadSchedule } | ScheduleToolResult> {
@@ -119,12 +124,12 @@ async function findOne(
 }
 
 export function createScheduleTools(options: ScheduleToolsOptions) {
-  const { fileOptions } = options;
+  const { fileOptions, schedulerFor } = options;
   const scheduleCreateTool = createTool({
     id: SCHEDULE_TOOL_IDS.create,
     description: `Schedule a recurring prompt on this thread. Each fire arrives as a new user turn labelled "schedule".
 
-Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). In local Mastra Code, schedules run only while this thread is selected, and survive restarts when storage is LibSQL or PostgreSQL. They resume at the next clock boundary without replaying missed fires. Prompt files and scripts require local authorization at creation.`,
+Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re-read and sent as the prompt each fire), or "script" (run each fire; its output is sent, followed by "extraPrompt" if given). Schedules run only while a session has this thread selected, and survive restarts when storage is LibSQL or PostgreSQL. They resume at the next clock boundary without replaying missed fires. Prompt files and scripts require local authorization at creation.`,
     inputSchema: z
       .object({
         trigger: triggerSchema,
@@ -141,9 +146,10 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
       }),
     outputSchema: resultSchema,
     execute: async (input, context): Promise<ScheduleToolResult> => {
-      const { scheduler } = options;
       const target = threadOf(context);
       if (!target) return NO_THREAD;
+      const scheduler = schedulerFor(target);
+      if (!scheduler) return NOT_SELECTED;
       let schedule: ThreadSchedule;
       if (input.prompt) {
         schedule = await scheduler.create({ trigger: input.trigger, prompt: input.prompt, createdBy: 'agent' }, target);
@@ -182,9 +188,10 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
     inputSchema: z.object({}),
     outputSchema: resultSchema,
     execute: async (_input, context): Promise<ScheduleToolResult> => {
-      const { scheduler } = options;
       const target = threadOf(context);
       if (!target) return NO_THREAD;
+      const scheduler = schedulerFor(target);
+      if (!scheduler) return NOT_SELECTED;
       const schedules = await scheduler.list({ threadId: target.threadId });
       if (schedules.length === 0) return { content: 'No schedules on this thread.' };
       return {
@@ -202,9 +209,10 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
     }),
     outputSchema: resultSchema,
     execute: async ({ id, action }, context): Promise<ScheduleToolResult> => {
-      const { scheduler } = options;
       const target = threadOf(context);
       if (!target) return NO_THREAD;
+      const scheduler = schedulerFor(target);
+      if (!scheduler) return NOT_SELECTED;
       const found = await findOne(scheduler, target.threadId, id);
       if (!('schedule' in found)) return found;
       if (!(await scheduler[action](found.schedule.id)))
@@ -222,9 +230,10 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
     inputSchema: z.object({ id: idSchema }),
     outputSchema: resultSchema,
     execute: async ({ id }, context): Promise<ScheduleToolResult> => {
-      const { scheduler } = options;
       const target = threadOf(context);
       if (!target) return NO_THREAD;
+      const scheduler = schedulerFor(target);
+      if (!scheduler) return NOT_SELECTED;
       const found = await findOne(scheduler, target.threadId, id);
       if (!('schedule' in found)) return found;
       if (!(await scheduler.resume(found.schedule.id))) return { content: 'Schedule no longer exists.', isError: true };
@@ -239,9 +248,10 @@ Pass exactly one source: "prompt" (text sent each fire), "promptFile" (a file re
     inputSchema: z.object({ id: idSchema }),
     outputSchema: resultSchema,
     execute: async ({ id }, context): Promise<ScheduleToolResult> => {
-      const { scheduler } = options;
       const target = threadOf(context);
       if (!target) return NO_THREAD;
+      const scheduler = schedulerFor(target);
+      if (!scheduler) return NOT_SELECTED;
       const found = await findOne(scheduler, target.threadId, id);
       if (!('schedule' in found)) return found;
       const short = shortScheduleId(found.schedule.id);

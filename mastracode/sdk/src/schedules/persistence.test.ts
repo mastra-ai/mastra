@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SchedulesStorage } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActiveThreadScheduler } from './store.js';
+import { ThreadScheduler } from './store.js';
 
 const target = { threadId: 'a', resourceId: 'project' };
 const trigger = { kind: 'every' as const, interval: { ms: 300_000, label: '5m' } };
@@ -15,7 +15,7 @@ const spec = { trigger, prompt: 'ping' };
 let profile: string;
 let url: string;
 let databases: LibSQLStore[] = [];
-let schedulers: ActiveThreadScheduler[] = [];
+let schedulers: ThreadScheduler[] = [];
 
 beforeEach(() => {
   profile = mkdtempSync(join(tmpdir(), 'schedules-'));
@@ -59,7 +59,7 @@ async function openWindow(
   schedules?: SchedulesStorage,
 ) {
   const deliver = vi.fn(async () => {});
-  const scheduler = new ActiveThreadScheduler({
+  const scheduler = new ThreadScheduler({
     schedules: schedules ?? (await openSchedules()),
     projectPath,
     consentDir,

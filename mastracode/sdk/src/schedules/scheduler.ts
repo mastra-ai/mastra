@@ -1,5 +1,6 @@
-/** In-memory scheduler for standalone callers without a selected session. */
+/** What a thread schedule is, how it's built, and how it's described. */
 import { randomUUID } from 'node:crypto';
+import type { SchedulesStorage } from '@mastra/core/storage';
 import { nextFireTime, validateInterval } from './interval.js';
 import type { ParsedInterval } from './interval.js';
 import type { AssembledPrompt } from './prompt.js';
@@ -42,10 +43,16 @@ export type ThreadSchedulerOptions = {
   /** Build the prompt for one fire (runs scripts / reads files). */
   assemblePrompt: (schedule: ThreadSchedule) => Promise<AssembledPrompt>;
   /** Hand the prompt to the agent for the schedule's thread. */
-  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt, isCurrent?: () => boolean) => Promise<void>;
+  deliver: (schedule: ThreadSchedule, assembled: AssembledPrompt, isCurrent: () => boolean) => Promise<void>;
   /** A fire failed before reaching the agent. */
   onError?: (error: unknown, schedule: ThreadSchedule) => void;
-  now?: () => number;
+  /** The store's schedules domain, if it has one. */
+  schedules: SchedulesStorage | undefined;
+  /** Where this device records which schedule files it approved. */
+  consentDir: string;
+  projectPath: string;
+  /** Whether the session has this thread selected right now. */
+  isSelected: (target: Pick<ThreadSchedule, 'threadId' | 'resourceId'>) => boolean;
 };
 
 /** How late a timer may run before its fire counts as missed (sleep, stalled event loop). */
@@ -60,10 +67,6 @@ export type ScheduleRunResult =
   | { status: 'failed'; error: unknown }
   | { status: 'busy' }
   | { status: 'not-found' };
-
-type FireOutcome = { kind: 'delivered' } | { kind: 'deleted' } | { kind: 'failed'; error: unknown };
-
-type Entry = { schedule: ThreadSchedule; timer?: ReturnType<typeof setTimeout>; inFlight: number };
 
 export function buildSchedule(
   spec: ThreadScheduleSpec,
@@ -91,131 +94,6 @@ export function buildSchedule(
     createdAt: now,
   };
   return schedule;
-}
-
-export class ThreadScheduler {
-  /** Whether schedules outlive this process. */
-  readonly persistent: boolean = false;
-  #entries = new Map<string, Entry>();
-  #options: ThreadSchedulerOptions;
-
-  constructor(options: ThreadSchedulerOptions) {
-    this.#options = options;
-  }
-
-  #now(): number {
-    return this.#options.now?.() ?? Date.now();
-  }
-
-  /** Throws when the interval is not a supported wall-clock cadence (see `validateInterval`) or the prompt is empty. */
-  create(spec: ThreadScheduleSpec, target: { threadId: string; resourceId: string }): ThreadSchedule {
-    const schedule = buildSchedule(spec, target, this.#now());
-    const entry: Entry = { schedule, inFlight: 0 };
-    this.#entries.set(schedule.id, entry);
-    this.#arm(entry);
-    return { ...schedule };
-  }
-
-  list(filter: { threadId?: string } = {}): ThreadSchedule[] {
-    return [...this.#entries.values()]
-      .map(entry => ({ ...entry.schedule }))
-      .filter(schedule => !filter.threadId || schedule.threadId === filter.threadId)
-      .sort((a, b) => a.createdAt - b.createdAt);
-  }
-
-  delete(id: string): boolean {
-    const entry = this.#entries.get(id);
-    if (!entry) return false;
-    clearTimeout(entry.timer);
-    this.#entries.delete(id);
-    return true;
-  }
-
-  pause(id: string): boolean {
-    const entry = this.#entries.get(id);
-    if (!entry) return false;
-    clearTimeout(entry.timer);
-    entry.timer = undefined;
-    entry.schedule.status = 'paused';
-    return true;
-  }
-
-  resume(id: string): boolean {
-    const entry = this.#entries.get(id);
-    if (!entry) return false;
-    if (entry.schedule.status === 'active') return true;
-    entry.schedule.status = 'active';
-    entry.schedule.nextFireAt = nextFireTime(entry.schedule.trigger.interval.ms, this.#now());
-    this.#arm(entry);
-    return true;
-  }
-
-  /** Whether a fire of this schedule (timer or manual) is still assembling or delivering. */
-  isFiring(id: string): boolean {
-    return (this.#entries.get(id)?.inFlight ?? 0) > 0;
-  }
-
-  /**
-   * Fire once now, outside the cadence. Returns `busy` without firing when a
-   * fire of this schedule is still running (a slow script, say), so the same
-   * script never runs twice at once. Resolves once the fire finished; a fire
-   * that never reached the agent resolves `failed` instead of calling `onError`.
-   */
-  async run(id: string): Promise<ScheduleRunResult> {
-    const entry = this.#entries.get(id);
-    if (!entry) return { status: 'not-found' };
-    if (entry.inFlight > 0) return { status: 'busy' };
-    const result = await this.#fire(entry);
-    if (result.kind === 'failed') return { status: 'failed', error: result.error };
-    return result.kind === 'delivered' ? { status: 'fired' } : { status: 'not-found' };
-  }
-
-  /** Drop every schedule and timer (process shutdown). */
-  stop(): void {
-    for (const entry of this.#entries.values()) clearTimeout(entry.timer);
-    this.#entries.clear();
-  }
-
-  #arm(entry: Entry): void {
-    clearTimeout(entry.timer);
-    const scheduledAt = entry.schedule.nextFireAt;
-    entry.timer = setTimeout(
-      () => {
-        if (this.#entries.get(entry.schedule.id) !== entry || entry.schedule.status !== 'active') return;
-        // Timers can fire a hair early; step from the later of now and the
-        // intended boundary so the same boundary is never fired twice.
-        const now = this.#now();
-        entry.schedule.nextFireAt = nextFireTime(entry.schedule.trigger.interval.ms, Math.max(now, scheduledAt));
-        this.#arm(entry);
-        // A timer that ran long after its boundary (machine asleep) is a missed fire, not a late one.
-        if (now - scheduledAt > LATE_FIRE_GRACE_MS) return;
-        // A slow script can outlast a short interval; don't stack fires.
-        if (entry.inFlight === 0) {
-          void this.#fire(entry).then(result => {
-            if (result.kind === 'failed') this.#options.onError?.(result.error, { ...entry.schedule });
-          });
-        }
-      },
-      Math.max(0, scheduledAt - this.#now()),
-    );
-    entry.timer.unref?.();
-  }
-
-  async #fire(entry: Entry): Promise<FireOutcome> {
-    const schedule = { ...entry.schedule };
-    entry.inFlight++;
-    try {
-      const assembled = await this.#options.assemblePrompt(schedule);
-      // Deleted while its prompt was being built: drop the fire quietly.
-      if (this.#entries.get(schedule.id) !== entry) return { kind: 'deleted' };
-      await this.#options.deliver(schedule, assembled);
-      return { kind: 'delivered' };
-    } catch (error) {
-      return { kind: 'failed', error };
-    } finally {
-      entry.inFlight--;
-    }
-  }
 }
 
 export function shortScheduleId(id: string): string {

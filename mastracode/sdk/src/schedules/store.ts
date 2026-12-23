@@ -7,23 +7,9 @@ import { z } from 'zod';
 import { nextFireTime, parseInterval, validateInterval } from './interval.js';
 import { resolveScriptCommand } from './run-script.js';
 import { buildSchedule, LATE_FIRE_GRACE_MS } from './scheduler.js';
-import type {
-  ScheduleRunResult,
-  ThreadSchedule,
-  ThreadScheduleSpec,
-  ThreadScheduler,
-  ThreadSchedulerOptions,
-} from './scheduler.js';
+import type { ScheduleRunResult, ThreadSchedule, ThreadScheduleSpec, ThreadSchedulerOptions } from './scheduler.js';
 
-export type ScheduleManager = ThreadScheduler | ActiveThreadScheduler;
 type Target = Pick<ThreadSchedule, 'threadId' | 'resourceId'>;
-type Options = ThreadSchedulerOptions & {
-  /** The store's schedules domain, if it has one. */
-  schedules: SchedulesStorage | undefined;
-  consentDir: string;
-  projectPath: string;
-  isSelected: (target: Target) => boolean;
-};
 const record = z
   .object({
     id: z.string().uuid(),
@@ -68,7 +54,7 @@ function cronFor(ms: number): string {
 }
 
 /**
- * Runs the selected thread's schedules from the shared schedule storage.
+ * Runs one session's selected thread's schedules from the shared schedule storage.
  *
  * Each thread's rows live in their own storage partition, which the Mastra
  * scheduler skips. That scheduler claims every due row in the database, so a
@@ -78,7 +64,7 @@ function cronFor(ms: number): string {
  *
  * The target's identity also fences work across A → B → A.
  */
-export class ActiveThreadScheduler {
+export class ThreadScheduler {
   /** Whether schedules outlive this process. */
   readonly persistent: boolean;
   #schedules: SchedulesStorage;
@@ -93,8 +79,8 @@ export class ActiveThreadScheduler {
   #target?: Target;
   #timer?: ReturnType<typeof setTimeout>;
   #busy = new Set<string>();
-  #options: Options;
-  constructor(options: Options) {
+  #options: ThreadSchedulerOptions;
+  constructor(options: ThreadSchedulerOptions) {
     this.#options = options;
     this.persistent = !!options.schedules && supportsPartitions(options.schedules);
     this.#schedules = this.persistent ? options.schedules! : new InMemorySchedulesStorage({ db: new InMemoryDB() });
