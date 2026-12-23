@@ -8,6 +8,19 @@ export type Source =
   | { kind: 'item'; sequenceId: string; id: string };
 export type Revision = { source: Source; digest: string };
 type Batch = Revision & { ids: string[]; indexName: string; started: number };
+type Reserved = {
+  revision: Revision;
+  live: () => Promise<boolean>;
+  offset: number;
+  key: string;
+  row?: KnowledgeIndexRecord;
+  before: string[];
+  ids: string[];
+  next: Batch;
+  pending: string;
+  reservation: KnowledgeIndexRecord;
+  returned: string[];
+};
 type State = { indexName: string; dimension: number; ready: boolean; generation: string; previous?: string[] };
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceKey = (s: Source) => hash([s.kind, s.kind === 'item' ? s.sequenceId : null, s.id]);
@@ -489,6 +502,21 @@ export class SemanticManifest {
     }
     return remaining;
   }
+  // Unlike retirement, the rejected revision is still live. Detach only its
+  // exact row, leaving earlier generations and concurrent publications alone.
+  async discardRejected(revision: Revision, live: () => Promise<boolean>) {
+    const state = (await this.state())?.state;
+    this.checkScan(state);
+    if (!(await live())) throw new Error('Source changed during backfill');
+    if (!state) return;
+    const { indexName } = state;
+    const { batch, row } = await this.active(revision.source, indexName);
+    if (!row || batch?.digest !== revision.digest) return;
+    const debt = `debt:${indexName}:${batch.ids[0]}`;
+    if (!(await this.commitFor(indexName, [drop(row), add(debt, batch)], undefined, live))) throw new Error(MIGRATE);
+    const [record] = await this.read([debt]);
+    if (record) await this.clean(record);
+  }
   async retire(source: Source, indexName: string, inspected?: { version: string; isCurrent: () => Promise<boolean> }) {
     const { row } = await this.active(source, indexName);
     if (!row || (inspected && row.version !== inspected.version)) return false;
@@ -542,6 +570,122 @@ export class SemanticManifest {
       vectors: embeddings,
       metadata: ids.map((_, n) => ({ ...revision.source, chunk: offset + n })),
     });
+    await this.finish(
+      { revision, live, offset, key, row, before, ids, next, pending, reservation, returned },
+      indexName,
+      expectedGeneration,
+    );
+  }
+
+  /**
+   * Publishes one embedded batch of several sources with a fixed number of index writes. Returns the
+   * positions it settled; the caller publishes the rest one at a time, so a source that changed or
+   * was published elsewhere meanwhile never holds back the others.
+   */
+  async publishTogether(
+    entries: { revision: Revision; embeddings: number[][]; offset: number }[],
+    isLive: (revisions: Revision[]) => Promise<boolean[]>,
+  ): Promise<Set<number>> {
+    const settled = new Set<number>();
+    const dimension = entries[0]!.embeddings[0]!.length;
+    const keys = new Set(entries.map(e => sourceKey(e.revision.source)));
+    if (keys.size < entries.length || entries.some(e => e.embeddings.some(v => v.length !== dimension))) return settled;
+    const state = await this.open(dimension);
+    if (this.scan) this.scan.first = false;
+    const { indexName } = state;
+    if (state.ready) await this.maintain();
+    if ((await this.reconcile(indexName)) >= 1000) return settled;
+    const keyOf = (revision: Revision) => `source:${indexName}:${sourceKey(revision.source)}`;
+    const rows = new Map((await this.read(entries.map(e => keyOf(e.revision)))).map(row => [row.key, row]));
+    const live = await isLive(entries.map(e => e.revision));
+    const reserved = entries.flatMap(({ revision, embeddings, offset }, at) => {
+      const key = keyOf(revision);
+      const row = rows.get(key);
+      const batch: Batch | undefined = row && JSON.parse(row.value);
+      const same = batch?.digest === revision.digest;
+      if (!live[at] || (same && batch.ids.length >= offset + embeddings.length)) {
+        settled.add(at);
+        return [];
+      }
+      const before = offset && same ? batch.ids.slice(0, offset) : [];
+      if (before.length !== offset) return [];
+      const nonce = crypto.randomUUID();
+      const ids = embeddings.map((_, n) => hash([indexName, key, revision.digest, nonce, offset + n]));
+      const next: Batch = { ...revision, ids, indexName, started: Date.now() };
+      const pending = 'pending:' + indexName + ':' + nonce;
+      return [{ at, revision, embeddings, offset, key, row, before, ids, next, pending }];
+    });
+    if (!reserved.length) return settled;
+    const reservations = reserved.flatMap(({ pending, next, ids, revision }) => [
+      add(pending, next),
+      ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
+    ]);
+    if (!(await this.commitFor(indexName, reservations))) return settled;
+    const tickets = async () => new Map((await this.read(reserved.map(e => e.pending))).map(row => [row.key, row]));
+    const before = await tickets();
+    const ids = reserved.flatMap(e => e.ids);
+    const returned = await this.vector.upsert({
+      indexName,
+      ids,
+      vectors: reserved.flatMap(e => e.embeddings),
+      metadata: reserved.flatMap(e => e.ids.map((_, n) => ({ ...e.revision.source, chunk: e.offset + n }))),
+    });
+    const after = await tickets();
+    const intact = returned.length === ids.length && ids.every((id, i) => returned[i] === id);
+    const publishable = intact && reserved.every(e => before.has(e.pending) && after.has(e.pending));
+    const current = async () => (await isLive(reserved.map(e => e.revision))).every(Boolean);
+    const plans = reserved.map(e => this.publication(e, indexName));
+    if (
+      publishable &&
+      (await this.commitFor(
+        indexName,
+        plans.flatMap((plan, i) => [drop(after.get(reserved[i]!.pending)!), ...plan.changes]),
+        undefined,
+        current,
+      ))
+    ) {
+      for (const [i, { debt }] of plans.entries()) {
+        if (debt) await this.cleanup(debt);
+        settled.add(reserved[i]!.at);
+      }
+      return settled;
+    }
+    let start = 0;
+    for (const entry of reserved) {
+      const reservation = before.get(entry.pending);
+      const own = returned.slice(start, (start += entry.ids.length));
+      if (!reservation) continue;
+      try {
+        const live = async () => (await isLive([entry.revision]))[0]!;
+        await this.finish({ ...entry, live, reservation, returned: own }, indexName);
+        settled.add(entry.at);
+      } catch {
+        // The caller publishes this source again on its own, and reports what still fails.
+      }
+    }
+    return settled;
+  }
+
+  /** The index changes that make stored vectors searchable and hand the ones they replace to cleanup. */
+  private publication(
+    { key, row, before, ids, next, pending }: Pick<Reserved, 'key' | 'row' | 'before' | 'ids' | 'next' | 'pending'>,
+    indexName: string,
+  ) {
+    const batch: Batch | undefined = row && JSON.parse(row.value);
+    const replaced = batch?.ids.slice(before.length) ?? [];
+    const debt = replaced.length ? pending.replace(/^pending:/, 'debt:') : undefined;
+    return {
+      debt,
+      changes: [
+        { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
+        ...(debt ? [add(debt, { ...batch, ids: replaced })] : []),
+      ],
+    };
+  }
+
+  /** Publishes one reserved and stored source, or releases its vectors when it changed meanwhile. */
+  private async finish(entry: Reserved, indexName: string, expectedGeneration?: string) {
+    const { revision, live, offset, ids, next, pending, reservation, returned } = entry;
     const verifyPublication = async () => {
       if (!(await live())) return;
       if ((await this.state())?.state.indexName !== indexName) {
@@ -549,14 +693,14 @@ export class SemanticManifest {
         throw new Error(MIGRATE);
       }
       const winner = (await this.active(revision.source, indexName)).batch;
-      if (winner?.digest !== revision.digest || winner.ids.length < offset + embeddings.length)
+      if (winner?.digest !== revision.digest || winner.ids.length < offset + ids.length)
         throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');
     };
     // A sweeper may have replaced the pending row while the adapter was writing.
     // Only this terminal acknowledgement can turn that watch into ordinary debt.
     const release = async () => {
-      const watch = 'watch:' + indexName + ':' + nonce;
-      const debt = 'debt:' + indexName + ':' + nonce;
+      const watch = pending.replace(/^pending:/, 'watch:');
+      const debt = pending.replace(/^pending:/, 'debt:');
       for (const name of [pending, watch]) {
         const [ticket] = await this.read([name]);
         if (ticket && (await this.commit([drop(ticket), add(debt, next)]))) {
@@ -576,18 +720,12 @@ export class SemanticManifest {
     }
     if (returned.length !== ids.length || ids.some((id, i) => returned[i] !== id))
       throw new Error('Knowledge requires a vector adapter that preserves supplied IDs');
-    const debt = 'debt:' + indexName + ':' + nonce;
-    const replaced = batch?.ids.slice(before.length) ?? [];
-    const changes = [
-      drop(reservation),
-      { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
-    ];
-    if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
-    if (!(await this.commitFor(indexName, changes, undefined, live))) {
+    const { debt, changes } = this.publication(entry, indexName);
+    if (!(await this.commitFor(indexName, [drop(reservation), ...changes], undefined, live))) {
       await release();
       return verifyPublication();
     }
-    if (replaced.length) await this.cleanup(debt);
+    if (debt) await this.cleanup(debt);
   }
   private async cleanup(key: string) {
     const [record] = await this.read([key]);

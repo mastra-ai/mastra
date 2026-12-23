@@ -16,18 +16,23 @@ async function sentDeclaration(createGoogle: typeof createGoogleV6 | typeof crea
         usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
       });
     },
-  } as any);
+  });
   const weather = createTool({
     id: 'weather',
     description: 'Get the weather',
-    inputSchema: z.object({ city: z.string().nullable(), unit: z.enum(['c', 'f']).nullable() }),
+    inputSchema: z.object({
+      city: z.string().nullable(),
+      payload: z.any(),
+      nested: z.object({ payload: z.any() }),
+      unit: z.enum(['c', 'f']).nullable(),
+    }),
     execute: async () => ({ forecast: 'sunny' }),
   });
   const agent = new Agent({
     id: 'google-null',
     name: 'google-null',
     instructions: 'Answer briefly.',
-    model: google('gemini-2.5-flash') as any,
+    model: google('gemini-2.5-flash'),
     tools: { weather },
   });
   await agent.generate('Weather?', { autoResumeSuspendedTools: true });
@@ -42,14 +47,36 @@ describe('nullable tool fields sent to Gemini (#33577)', () => {
     expect(parametersJsonSchema.properties).toMatchObject({
       city: { type: ['string', 'null'] },
       unit: { anyOf: [{ type: 'string', enum: ['c', 'f'] }, { type: 'null' }] },
-      suspendedToolCallId: { type: ['string', 'null'] },
       resumeData: { anyOf: expect.arrayContaining([{ type: 'null' }]) },
     });
+    for (const field of [
+      parametersJsonSchema.properties.suspendedToolCallId,
+      parametersJsonSchema.properties.suspendedToolRunId,
+    ]) {
+      const types = field.anyOf?.map((branch: { type: string }) => branch.type) ?? field.type;
+      expect(types).toEqual(expect.arrayContaining(['string', 'null']));
+    }
   });
 
   it('keeps sending OpenAPI nullable with AI SDK 6', async () => {
     const { parameters } = await sentDeclaration(createGoogleV6);
 
     expect(JSON.stringify(parameters)).not.toContain('"null"');
+    for (const key of ['city', 'unit', 'suspendedToolCallId', 'suspendedToolRunId', 'resumeData']) {
+      expect(parameters.properties[key].nullable).toBe(true);
+    }
   });
+
+  for (const [sdk, createGoogle] of [
+    [6, createGoogleV6],
+    [7, createGoogleV7],
+  ] as const) {
+    it(`keeps arrays available for unrestricted fields with AI SDK ${sdk}`, async () => {
+      const declaration = await sentDeclaration(createGoogle);
+      const { properties } = declaration.parametersJsonSchema ?? declaration.parameters;
+      for (const field of [properties.resumeData, properties.payload, properties.nested.properties.payload]) {
+        expect(field.anyOf).toContainEqual({ type: 'array', items: {} });
+      }
+    });
+  }
 });

@@ -792,6 +792,19 @@ async function prepareInScope<OUTPUT>(
       'mcp-guidance',
     );
   } catch (error) {
+    // A resume rebuilt from storage must not continue a parked run with no tools.
+    if (resumedSpanData) {
+      throw new MastraError(
+        {
+          id: 'DURABLE_RESUME_TOOLS_REBUILD_FAILED',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.SYSTEM,
+          text: `[DurableAgent:${publicAgentName}] Failed to rebuild tools for resumed run ${runId}; the run stays parked: ${error instanceof Error ? error.message : String(error)}`,
+          details: { runId },
+        },
+        error,
+      );
+    }
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
   }
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');

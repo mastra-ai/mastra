@@ -14,6 +14,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage';
 import type { WorkflowRunState, WorkflowRunStatus } from '../../../workflows/types';
 import { Agent } from '../../agent';
@@ -748,6 +749,93 @@ describe.each(['default', 'evented'] as const)('DurableAgent.recoverActiveRuns (
     onFinish?.();
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(globalRunRegistry.get('run-done')).toBeUndefined();
+  });
+
+  it('defers cleanup of a failed recovered run until terminal error delivery when cleanupTimeoutMs is 0', async () => {
+    const baseAgent = new Agent({
+      id: 'agent-Z-fail',
+      name: 'agent-Z-fail',
+      instructions: 'x',
+      model: makeMockModel(),
+    });
+    const zeroStore = new InMemoryStore();
+    const zeroAgent =
+      engine === 'evented'
+        ? new EventedAgent({ agent: baseAgent, cleanupTimeoutMs: 0 })
+        : createDurableAgent({ agent: baseAgent, cleanupTimeoutMs: 0 });
+    void new Mastra({ agents: { 'agent-Z-fail': zeroAgent as any }, storage: zeroStore });
+    await seed(
+      zeroStore,
+      makeSnapshot('run-fail-deferred', 'running', { agentId: 'agent-Z-fail', threadId: 't', resourceId: 'r' }),
+      'r',
+    );
+    stubWorkflow(zeroAgent, { failFor: new Set(['run-fail-deferred']) });
+    const recover = zeroAgent.recover.bind(zeroAgent);
+    let onError: ((arg: { error: unknown }) => void) | undefined;
+    vi.spyOn(zeroAgent, 'recover').mockImplementation(async (runId, options) => {
+      onError = options?.onError as (arg: { error: unknown }) => void;
+      return recover(runId, options);
+    });
+
+    const { failed } = await zeroAgent.recoverActiveRuns();
+    expect(failed).toBe(1);
+    // Stays registered after workflowExecution rejects until the terminal error event is delivered.
+    expect(globalRunRegistry.get('run-fail-deferred')).toBeDefined();
+    onError?.({ error: new Error('boom-run-fail-deferred') });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(globalRunRegistry.get('run-fail-deferred')).toBeUndefined();
+  });
+
+  it.each([
+    ['returns', undefined],
+    [
+      'throws',
+      () => {
+        throw new Error('default onError failed');
+      },
+    ],
+  ])('reports a failed recovered run to its thread and releases it when the default onError %s', async (_, onError) => {
+    const baseAgent = new Agent({
+      id: 'agent-report',
+      name: 'agent-report',
+      instructions: 'x',
+      model: makeMockModel(),
+      memory: new MockMemory(),
+      defaultOptions: { onError },
+    });
+    const reportStore = new InMemoryStore();
+    const reportAgent =
+      engine === 'evented'
+        ? new EventedAgent({ agent: baseAgent, cleanupTimeoutMs: 0 })
+        : createDurableAgent({ agent: baseAgent, cleanupTimeoutMs: 0 });
+    void new Mastra({ agents: { 'agent-report': reportAgent as any }, storage: reportStore, logger: false });
+    await seed(
+      reportStore,
+      makeSnapshot('run-report', 'running', { agentId: 'agent-report', threadId: 'thread-report', resourceId: 'r' }),
+      'r',
+    );
+    stubWorkflow(reportAgent, { failFor: new Set(['run-report']) });
+    const subscription = await reportAgent.subscribeToThread({
+      threadId: 'thread-report',
+      resourceId: 'r',
+      withRunStatus: true,
+    });
+    const statuses: string[] = [];
+    void (async () => {
+      for await (const part of subscription.stream as AsyncIterable<any>) {
+        if (part.type === 'thread-run-status' && part.runId === 'run-report') statuses.push(part.payload.status);
+      }
+    })();
+
+    try {
+      const { failed } = await reportAgent.recoverActiveRuns();
+      expect(failed).toBe(1);
+      await vi.waitFor(() => expect(statuses.at(-1)).toBe('failed'));
+      await vi.waitFor(() => expect(globalRunRegistry.get('run-report')).toBeUndefined());
+    } finally {
+      subscription.unsubscribe();
+      globalRunRegistry.delete('run-report');
+    }
   });
 
   it('honors discovery filters (threadId)', async () => {

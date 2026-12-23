@@ -10,6 +10,7 @@ import { BackgroundTaskWaitAbortedError } from '../../../background-tasks/wait-a
 import type { MastraDBMessage } from '../../../memory';
 import { BACKGROUND_WORK_CONTEXT, notifyBackgroundWorkTerminal } from '../../../processors/background-work-signals';
 import { safeEnqueue } from '../../../stream/base';
+import { formatInvalidToolArgsMessage } from '../../../stream/tool-call-args';
 import { ChunkFrom } from '../../../stream/types';
 import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../../stream/types';
 import {
@@ -1234,9 +1235,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
         if (args === null || args === undefined) {
           return {
             error: serializeToolError(
-              new Error(
-                `Tool "${inputData.toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
-              ),
+              new Error(formatInvalidToolArgsMessage(inputData.toolName, inputData.argsParseError)),
             ),
             ...inputData,
           };
@@ -1680,7 +1679,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           if (bgOutcome.disposition === 'awaited') {
             let completedTask: Awaited<ReturnType<typeof bgOutcome.waitForCompletion>>;
             try {
-              completedTask = await bgOutcome.waitForCompletion({ abortSignal });
+              completedTask = await bgOutcome.waitForCompletion({ abortSignal, settleOnSuspend: true });
             } catch (error) {
               // Only the abort that stopped this wait: its reason, or the manager's stand-in when the
               // signal carried none. An unrelated rejection still fails the step.
@@ -1695,6 +1694,11 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 result: TOOL_ABORT_NOTICE,
                 aborted: true,
               };
+            }
+            // The tool asked for input: its `suspend()` already suspended this step the way an inline
+            // tool's does, so the run pauses here. Resuming the tool call resumes the parked task.
+            if (completedTask.status === 'suspended') {
+              return { ...inputData };
             }
             // Cancellation deregisters the task context without calling onResult, so there is no reconciliation to await.
             let reconciledValidationError: ModelFacingValidationError | undefined;

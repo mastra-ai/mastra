@@ -1384,6 +1384,8 @@ export class AgentThreadStreamRuntime {
   #statesByPubSub = new WeakMap<PubSub, AgentThreadRuntimeState>();
   #preparedRunsByAbortSignal = new WeakMap<AbortSignal, PreparedThreadRun>();
   #stalledLeaseReads = new WeakMap<LeaseProvider, Map<string, number>>();
+  /** Thread lease releases still in flight, by thread key. */
+  #pendingLeaseReleases = new WeakMap<LeaseProvider, Map<string, Promise<unknown>>>();
   /** Per run, the resolution of its signals store in flight (see `#signalsStoreOf`). */
   #storeResolutions = new WeakMap<object, Promise<ThreadSignalsStore | undefined>>();
   /**
@@ -1680,6 +1682,8 @@ export class AgentThreadStreamRuntime {
     owner: string,
   ): Promise<{ acquired: boolean; owner?: string }> {
     const provider = this.#getLeaseProvider(pubsub);
+    const releasing = this.#pendingLeaseRelease(provider, key);
+    if (releasing) await releasing;
     const lease = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS);
     if (lease.acquired || !lease.owner || threadLeaseRunId(lease.owner) !== runId || isRetakeLeaseOwner(lease.owner))
       return lease;
@@ -2070,16 +2074,42 @@ export class AgentThreadStreamRuntime {
     const current = this.#threadLeaseOwner(pubsub, runId);
     // An execution whose run id a successor re-registered under its own owner gives back only what it held.
     if (owner !== undefined && owner !== current && state.leaseOwners.has(runId)) {
-      void this.#getLeaseProvider(resolved)
-        .releaseLease(key, owner)
-        .catch(() => {});
+      this.#sendLeaseRelease(this.#getLeaseProvider(resolved), key, owner);
       return;
     }
     this.#stopLeaseRenewal(resolved, runId);
-    void this.#getLeaseProvider(resolved)
-      .releaseLease(key, owner ?? current)
-      .catch(() => {});
+    this.#sendLeaseRelease(this.#getLeaseProvider(resolved), key, owner ?? current);
     this.#releaseUnusedThreadControlSubscription(state, key);
+  }
+
+  #sendLeaseRelease(provider: LeaseProvider, key: string, owner: string): void {
+    let releases = this.#pendingLeaseReleases.get(provider);
+    if (!releases) this.#pendingLeaseReleases.set(provider, (releases = new Map()));
+    const pending = Promise.all([releases.get(key), provider.releaseLease(key, owner).catch(() => {})]).then(() => {
+      if (releases.get(key) === pending) releases.delete(key);
+    });
+    releases.set(key, pending);
+  }
+
+  /**
+   * Wait for this process's own releases of the thread lease to land. Acquiring before that names the ended run
+   * as the owner, and a message sent right after a stop would be delivered to it. Gives up after one renewal
+   * interval so a backend that doesn't answer can't block the caller. `undefined` when none is in flight, so
+   * callers don't delay the acquire.
+   */
+  #pendingLeaseRelease(provider: LeaseProvider, key: string): Promise<unknown> | undefined {
+    const releases = this.#pendingLeaseReleases.get(provider);
+    const pending = releases?.get(key);
+    if (!releases || !pending) return undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<void>(resolve => {
+      timeout = setTimeout(() => {
+        // Later acquires must not wait for it again.
+        if (releases.get(key) === pending) releases.delete(key);
+        resolve();
+      }, AGENT_THREAD_LEASE_RENEW_INTERVAL_MS);
+    });
+    return Promise.race([pending, gaveUp]).finally(() => clearTimeout(timeout));
   }
 
   /**
@@ -12219,6 +12249,8 @@ export class AgentThreadStreamRuntime {
       // Without a lease, the run takes the thread when it enters it.
       let lease: { acquired: boolean; owner?: string } = { acquired: true };
       if (hold.usesLease) {
+        const releasing = this.#pendingLeaseRelease(leaseProvider, reservedKey);
+        if (releasing) await releasing;
         lease = await this.#waitForRetakeOwner(
           leaseProvider,
           reservedKey,

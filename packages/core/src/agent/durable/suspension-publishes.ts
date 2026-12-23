@@ -10,6 +10,12 @@ export const PUBLISH_AFTER_SAVE_KEY = '__publishAfterSave';
 
 export type CapturedPublish = { topic: string; event: Record<string, unknown> };
 
+/**
+ * The topic of a capture that is never published: the process that publishes the capture calls the run's `onSuspend`
+ * run hooks with its event instead, so they too run once the suspension can be answered.
+ */
+export const ON_SUSPEND_HOOKS_TOPIC = '__onSuspendHooks';
+
 export interface CapturedPublishes {
   /** Tells the copies of one capture apart from another capture: the engine keeps a suspend payload more than once. */
   id: string;
@@ -56,7 +62,7 @@ export function capturedPublishes(
  * Captures are read only where the framework puts them: at the top of a suspend payload, and in the engine's copies
  * of each suspended iteration's payload under `__workflow_meta.foreachOutput`. Tool arguments and tool suspend data,
  * which a model or tool controls, sit deeper in the payload and are never read, and only publishes on the run's own
- * stream are kept.
+ * stream, and the run's `onSuspend` hooks, are kept.
  */
 export function publishesToReplay(
   result: unknown,
@@ -75,7 +81,12 @@ export function publishesToReplay(
       seen.add(capture.id);
       if (capture.executionId === executionId) {
         agentId ??= capture.agentId;
-        publishes.push(...capture.publishes.filter(publish => publish?.topic === topic));
+        publishes.push(
+          ...capture.publishes.filter(
+            publish =>
+              publish?.topic === topic || (publish?.topic === ON_SUSPEND_HOOKS_TOPIC && publish.event?.runId === runId),
+          ),
+        );
       }
     }
     const iterations = (record.__workflow_meta as { foreachOutput?: unknown } | undefined)?.foreachOutput;

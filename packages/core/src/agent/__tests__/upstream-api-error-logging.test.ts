@@ -106,8 +106,9 @@ describe('upstream API error logging (#32987)', () => {
         expect(logger.error.mock.calls).toEqual([
           [
             expect.stringMatching(
-              /^Upstream LLM API error from openai\.chat \(model: finish-model\): HTTP 502: .* \(request id req_32987\) \(run id .+\)$/,
+              /^Upstream LLM API error from openai\.chat \(model: finish-model\): HTTP 502 \(request id req_32987\) \(run id .+\)$/,
             ),
+            { reason: expect.any(String) },
           ],
         ]);
         expect(logger.debug).toHaveBeenCalledWith('Upstream LLM API error details', expect.objectContaining({ error }));
@@ -139,11 +140,13 @@ describe('upstream API error logging (#32987)', () => {
         expectNoRawLogs(logger);
         expect(logger.warn).toHaveBeenCalledWith(
           expect.stringContaining(
-            'Model openai.chat/primary-model failed; falling back to openai.chat/secondary-model (attempt 1/2): HTTP 429 insufficient_quota: You have no credits remaining.',
+            'Model openai.chat/primary-model failed; falling back to openai.chat/secondary-model (attempt 1/2): HTTP 429 insufficient_quota',
           ),
+          { reason: 'You have no credits remaining.' },
         );
         expect(logger.error).toHaveBeenCalledWith(
           expect.stringMatching(/Upstream LLM API error .*secondary-model.*HTTP 502/),
+          expect.anything(),
         );
       });
     });
@@ -177,6 +180,7 @@ describe('upstream API error logging (#32987)', () => {
             expect.stringContaining(
               'Upstream LLM API error from alternate-provider.chat (model: alternate-model): HTTP 502',
             ),
+            expect.anything(),
           );
         },
         'alternate-provider',
@@ -189,7 +193,7 @@ describe('upstream API error logging (#32987)', () => {
       method: 'generate',
       status: 429,
       body: JSON.stringify(quota),
-      reason: 'HTTP 429 insufficient_quota: You have no credits remaining.',
+      reason: 'HTTP 429 insufficient_quota',
     },
     { method: 'stream', status: 502, body: `${bodyMarker}\nsecond line`, reason: 'HTTP 502' },
   ] as const)('keeps raw $status diagnostics out of $method ERROR logs', async ({ method, status, body, reason }) => {
@@ -216,7 +220,7 @@ describe('upstream API error logging (#32987)', () => {
       expectNoRawLogs(logger);
       const upstream = logger.error.mock.calls.filter(([message]) => message.startsWith('Upstream LLM API error'));
       expect(upstream).toHaveLength(1);
-      expect(upstream[0]).toEqual([expect.stringContaining(reason)]);
+      expect(upstream[0]).toEqual([expect.stringContaining(reason), { reason: expect.any(String) }]);
       expect(upstream[0][0]).toContain('test-model');
       expect(upstream[0][0]).toContain('req_32987');
       expect(upstream[0][0]).not.toMatch(/[\r\n\u2028\u2029]/);
@@ -226,4 +230,34 @@ describe('upstream API error logging (#32987)', () => {
       );
     });
   });
+  it.each(['generate', 'stream'] as const)(
+    'keeps a provider explanation that echoes the prompt out of the $method ERROR message (#34093)',
+    async method => {
+      const echoed = `The response was filtered. Prompt: "${prompt}"`;
+      await withProvider(429, JSON.stringify({ error: { message: echoed, code: 'content_filter' } }), async openai => {
+        const logger = captureLogger();
+        const agent = new Agent({
+          id: 'upstream-echo',
+          name: 'Upstream Echo',
+          instructions: 'Answer.',
+          model: openai.chat('test-model'),
+          mastra: new Mastra({ logger }),
+        });
+        if (method === 'generate') {
+          await agent.generate(prompt, { modelSettings: { maxRetries: 0 } }).catch(() => undefined);
+        } else {
+          const output = await agent.stream(prompt, { modelSettings: { maxRetries: 0 } });
+          for await (const _chunk of output.fullStream) {
+            // drain
+          }
+        }
+        const upstream = logger.error.mock.calls.filter(([message]) => message.startsWith('Upstream LLM API error'));
+        expect(upstream).toHaveLength(1);
+        expect(upstream[0][0]).toContain('HTTP 429 content_filter');
+        expect(upstream[0][0]).toContain('req_32987');
+        expect(upstream[0][0]).not.toContain(prompt);
+        expect(upstream[0][1]).toEqual({ reason: echoed });
+      });
+    },
+  );
 });

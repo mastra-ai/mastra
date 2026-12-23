@@ -45,6 +45,12 @@ export const CONTROLLER_ENTRY_FOR_RUN = Symbol.for('mastra.agentController.entry
 type ControllerEntryForRun = (entry: object, run: ControllerRunBinding) => object;
 
 /**
+ * On a controller entry: returns the controller's run hooks. A mode agent that shares its id with
+ * one already registered isn't attached to the controller's Mastra, so its runs find the hooks here.
+ */
+export const CONTROLLER_RUN_HOOKS = Symbol.for('mastra.agentController.runHooks');
+
+/**
  * Makes the binding in `requestContext` belong to the run that is starting, and returns the
  * controller entry that run reads through.
  *

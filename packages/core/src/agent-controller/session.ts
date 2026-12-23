@@ -609,8 +609,12 @@ export interface SessionMachinery {
      */
     threadId?: string;
   }): Promise<Record<string, unknown>>;
-  /** The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …). */
-  buildSharedRunOptions(requestContext?: RequestContext): SharedRunOptions;
+  /**
+   * The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …).
+   * Given the run's agent, it also binds the run to the controller in `requestContext`, so the
+   * controller's run hooks record the run's usage and title in whichever process runs it.
+   */
+  buildSharedRunOptions(requestContext?: RequestContext, run?: { agentId: string; modeId?: string }): SharedRunOptions;
   /**
    * The `activeTools` allowlist of `modeId` (the session's current mode when
    * omitted or unknown), or `undefined` when the mode does not restrict tools.
@@ -7608,7 +7612,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
@@ -7701,7 +7705,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
@@ -8017,7 +8021,7 @@ export class Session<TState = unknown> {
       if (!sourceIsActive()) observer = await this.observeSourceResume(agent, address, requestContext);
       this.suspensions.delete(address);
       this.displayState.deletePendingSuspension(address);
-      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext);
+      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId });
       sharedOptions.onStepFinish = this.#resumeUsageRecorder(agent, suspension.runId, requestContext);
       const activeTools = this.machinery.resolveModeActiveTools(modeId, requestContext);
       await agent.sendStreamResume({
