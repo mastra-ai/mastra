@@ -938,6 +938,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         interruptForSignals(signals);
       });
       if (signalRegistry) signalRegistry.stopStepSignalListener = stopListening;
+      const releaseStepListener = () => {
+        stopListening?.();
+        // The listener's closures hold the whole step, so a finished run must not keep them.
+        if (signalRegistry && signalRegistry.stopStepSignalListener === stopListening) {
+          delete signalRegistry.stopStepSignalListener;
+        }
+      };
+      stepLifetime.onClose = releaseStepListener;
       // Ids announced on the run's control topic before this step's request starts. Their rows committed before the
       // announcement, so a claim that missed one only ran too early.
       const hintedSignalIds = new Set<string>();
@@ -959,6 +967,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         signalRegistry.onSignalAvailable = onSignalAvailable;
         // A signal stored after this step ended must not interrupt a request it no longer makes.
         stepLifetime.onClose = () => {
+          releaseStepListener();
           if (signalRegistry.interruptStepForSignals === interruptForSignals) {
             delete signalRegistry.interruptStepForSignals;
           }
