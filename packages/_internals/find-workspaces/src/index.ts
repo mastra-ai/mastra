@@ -152,7 +152,7 @@ function toManifestGlobs(globs: string[]): string[] {
  * `.`, `./`, `.//` and `./.` do, while `**`, `*` and `packages/*` do not. A negated
  * root pattern wins.
  */
-function isRootWorkspace(globs: string[]): boolean {
+export function isRootWorkspace(globs: string[]): boolean {
   let included = false;
   let excluded = false;
   for (const pattern of globs) {

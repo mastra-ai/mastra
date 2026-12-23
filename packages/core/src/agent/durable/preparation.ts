@@ -43,6 +43,7 @@ import {
   resolveVersionContext,
 } from '../helpers';
 import { getMcpServerGuidance } from '../mcp-guidance';
+import { withMemoryReadOnlyDefault } from '../memory-read-only';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
@@ -421,7 +422,7 @@ async function prepareInScope<OUTPUT>(
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
-  const memoryConfig = execOptions?.memory?.options;
+  const callMemoryConfig = execOptions?.memory?.options;
   const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
   const authorizeMemory = (permission: MastraFGAPermissionInput) =>
     authorizeDurableMemory(memoryAuthorizationChecks, {
@@ -494,6 +495,7 @@ async function prepareInScope<OUTPUT>(
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
   const { memory } = resolvedMemory;
+  const memoryConfig = withMemoryReadOnlyDefault(callMemoryConfig, memory);
   let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
   if (memory && threadId && resourceId) {
@@ -745,7 +747,7 @@ async function prepareInScope<OUTPUT>(
       resourceId,
       runId,
       requestContext,
-      memoryConfig: execOptions?.memory?.options,
+      memoryConfig,
       autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
       hooks: execOptions?.hooks,
       delegation: execOptions?.delegation,
@@ -766,6 +768,19 @@ async function prepareInScope<OUTPUT>(
       'mcp-guidance',
     );
   } catch (error) {
+    // A resume rebuilt from storage must not continue a parked run with no tools.
+    if (resumedSpanData) {
+      throw new MastraError(
+        {
+          id: 'DURABLE_RESUME_TOOLS_REBUILD_FAILED',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.SYSTEM,
+          text: `[DurableAgent:${publicAgentName}] Failed to rebuild tools for resumed run ${runId}; the run stays parked: ${error instanceof Error ? error.message : String(error)}`,
+          details: { runId },
+        },
+        error,
+      );
+    }
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
   }
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
@@ -852,6 +867,7 @@ async function prepareInScope<OUTPUT>(
   if (execOptions?.structuredOutput) {
     const so = execOptions.structuredOutput as any;
     if (structuredOutputSchema) {
+      const jsonSchema = asJsonSchema(structuredOutputSchema);
       serializedStructuredOutput = {
         jsonPromptInjection: so.jsonPromptInjection,
         // With `model` set these are structuring-agent instructions for the finish-time
@@ -874,7 +890,8 @@ async function prepareInScope<OUTPUT>(
         fallbackValue: isJsonSafe(so.fallbackValue) ? so.fallbackValue : undefined,
         // Always convert to plain JSON Schema: this crosses step boundaries as JSON, and a
         // live Zod/standard-schema instance does not survive that round trip.
-        schema: asJsonSchema(structuredOutputSchema),
+        schema: jsonSchema,
+        schemaText: JSON.stringify(jsonSchema),
       };
     }
   }
@@ -1147,6 +1164,7 @@ async function prepareInScope<OUTPUT>(
           schema: structuredOutputSchema,
         }
       : undefined,
+    callerStructuredOutputSchema: structuredOutputSchema ? execOptions!.structuredOutput!.schema : undefined,
     // Call-time returnScorerData flag. Also serialized into the workflow
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.
@@ -1206,7 +1224,7 @@ async function resolveAgentInstructions(
 ): Promise<AgentExecutionOptions['instructions'] | AgentInstructions> {
   // Per-call `options.instructions` overrides the agent's default instructions
   // to mirror non-durable Agent.stream() behavior.
-  return callInstructions || (await agent.getInstructions({ requestContext }));
+  return callInstructions ?? (await agent.getInstructions({ requestContext }));
 }
 
 /** Once `after` resolved, resolves the workspace, then the instructions it adds to the system prompt. */

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import type { GetMemoryStatusResponse } from '@mastra/client-js';
 import type { StorageThreadType } from '@mastra/core/memory';
+import { AgentChatFeaturesProvider } from '@mastra/playground-ui/domains/agents/chat';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -63,7 +65,7 @@ const useHandlers = (
   );
 };
 
-const renderPage = () => {
+const renderPage = ({ welcomeAvatar }: { welcomeAvatar?: ReactNode } = {}) => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -75,9 +77,11 @@ const renderPage = () => {
       <MastraReactProvider baseUrl={BASE_URL}>
         <QueryClientProvider client={queryClient}>
           <MemoryRouter initialEntries={[`/agents/${AGENT_ID}/threads/new`]}>
-            <Routes>
-              <Route path="/agents/:agentId/threads/:threadId" element={<AgentPage />} />
-            </Routes>
+            <AgentChatFeaturesProvider value={{ slots: { welcomeAvatar } }}>
+              <Routes>
+                <Route path="/agents/:agentId/threads/:threadId" element={<AgentPage />} />
+              </Routes>
+            </AgentChatFeaturesProvider>
           </MemoryRouter>
         </QueryClientProvider>
       </MastraReactProvider>
@@ -131,6 +135,23 @@ describe('new thread landing', () => {
 
       const heading = await screen.findByRole('heading', { name: /what can .* do for you today\?/i });
       expect(heading.textContent).toContain(v2Agent.name);
+    });
+
+    it("greets with the agent's initial", async () => {
+      useHandlers([]);
+      renderPage();
+
+      const welcome = await screen.findByTestId('thread-welcome');
+      expect(within(welcome).getByText(v2Agent.name[0].toUpperCase())).not.toBeNull();
+    });
+
+    it("greets with the host's avatar in place of the agent's initial", async () => {
+      useHandlers([]);
+      renderPage({ welcomeAvatar: <span>Tinted face</span> });
+
+      const welcome = await screen.findByTestId('thread-welcome');
+      expect(within(welcome).getByText('Tinted face')).not.toBeNull();
+      expect(within(welcome).queryByText(v2Agent.name[0].toUpperCase())).toBeNull();
     });
   });
 

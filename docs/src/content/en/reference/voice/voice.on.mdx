@@ -20,10 +20,8 @@ import chalk from 'chalk'
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
 })
 
 // Connect to the real-time service
@@ -61,21 +59,21 @@ voice.on('error', ({ message, code, details }) => {
 
 <PropertiesTable
   content={[
-  {
-    name: 'event',
-    type: 'string',
-    description:
-      'Name of the event to listen for. See the [Voice Events](./voice.events) documentation for a list of available events.',
-    isOptional: false,
-  },
-  {
-    name: 'callback',
-    type: 'function',
-    description:
-      'Callback function that will be called when the event occurs. The callback signature depends on the specific event.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'event',
+      type: 'string',
+      description:
+        'Name of the event to listen for. See the [Voice Events](./voice.events) documentation for a list of available events.',
+      isOptional: false,
+    },
+    {
+      name: 'callback',
+      type: 'function',
+      description:
+        'Callback function that will be called when the event occurs. The callback signature depends on the specific event.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Return value

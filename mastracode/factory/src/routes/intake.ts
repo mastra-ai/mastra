@@ -1,8 +1,10 @@
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 import { z } from 'zod';
 
+import { operationRoute, requestCaller } from '../api/http.js';
+import { defineOperation, json, OperationError, requireAdmin } from '../api/operation.js';
+import type { FactoryOperation, OperationCaller, OperationInput } from '../api/operation.js';
 import type { Intake, IntakeItem } from '../capabilities/intake.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import { FactoryProjectNotFoundError, normalizeBindingLabels } from '../storage/domains/intake/base.js';
@@ -226,55 +228,87 @@ function decodeCursor(value: string | undefined): Record<string, string> | null 
   }
 }
 
+const ADMIN_REQUIRED = {
+  error: 'organization_admin_required',
+  message: 'Only organization admins can change intake settings.',
+};
+
+/** The caller's organization, which intake settings belong to. */
+function orgTenant(tenant: OperationCaller['tenant']): { orgId: string; userId: string } {
+  if (!tenant) throw new OperationError(401, { error: 'unauthorized' });
+  if (!tenant.orgId) {
+    throw new OperationError(403, {
+      error: 'organization_required',
+      message: 'Intake configuration requires an organization.',
+    });
+  }
+  return { orgId: tenant.orgId, userId: tenant.userId };
+}
+
+async function jsonBody(input: OperationInput): Promise<unknown> {
+  try {
+    return await input.json();
+  } catch {
+    throw new OperationError(400, { error: 'Invalid JSON body' });
+  }
+}
+
 export class IntakeRoutes extends Route<IntakeRoutesDeps> {
-  async #resolveTenant(c: Context): Promise<{ orgId: string; userId: string } | { response: Response }> {
-    await this.deps.auth.ensureUser(c);
-    const tenant = this.deps.auth.tenant(c);
-    if (!tenant) return { response: c.json({ error: 'unauthorized' }, 401) };
-    if (!tenant.orgId) {
-      return {
-        response: c.json(
-          { error: 'organization_required', message: 'Intake configuration requires an organization.' },
-          403,
-        ),
-      };
-    }
-    return { orgId: tenant.orgId, userId: tenant.userId };
+  routes(): ApiRoute[] {
+    const { auth } = this.deps;
+    return [
+      ...this.operations().map(operation => operationRoute(operation, { auth })),
+      // Label routes are gone: a project's intake routes decide where its cards land.
+      ...(['GET', 'PUT'] as const).map(method =>
+        registerApiRoute('/web/intake/label-routes', {
+          method,
+          requiresAuth: false,
+          handler: async c => {
+            try {
+              orgTenant((await requestCaller(loose(c), auth)).tenant);
+            } catch (error) {
+              if (error instanceof OperationError) return c.json(error.body, error.status as never);
+              throw error;
+            }
+            return c.json(
+              {
+                error: 'label_routes_removed',
+                message:
+                  "Label routes were removed. Add an intake route on the project instead: POST /web/factory/projects/:id/intake-routes with a condition on 'item.labels'.",
+              },
+              410,
+            );
+          },
+        }),
+      ),
+    ];
   }
 
-  routes(): ApiRoute[] {
+  operations(): FactoryOperation[] {
     const { audit, intake, projects, integrations = [] } = this.deps;
     const integrationIds = integrations.map(integration => integration.id);
+    const bindings = async (orgId: string) => json({ bindings: await intake.listBindings({ orgId }) });
 
     return [
-      registerApiRoute('/web/intake/config', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
+      defineOperation('intakeConfigGet', {
+        access: 'read',
+        effect: 'read',
+        handle: async (_input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
           await intake.ensureReady();
-          const config = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
-          return c.json({ config });
+          return json({ config: await intake.getConfig({ orgId: tenant.orgId, integrationIds }) });
         },
       }),
-      registerApiRoute('/web/intake/config', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-
-          let body: unknown;
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const config = parseIntakeConfig(body);
-          if (!config) {
-            return c.json({ error: 'invalid_config' }, 400);
-          }
+      defineOperation('intakeConfigUpdate', {
+        // Intake decides what work reaches every board in the org, so only its admins change it.
+        access: 'admin',
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          await requireAdmin(ctx, tenant.orgId, ADMIN_REQUIRED);
+          const config = parseIntakeConfig(await jsonBody(input));
+          if (!config) return json({ error: 'invalid_config' }, 400);
 
           const registeredConfig: IntakeConfig = Object.create(null);
           for (const [integrationId, selection] of Object.entries(config)) {
@@ -282,9 +316,7 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               registeredConfig[integrationId] = selection;
               continue;
             }
-            if (selection.enabled || selection.sourceIds?.length) {
-              return c.json({ error: 'invalid_config' }, 400);
-            }
+            if (selection.enabled || selection.sourceIds?.length) return json({ error: 'invalid_config' }, 400);
           }
 
           await intake.ensureReady();
@@ -297,60 +329,50 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
             if (added.length > 0)
               this.deps.onSourcesSelected?.({ orgId: tenant.orgId, integrationId, sourceIds: added });
           }
-          await audit.emit({
-            context: loose(c),
-            input: {
-              action: 'factory.intake.config_updated',
-              targets: [{ type: 'intake_config', id: tenant.orgId }],
-              metadata: Object.fromEntries(
-                Object.entries(registeredConfig).map(([integrationId, selection]) => [
-                  integrationId,
-                  { enabled: selection.enabled, sources: selection.sourceIds?.length ?? null },
-                ]),
-              ),
-            },
+          await ctx.audit(audit, {
+            action: 'factory.intake.config_updated',
+            targets: [{ type: 'intake_config', id: tenant.orgId }],
+            metadata: Object.fromEntries(
+              Object.entries(registeredConfig).map(([integrationId, selection]) => [
+                integrationId,
+                { enabled: selection.enabled, sources: selection.sourceIds?.length ?? null },
+              ]),
+            ),
           });
-          return c.json({ config: await intake.getConfig({ orgId: tenant.orgId, integrationIds }) });
+          return json({ config: await intake.getConfig({ orgId: tenant.orgId, integrationIds }) });
         },
       }),
-      registerApiRoute('/web/intake/bindings', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
+      defineOperation('intakeBindingList', {
+        access: 'read',
+        effect: 'read',
+        handle: async (_input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
           await intake.ensureReady();
-          return c.json({ bindings: await intake.listBindings({ orgId: tenant.orgId }) });
+          return bindings(tenant.orgId);
         },
       }),
-      registerApiRoute('/web/intake/bindings', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-
-          let body: unknown;
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const binding = parseIntakeBinding(body);
+      defineOperation('intakeBindingSet', {
+        access: 'admin',
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          await requireAdmin(ctx, tenant.orgId, ADMIN_REQUIRED);
+          const binding = parseIntakeBinding(await jsonBody(input));
           if (!binding || !integrationIds.includes(binding.integrationId)) {
-            return c.json({ error: 'invalid_binding' }, 400);
+            return json({ error: 'invalid_binding' }, 400);
           }
           const integration = integrations.find(candidate => candidate.id === binding.integrationId);
           // Sources of label-filtering integrations feed several Factory projects at once.
           const shared = integration?.intake.bindingLabelFilters === true;
           if (!shared && binding.labels) {
-            return c.json(
+            return json(
               { error: 'invalid_binding', message: `${binding.integrationId} bindings do not support label filters.` },
               400,
             );
           }
           if (shared && binding.factoryProjectId === null) {
-            return c.json(
+            return json(
               {
                 error: 'use_delete',
                 message:
@@ -359,23 +381,9 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               400,
             );
           }
-          if (
-            binding.factoryProjectId &&
-            integration?.intake.bindingRequiresAdmin &&
-            this.deps.auth.enabled() &&
-            !(await this.deps.auth.isOrganizationAdmin(loose(c), tenant.orgId))
-          ) {
-            return c.json(
-              {
-                error: 'organization_admin_required',
-                message: `Organization administrator access is required to bind a project to ${binding.integrationId}.`,
-              },
-              403,
-            );
-          }
           if (binding.factoryProjectId && projects) {
             const project = await projects.get({ orgId: tenant.orgId, id: binding.factoryProjectId });
-            if (!project) return c.json({ error: 'factory_project_not_found' }, 404);
+            if (!project) return json({ error: 'factory_project_not_found' }, 404);
           }
 
           await intake.ensureReady();
@@ -410,7 +418,7 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
                 labels = binding.labels === undefined ? (previousBinding?.labels ?? null) : binding.labels;
                 const { conflicts } = await intake.setSharedBinding({ ...target, labels });
                 if (conflicts.length > 0) {
-                  return c.json(
+                  return json(
                     { error: 'binding_conflict', message: bindingConflictMessage(conflicts), conflicts },
                     409,
                   );
@@ -419,84 +427,57 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
                 await intake.setBinding(target);
               }
             } catch (error) {
-              if (error instanceof FactoryProjectNotFoundError) {
-                return c.json({ error: 'factory_project_not_found' }, 404);
-              }
+              if (error instanceof FactoryProjectNotFoundError)
+                return json({ error: 'factory_project_not_found' }, 404);
               throw error;
             }
           }
-          await audit.emit({
-            context: loose(c),
-            input: {
-              action: 'factory.intake.binding_updated',
-              ...(auditFactoryProjectId ? { factoryProjectId: auditFactoryProjectId } : {}),
-              targets: [{ type: 'intake_source', id: `${binding.integrationId}:${binding.sourceId}` }],
-              metadata: { factoryProjectId: binding.factoryProjectId, labels },
-            },
+          await ctx.audit(audit, {
+            action: 'factory.intake.binding_updated',
+            ...(auditFactoryProjectId ? { factoryProjectId: auditFactoryProjectId } : {}),
+            targets: [{ type: 'intake_source', id: `${binding.integrationId}:${binding.sourceId}` }],
+            metadata: { factoryProjectId: binding.factoryProjectId, labels },
           });
-          return c.json({ bindings: await intake.listBindings({ orgId: tenant.orgId }) });
+          return bindings(tenant.orgId);
         },
       }),
       // Removes exactly one Factory project's binding, so a shared source keeps feeding the others.
       // Identifiers travel in the query string because some clients and proxies drop DELETE bodies.
-      registerApiRoute('/web/intake/bindings', {
-        method: 'DELETE',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-
+      defineOperation('intakeBindingDelete', {
+        access: 'admin',
+        effect: 'destructive',
+        adminRefusal: ADMIN_REQUIRED,
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          await requireAdmin(ctx, tenant.orgId, ADMIN_REQUIRED);
           const parsed = bindingDeleteQuerySchema.safeParse({
-            integrationId: c.req.query('integrationId'),
-            sourceId: c.req.query('sourceId'),
-            factoryProjectId: c.req.query('factoryProjectId'),
+            integrationId: input.query('integrationId'),
+            sourceId: input.query('sourceId'),
+            factoryProjectId: input.query('factoryProjectId'),
           });
           if (!parsed.success || !integrationIds.includes(parsed.data.integrationId)) {
-            return c.json({ error: 'invalid_binding' }, 400);
+            return json({ error: 'invalid_binding' }, 400);
           }
           const binding = parsed.data;
 
           await intake.ensureReady();
           const removed = await intake.clearBinding({ orgId: tenant.orgId, ...binding });
-          if (!removed) return c.json({ error: 'binding_not_found' }, 404);
-          await audit.emit({
-            context: loose(c),
-            input: {
-              action: 'factory.intake.binding_updated',
-              factoryProjectId: removed.factoryProjectId,
-              targets: [{ type: 'intake_source', id: `${binding.integrationId}:${binding.sourceId}` }],
-              metadata: { factoryProjectId: null, labels: null },
-            },
+          if (!removed) return json({ error: 'binding_not_found' }, 404);
+          await ctx.audit(audit, {
+            action: 'factory.intake.binding_updated',
+            factoryProjectId: removed.factoryProjectId,
+            targets: [{ type: 'intake_source', id: `${binding.integrationId}:${binding.sourceId}` }],
+            metadata: { factoryProjectId: null, labels: null },
           });
-          return c.json({ bindings: await intake.listBindings({ orgId: tenant.orgId }) });
+          return bindings(tenant.orgId);
         },
       }),
-      // Label routes are gone: a project's intake routes decide where its cards land.
-      ...(['GET', 'PUT'] as const).map(method =>
-        registerApiRoute('/web/intake/label-routes', {
-          method,
-          requiresAuth: false,
-          handler: async c => {
-            const tenant = await this.#resolveTenant(loose(c));
-            if ('response' in tenant) return tenant.response;
-            return c.json(
-              {
-                error: 'label_routes_removed',
-                message:
-                  "Label routes were removed. Add an intake route on the project instead: POST /web/factory/projects/:id/intake-routes with a condition on 'item.labels'.",
-              },
-              410,
-            );
-          },
-        }),
-      ),
-      registerApiRoute('/web/intake/sources', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-          const requested = c.req.query('integrationId');
+      defineOperation('intakeSourceList', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const requested = input.query('integrationId');
           const { pages, failures } = await settleByIntegration(
             (requested ? integrations.filter(integration => integration.id === requested) : integrations).map(
               integration => ({
@@ -505,20 +486,19 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               }),
             ),
           );
-          return c.json({
+          return json({
             sources: pages.flatMap(({ integrationId, value }) => value.map(source => ({ integrationId, ...source }))),
             failures,
           });
         },
       }),
-      registerApiRoute('/web/intake/items', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const tenant = await this.#resolveTenant(loose(c));
-          if ('response' in tenant) return tenant.response;
-          const cursors = decodeCursor(c.req.query('cursor'));
-          if (!cursors) return c.json({ error: 'invalid_cursor' }, 400);
+      defineOperation('intakeItemList', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const cursors = decodeCursor(input.query('cursor'));
+          if (!cursors) return json({ error: 'invalid_cursor' }, 400);
 
           await intake.ensureReady();
           const config = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
@@ -553,7 +533,7 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
             const cursor = cursors[integrationId];
             if (cursor) nextCursors[integrationId] = cursor;
           }
-          return c.json({ items, nextCursor: encodeCursor(nextCursors), failures });
+          return json({ items, nextCursor: encodeCursor(nextCursors), failures });
         },
       }),
     ];

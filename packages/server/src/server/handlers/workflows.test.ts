@@ -347,6 +347,21 @@ describe('vNext Workflow Handlers', () => {
       });
     });
 
+    it('counts runs without loading their full state (#29433)', async () => {
+      await persistRun(mockMastra, 'test-workflow', 'run-1', 'running');
+      const store = (await mockMastra.getStorage()!.getStore('workflows'))!;
+      const listRuns = vi.spyOn(store, 'listWorkflowRuns');
+
+      await LIST_WORKFLOW_RUN_COUNTS_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+      } as any);
+
+      expect(listRuns.mock.calls.map(([args]) => [args?.status, args?.summary])).toEqual([
+        ['running', true],
+        ['suspended', true],
+      ]);
+    });
+
     it('maps run rows to the registry key when it differs from the workflow id', async () => {
       const camelMastra = new Mastra({
         logger: false,

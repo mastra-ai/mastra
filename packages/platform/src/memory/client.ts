@@ -53,7 +53,7 @@ export interface MemoryMessageInput {
   createdAt?: string;
   /** Signal tag, e.g. `run-failed`. Only sent for signal rows. */
   type?: string;
-  /** Signal metadata (`{ signal }`). Only sent for signal rows. */
+  /** Signal metadata or the assistant's suspended tools and pending approvals. */
   metadata?: Record<string, unknown>;
 }
 

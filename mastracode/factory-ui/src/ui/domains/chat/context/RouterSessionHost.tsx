@@ -1,8 +1,9 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import {
+  mastraGatewayCreditsQueryOptions,
   sessionActivityQueryOptions,
   useFactory,
-  useMastraGatewayCreditsQuery,
+  useFactoryWeb,
   usePlanFileReader,
   useSessionVoice,
   useWorkspaceRefresh,
@@ -33,6 +34,7 @@ import type { FactoryUserSession } from '@internal/factory-contract';
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
 import { cardPath, factoryHomePath, newUserSessionPath, threadPath } from '../../workspaces/services/factoryPaths';
+import { ConnectProviderAction } from '../components/ConnectProviderAction';
 import { FactorySubmitPlanCard } from '../components/FactorySubmitPlanCard';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
 import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
@@ -46,6 +48,7 @@ import type {
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 export const FACTORY_SESSION_SLOTS: SessionSlots = {
+  ConnectProvider: ConnectProviderAction,
   SubmitPlan: FactorySubmitPlanCard,
 };
 
@@ -251,8 +254,12 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     workspacePath,
   ]);
 
-  // Run errors the gateway's credits caused offer to add them.
-  const credits = useMastraGatewayCreditsQuery(factoryProjectId).data;
+  // Run errors the gateway's credits caused offer to add them. The app layout's loader already sent this read, and a
+  // server without a Mastra account refuses it: a refusal is not sent again on mount.
+  const credits = useQuery({
+    ...mastraGatewayCreditsQueryOptions(useFactoryWeb(), factoryProjectId),
+    retryOnMount: false,
+  }).data;
   return (
     <SessionHostContext.Provider value={host}>
       <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>

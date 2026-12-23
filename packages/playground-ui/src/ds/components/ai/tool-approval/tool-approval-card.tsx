@@ -27,7 +27,6 @@ export interface ToolApprovalCardProps {
   /** Adds "Always allow"; the consumer keeps the tool allowed, then approves this call. */
   onAlwaysAllow?: () => void;
   disabled?: boolean;
-  autoFocus?: boolean;
   labels?: Partial<ToolApprovalLabels>;
   /** Custom details replace the default argument renderer. */
   children?: ReactNode;
@@ -48,7 +47,6 @@ export function ToolApprovalCard({
   onDecline,
   onAlwaysAllow,
   disabled = false,
-  autoFocus = false,
   labels,
   children,
 }: ToolApprovalCardProps) {
@@ -101,7 +99,6 @@ export function ToolApprovalCard({
           size="sm"
           icon={<IconCheckmark2Medium aria-hidden />}
           aria-label={`${approve} ${toolName}`}
-          autoFocus={autoFocus}
           disabled={disabled}
           onClick={onApprove}
         >

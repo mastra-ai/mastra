@@ -42,51 +42,51 @@ class CustomDeployer extends Deployer {
 
 <PropertiesTable
   content={[
-  {
-    name: 'args',
-    type: 'object',
-    description: 'Configuration options for the Deployer.',
-    isOptional: false,
-  },
-  {
-    name: 'args.name',
-    type: 'string',
-    description: 'A unique name for the deployer instance.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'args',
+      type: 'object',
+      description: 'Configuration options for the Deployer.',
+      isOptional: false,
+    },
+    {
+      name: 'args.name',
+      type: 'string',
+      description: 'A unique name for the deployer instance.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ### deploy parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'outputDirectory',
-    type: 'string',
-    description: 'The directory where the bundled and deployment-ready application will be output.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'outputDirectory',
+      type: 'string',
+      description: 'The directory where the bundled and deployment-ready application will be output.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Methods
 
 <PropertiesTable
   content={[
-  {
-    name: 'getEnvFiles',
-    type: '() => Promise<string[]>',
-    description:
-      "Returns the environment files to be used during deployment. By default, it returns every existing file among '.env', '.env.local', and '.env.production', in that order (lowest to highest precedence).",
-  },
-  {
-    name: 'deploy',
-    type: '(outputDirectory: string) => Promise<void>',
-    description:
-      'Abstract method that must be implemented by subclasses. Handles the deployment process to the specified output directory.',
-  },
-]}
+    {
+      name: 'getEnvFiles',
+      type: '() => Promise<string[]>',
+      description:
+        "Returns the environment files to be used during deployment. By default, it returns every existing file among '.env', '.env.local', and '.env.production', in that order (lowest to highest precedence).",
+    },
+    {
+      name: 'deploy',
+      type: '(outputDirectory: string) => Promise<void>',
+      description:
+        'Abstract method that must be implemented by subclasses. Handles the deployment process to the specified output directory.',
+    },
+  ]}
 />
 
 ## Inherited methods from bundler
@@ -95,24 +95,24 @@ The Deployer class inherits the following key methods from the Bundler class:
 
 <PropertiesTable
   content={[
-  {
-    name: 'prepare',
-    type: '(outputDirectory: string) => Promise<void>',
-    description: 'Prepares the output directory by cleaning it and creating necessary subdirectories.',
-  },
-  {
-    name: 'writePackageJson',
-    type: '(outputDirectory: string, dependencies: Map<string, string | ExternalDependencyInfo>, resolutions?: Record<string, string>) => Promise<void>',
-    description:
-      'Generates a package.json file in the output directory with the specified dependencies. When `resolutions` is non-empty, it is written to the `resolutions` field.',
-  },
-  {
-    name: '_bundle',
-    type: '(serverFile: string, mastraEntryFile: string, options: { projectRoot: string; outputDirectory: string; enableEsmShim?: boolean; alias?: Record<string, string> }, toolsPaths?: (string | string[])[], bundleLocation?: string) => Promise<void>',
-    description:
-      'Bundles the application using the specified server and Mastra entry files. `bundleLocation` defaults to the bundler output directory inside `options.outputDirectory`.',
-  },
-]}
+    {
+      name: 'prepare',
+      type: '(outputDirectory: string) => Promise<void>',
+      description: 'Prepares the output directory by cleaning it and creating necessary subdirectories.',
+    },
+    {
+      name: 'writePackageJson',
+      type: '(outputDirectory: string, dependencies: Map<string, string | ExternalDependencyInfo>, resolutions?: Record<string, string>) => Promise<void>',
+      description:
+        'Generates a package.json file in the output directory with the specified dependencies. When `resolutions` is non-empty, it is written to the `resolutions` field.',
+    },
+    {
+      name: '_bundle',
+      type: '(serverFile: string, mastraEntryFile: string, options: { projectRoot: string; outputDirectory: string; enableEsmShim?: boolean; alias?: Record<string, string> }, toolsPaths?: (string | string[])[], bundleLocation?: string) => Promise<void>',
+      description:
+        'Bundles the application using the specified server and Mastra entry files. `bundleLocation` defaults to the bundler output directory inside `options.outputDirectory`.',
+    },
+  ]}
 />
 
 ## Core concepts

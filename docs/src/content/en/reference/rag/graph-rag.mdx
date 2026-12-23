@@ -32,21 +32,21 @@ const results = await graphRag.query({
 
 <PropertiesTable
   content={[
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Dimension of the embedding vectors',
-    isOptional: true,
-    defaultValue: '1536',
-  },
-  {
-    name: 'threshold',
-    type: 'number',
-    description: 'Similarity threshold for creating edges between nodes (0-1)',
-    isOptional: true,
-    defaultValue: '0.7',
-  },
-]}
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Dimension of the embedding vectors',
+      isOptional: true,
+      defaultValue: '1536',
+    },
+    {
+      name: 'threshold',
+      type: 'number',
+      description: 'Similarity threshold for creating edges between nodes (0-1)',
+      isOptional: true,
+      defaultValue: '0.7',
+    },
+  ]}
 />
 
 ## Methods
@@ -63,19 +63,19 @@ createGraph(chunks: GraphChunk[], embeddings: GraphEmbedding[]): void
 
 <PropertiesTable
   content={[
-  {
-    name: 'chunks',
-    type: 'GraphChunk[]',
-    description: 'Array of document chunks with text and metadata',
-    isOptional: false,
-  },
-  {
-    name: 'embeddings',
-    type: 'GraphEmbedding[]',
-    description: 'Array of embeddings corresponding to chunks',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'chunks',
+      type: 'GraphChunk[]',
+      description: 'Array of document chunks with text and metadata',
+      isOptional: false,
+    },
+    {
+      name: 'embeddings',
+      type: 'GraphEmbedding[]',
+      description: 'Array of embeddings corresponding to chunks',
+      isOptional: false,
+    },
+  ]}
 />
 
 ### query
@@ -102,41 +102,41 @@ query({
 
 <PropertiesTable
   content={[
-  {
-    name: 'query',
-    type: 'number[]',
-    description: 'Query embedding vector',
-    isOptional: false,
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    description: 'Number of results to return',
-    isOptional: true,
-    defaultValue: '10',
-  },
-  {
-    name: 'randomWalkSteps',
-    type: 'number',
-    description: 'Number of steps in random walk',
-    isOptional: true,
-    defaultValue: '100',
-  },
-  {
-    name: 'restartProb',
-    type: 'number',
-    description: 'Probability of restarting walk from query node',
-    isOptional: true,
-    defaultValue: '0.15',
-  },
-  {
-    name: 'filter',
-    type: 'Partial<Record<string, any>>',
-    description:
-      'Restricts the search to nodes whose metadata matches every given key/value pair. Similarity search and the random walk both stay within matching nodes.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'query',
+      type: 'number[]',
+      description: 'Query embedding vector',
+      isOptional: false,
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      description: 'Number of results to return',
+      isOptional: true,
+      defaultValue: '10',
+    },
+    {
+      name: 'randomWalkSteps',
+      type: 'number',
+      description: 'Number of steps in random walk',
+      isOptional: true,
+      defaultValue: '100',
+    },
+    {
+      name: 'restartProb',
+      type: 'number',
+      description: 'Probability of restarting walk from query node',
+      isOptional: true,
+      defaultValue: '0.15',
+    },
+    {
+      name: 'filter',
+      type: 'Partial<Record<string, any>>',
+      description:
+        'Restricts the search to nodes whose metadata matches every given key/value pair. Similarity search and the random walk both stay within matching nodes.',
+      isOptional: true,
+    },
+  ]}
 />
 
 #### Returns
@@ -145,28 +145,28 @@ Returns an array of `RankedNode` objects, where each node contains:
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for the node',
-  },
-  {
-    name: 'content',
-    type: 'string',
-    description: 'Text content of the document chunk',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description: 'Additional metadata associated with the chunk, when present',
-  },
-  {
-    name: 'score',
-    type: 'number',
-    description: 'Combined relevance score from graph traversal',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for the node',
+    },
+    {
+      name: 'content',
+      type: 'string',
+      description: 'Text content of the document chunk',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description: 'Additional metadata associated with the chunk, when present',
+    },
+    {
+      name: 'score',
+      type: 'number',
+      description: 'Combined relevance score from graph traversal',
+    },
+  ]}
 />
 
 ### `serialize`
@@ -183,33 +183,33 @@ Returns a `GraphRAGSnapshot` object containing:
 
 <PropertiesTable
   content={[
-  {
-    name: 'version',
-    type: '1',
-    description:
-      'Snapshot format version. Always `1` in the current format, so `deserialize` rejects snapshots with any other version',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Dimension of the embedding vectors the graph was built with',
-  },
-  {
-    name: 'threshold',
-    type: 'number',
-    description: 'Similarity threshold the graph was built with',
-  },
-  {
-    name: 'nodes',
-    type: 'GraphNode[]',
-    description: 'All nodes in the graph, each including its full embedding',
-  },
-  {
-    name: 'edges',
-    type: 'GraphEdge[]',
-    description: 'All edges in the graph',
-  },
-]}
+    {
+      name: 'version',
+      type: '1',
+      description:
+        'Snapshot format version. Always `1` in the current format, so `deserialize` rejects snapshots with any other version',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Dimension of the embedding vectors the graph was built with',
+    },
+    {
+      name: 'threshold',
+      type: 'number',
+      description: 'Similarity threshold the graph was built with',
+    },
+    {
+      name: 'nodes',
+      type: 'GraphNode[]',
+      description: 'All nodes in the graph, each including its full embedding',
+    },
+    {
+      name: 'edges',
+      type: 'GraphEdge[]',
+      description: 'All edges in the graph',
+    },
+  ]}
 />
 
 The snapshot is a deep copy, so mutating it doesn't affect the graph it came from. Every node carries its full embedding, so snapshots are large: a 1,000-node graph built with 1536-dimension embeddings serializes to about 20 MB of JSON. Size your storage column accordingly.
@@ -226,12 +226,12 @@ static deserialize(snapshot: GraphRAGSnapshot): GraphRAG
 
 <PropertiesTable
   content={[
-  {
-    name: 'snapshot',
-    type: 'GraphRAGSnapshot',
-    description: 'A snapshot previously returned by serialize',
-  },
-]}
+    {
+      name: 'snapshot',
+      type: 'GraphRAGSnapshot',
+      description: 'A snapshot previously returned by serialize',
+    },
+  ]}
 />
 
 Throws if the snapshot version is unsupported, if a node embedding doesn't match the snapshot dimension or contains non-finite values, or if an edge references a node that isn't in the snapshot. A bad snapshot therefore fails at load time instead of during a later query.

@@ -100,7 +100,7 @@ export interface AuditDomainOptions {
   /** Audit storage domain handle. */
   audit: AuditStorage;
   /** Projects domain handle, used to scope the audit trail route. */
-  projects: FactoryProjectsStorage;
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   /** Resolve persisted human actor ids to display names and profile images. */
   users?: Pick<IUserProvider, 'getUser' | 'getUsers'>;
   /** Best-effort fan-out destinations notified after each recorded event. */
@@ -177,7 +177,7 @@ export function auditRequestOrigin(c: Context): {
 export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
   readonly #auth: RouteAuth;
   readonly #audit: AuditStorage;
-  readonly #projects: FactoryProjectsStorage;
+  readonly #projects: AuditDomainOptions['projects'];
   readonly #users: AuditDomainOptions['users'];
   readonly #sinks: AuditSink[];
   readonly #agentTenant: AuditDomainOptions['agentTenant'];

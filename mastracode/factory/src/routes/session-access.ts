@@ -39,14 +39,13 @@ export function canViewSourceControlSession(
  * default model, changes it instead. The choice stays on that session's thread.
  */
 export async function canSwitchSessionModel(
-  c: Context,
-  auth: Pick<RouteAuth, 'isOrganizationAdmin'>,
+  isAdmin: (organizationId: string) => Promise<boolean>,
   session: Pick<SourceControlSession, 'orgId' | 'userId'>,
   viewer: { userId: string },
 ): Promise<boolean> {
   if (session.userId === viewer.userId) return true;
   if (!isFactoryPrincipalId(session.userId)) return false;
-  return auth.isOrganizationAdmin(c, session.orgId);
+  return isAdmin(session.orgId);
 }
 
 /** The controller reads the guard needs to find which resource a session runs on. */
@@ -272,7 +271,7 @@ export function createSessionAccessGuard({
     if (await switchesModel(ctx)) {
       for (const sessionId of target.sessionIds) {
         const session = await sessions.getBySessionId(sessionId);
-        if (session && !(await canSwitchSessionModel(ctx, auth, session, viewer))) {
+        if (session && !(await canSwitchSessionModel(orgId => auth.isOrganizationAdmin(ctx, orgId), session, viewer))) {
           const error = isFactoryPrincipalId(session.userId)
             ? 'Only an organization admin can change the model of a session the Factory owns'
             : 'Only the session’s owner can change its model';

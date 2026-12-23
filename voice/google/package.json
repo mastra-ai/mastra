@@ -1,6 +1,6 @@
 {
   "name": "@mastra/voice-google",
-  "version": "0.14.6",
+  "version": "0.14.7",
   "description": "Mastra Google voice integration",
   "type": "module",
   "files": [
@@ -32,17 +32,17 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@google-cloud/speech": "^7.5.0",
+    "@google-cloud/speech": "^8.2.1",
     "@google-cloud/text-to-speech": "^7.2.0"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/voice": "workspace:*",
-    "@types/node": "22.19.15",
+    "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "tsdown": "0.23.1",
+    "tsdown": "0.23.10",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

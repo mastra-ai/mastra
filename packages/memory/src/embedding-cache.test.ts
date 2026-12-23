@@ -188,3 +188,58 @@ describe('embedMessageContent caching', () => {
     expect(resultB).not.toBe(resultA);
   });
 });
+
+describe('observation chunk boundaries (#33683)', () => {
+  it('keeps the fixed observation chunks when maxChunkChars is larger, so a replay overwrites the same rows', async () => {
+    const memory = new Memory({
+      storage: new InMemoryStore(),
+      vector: {
+        upsert: vi.fn().mockResolvedValue('id'),
+        createIndex: vi.fn().mockResolvedValue({ indexName: 'test-index' }),
+        query: vi.fn().mockResolvedValue([]),
+        describeIndex: vi.fn(),
+      } as any,
+      embedder: {
+        specificationVersion: 'v3',
+        provider: 'test',
+        modelId: 'test-model',
+        doEmbed: vi.fn(async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => [1, 0]) })),
+      } as any,
+      options: { semanticRecall: { topK: 2, messageRange: 1, maxChunkChars: 100_000 } },
+    });
+    const text = 'word '.repeat(10_000);
+    const expected = (memory as any).chunkText(text).length;
+    expect(expected).toBeGreaterThan(1);
+
+    await memory.indexObservation({ text, groupId: 'g', range: 'a:b', threadId: 't', resourceId: 'r' });
+
+    expect(vi.mocked(memory.vector!.upsert).mock.calls[0]![0].ids).toHaveLength(expected);
+  });
+
+  it('does not reuse a query whose text looks like the observation cache key', async () => {
+    const memory = new Memory({
+      storage: new InMemoryStore(),
+      vector: {
+        upsert: vi.fn().mockResolvedValue('id'),
+        createIndex: vi.fn().mockResolvedValue({ indexName: 'test-index' }),
+        query: vi.fn().mockResolvedValue([]),
+        describeIndex: vi.fn(),
+      } as any,
+      embedder: {
+        specificationVersion: 'v3',
+        provider: 'test',
+        modelId: 'test-model',
+        maxInputTokens: 512,
+        doEmbed: vi.fn(async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => [1, 0]) })),
+      } as any,
+      options: { semanticRecall: { topK: 2, messageRange: 1 } },
+    });
+    const text = 'word '.repeat(10_000);
+    const expected = (memory as any).chunkText(text).length;
+
+    await (memory as any).embedMessageContent(`\u0000observation:${text}`);
+    await memory.indexObservation({ text, groupId: 'g', range: 'a:b', threadId: 't', resourceId: 'r' });
+
+    expect(vi.mocked(memory.vector!.upsert).mock.calls[0]![0].ids).toHaveLength(expected);
+  });
+});

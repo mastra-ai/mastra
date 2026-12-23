@@ -891,10 +891,12 @@ export class ProcessorRunner {
       // Keep the underlying failure reachable: without it callers only see the
       // flattened status text and lose the original error, stack and type.
       let failedStepError: Error | undefined;
+      let failedStepId: string | undefined;
       if (result.status === 'failed') {
-        for (const step of Object.values(steps)) {
+        for (const [stepId, step] of Object.entries(steps)) {
           if (step.status === 'failed' && step.error) {
             failedStepError = step.error;
+            failedStepId = stepId;
             break;
           }
         }
@@ -904,6 +906,7 @@ export class ProcessorRunner {
           category: 'USER',
           domain: 'AGENT',
           id: 'PROCESSOR_WORKFLOW_FAILED',
+          details: failedStepId ? { failedStepId } : {},
           text: `Processor workflow ${workflow.id} failed with status: ${result.status}${detailStr}`,
         },
         // The step's error is the live object; `result.error` is the engine's
@@ -3048,9 +3051,13 @@ export class ProcessorRunner {
   }
 
   /**
-   * Run processAPIError on all processors that implement it.
+   * Run processAPIError on the direct processors that implement it.
    * Called when an LLM API call fails with a non-retryable error.
-   * Iterates through both input and output processors.
+   * Examines the input, output, and error processor arrays in order, skips
+   * processor workflows, and invokes the hook only on direct `Processor`
+   * instances. Agents register their input and output processors as workflows,
+   * so on an `Agent` or `DurableAgent` this runs only the direct
+   * `errorProcessors`. The first processor to request a retry wins.
    *
    * @returns { retry: boolean } indicating whether to retry the LLM call
    */

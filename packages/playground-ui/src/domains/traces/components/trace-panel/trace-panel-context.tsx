@@ -27,6 +27,10 @@ export interface TracePanelContextValue {
   keepSpan: boolean;
   /** Opens a span (or closes it with `undefined`) and tells the host. */
   selectSpan: (spanId: string | undefined) => void;
+  /** The span the reader just closed: `TracePanel.Body`'s span column keeps drawing it while it collapses. */
+  closedSpanId?: string;
+  /** Lets the closed span go, once the span column has collapsed. */
+  clearClosedSpan: () => void;
   /** The span search query; it also highlights matches across the columns. */
   query: string;
   setQuery: (query: string) => void;

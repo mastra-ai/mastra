@@ -29,47 +29,47 @@ The Teams provider encrypts stored bot secrets with `MASTRA_ENCRYPTION_KEY` when
 
 <PropertiesTable
   content={[
-  {
-    name: 'options',
-    type: 'ChannelsOptions',
-    description: 'Optional discovery and client configuration.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'ChannelsOptions',
-        parameters: [
-          {
-            name: 'projectId',
-            type: 'string',
-            description: 'Platform project whose connections to discover. Falls back to MASTRA_PROJECT_ID.',
-            isOptional: true,
-          },
-          {
-            name: 'providers',
-            type: 'string[] | ChannelsProviders',
-            description:
-              'Channels to expose, keyed by registered provider ID (slack-channels, telegram, discord, microsoft-teams). slack is accepted as an alias for slack-channels; using both spellings throws. The array form is an allowlist: only the listed channels are constructed. The record form leaves unlisted registered channels enabled and configures listed channels individually: true (or {}) enables one with defaults, false excludes it, and an options object configures it. An ID that matches no channel provider throws at call time. See Per-provider options below.',
-            isOptional: true,
-          },
-          {
-            name: 'client',
-            type: 'ConnectClientOptions',
-            description:
-              'Platform client overrides (accessToken, orgId, baseUrl, fetch). See ConnectClientOptions in tools().',
-            isOptional: true,
-          },
-          {
-            name: 'ttlMs',
-            type: 'number',
-            description:
-              'How long a resolved snapshot stays fresh, in milliseconds. Default 30000. 0 revalidates on every resolution.',
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-]}
+    {
+      name: 'options',
+      type: 'ChannelsOptions',
+      description: 'Optional discovery and client configuration.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'ChannelsOptions',
+          parameters: [
+            {
+              name: 'projectId',
+              type: 'string',
+              description: 'Platform project whose connections to discover. Falls back to MASTRA_PROJECT_ID.',
+              isOptional: true,
+            },
+            {
+              name: 'providers',
+              type: 'string[] | ChannelsProviders',
+              description:
+                'Channels to expose, keyed by registered provider ID (slack-channels, telegram, discord, microsoft-teams). slack is accepted as an alias for slack-channels; using both spellings throws. The array form is an allowlist: only the listed channels are constructed. The record form leaves unlisted registered channels enabled and configures listed channels individually: true (or {}) enables one with defaults, false excludes it, and an options object configures it. An ID that matches no channel provider throws at call time. See Per-provider options below.',
+              isOptional: true,
+            },
+            {
+              name: 'client',
+              type: 'ConnectClientOptions',
+              description:
+                'Platform client overrides (accessToken, orgId, baseUrl, fetch). See ConnectClientOptions in tools().',
+              isOptional: true,
+            },
+            {
+              name: 'ttlMs',
+              type: 'number',
+              description:
+                'How long a resolved snapshot stays fresh, in milliseconds. Default 30000. 0 revalidates on every resolution.',
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+  ]}
 />
 
 Use the array form to mount only the named channels. The record form leaves other registered channels enabled:
@@ -85,20 +85,20 @@ Each value in the `providers` record form is `true`, `false`, or a `ChannelsProv
 
 <PropertiesTable
   content={[
-  {
-    name: 'connectionId',
-    type: 'string',
-    description: 'Pin a specific connection ID, bypassing single-active-connection resolution.',
-    isOptional: true,
-  },
-  {
-    name: 'providerOptions',
-    type: 'Record<string, unknown>',
-    description:
-      'Provider-specific options forwarded to the channel provider constructor, for example Discord applicationId and publicKey. Credential fields (botToken, refreshToken, appId, appPassword) and framework-managed fields (baseUrl, encryptionKey) are reserved: the credential always comes from the platform connection, and reserved fields are rejected at the type level and stripped at runtime with a warning.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'connectionId',
+      type: 'string',
+      description: 'Pin a specific connection ID, bypassing single-active-connection resolution.',
+      isOptional: true,
+    },
+    {
+      name: 'providerOptions',
+      type: 'Record<string, unknown>',
+      description:
+        'Provider-specific options forwarded to the channel provider constructor, for example Discord applicationId and publicKey. Credential fields (botToken, refreshToken, appId, appPassword) and framework-managed fields (baseUrl, encryptionKey) are reserved: the credential always comes from the platform connection, and reserved fields are rejected at the type level and stripped at runtime with a warning.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## The resolver

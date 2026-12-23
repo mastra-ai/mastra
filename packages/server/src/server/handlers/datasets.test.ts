@@ -2565,6 +2565,54 @@ describe('Datasets Handlers', () => {
     });
   });
 
+  describe('UPDATE_ITEM_ROUTE', () => {
+    async function setupItemUpdate() {
+      const dataset = await mastra.datasets.create({ name: 'Review' });
+      const item = await dataset.addItem({ input: '2 + 2?' });
+      const update = (body: Record<string, unknown>) =>
+        invokeRoute(UPDATE_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: { datasetId: dataset.id, itemId: item.id },
+          body,
+        });
+      return { dataset, item, update };
+    }
+
+    it('returns 409 when a reviewer saves an answer for an outdated question', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+      await dataset.updateItem({ itemId: item.id, input: '3 + 3?' });
+
+      const response = await update({ groundTruth: '4', expectedItemVersion: item.datasetVersion });
+      expect(response.status).toBe(409);
+      expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBeUndefined();
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
+    });
+
+    it('returns 501 on older Core and still accepts an explicit unchecked save', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+      coreFeatures.delete('dataset-item-version-check');
+      try {
+        expect((await update({ groundTruth: '4', expectedItemVersion: item.datasetVersion })).status).toBe(501);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBeUndefined();
+        expect((await update({ groundTruth: '4' })).status).toBe(200);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+        expect((await dataset.listVersions()).versions).toHaveLength(2);
+      } finally {
+        coreFeatures.add('dataset-item-version-check');
+      }
+    });
+
+    it('rejects invalid item versions and still accepts updates without a version', async () => {
+      const { dataset, item, update } = await setupItemUpdate();
+
+      expect((await update({ groundTruth: '4', expectedItemVersion: 1.5 })).status).toBe(400);
+      expect((await update({ groundTruth: '4' })).status).toBe(200);
+      expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
+    });
+  });
+
   describe('GET_ITEM_VERSION_ROUTE', () => {
     it('returns an unchanged item visible in a later dataset snapshot', async () => {
       const dataset = await mastra.datasets.create({ name: 'Versioned Item DS' });

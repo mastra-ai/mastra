@@ -11,7 +11,7 @@ import {
   useWorkspaceFile,
   useWorkspaceRenderedListing,
   useWorkspaceTree,
-} from '../use-fs';
+} from '@mastra/react/hooks/factory';
 import { listing } from './fixtures/fs';
 
 const URL = `${TEST_BASE_URL}/web/fs/list`;

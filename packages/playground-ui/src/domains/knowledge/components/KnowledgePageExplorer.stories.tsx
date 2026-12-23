@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, userEvent, within } from 'storybook/test';
 import type { KnowledgeNotePayload, KnowledgePagePayload } from '../pageTypes';
 import type {
   KnowledgeExplorerPageDetail,
+  KnowledgeExplorerPageLinks,
   KnowledgeExplorerQueryState,
   KnowledgeExplorerSource,
   KnowledgeExplorerSequenceInfo,
@@ -66,6 +68,7 @@ const studio = page('studio', 'projects', {
   body: [
     '## Why',
     'Teams want one place to build, deploy and watch their agents, so Studio moves into Platform.',
+    'Dates follow the [[linear:lin_01M6M0HHKH3T8VAWTWZ13MKNCE#linear/document/launch-plan]].',
     '## Milestones',
     ...Array.from(
       { length: 12 },
@@ -246,6 +249,18 @@ const notes: KnowledgeNotePayload[] = [
   },
 ];
 
+// A note a user wrote through an MCP client: its author id is one long unbreakable token.
+const USER_MENTION: KnowledgeNotePayload = {
+  id: 'n-user',
+  pageId: 'launch',
+  text: 'Deploys freeze during the launch week, see [[Roadmap]].',
+  stampScopeIds: [],
+  mentions: ['roadmap'],
+  provenance: { author: 'user:user_01KQWPBYGGDW0C5GX22G1E5REP via mcp:Mozilla' },
+  createdAt: HOURS_AGO(21),
+  updatedAt: HOURS_AGO(21),
+};
+
 /** A story host: holds the filters and cursors a real host keeps, and feeds the parts canned pages. */
 function StorySequence({ pageId, info, onOpenPage }: KnowledgeExplorerSequenceViewProps) {
   const [query, setQuery] = useState('');
@@ -319,6 +334,7 @@ function detail(target: KnowledgePagePayload): KnowledgeExplorerPageDetail {
   return {
     page: target,
     notes: target.id === 'launch' ? notes : [],
+    mentionedBy: target.id === 'roadmap' ? [USER_MENTION] : undefined,
     ancestors,
     related: pages,
     sequence: target.id === 'general' ? SEQUENCE : target.id === 'runbook' ? RUNBOOK : undefined,
@@ -342,7 +358,11 @@ function source(state: 'ready' | 'loading' | 'error'): KnowledgeExplorerSource {
     },
     useSearch: query => ({
       data: {
-        results: query ? SEARCH_HITS.map((name, index) => ({ page: page(`hit${index}`, 'lin', { name }) })) : [],
+        results: query
+          ? SEARCH_HITS.map((name, index) => ({
+              page: pages.find(candidate => candidate.name === name) ?? page(`hit${index}`, 'lin', { name }),
+            }))
+          : [],
       },
     }),
     useTreeLevels: requests =>
@@ -372,14 +392,27 @@ function source(state: 'ready' | 'loading' | 'error'): KnowledgeExplorerSource {
           },
         ],
       }),
+    usePageLinks: pageId => {
+      const edges = LINK_EDGES.filter(edge => edge.fromPageId === pageId || edge.toPageId === pageId);
+      const ends = new Set(edges.flatMap(edge => [edge.fromPageId, edge.toPageId]));
+      return ok({ edges, pages: pages.filter(candidate => ends.has(candidate.id)), truncated: false });
+    },
     renderSequence: props => <StorySequence {...props} />,
   };
 }
 
+// Launch plan links out to Roadmap, and Studio in Platform and Gateway link into it, so its drawer draws both
+// link colours. Roadmap is pinned.
+const LINK_EDGES: KnowledgeExplorerPageLinks['edges'] = [
+  { fromPageId: 'launch', toPageId: 'roadmap', kind: 'body', count: 1 },
+  { fromPageId: 'studio', toPageId: 'launch', kind: 'body', count: 1 },
+  { fromPageId: 'gateway', toPageId: 'launch', kind: 'body', count: 2 },
+];
+
 const graph = {
   pages,
   edges: [{ kind: 'link' as const, source: 'launch', target: 'roadmap' }],
-  pinnedIds: [],
+  pinnedIds: ['roadmap'],
   truncated: false,
 };
 
@@ -436,3 +469,27 @@ export const PageError: Story = { args: { view: 'page', pageId: 'launch', state:
 export const Sequence: Story = { args: { view: 'page', pageId: 'general' } };
 
 export const PositionSequence: Story = { args: { view: 'page', pageId: 'runbook' } };
+
+export const MentionedByUser: Story = { args: { view: 'page', pageId: 'roadmap' } };
+
+/**
+ * A page open over the canvas with search results listed on top of it. The pointer lands on whatever is painted
+ * where the result overlaps the page, so the result only opens if the dropdown is drawn above the page.
+ */
+export const SearchOverOpenPage: Story = {
+  args: { view: 'page', pageId: 'launch' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.type(canvas.getByPlaceholderText(/Search pages/), 'road');
+    const option = await canvas.findByRole('option', { name: /Roadmap/ });
+    const panel = canvas.getByRole('region', { name: 'Selected page' });
+    const result = option.getBoundingClientRect();
+    const opened = panel.getBoundingClientRect();
+    // The check only means something where the result and the open page overlap.
+    await expect(result.right).toBeGreaterThan(opened.left + 16);
+    const painted = canvasElement.ownerDocument.elementFromPoint(result.right - 8, result.top + result.height / 2);
+    await expect(option.contains(painted)).toBe(true);
+    await userEvent.click(painted as Element);
+    await expect(await canvas.findByRole('heading', { name: 'Roadmap' })).toBeVisible();
+  },
+};

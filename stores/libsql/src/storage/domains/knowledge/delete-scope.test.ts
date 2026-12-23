@@ -161,7 +161,7 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
       { op: 'append', in: 'docs:acme#log', body: 'Refund completed' } as never,
       { agent: { agentId: 'scope-delete-test' } } as never,
     );
-    const before = vector.ids();
+    const before = vector.sources();
     expect(before.some(id => id.startsWith('note:'))).toBe(true);
     expect(before.some(id => id.startsWith('item:'))).toBe(true);
     expect(before.some(id => !id.startsWith('note:') && !id.startsWith('item:'))).toBe(true);
@@ -202,7 +202,8 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
       await write;
       pendingEmbed.mockRestore();
     }
-    expect(vector.ids()).toContain(`page:${page.id}`);
+    expect(vector.sources()).not.toContain(`page:${page.id}`);
+    expect(vector.ids()).toEqual([]);
     const tools = knowledge.createTools({ principals: ['docs:acme'] });
     expect(await tools.knowledge_search!.execute!({ query: 'refund' } as never, {} as never)).toMatchObject({
       results: [],

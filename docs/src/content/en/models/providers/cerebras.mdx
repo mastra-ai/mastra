@@ -7,7 +7,7 @@ description: "Browse Cerebras model IDs, capabilities, context windows, and pric
 
 # <img src="https://models.dev/logos/cerebras.svg" alt="Cerebras logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Cerebras
 
-Access 2 Cerebras models through Mastra's model router. Authentication is handled automatically using the `CEREBRAS_API_KEY` environment variable.
+Access 3 Cerebras models through Mastra's model router. Authentication is handled automatically using the `CEREBRAS_API_KEY` environment variable.
 
 Learn more in the [Cerebras documentation](https://inference-docs.cerebras.ai/models/overview).
 
@@ -50,6 +50,18 @@ for await (const chunk of stream.textStream) {
     "maxOutput": 40960,
     "inputCost": 0.35,
     "outputCost": 0.75
+  },
+  {
+    "model": "cerebras/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 40960,
+    "inputCost": 0.19,
+    "outputCost": 1.5
   },
   {
     "model": "cerebras/qwen-3.8-27b",

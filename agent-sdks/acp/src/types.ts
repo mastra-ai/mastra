@@ -42,7 +42,10 @@ export type CreateACPToolOptions = {
   createClient?: (defaultClient: Client) => Client;
   /** Workspace for the ACP agent process and ACP session. */
   workspace?: Workspace;
-  /** Model ID to select after session creation via the ACP `session/set_model` method. */
+  /**
+   * Model ID to select after session creation. Uses the agent's `model` config option
+   * (`session/set_config_option`) when advertised, otherwise the legacy `session/set_model` method.
+   */
   model?: ModelId;
 };
 

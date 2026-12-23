@@ -1,5 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { getSignalType, getTaskSignalData, toReactiveSignalData } from '@/domains/chat/messages/signal-data';
+import { getClientMessageKey } from '@/ds/components/ThreadRail/thread-rail-turns';
 
 type MessagePart = MastraDBMessage['content']['parts'][number];
 
@@ -32,13 +33,21 @@ const standalone = (signal: MastraDBMessage): MastraDBMessage => {
 const sameSignals = (a: MastraDBMessage[], b: MastraDBMessage[]) =>
   a.length === b.length && a.every((signal, index) => signal === b[index]);
 
-/** The reply with the context signals that led into it as its first rows. */
+/**
+ * The reply with the context signals that led into it as its first rows. It takes the first signal's row key, so
+ * the row the signal already drew on its own stays mounted as the reply streams into it instead of being replaced.
+ */
 const leadingInto = (reply: MastraDBMessage, signals: MastraDBMessage[]): MastraDBMessage => {
   const cached = replyCache.get(reply);
   if (cached && sameSignals(cached.signals, signals)) return cached.reply;
+  const [first] = signals;
   const shown: MastraDBMessage = {
     ...reply,
-    content: { ...reply.content, parts: [...signals.map(signalPart), ...reply.content.parts] },
+    content: {
+      ...reply.content,
+      metadata: { ...reply.content.metadata, clientMessageId: first ? getClientMessageKey(first) : undefined },
+      parts: [...signals.map(signalPart), ...reply.content.parts],
+    },
   };
   replyCache.set(reply, { signals, reply: shown });
   return shown;

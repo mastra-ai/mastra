@@ -20,6 +20,8 @@ import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { operationOf } from '../api/http.js';
+import { createOperationTools } from '../api/mcp.js';
 import { createBoardRegistry } from '../boards/index.js';
 import { createProjectSessionsReader } from '../routes/project-sessions.js';
 import { buildSourceControlSessionRoutes } from '../routes/source-control-sessions.js';
@@ -436,37 +438,36 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             execute: (input: unknown, context: unknown) => Promise<unknown>;
           }
         ).execute({ sessionId: phase.sessionId, toolCallId: parked.toolCallId, decision }, {});
+      const users = {
+        getUser: async (userId: string) => {
+          profileLookups.push(userId);
+          return { id: userId, name: `Person ${userId}` };
+        },
+      } as never;
+      const sessionRoutes = () =>
+        buildSourceControlSessionRoutes({
+          auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
+          sourceControls: [sourceControl],
+          projects: seeded.projects,
+          memorySettings: seeded.memorySettings,
+          users,
+          projectSessions: createProjectSessionsReader({
+            sourceControls: [sourceControl],
+            users,
+            workItems: seeded.workItems,
+          }),
+          controller: answering.controller as never,
+          audit: { record: (event: { actorId: string }) => audit.push(event) } as never,
+          workItems: seeded.workItems,
+        });
       /** The web app, signed in as `viewer`. */
       const web = (viewer: string) => {
-        const users = {
-          getUser: async (userId: string) => {
-            profileLookups.push(userId);
-            return { id: userId, name: `Person ${userId}` };
-          },
-        } as never;
         const app = new Hono();
         app.use('*', async (context, next) => {
           context.set('factoryAuthUser' as never, { workosId: viewer, organizationId: ORG } as never);
           await next();
         });
-        mountApiRoutes(
-          app as never,
-          buildSourceControlSessionRoutes({
-            auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
-            sourceControls: [sourceControl],
-            projects: seeded.projects,
-            memorySettings: seeded.memorySettings,
-            users,
-            projectSessions: createProjectSessionsReader({
-              sourceControls: [sourceControl],
-              users,
-              workItems: seeded.workItems,
-            }),
-            controller: answering.controller as never,
-            audit: { record: (event: { actorId: string }) => audit.push(event) } as never,
-            workItems: seeded.workItems,
-          }),
-        );
+        mountApiRoutes(app as never, sessionRoutes());
         return app;
       };
       const answerOnWeb = (viewer: string, decision: 'approve' | 'decline', toolCallId?: string) =>
@@ -475,9 +476,30 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ decision, ...(toolCallId ? { toolCallId } : {}) }),
         });
+      /** The same route as a tool on the Factory MCP server, called as `viewer`. */
+      const answerOverMcp = (viewer: string, decision: 'approve' | 'decline', toolCallId?: string) => {
+        const tools = createOperationTools({
+          operations: sessionRoutes().flatMap(route => operationOf(route) ?? []),
+          access: 'write',
+          admin: false,
+          context: () => ({
+            tenant: { orgId: ORG, userId: viewer },
+            authEnabled: true,
+            surface: 'mcp',
+            isAdmin: async () => false,
+            audit: async () => {},
+            origin: () => ({ actorProfile: { name: `Person ${viewer}` }, context: {} }),
+          }),
+        });
+        return tools.factory_session_approval_answer!.execute!(
+          { sessionId: phase.sessionId, body: { decision, ...(toolCallId ? { toolCallId } : {}) } },
+          {} as never,
+        );
+      };
       return {
         answer,
         answerOnWeb,
+        answerOverMcp,
         reopened,
         web,
         errors,
@@ -761,6 +783,31 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(waitingOn()).toBeUndefined();
       expect(shipped).toEqual([]);
       expect(errors).toEqual([]);
+    });
+
+    it('records an answer given over MCP as an MCP answer, not a click on the card', async () => {
+      const { answerOnWeb, answerOverMcp, audit, errors, waitingOn } = await parkedPhaseSession();
+      const requestsBefore = mock.getRequests().length;
+
+      await answerOverMcp(REQUESTER, 'decline');
+
+      await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), { timeout: 30_000 });
+      expect(waitingOn()).toBeUndefined();
+      expect(errors).toEqual([]);
+      expect(audit).toEqual([
+        expect.objectContaining({
+          actorId: REQUESTER,
+          actorType: 'human',
+          actorProfile: { name: `Person ${REQUESTER}` },
+          action: 'factory.run.dismissed',
+          metadata: expect.objectContaining({ decision: 'decline', cause: 'mcp' }),
+        }),
+      ]);
+      // The agent is told where the decline came from, not that someone clicked the card.
+      const resumed = JSON.stringify(mock.getRequests().slice(requestsBefore));
+      expect(resumed).toContain('Declined over MCP.');
+      expect(resumed).not.toContain('Declined from the card.');
+      expect((await answerOnWeb(REQUESTER, 'approve')).status).toBe(409);
     });
 
     it('leaves a question for the person to answer in the session, rather than approving it', async () => {

@@ -65,33 +65,33 @@ The `CyberRefusalHandler` takes no constructor parameters.
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: "'cyber-refusal-handler'",
-    description: 'Processor identifier.',
-    isOptional: false,
-  },
-  {
-    name: 'name',
-    type: "'Cyber Refusal Handler'",
-    description: 'Processor display name.',
-    isOptional: false,
-  },
-  {
-    name: 'processAPIError',
-    type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
-    description:
-      'Handles OpenAI cybersecurity refusals by sending a `continue` system reminder and signaling retry. Only triggers on the first retry attempt.',
-    isOptional: false,
-  },
-  {
-    name: 'processOutputStep',
-    type: '(args: ProcessOutputStepArgs) => ProcessorMessageResult',
-    description:
-      'Handles Anthropic cybersecurity classifier refusals by aborting the step with `retry: true`. Only triggers on the first retry attempt.',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'id',
+      type: "'cyber-refusal-handler'",
+      description: 'Processor identifier.',
+      isOptional: false,
+    },
+    {
+      name: 'name',
+      type: "'Cyber Refusal Handler'",
+      description: 'Processor display name.',
+      isOptional: false,
+    },
+    {
+      name: 'processAPIError',
+      type: '(args: ProcessAPIErrorArgs) => Promise<ProcessAPIErrorResult | void>',
+      description:
+        'Handles OpenAI cybersecurity refusals by sending a `continue` system reminder and signaling retry. Only triggers on the first retry attempt.',
+      isOptional: false,
+    },
+    {
+      name: 'processOutputStep',
+      type: '(args: ProcessOutputStepArgs) => ProcessorMessageResult',
+      description:
+        'Handles Anthropic cybersecurity classifier refusals by aborting the step with `retry: true`. Only triggers on the first retry attempt.',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Related

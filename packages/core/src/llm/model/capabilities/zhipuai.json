@@ -40,18 +40,35 @@
     "glm-5.4"
   ],
   "reasoning": {
+    "glm-5.3-flashx": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-4.5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.5-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.7-flash": [
+    "glm-4.5v": [
       {
         "type": "toggle"
       }
@@ -61,10 +78,30 @@
         "type": "toggle"
       }
     ],
-    "glm-5.3-flashx": [
+    "glm-5.3-flashx-legal": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-4.7": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.5-air": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5v-turbo": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.6": [
+      {
+        "type": "toggle"
       }
     ],
     "glm-4.6v": [
@@ -72,7 +109,7 @@
         "type": "toggle"
       }
     ],
-    "glm-4.5": [
+    "glm-4.7-flashx": [
       {
         "type": "toggle"
       }
@@ -86,7 +123,12 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-4.7": [
+    "glm-5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-4.7-flash": [
       {
         "type": "toggle"
       }
@@ -97,49 +139,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-4.5-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "glm-5.1": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5v-turbo": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-5.3-flashx-legal": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-4.5-air": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.5v": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "glm-4.7-flashx": [
       {
         "type": "toggle"
       }

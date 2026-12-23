@@ -280,13 +280,13 @@ describe('TracePanel', () => {
       expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull();
     });
 
-    it('draws no span column while no span is selected, even with the span slot', async () => {
-      // A host element: it would show if the column did, since nothing in it reads the selection.
+    it('keeps the span column closed while no span is selected, even with the span slot', async () => {
+      // A host element: it would be in reach if the column were open, since nothing in it reads the selection.
       render(<Panel body={<TracePanel.Body main={spanTree()} span={<p>Host span detail</p>} />} />);
 
       await treeRow('Root agent run');
 
-      expect(screen.queryByText('Host span detail')).toBeNull();
+      expect(screen.getByText('Host span detail').closest('[inert]')).not.toBeNull();
     });
 
     it('keeps the span column open with no span selected when the host asks', async () => {
@@ -294,7 +294,7 @@ describe('TracePanel', () => {
 
       await treeRow('Root agent run');
 
-      expect(screen.getByText('Host messages')).toBeTruthy();
+      expect(screen.getByText('Host messages').closest('[inert]')).toBeNull();
     });
 
     it('draws the span slot once the reader opens a span', async () => {
@@ -692,6 +692,40 @@ describe('TracePanel', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Close span' }));
 
       expect(onSpanSelect).toHaveBeenLastCalledWith(undefined);
+    });
+
+    it('keeps the closed span in the column while it collapses, out of reach, then lets it go', async () => {
+      render(
+        <Panel
+          initialSpanId="child1"
+          body={
+            <TracePanel.Body
+              main={spanTree()}
+              span={
+                <TracePanel.SpanDetail span={spanDetailById.child1?.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
+            />
+          }
+        />,
+      );
+      const closeSpan = await screen.findByRole('button', { name: 'Close span' });
+      const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
+      const column = spanDetail()?.closest<HTMLElement>('[data-trace-column="span"]');
+      if (!column) throw new Error('the span detail is not in the span column');
+
+      fireEvent.click(closeSpan);
+
+      // It fades out with the column rather than leaving it empty at once.
+      expect(spanDetail()?.closest('[inert]')).toBe(column);
+      expect(screen.queryByRole('button', { name: 'Close span' })).toBeNull();
+
+      fireEvent.transitionEnd(column, { propertyName: 'width' });
+
+      expect(spanDetail()).toBeNull();
     });
   });
 

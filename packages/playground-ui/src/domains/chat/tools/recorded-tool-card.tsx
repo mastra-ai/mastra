@@ -10,6 +10,8 @@ import { ObservationMarkerBadge } from './badges/observation-marker-badge';
 import { getRecordedSubAgentMessages } from './badges/recorded-sub-agent-messages';
 import { SandboxExecutionBadge } from './badges/sandbox-execution-badge';
 import { ToolBadge } from './badges/tool-badge';
+import { credentialAnswerText } from './credential-request';
+import { CredentialAnswer } from './credential-request-tool';
 import { SubmitPlanTool } from './submit-plan-tool';
 import type { ToolCardProps } from './tool-card';
 import {
@@ -78,6 +80,11 @@ function RecordedCall({
       return null;
     case 'observation':
       return <ObservationMarkerBadge toolName={toolName} omData={output?.omData ?? input} />;
+    case 'credential_answer': {
+      const text = credentialAnswerText(input, output);
+      if (text) return <CredentialAnswer text={text} />;
+      break;
+    }
     case 'submit_plan':
       // Without the live chat's agent, only a plan its output holds is drawn.
       return <SubmitPlanTool toolName={toolName} toolCallId={toolCallId} output={output} metadata={metadata} />;

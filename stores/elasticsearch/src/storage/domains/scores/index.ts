@@ -211,6 +211,21 @@ export class ScoresElasticSearch extends ScoresStorage {
     );
   }
 
+  public async listScoresByTrace({
+    traceId,
+    pagination = { page: 0, perPage: 20 },
+    filters,
+  }: {
+    traceId: string;
+    pagination?: StoragePagination;
+    filters?: ScoreTenancyFilters;
+  }): Promise<{
+    scores: ScoreRowData[];
+    pagination: PaginationInfo;
+  }> {
+    return this.fetchAndFilterScores(pagination, row => row.traceId === traceId && matchesTenancy(row, filters));
+  }
+
   private async fetchAndFilterScores(
     pagination: StoragePagination,
     filterFn: (row: Record<string, unknown>) => boolean,

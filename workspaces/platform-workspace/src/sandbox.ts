@@ -6,6 +6,9 @@ import {
   CommandsApiProcessHandle,
   CommandsApiProcessManager,
   SANDBOX_TIMEOUT_GRACE_MS,
+  SandboxAsleepError,
+  SandboxGoneError,
+  SandboxUnresponsiveError,
 } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from '@internal/workspace';
 import type { RequestContext } from '@mastra/core/di';
@@ -19,6 +22,7 @@ import type {
   SandboxCloneOptions,
   SandboxProcessManager,
   SandboxInfo,
+  SandboxComputer,
   SandboxNetworking,
   SandboxStartResult,
   SpawnProcessOptions,
@@ -26,9 +30,12 @@ import type {
 import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/workspace';
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
-import { PlatformApiError, PlatformClient } from './client.js';
+import { DEFAULT_REQUEST_TIMEOUT_MS, PlatformApiError, PlatformClient } from './client.js';
+import { COMPUTER_VIEWER_PORT, createLazyPlatformComputer } from './computer-loader.js';
+import type { PlatformComputer } from './computer.js';
 import type { E2BCommandsFactory, E2BFiles, E2BFilesFactory, ExecLease } from './e2b-exec.js';
 import { commandsForLease, e2bFilesForLease } from './e2b-exec.js';
+import { experimentalComputerEnabled } from './experimental.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
@@ -71,6 +78,12 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
    * to the provider default and are retried on the next fresh provision.
    */
   template?: PlatformSandboxTemplate;
+  /**
+   * How long `start()` waits for a template that must finish building before
+   * the sandbox can boot (proxy 503 `sandbox_template_building`), in
+   * milliseconds. Set `0` to fail immediately. Defaults to 15 minutes.
+   */
+  templateBuildTimeoutMs?: number;
   idleTimeoutMinutes?: number;
   networkIsolation?: PlatformSandboxNetworkIsolation;
   /**
@@ -86,6 +99,21 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
   e2bCommandsFactory?: E2BCommandsFactory;
+  /**
+   * Give the agent the Linux desktop booted by a template built with
+   * `.desktop()`: screenshots, mouse, keyboard and the accessibility tree,
+   * exposed as `sandbox.computer` and the workspace
+   * `mastra_workspace_computer_*` tools. Needs a `template` (a builder with
+   * `.desktop()` or a template resolver that returns one; a
+   * `seedCheckpointName` alone is not enough); E2B only.
+   * `sandbox.computer.streamUrl()` returns a noVNC viewer link for a human.
+   *
+   * Give the agent `defaultOptions: { toolCallConcurrency: 1 }`: by default the tool calls of
+   * one model step run concurrently and can reach the desktop out of order.
+   *
+   * @experimental Ignored unless `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  computer?: boolean;
 }
 
 interface ExecLeaseResponse {
@@ -139,6 +167,11 @@ interface CreateSandboxResponse {
 const CREATE_MAX_ATTEMPTS = 3;
 /** Base delay between create retries; multiplied by the attempt number. */
 const CREATE_RETRY_BASE_DELAY_MS = 2_000;
+/** How long `start()` waits for a required template build (proxy 503 `sandbox_template_building`). */
+const DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS = 15 * 60_000;
+/** Poll interval when the proxy omits `Retry-After`; also the floor/ceiling clamp below. */
+const TEMPLATE_BUILD_POLL_MS = 5_000;
+const TEMPLATE_BUILD_MAX_POLL_MS = 30_000;
 
 /**
  * Observability handle for a template that was requested but is still being
@@ -164,6 +197,8 @@ export interface SandboxTemplatePending {
  * or surface the error.
  */
 export class SandboxExecTransportError extends Error {
+  /** Why the connection ended, as a sandbox error code that reports the command's failure reason. */
+  readonly code: 'SANDBOX_GONE' | 'SANDBOX_UNRESPONSIVE' | 'SANDBOX_CONNECTION_LOST';
   readonly sandboxId: string | undefined;
   readonly command: string;
   readonly attempts: number;
@@ -179,10 +214,12 @@ export class SandboxExecTransportError extends Error {
       attempts: number;
       closeReason?: string;
       wsEndpoint: string;
+      code?: SandboxExecTransportError['code'];
     },
   ) {
     super(message);
     this.name = 'SandboxExecTransportError';
+    this.code = diagnostics.code ?? 'SANDBOX_CONNECTION_LOST';
     this.sandboxId = diagnostics.sandboxId;
     this.command = diagnostics.command;
     this.attempts = diagnostics.attempts;
@@ -238,7 +275,7 @@ export interface SandboxPortAuthCookie {
  * instance are cleared, so the next `ensureRunning()` on a reused instance
  * will re-provision cleanly.
  */
-export class SandboxDestroyedError extends Error {
+export class SandboxDestroyedError extends SandboxGoneError {
   readonly sandboxId: string | undefined;
   readonly command: string;
   readonly attempts: number;
@@ -351,6 +388,16 @@ function isLeaseStreamDrop(error: unknown): error is TimeoutError {
 }
 
 /**
+ * The sandbox didn't answer in time: a request to it timed out (the SDK's handshake or
+ * command deadline), or this client's own request timeout fired. A command that fails this
+ * way usually ran on a sandbox out of memory or CPU.
+ */
+function isUnresponsiveSandboxError(error: unknown): error is Error {
+  if (error instanceof DOMException && error.name === 'TimeoutError') return true;
+  return error instanceof TimeoutError && !isLeaseStreamDrop(error);
+}
+
+/**
  * The process left the VM while no stream was attached, so envd can't say how
  * it ended. Carries an exit code so the handle reads as exited: it shows in
  * `list()` and is released like any other finished process.
@@ -419,10 +466,9 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
           this.exited = undefined;
           this.slept = true;
-          throw new SandboxError(
+          throw new SandboxAsleepError(
             `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
               `read its output with get_process_output to wake the sandbox and keep waiting.`,
-            'SANDBOX_ASLEEP',
             { pid: this.pid },
           );
         }
@@ -444,6 +490,12 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
               attempts,
               closeReason: error.message,
               wsEndpoint: this.manager.sandbox[leaseEndpoint](),
+              code:
+                error instanceof SandboxNotRunningError
+                  ? 'SANDBOX_GONE'
+                  : error instanceof SandboxUnreachableError
+                    ? 'SANDBOX_UNRESPONSIVE'
+                    : 'SANDBOX_CONNECTION_LOST',
             },
           );
         }
@@ -475,6 +527,8 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
 
 /** An attach that drops sooner than this didn't reach a running sandbox. */
 const QUICK_REATTACH_DROP_MS = 10_000;
+/** How long past a command's own limit to wait for a sandbox that has stopped answering. */
+const UNRESPONSIVE_GRACE_MS = 10_000;
 /** How many quick drops in a row end the reattaching. */
 const MAX_QUICK_REATTACH_DROPS = 2;
 
@@ -515,6 +569,12 @@ export class PlatformSandbox extends MastraSandbox {
    * signing in to the platform, and anyone else is turned away. The URL
    * doesn't expire, so it's the one to share.
    */
+  /**
+   * The agent's desktop, present when the sandbox was created with
+   * `computer: true` and `MASTRA_EXPERIMENTAL_COMPUTER=true`.
+   */
+  declare readonly computer?: SandboxComputer;
+
   readonly networking: SandboxNetworking = {
     getPortUrl: async (port: number): Promise<string | null> => (await this._previewGrant(port))?.url ?? null,
   };
@@ -568,10 +628,13 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _template?: PlatformSandboxTemplate;
   private _templateResolutionInFlight?: Promise<void>;
   private readonly _idleTimeoutMinutes?: number;
+  private readonly _templateBuildTimeoutMs: number;
   private readonly _networkIsolation?: PlatformSandboxNetworkIsolation;
   private readonly _publicPorts?: boolean;
   private readonly _env: Record<string, string>;
   private readonly _timeout?: number;
+  private readonly _computerEnabled: boolean;
+  private _platformComputer?: PlatformComputer;
   private readonly _instructionsOverride?: InstructionsOption;
   private _createdAt: Date | null = null;
   private readonly _e2bFilesFactory: E2BFilesFactory;
@@ -616,6 +679,37 @@ export class PlatformSandbox extends MastraSandbox {
     });
     this.id = options.id ?? this.generateId();
     this._client = new PlatformClient(options);
+    this._computerEnabled = options.computer === true && experimentalComputerEnabled();
+    if (this._computerEnabled) {
+      const template = options.template;
+      // The desktop env is set at create time from the template's desktop op, so a checkpoint alone is not enough.
+      if (template === undefined) {
+        throw new Error('PlatformSandbox computer needs a template with the desktop: template: Template().desktop()');
+      }
+      // A resolver is checked lazily: without `.desktop()` the first computer call reports a missing desktop.
+      if (
+        typeof template !== 'function' &&
+        !serializeSandboxTemplate(template).operations.some(op => op.method === 'desktop')
+      ) {
+        throw new Error('PlatformSandbox computer needs the desktop in its template: add .desktop() to the template');
+      }
+      this.computer = createLazyPlatformComputer(
+        {
+          exec: (command, args, opts) => this.executeCommand(command, args, { timeout: opts.timeout, env: opts.env }),
+          viewerUrl: async () => {
+            const base = await this.networking.getPortUrl(COMPUTER_VIEWER_PORT);
+            if (!base) return null;
+            const url = new URL('vnc.html', base);
+            url.searchParams.set('autoconnect', '1');
+            url.searchParams.set('resize', 'scale');
+            url.searchParams.set('path', 'websockify');
+            return url.toString();
+          },
+          template: template !== undefined && typeof template !== 'function' ? 'builder' : 'prebuilt',
+        },
+        computer => (this._platformComputer = computer),
+      );
+    }
     this._environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID ?? '';
     if (!this._environmentId && !options.sandboxId) throw new Error('environmentId is required');
     this._sandboxId = options.sandboxId;
@@ -623,6 +717,11 @@ export class PlatformSandbox extends MastraSandbox {
     this._seedCheckpointName = options.seedCheckpointName;
     this._template = options.template;
     this._idleTimeoutMinutes = options.idleTimeoutMinutes;
+    const buildTimeout = options.templateBuildTimeoutMs ?? DEFAULT_TEMPLATE_BUILD_TIMEOUT_MS;
+    if (!Number.isFinite(buildTimeout) || buildTimeout < 0) {
+      throw new Error('templateBuildTimeoutMs must be a non-negative finite number');
+    }
+    this._templateBuildTimeoutMs = buildTimeout;
     this._networkIsolation = options.networkIsolation;
     this._publicPorts = options.publicPorts;
     this._env = options.env ?? {};
@@ -632,7 +731,7 @@ export class PlatformSandbox extends MastraSandbox {
     // A background process with no timeout lets the sandbox sleep, but a command
     // run to completion has a caller waiting on it: wake the sandbox and keep waiting.
     const runToCompletion = this.executeCommand;
-    this.executeCommand = async (command, args, opts) => {
+    const runOrWake: typeof runToCompletion = async (command, args, opts) => {
       try {
         return await runToCompletion(command, args, opts);
       } catch (error) {
@@ -655,6 +754,39 @@ export class PlatformSandbox extends MastraSandbox {
         } finally {
           this.processes.release(pid);
         }
+      }
+    };
+    // A sandbox that stops answering can hold a request open far past the command's own
+    // limit, so give up shortly after that limit and report the sandbox as unresponsive.
+    // Starting the sandbox (provisioning, setup) doesn't count against the limit.
+    this.executeCommand = async (command, args, opts) => {
+      const limit = opts?.timeout ?? this._timeout;
+      if (limit) await this.ensureRunning();
+      const giveUp = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const unanswered = new Promise<never>((_, reject) => {
+        if (!limit) return;
+        timer = setTimeout(() => {
+          reject(
+            new SandboxUnresponsiveError(
+              `The sandbox didn't respond within ${Math.round((limit + UNRESPONSIVE_GRACE_MS) / 1000)}s, past the command's ${Math.round(limit / 1000)}s limit.`,
+            ),
+          );
+          giveUp.abort();
+        }, limit + UNRESPONSIVE_GRACE_MS);
+      });
+      const abortSignal = opts?.abortSignal ? AbortSignal.any([opts.abortSignal, giveUp.signal]) : giveUp.signal;
+      const run = runOrWake(command, args, limit ? { ...opts, abortSignal } : opts);
+      run.catch(() => {});
+      try {
+        return await Promise.race([run, unanswered]);
+      } catch (error) {
+        if (isUnresponsiveSandboxError(error)) {
+          throw new SandboxUnresponsiveError(error.message, { cause: error });
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
       }
     };
     this._instructionsOverride = options.instructions;
@@ -720,6 +852,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(seedCheckpointName !== undefined && { seedCheckpointName }),
       ...(this._template !== undefined && { template: this._template }),
       idleTimeoutMinutes: options.idleTimeoutMinutes ?? this._idleTimeoutMinutes,
+      templateBuildTimeoutMs: this._templateBuildTimeoutMs,
       ...(this._networkIsolation !== undefined && { networkIsolation: this._networkIsolation }),
       ...(this._publicPorts !== undefined && { publicPorts: this._publicPorts }),
       env: options.env ?? this._env,
@@ -727,6 +860,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
       e2bFilesFactory: this._e2bFilesFactory,
       e2bCommandsFactory: this._e2bCommandsFactory,
+      ...(this._computerEnabled && { computer: true }),
     });
     clone._templateDefinition = this._templateDefinition ? structuredClone(this._templateDefinition) : undefined;
     clone._templateBuildEnvs = this._templateBuildEnvs ? { ...this._templateBuildEnvs } : undefined;
@@ -811,26 +945,62 @@ export class PlatformSandbox extends MastraSandbox {
     // a running sandbox on the best available fallback (a prior member of the
     // same template family if one exists, otherwise the provider base
     // template) and surfaces `templatePending` in the 201 body describing the
-    // build that continues in the background.
-    let response: Response | undefined;
+    // build that continues in the background. The exception is a template
+    // whose credential source setup must run before boot: the proxy answers
+    // 503 `sandbox_template_building` with `Retry-After` until it is ready,
+    // and we poll for that (without spending transient attempts) up to
+    // `templateBuildTimeoutMs`. `sandbox_template_failed` is final.
+    let json: CreateSandboxResponse;
     const requestStartedAt = Date.now();
-    for (let attempt = 1; ; attempt++) {
+    const buildDeadline = requestStartedAt + this._templateBuildTimeoutMs;
+    // Set once the proxy reports a building template; later polls must finish before the deadline.
+    let building: PlatformApiError | undefined;
+    for (let attempt = 1; ;) {
+      const remaining = buildDeadline - Date.now();
+      if (building && remaining <= 0) throw building;
+      const capped = building ? new AbortController() : undefined;
+      const capTimer =
+        capped && setTimeout(() => capped.abort(building), Math.min(remaining, DEFAULT_REQUEST_TIMEOUT_MS));
       try {
-        response = await this._request('/sandbox', {
+        const response = await this._request('/sandbox', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: createBody(),
+          ...(capped && { signal: capped.signal }),
         });
+        // Read the body under the same cap; a failure here is final, never a replayed create.
+        json = (await response.json()) as CreateSandboxResponse;
         break;
       } catch (error) {
-        const transient = error instanceof PlatformApiError && error.status >= 500;
+        if (building && error === building) throw error;
+        if (!(error instanceof PlatformApiError)) throw error;
+        if (error.code === 'sandbox_template_building') {
+          building = error;
+          const remaining = buildDeadline - Date.now();
+          if (remaining <= 0) throw error;
+          const delay = Math.min(
+            Math.max(error.retryAfterMs ?? TEMPLATE_BUILD_POLL_MS, 1_000),
+            TEMPLATE_BUILD_MAX_POLL_MS,
+            remaining,
+          );
+          await new Promise(resolve => setTimeout(resolve, delay));
+          continue;
+        }
+        const transient = error.status >= 500 && error.code !== 'sandbox_template_failed';
         if (!transient || attempt >= CREATE_MAX_ATTEMPTS) throw error;
-        await new Promise(resolve => setTimeout(resolve, CREATE_RETRY_BASE_DELAY_MS * attempt));
+        const backoff = CREATE_RETRY_BASE_DELAY_MS * attempt;
+        await new Promise(resolve =>
+          setTimeout(resolve, building ? Math.min(backoff, Math.max(buildDeadline - Date.now(), 0)) : backoff),
+        );
+        attempt++;
+      } finally {
+        clearTimeout(capTimer);
       }
     }
     const requestMs = Date.now() - requestStartedAt;
-    const json = (await response.json()) as CreateSandboxResponse;
     this._sandboxId = json.id;
+    // A new VM: its desktop has not been checked yet.
+    this._platformComputer?.resetReadiness();
     this._createdAt = json.createdAt ? new Date(json.createdAt) : new Date();
     this.templatePending = json.templatePending;
     this._logStartComplete(json.id, startedAt, requestMs, 'provision');
@@ -916,6 +1086,7 @@ export class PlatformSandbox extends MastraSandbox {
     // Drop only what is tied to this process: the exec lease. The next exec
     // mints a fresh one.
     this._lease = null;
+    this._platformComputer?.resetReadiness();
   }
 
   /**
@@ -959,6 +1130,8 @@ export class PlatformSandbox extends MastraSandbox {
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
     this._awake = undefined;
+    // The reboot starts a new desktop: check it again before the next computer action.
+    this._platformComputer?.resetReadiness();
     (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 

@@ -79,6 +79,9 @@ export function requestableReasoningOptions(
   const acceptedEfforts = format.sendEffort ? (format.acceptedEfforts ?? ACTIVE_THINKING_LEVELS) : [];
   return reasoningOptions.flatMap((option): ModelReasoningOption[] => {
     if (option.type === 'toggle') return format.enableThinking ? [option] : [];
+    if (option.type === 'budget_tokens' && format.convertsEffortToBudget) {
+      return [{ type: 'effort', values: [...acceptedEfforts] }];
+    }
     if (option.type !== 'effort') return [];
     const values = option.values.filter(value => acceptedEfforts.some(effort => effort === value));
     return values.length ? [{ type: 'effort', values }] : [];

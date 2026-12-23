@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
@@ -28,6 +28,7 @@ describe('path depth below a moved anchor', () => {
       return knowledge.importers!.run('b1');
     };
     const storage = await knowledge.getStorage();
+    vi.spyOn(storage, 'knowledgeLimits', 'get').mockReturnValue(undefined);
     expect(await run([at('a', ['a'])])).toMatchObject({ outcome: 'succeeded' });
     const [scope] = await storage.getScopesByAddress(['docs:acme']);
     const anchor = (await storage.getPageByPath({ scopeId: scope!.id, path: ['notion'], read: 'all' }))!;
@@ -88,6 +89,7 @@ describe('path depth below a moved anchor', () => {
       return knowledge.importers!.run('b1');
     };
     const storage = await knowledge.getStorage();
+    vi.spyOn(storage, 'knowledgeLimits', 'get').mockReturnValue(undefined);
     expect(await run([at('x', ['x'])])).toMatchObject({ outcome: 'succeeded' });
     const [scope] = await storage.getScopesByAddress(['docs:acme']);
     const anchor = (await storage.getPageByPath({ scopeId: scope!.id, path: ['a', 'b', 'c'], read: 'all' }))!;

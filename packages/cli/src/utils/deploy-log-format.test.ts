@@ -543,3 +543,23 @@ describe('selectFailureExcerpt', () => {
     expect(excerpt.lines).toEqual([`${ts(2)} [error] bad`]);
   });
 });
+
+describe('sanitizeLogLine ReDoS regression', () => {
+  it('handles a huge unterminated OSC payload in linear time', () => {
+    const input = `before\x1b]0;${'a'.repeat(200_000)}`;
+    const start = performance.now();
+    const result = sanitizeLogLine(input);
+    expect(result.startsWith('before')).toBe(true);
+    expect(result).not.toContain('\x1b');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('handles a huge malformed CSI payload in linear time', () => {
+    const input = `before\x1b[${'1;'.repeat(100_000)}`;
+    const start = performance.now();
+    const result = sanitizeLogLine(input);
+    expect(result.startsWith('before')).toBe(true);
+    expect(result).not.toContain('\x1b');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+});

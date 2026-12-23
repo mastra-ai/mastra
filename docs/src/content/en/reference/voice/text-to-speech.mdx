@@ -81,10 +81,7 @@ const { text } = await agent.generate('What color is the sky?')
 // Convert text to speech to an Audio Stream
 const readableStream = await voice.speak(text, {
   speaker: 'default', // Optional: specify a speaker
-  properties: {
-    speed: 1.0, // Optional: adjust speech speed
-    pitch: 'default', // Optional: specify pitch if supported
-  },
+  speed: 1.0, // Optional: adjust speech speed
 })
 ```
 

@@ -10,10 +10,11 @@ import {
   ActivityIcon,
   ActivityItem,
   ActivityLabel,
-  ActivitySpacer,
+  ActivityTrailing,
   ActivityTrigger,
 } from './activity';
 import { Badge } from '@/ds/components/Badge';
+import { Txt } from '@/ds/components/Txt';
 import { IconBell2 } from '@/ds/icons/central/IconBell2';
 import { IconBrain } from '@/ds/icons/central/IconBrain';
 import { IconConsole } from '@/ds/icons/central/IconConsole';
@@ -39,8 +40,6 @@ const meta = {
   },
   argTypes: {
     status: { control: 'inline-radio', options: ['idle', 'running', 'error'] },
-    appearance: { control: 'inline-radio', options: ['row', 'inline'] },
-    collapsible: { control: 'boolean' },
     icon: { control: false },
     children: { control: false },
   },
@@ -69,8 +68,9 @@ export const Folded: Story = {};
 
 export const Expanded: Story = { args: { defaultOpen: true } };
 
+/** Between two paragraphs of a reply. */
 export const Inline: Story = {
-  args: { appearance: 'inline', defaultOpen: true },
+  args: { defaultOpen: true },
   decorators: [
     Story => (
       <div className="flex flex-col gap-2 text-body-sm text-foreground">
@@ -82,6 +82,7 @@ export const Inline: Story = {
   ],
 };
 
+/** Nothing to open, so no chevron. */
 export const WithoutBody: Story = {
   args: {
     icon: <IconSparklesTwo aria-hidden />,
@@ -99,6 +100,7 @@ export const Running: Story = {
   args: { icon: <IconConsole aria-hidden />, label: 'Running command', detail: 'pnpm test', status: 'running' },
 };
 
+/** The line is marked as failed, and its body says why. */
 export const Failed: Story = {
   args: {
     label: 'Write file',
@@ -109,6 +111,7 @@ export const Failed: Story = {
   },
 };
 
+/** Opens and closes from the keyboard. */
 export const KeyboardDisclosure: Story = {
   play: async ({ canvasElement }) => {
     const trigger = within(canvasElement).getByRole('button');
@@ -176,7 +179,6 @@ function ControlledExample() {
           <ActivityIcon>◆</ActivityIcon>
           <ActivityLabel>Custom result</ActivityLabel>
           <ActivityDetail>{open ? 'Expanded' : 'Collapsed'}</ActivityDetail>
-          <ActivitySpacer rule />
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>
@@ -189,6 +191,91 @@ function ControlledExample() {
   );
 }
 
+/** Built from the parts, with the app holding whether it is open. */
 export const ComposedAndControlled: Story = {
   render: () => <ControlledExample />,
+};
+
+const longToolName = 'mastra_workspace_integrations_github_pull_requests_list_review_comments';
+const longPath = 'packages/playground-ui/src/ds/components/ai/activity/presets/signal-activity.tsx';
+
+function fitsIn(element: Element, container: Element) {
+  const box = element.getBoundingClientRect();
+  const bounds = container.getBoundingClientRect();
+  return box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5;
+}
+
+function isCut(element: HTMLElement) {
+  return element.scrollWidth > element.clientWidth;
+}
+
+export const NarrowLines: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'At 20rem the detail gives up its room first. Only then is a long label cut, so the status, duration and chevron after it stay in view.',
+      },
+    },
+  },
+  render: () => (
+    <div data-testid="narrow" className="flex w-80 max-w-full flex-col gap-3">
+      <ActivityItem
+        icon={<IconFileText aria-hidden />}
+        label="Read file"
+        detail={longPath}
+        aria-label="Tool: read file"
+      >
+        <Code>{`export function SignalActivity() {}`}</Code>
+      </ActivityItem>
+      <Activity status="running" aria-label="Tool: long name">
+        <ActivityTrigger>
+          <ActivityHeader>
+            <ActivityIcon>
+              <IconConsole aria-hidden />
+            </ActivityIcon>
+            <ActivityLabel>{longToolName}</ActivityLabel>
+            <ActivityDetail>[owner, repo]</ActivityDetail>
+            <ActivityTrailing gap="text">
+              <Txt as="span" variant="meta" tone="muted">
+                Running
+              </Txt>
+              <Txt as="span" variant="meta" tone="muted" font="mono" numeric>
+                1.2s
+              </Txt>
+            </ActivityTrailing>
+            <ActivityDisclosure />
+          </ActivityHeader>
+        </ActivityTrigger>
+        <ActivityContent>
+          <Code>{`{ "owner": "mastra-ai", "repo": "mastra" }`}</Code>
+        </ActivityContent>
+      </Activity>
+      <ActivityItem
+        icon={<IconBell2 aria-hidden />}
+        label={'long-service-name-'.repeat(8)}
+        detail="Deployment finished."
+        prominent
+        aria-label="Notification: long service"
+      />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const narrow = canvas.getByTestId('narrow');
+
+    const read = within(canvas.getByRole('group', { name: 'Tool: read file' }));
+    await expect(isCut(read.getByText('Read file'))).toBe(false);
+    await expect(isCut(read.getByText(longPath))).toBe(true);
+
+    const long = within(canvas.getByRole('group', { name: 'Tool: long name' }));
+    await expect(isCut(long.getByText(longToolName))).toBe(true);
+    await expect(fitsIn(long.getByText('1.2s'), narrow)).toBe(true);
+    await expect(fitsIn(long.getByRole('button'), narrow)).toBe(true);
+
+    const service = within(canvas.getByRole('group', { name: 'Notification: long service' }));
+    const message = service.getByText('Deployment finished.');
+    await expect(message.getBoundingClientRect().width).toBeGreaterThanOrEqual(90);
+    await expect(fitsIn(message, narrow)).toBe(true);
+  },
 };

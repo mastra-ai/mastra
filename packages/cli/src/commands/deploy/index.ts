@@ -55,7 +55,14 @@ import { NAME_LOOKUP_TIMEOUT_MS, warnOnProjectNameMismatch } from '../project/na
 import { projectNameHeader } from '../project/project-name-header.js';
 import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
-import { getDeployEnvFiles, loadDeployEnvFromDotenv, readEnvVars, getMastraVersion } from '../studio/deploy.js';
+import {
+  getDeployEnvFiles,
+  getSkippedDeployEnvFiles,
+  loadDeployEnvFromDotenv,
+  noLocalEnvFileNotice,
+  readEnvVars,
+  getMastraVersion,
+} from '../studio/deploy.js';
 import { createProject, fetchProjects as fetchStudioProjects } from '../studio/platform-api.js';
 import {
   getProjectConfigToSave,
@@ -1859,7 +1866,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   } else if (hasAmbientEnvFile) {
     p.log.step('No env vars found in selected env file');
   } else {
-    p.log.step('No local env file — using env vars stored on the environment');
+    p.log.step(noLocalEnvFileNotice(await getSkippedDeployEnvFiles(targetDir), 'environment'));
   }
 
   // Warn before overwriting env vars that already exist on the environment

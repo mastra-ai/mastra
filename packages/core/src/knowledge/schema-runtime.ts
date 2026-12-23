@@ -1,5 +1,13 @@
 import type { KnowledgePropertySchema, KnowledgeStorage } from '../storage/domains/knowledge';
-import { checkKnowledgeSchema, KNOWLEDGE_SCHEMA_REF } from '../storage/domains/knowledge';
+import {
+  checkKnowledgeSchema,
+  checkKnowledgeSchemaRef,
+  KNOWLEDGE_SEQUENCE_ITEM_TYPE,
+  KNOWLEDGE_SCHEMA_REF,
+  KnowledgeSequenceSchemaInvalidError,
+  knowledgeSchemaFingerprint,
+  readKnowledgeRegistration,
+} from '../storage/domains/knowledge';
 
 /** How long the store's property schemas are reused before {@link KnowledgeSchemaRuntime.schema} reads them again. */
 export const KNOWLEDGE_STORE_SCHEMAS_TTL_MS = 30_000;
@@ -13,6 +21,14 @@ export interface KnowledgeResolvedItemSchema {
   resolved: KnowledgePropertySchema | null;
   /** True when neither config `propertySchemas` nor the store declares this name: reads still work, item upserts are refused. */
   schemaMissing: boolean;
+}
+
+export interface KnowledgeRecordBinding {
+  name: string;
+  version: 1;
+  revision?: string;
+  fingerprint: string;
+  typeId: string | null;
 }
 
 /**
@@ -38,6 +54,48 @@ export class KnowledgeSchemaRuntime {
     if (Object.hasOwn(this.#config, name)) return this.#config[name]!;
     const stored = await this.#readStored().schemas;
     return Object.hasOwn(stored, name) ? stored[name]! : null;
+  }
+
+  /** Record writes cannot use the read cache or legacy config-first shadowing. */
+  async record(
+    name: string,
+    type: string | null,
+    options: { protected?: boolean; binding?: KnowledgeRecordBinding } = {},
+  ) {
+    checkKnowledgeSchemaRef(name, 'schema');
+    if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
+      throw new KnowledgeSequenceSchemaInvalidError('type', 'must be a local type key.');
+    const path = `propertySchemas.${name}`;
+    const stored = await (await this.getStorage()).getSchemas();
+    const registered = Object.hasOwn(stored, name) ? readKnowledgeRegistration(stored[name], path) : undefined;
+    const configured = Object.hasOwn(this.#config, name) ? checkKnowledgeSchema(this.#config[name], path) : undefined;
+    if (registered && configured && knowledgeSchemaFingerprint(registered) !== knowledgeSchemaFingerprint(configured)) {
+      throw new KnowledgeSequenceSchemaInvalidError(path, 'has conflicting configured and stored definitions.');
+    }
+    const resolved = configured ?? registered;
+    if (!resolved) throw new KnowledgeSequenceSchemaInvalidError(path, 'has no definition.');
+    if (options.protected && (!resolved.strict || !resolved.revision)) {
+      throw new KnowledgeSequenceSchemaInvalidError(path, 'requires a strict definition with a reviewed revision.');
+    }
+    const binding: KnowledgeRecordBinding = {
+      name,
+      version: 1,
+      revision: resolved.revision,
+      fingerprint: knowledgeSchemaFingerprint(resolved),
+      typeId: type === null ? null : `${name}:${type}`,
+    };
+    const previous = options.binding;
+    if (
+      previous &&
+      (previous.version !== binding.version ||
+        previous.name !== name ||
+        previous.typeId !== binding.typeId ||
+        previous.revision !== binding.revision ||
+        previous.fingerprint !== binding.fingerprint)
+    ) {
+      throw new KnowledgeSequenceSchemaInvalidError(path, 'does not match the pinned definition.');
+    }
+    return { resolved, binding };
   }
 
   /** Every schema name config and the store declare, config first. */
@@ -97,7 +155,7 @@ export class KnowledgeSchemaRuntime {
           'the name must be lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64, optionally after "<importer id>/".';
       } else {
         try {
-          out[name] = checkKnowledgeSchema(schema, `propertySchemas.${name}`);
+          out[name] = readKnowledgeRegistration(schema, `propertySchemas.${name}`);
         } catch (error) {
           reason = error instanceof Error ? error.message : String(error);
         }

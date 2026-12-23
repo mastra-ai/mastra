@@ -1,5 +1,4 @@
-import { openai as originalOpenAI, createOpenAI } from '@ai-sdk/openai';
-import { OpenAIProvider } from '@ai-sdk/openai';
+import { createOpenAI } from '@ai-sdk/openai';
 import { CachedOpenAIEmbeddingModel } from './cached-openai-embedding-model';
 import { join } from 'path';
 

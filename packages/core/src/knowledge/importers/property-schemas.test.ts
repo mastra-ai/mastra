@@ -7,6 +7,7 @@ import {
   planKnowledgeImporterSchemas,
 } from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
+import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 
@@ -229,5 +230,85 @@ describe('importer property schemas', () => {
     expect(
       () => new Knowledge({ storage: new InMemoryStore(), scopes: {}, propertySchemas: { 'slack/message': feedback } }),
     ).toThrow(/propertySchemas\.slack\/message/);
+  });
+});
+
+describe('reviewed importer registrations', () => {
+  const reviewed = { ...feedback, strict: true, revision: 'r1' };
+  it('installs once, retains distinct qualified identities and reopens without the importer', async () => {
+    const storage = new InMemoryStore();
+    const store = await new Knowledge({ storage, scopes: {} }).getStorage();
+    const Importer = feedbackImporter({ feedback: reviewed });
+    expect(Importer.toManifest().propertySchemas).toEqual({ feedback: reviewed });
+    const runtime = () =>
+      new KnowledgeSchemaRuntime(
+        {},
+        async () => store,
+        () => {},
+      );
+    for (const importer of ['feedback', 'other']) {
+      const name = `${importer}/feedback`;
+      expect(
+        (await store.saveImporterSchemas({ importer, propertySchemas: Importer.definition.propertySchemas })).saved,
+      ).toEqual([name]);
+      expect(
+        (
+          await store.saveImporterSchemas({
+            importer,
+            propertySchemas: { feedback: { revision: 'r1', strict: true, ...feedback } },
+          })
+        ).saved,
+      ).toEqual([]);
+      const { binding } = await runtime().record(name, 'bug', { protected: true });
+      expect(binding.typeId).toBe(`${name}:bug`);
+      expect((await store.getSchemas())[name]).toMatchObject({
+        version: 1,
+        fingerprint: binding.fingerprint,
+        revision: 'r1',
+        strict: true,
+      });
+      expect(await new Knowledge({ storage, scopes: {} }).schema(name)).toEqual(reviewed);
+      expect((await runtime().record(name, 'bug', { binding })).binding).toEqual(binding);
+    }
+    expect(() => feedbackImporter({ 'feedback/feedback': reviewed })).toThrow();
+  });
+
+  it('rejects a whole conflicting installation without rewriting existing definitions', async () => {
+    const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+    const importer = 'feedback';
+    await store.saveImporterSchemas({ importer, propertySchemas: { feedback: reviewed, legacy: feedback } });
+    const original = await store.getSchemas();
+    for (const change of [
+      { feedback },
+      { feedback: { ...reviewed, revision: 'r2' } },
+      { feedback: { ...reviewed, description: 'Changed' } },
+      { legacy: reviewed },
+    ]) {
+      await expect(
+        store.saveImporterSchemas({ importer, propertySchemas: { extra: other, ...change } }),
+      ).rejects.toThrow(/pinned/);
+      expect(await store.getSchemas()).toEqual(original);
+    }
+  });
+
+  it('refuses unknown registration versions and modified fingerprints even with a warm cache', async () => {
+    const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+    const name = 'feedback/feedback';
+    await store.saveImporterSchemas({ importer: 'feedback', propertySchemas: { feedback: reviewed } });
+    const runtime = new KnowledgeSchemaRuntime(
+      {},
+      async () => store,
+      () => {},
+    );
+    expect(await runtime.schema(name)).toEqual(reviewed);
+    const { binding } = await runtime.record(name, 'bug');
+    for (const change of [{ version: 2 }, { fingerprint: 'changed' }, { strict: false }]) {
+      const invalid = { ...reviewed, version: 1, fingerprint: binding.fingerprint, ...change };
+      await store.sequences!.saveImporterSchemas!({ importer: 'feedback', plan: () => ({ feedback: invalid }) });
+      await expect(runtime.record(name, 'bug', { binding })).rejects.toThrow(/version or invalid/);
+      await expect(
+        store.saveImporterSchemas({ importer: 'feedback', propertySchemas: { feedback: reviewed } }),
+      ).rejects.toThrow(/version or invalid/);
+    }
   });
 });

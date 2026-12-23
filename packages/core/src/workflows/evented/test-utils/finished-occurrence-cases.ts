@@ -1567,6 +1567,149 @@ export function describeFinishedOccurrenceCases({
       20_000,
     );
 
+    // A step bails, and a copy of its step.run arrives after the bail is saved but before the run
+    // ends (for example a broker redelivery while the first worker is slow). The copy adopts the
+    // saved result and must end the run with it, not continue to the next step. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue past a bail when a copy of the step arrives before the run ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(
+              createStep({
+                id: 'bails',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ bail }) => {
+                  executions.push('bails');
+                  return bail({ n: 1 });
+                },
+              }),
+            )
+            .then(work('after', async id => void executions.push(id)))
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => event.type === 'workflow.step.run' && samePath(event, [0]))!;
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the run itself, while the original's end is still held.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        expect(executions).not.toContain('after');
+        expect(
+          a.published.filter(
+            event => event.runId === run.runId && event.type === 'workflow.step.run' && samePath(event, [1]),
+          ),
+        ).toEqual([]);
+      },
+      20_000,
+    );
+
+    // The same race inside a nested workflow: the child's bail ends only the child, so the parent
+    // continues with the bail output, and the child's steps after the bail never run. (COR-1667)
+    it.each([1, 2] as const)(
+      'does not continue a nested workflow past a bail when a copy of its step arrives before it ends (storage v%i)',
+      async storageVersion => {
+        const executions: string[] = [];
+        const endHeld = deferred<void>();
+        const endReached = deferred<void>();
+        // Hold the first run end, the child's, which the bail starts right after saving the step's result.
+        const processor = WorkflowEventProcessor.prototype as unknown as {
+          endWorkflow: (...args: unknown[]) => Promise<unknown>;
+        };
+        const endWorkflow = processor.endWorkflow;
+        let held = false;
+        vi.spyOn(processor, 'endWorkflow').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          if (!held) {
+            held = true;
+            endReached.resolve();
+            await endHeld.promise;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const child = createWorkflow({
+          id: 'finished-child',
+          inputSchema: Num,
+          outputSchema: Num,
+          options: { storageVersion },
+        })
+          .then(
+            createStep({
+              id: 'bails',
+              inputSchema: Num,
+              outputSchema: Num,
+              execute: async ({ bail }) => {
+                executions.push('bails');
+                return bail({ n: 1 });
+              },
+            }),
+          )
+          .then(work('child-after', async id => void executions.push(id)))
+          .commit();
+        const a = await startReplica(
+          createWorkflow({ id: 'finished', inputSchema: Num, outputSchema: Num, options: { storageVersion } })
+            .then(child)
+            .then(
+              createStep({
+                id: 'parent-after',
+                inputSchema: Num,
+                outputSchema: Num,
+                execute: async ({ inputData }) => {
+                  executions.push('parent-after');
+                  return { n: inputData.n + 10 };
+                },
+              }),
+            )
+            .commit(),
+        );
+        const run = await a.workflow.createRun({ runId: uniqueRunId() });
+        const result = run.start({ inputData: { n: 0 } });
+        const isChildStepRun = (event: Event, path: number[]) =>
+          event.type === 'workflow.step.run' &&
+          (event.data as { workflowId?: string }).workflowId === 'finished-child' &&
+          samePath(event, path);
+        try {
+          await endReached.promise;
+          const original = a.delivered.find(event => isChildStepRun(event, [0]))!;
+          expect(original).toBeDefined();
+          expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the child itself, while the original's end is still held, and the parent continues.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 11 } });
+        } finally {
+          endHeld.resolve();
+        }
+
+        // Without step guards the copy may run the bailing step again; nothing after the bail may run.
+        expect(executions).not.toContain('child-after');
+        expect(executions.filter(id => id === 'parent-after')).toHaveLength(1);
+        expect(a.published.filter(event => isChildStepRun(event, [1]))).toEqual([]);
+      },
+      20_000,
+    );
+
     // A loop's later iterations are published by the step that ran it; they must keep the execution's id.
     it.each([1, 2] as const)(
       'deletes the record of a declined suspend that follows a loop (storage v%i)',

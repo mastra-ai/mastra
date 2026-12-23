@@ -247,7 +247,9 @@ export class IsolatedVmCodeModeTransport implements CodeModeTransport {
         };
         const __log = (level, args) => {
           const message = args.map((a) => (typeof a === 'string' ? a : __safeStringify(a))).join(' ');
-          $1.applyIgnored(undefined, [message]);
+          // Append on the host before evaluation completes: run() snapshots the
+          // collected logs as soon as the guest finishes, so this cannot be deferred.
+          $1.applySync(undefined, [message]);
         };
         globalThis.console = Object.freeze({
           log: (...args) => __log('log', args),

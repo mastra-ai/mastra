@@ -253,7 +253,7 @@ The MastraStorageExporter includes reliable error handling for production use:
 
 - **Retry Logic**: Exponential backoff (500ms, 1s, 2s, 4s)
 - **Transient Failures**: Automatic retry with backoff
-- **Persistent Failures**: Drop batch after 4 failed attempts
+- **Persistent Failures**: Drop batch after 5 failed attempts by default (the initial attempt plus 4 retries). Set `maxRetries` to change the retry count
 - **Buffer Overflow**: Prevent memory issues during storage outages
 
 ### Spans ended by another process

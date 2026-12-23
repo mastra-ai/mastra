@@ -402,6 +402,12 @@ export const addItemBodySchema = z.object({
 });
 
 export const updateItemBodySchema = z.object({
+  expectedItemVersion: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Only update if the current item has this datasetVersion'),
   input: z.unknown().optional().describe('Input data for the dataset item'),
   groundTruth: z.unknown().optional().describe('Expected output for comparison'),
   expectedTrajectory: trajectoryExpectationSchema,

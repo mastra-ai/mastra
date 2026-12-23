@@ -18,6 +18,9 @@ export interface ComparisonSideMetrics {
   /** Total estimated cost of the experiment. */
   cost?: number;
   costUnit?: string;
+  /** Total estimated cost of the scorers' LLM judge calls, apart from `cost`. */
+  judgeCost?: number;
+  judgeCostUnit?: string;
   /** Total input plus output tokens of the experiment. */
   tokens?: number;
 }

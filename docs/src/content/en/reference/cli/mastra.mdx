@@ -764,7 +764,7 @@ The command runs `mastra build` and zips the output. It reads an env file from t
 
 The deploy command auto-loads the project's `.env` file. If `MASTRA_PROJECT_ID` points to a project that was provisioned for Observability, the deploy links to that project instead of creating a new one. Deploying Studio to an observability-only project converts it into a Studio project on the platform side.
 
-The CLI requires at least one `.env` or `.env.*` file (excluding `.env.example`) in the project directory and fails with `Error: No env file found for deploy.` if none exists. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
+The CLI uploads the variables from one `.env` or `.env.*` file in the project directory. `.env.example`, `.env.test`, and files ending in `.local` aren't offered for upload, though `.env.local` is still loaded to resolve `MASTRA_PROJECT_ID` and `MASTRA_ORG_ID`. If no eligible file exists, the deploy skips the local env-var upload and uses the variables stored on the project. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
 
 Organization and project are resolved in order from: Environment variable flag, `.mastra-project.json` config file, current org from credentials, and lastly interactive prompt. On first deploy, the CLI saves the resolved IDs to `.mastra-project.json` so subsequent deploys skip the prompts.
 
@@ -1322,6 +1322,82 @@ End user the agent acts for. Defaults to `cli-` followed by your OS user name.
 
 Conversation thread to continue. Defaults to a new thread.
 
+### `mastra agents team`
+
+Shows the project's agent team. A project has one team, and its guidance applies to the whole team. The output shows the guidance, then each agent with the agents it can message, then the groups within the team. Agents that can reach each other through their connection allowlists, directly or through others, form a group, and an agent without an allowlist can message every agent. Deployed agents a managed agent names in its allowlist show up as `deployed`.
+
+```bash
+mastra agents team
+mastra agents team --agent <agentId>
+```
+
+#### `--agent`
+
+Shows one agent: its group, the agents it can reach and the managed agents that can reach it.
+
+#### `--json`
+
+Prints the team as JSON: `guidance`, `knowledge`, `agents` and `components`, the groups of agent IDs, largest first. Every agent has `id`, `kind` and `name`. Agents with `kind: "managed"` also carry `connections` and `settings`, where `connections: null` means the agent can message every agent. Agents with `kind: "deployed"` carry neither. With `--agent`, prints the agent, its `group`, `reaches` and `reachedBy`.
+
+Relationship notes and team guidance are stored in the project's Knowledge. Without Knowledge set up for the project, the commands that read or write them exit with an error.
+
+### `mastra agents relationship get`
+
+Prints the note one agent keeps about another, with who last wrote it and when. Prints `No note.` when there is none, including when `<fromAgentId>` is a deployed agent, since deployed agents keep no notes. If reading Knowledge fails, the command exits with an error. Run it again.
+
+```bash
+mastra agents relationship get <fromAgentId> <toAgentId>
+```
+
+#### `--json`
+
+Prints the note as JSON: `from`, `to`, `note` (`null` when there is none) and, for notes that have them, `version`, `updatedAt` and `author` (`user:<id>`, `agent:<id>` or `platform`).
+
+### `mastra agents relationship list`
+
+Lists the notes an agent keeps about other agents (`Notes <agentId> keeps`) and the notes other agents keep about it (`Notes about <agentId>`). Only notes with text are listed.
+
+```bash
+mastra agents relationship list <agentId>
+```
+
+#### `--json`
+
+Prints `agentId`, `own` and `about`, each a list of notes in the `relationship get --json` shape.
+
+### `mastra agents relationship set`
+
+Sets the note one managed agent keeps about another, in markdown, up to 2,000 characters. The note shows up in the first agent's team context. Pass the text with `--note` or read it from a file with `--file`. A longer note exits with an error.
+
+```bash
+mastra agents relationship set <fromAgentId> <toAgentId> --note "Hand refund questions to Billing."
+mastra agents relationship set <fromAgentId> <toAgentId> --file billing.md
+```
+
+### `mastra agents relationship clear`
+
+Removes the note one agent keeps about another.
+
+```bash
+mastra agents relationship clear <fromAgentId> <toAgentId>
+```
+
+### `mastra agents guidance get`
+
+Prints the team guidance, which every agent in the project sees.
+
+```bash
+mastra agents guidance get
+```
+
+### `mastra agents guidance set`
+
+Replaces the team guidance, in markdown, up to 16,000 characters. Pass the text with `--body` or read it from a file with `--file`. An empty `--body ""` clears it.
+
+```bash
+mastra agents guidance set --file guidance.md
+```
+
 ## `mastra memory`
 
 Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment. `memory delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
@@ -1677,7 +1753,7 @@ Trace Intelligence commands (`learning`) target `https://output.signals.mastra.a
 1. Project metadata from `.mastra-project.json` for the project ID.
 1. Your Mastra CLI login token as an auth fallback.
 
-Learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order.
+Observability and learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order. The organization from `.mastra-project.json` is only used when the request targets that file's project. This keeps requests scoped to the project's organization when you belong to several organizations.
 
 European Union observability data is stored at `https://observability.eu.mastra.ai`. Pass that trusted host with `--url`; it uses the same Platform credential resolution as the default United States endpoint:
 
@@ -1691,12 +1767,50 @@ If hosted observability returns `401` or `403`, the error's `details.hint` sugge
 
 ### Factory commands
 
-Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
+Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, sessions, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
 
 List the Factory projects available to the current organization:
 
 ```bash
 mastra api factory project list
+```
+
+List a project's sessions, then rename one you own:
+
+```bash
+mastra api factory session list <project-id>
+mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
+```
+
+List the tools Factory sessions get. Board phases grant tools by the `id` shown here:
+
+```bash
+mastra api factory tools
+```
+
+List the models you can run to find the id to set, then set the model your own new Factory sessions start on and read back your default model and model packs:
+
+```bash
+mastra api factory models
+mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
+mastra api factory default-model get
+```
+
+Read and change your own memory settings. Add the Factory's project id as `factoryId` to read its shared memory settings, which only organization admins can change:
+
+```bash
+mastra api factory memory thresholds '{"observationThreshold":30000}'
+mastra api factory memory model observer '{"modelId":"auto"}'
+mastra api factory memory get '{"factoryId":"<project-id>"}'
+```
+
+Set up intake: find a source, sync it, and point it at a Factory project. Anyone in the organization can read intake settings, and only organization admins can change them. Setting a service's `sourceIds` replaces the sources it syncs, so read the current config first and list every source you want to keep:
+
+```bash
+mastra api factory intake sources '{"integrationId":"linear"}'
+mastra api factory intake-config get
+mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'
+mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'
 ```
 
 Inspect the generated request schema before sending a governed work-item transition:

@@ -58,6 +58,18 @@ const call = (route: { handler: (args: any) => Promise<any> }, args: Record<stri
 const names = (pages: Array<{ name: string }>) => pages.map(page => page.name);
 
 describe('Knowledge read routes', () => {
+  it('returns page facts independently of sequence properties', async () => {
+    const { mastra, support } = await setup();
+    const store = await mastra.getKnowledge('main')!.getStorage();
+    const record = { type: 'issue', properties: { count: 2 } };
+    const page = await store.createPage({ parentId: support.id, name: 'Case', record, provenance });
+    const args = { mastra, knowledgeKey: 'main' };
+    expect((await call(GET_KNOWLEDGE_PAGE_ROUTE, { ...args, pageId: page.id })).page).toMatchObject(record);
+    expect((await call(GET_KNOWLEDGE_TREE_ROUTE, { ...args, parentId: support.id })).pages).toContainEqual(
+      expect.objectContaining(record),
+    );
+  });
+
   it('lists registered instances by key', async () => {
     const { mastra } = await setup();
     expect(await call(LIST_KNOWLEDGE_ROUTE, { mastra })).toEqual({ instances: [{ key: 'main', id: 'kb' }] });

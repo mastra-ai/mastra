@@ -1,17 +1,7 @@
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { StorybookConfig } from '@storybook/react-vite';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-
-import { join, dirname } from 'node:path';
-
-/**
- * This function is used to resolve the absolute path of a package.
- * It is needed in projects that use Yarn PnP or are set up within a monorepo.
- */
-function getAbsolutePath(value: string): any {
-  return dirname(require.resolve(join(value, 'package.json')));
-}
 const config: StorybookConfig = {
   stories: ['../src/**/*.stories.@(js|jsx|mjs|ts|tsx)'],
   addons: [],
@@ -19,11 +9,21 @@ const config: StorybookConfig = {
     name: getAbsolutePath('@storybook/react-vite'),
     options: {},
   },
-  viteFinal: async config => {
-    // Add Tailwind CSS plugin
-    config.plugins = config.plugins || [];
-
-    return config;
+  typescript: {
+    reactDocgen: 'react-docgen-typescript',
   },
+  viteFinal: config => ({
+    ...config,
+    // Components are TypeScript: keep their docgen plugin, but skip the JS fallback,
+    // whose react-docgen calls Babel 8's loadPartialConfig synchronously and fails the build.
+    plugins: config.plugins?.filter(
+      plugin => !plugin || !('name' in plugin) || plugin.name !== 'storybook:react-docgen-plugin',
+    ),
+  }),
 };
+
 export default config;
+
+function getAbsolutePath(value: string): any {
+  return dirname(fileURLToPath(import.meta.resolve(`${value}/package.json`)));
+}

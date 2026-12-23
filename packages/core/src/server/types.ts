@@ -185,6 +185,8 @@ export type A2AConfig = {
 export type ValidationErrorHook = (
   error: ZodError,
   context: ValidationErrorContext,
+  /** The raw value that failed validation (e.g. the request body), when available. */
+  input?: unknown,
 ) => ValidationErrorResponse | undefined | void;
 
 export type StoredResourceScopeConfig =
@@ -271,9 +273,7 @@ export type ServerMCPConfig = {
    */
   readOnly?: boolean;
   /**
-   * Serve MCP Apps (interactive views such as the trace viewer) to clients that support them. Needs
-   * `@mastra/mcp-apps-components` installed; clients without MCP Apps support get plain tool results either way.
-   * @default true
+   * @deprecated Has no effect: the built-in MCP server no longer serves MCP Apps.
    */
   apps?: boolean;
   /**
@@ -283,10 +283,7 @@ export type ServerMCPConfig = {
    */
   skills?: boolean;
   /**
-   * Base URL of Studio, which MCP Apps use for "Open in Studio" links. Under `mastra dev` it defaults to the
-   * local Studio, built from `studioProtocol`, `studioHost`, `studioPort`, and `studioBase`. Elsewhere the
-   * links are only shown when this is set. `false` hides them.
-   * @example 'https://studio.example.com'
+   * @deprecated Has no effect: the built-in MCP server no longer serves MCP Apps, which used it for "Open in Studio" links.
    */
   studioUrl?: string | false;
   /** When set for a primitive type, only these ids are exposed. */

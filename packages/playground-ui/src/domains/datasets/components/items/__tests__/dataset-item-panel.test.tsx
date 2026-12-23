@@ -126,6 +126,61 @@ describe('DatasetItemPanel', () => {
     });
   });
 
+  describe('when another editor saves the same item first', () => {
+    it('sends the version the reviewer opened and keeps the draft after a conflict', async () => {
+      const capture = vi.fn<(body: unknown) => void>();
+      server.use(
+        http.patch(`${TEST_BASE_URL}/api/datasets/ds-1/items/item-1`, async ({ request }) => {
+          capture(await request.json());
+          return HttpResponse.json({ error: 'Item changed' }, { status: 409 });
+        }),
+      );
+      const { rerender } = renderPanel({ ...baseItem, groundTruth: 'draft' });
+      await enterEditMode();
+      rerender(
+        <TestLinkProvider>
+          <StudioItemPanel item={{ ...baseItem, datasetVersion: 2, groundTruth: 'new answer' }} />
+        </TestLinkProvider>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+      await waitFor(() =>
+        expect(capture).toHaveBeenCalledWith(expect.objectContaining({ expectedItemVersion: 1, groundTruth: 'draft' })),
+      );
+      expect(await screen.findByText('This item changed while you were editing')).toBeTruthy();
+      const latest = screen.getByRole('link', { name: 'View latest version in a new tab' });
+      expect(latest.getAttribute('href')).toBe('/datasets/ds-1/items/item-1');
+      expect(latest.getAttribute('target')).toBe('_blank');
+      expect(screen.getByRole('button', { name: 'Save changes' }).hasAttribute('disabled')).toBe(true);
+      expect(screen.getByRole('textbox', { name: 'Ground Truth (JSON, optional)' }).textContent).toContain('draft');
+    });
+  });
+
+  describe('when Core or storage cannot check versions', () => {
+    it('only saves unconditionally after the reviewer explicitly chooses to do so', async () => {
+      const requests: unknown[] = [];
+      server.use(
+        http.patch(`${TEST_BASE_URL}/api/datasets/ds-1/items/item-1`, async ({ request }) => {
+          requests.push(await request.json());
+          if (requests.length === 1) return HttpResponse.json({ error: 'Unsupported' }, { status: 501 });
+          return HttpResponse.json({ ...baseItem, datasetVersion: 2 });
+        }),
+      );
+      renderPanel({ ...baseItem, groundTruth: 'draft' });
+      await enterEditMode();
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+      const save = await screen.findByRole('button', { name: 'Save without checking' });
+      expect(screen.getByRole('alert').textContent).toContain('Upgrade');
+      expect(requests).toEqual([expect.objectContaining({ expectedItemVersion: 1, groundTruth: 'draft' })]);
+      fireEvent.click(save);
+      await waitFor(() => expect(screen.queryByText('Edit Item')).toBeNull());
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toMatchObject({ groundTruth: 'draft' });
+      expect(requests[1]).not.toHaveProperty('expectedItemVersion');
+    });
+  });
+
   describe('when the host refuses the edit with schema errors', () => {
     it('shows them on the field and stays in edit mode', async () => {
       const schemaError = new Error(

@@ -28,16 +28,28 @@ const WORKING = WORK.phases.filter(phase => phase.kind === 'working').map(phase 
 const FIRST_LOAD_WORK = workSeedWithTriage();
 const FIRST_LOAD_WORKING = FIRST_LOAD_WORK.phases.filter(phase => phase.kind === 'working').map(phase => phase.key);
 
-/** `board` after `work-review-tools-v1` alone: its Review grants the review tools, in one more write. */
+/**
+ * `board` after `work-review-tools-v1` and `work-review-exit-v1`: its Review grants the review tools
+ * and ends with the review it publishes.
+ */
 function withReviewTools(board: StoredBoardRecord): StoredBoardRecord {
   return {
     ...board,
-    revision: board.revision + 1,
+    // One write grants the review tools, one ends Review with the review it publishes.
+    revision: board.revision + 2,
     updatedBy: 'factory',
     updatedAt: expect.any(Date),
     phases: board.phases.map(phase =>
       phase.key === 'pr-review'
-        ? { ...phase, tools: ['source_control_review_change_request', 'source_control_request_reviewers'] }
+        ? {
+            ...phase,
+            tools: ['source_control_review_change_request', 'source_control_request_reviewers'],
+            exitTool: { id: 'source_control_review_change_request' },
+            outcomes: [
+              ...(phase.outcomes ?? []),
+              { key: 'author-changes', label: 'Changes requested from the author', to: 'pr-review' },
+            ],
+          }
         : phase,
     ),
   };

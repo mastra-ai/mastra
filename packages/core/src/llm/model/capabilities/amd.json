@@ -8,7 +8,8 @@
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "temperature": [
     "DeepSeek-V4-Flash",
@@ -22,7 +23,8 @@
     "MiniCPM-V-4.7-35B-A3B",
     "MiniCPM5-2B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "structuredOutput": [
     "DeepSeek-V4-Flash",
@@ -35,10 +37,11 @@
     "MiniCPM-V-4.7-1B",
     "MiniCPM-V-4.7-35B-A3B",
     "Qwen3.8-27B",
-    "Qwen3.8-Flash-Next"
+    "Qwen3.8-Flash-Next",
+    "Qwen4-35B-A3B"
   ],
   "reasoning": {
-    "DeepSeek-V4-Flash": [
+    "Qwen4-35B-A3B": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -50,7 +53,13 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "DeepSeek-V4.1-Flash": [
+    "Qwen3.8-27B": [
+      {
+        "type": "effort",
+        "values": ["low", "medium"]
+      }
+    ],
+    "DeepSeek-V4-Flash-Vision-Exp": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -62,10 +71,10 @@
         "values": ["none", "high"]
       }
     ],
-    "Qwen3.8-27B": [
+    "DeepSeek-V4-Flash": [
       {
         "type": "effort",
-        "values": ["low", "medium"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "GLM-5.3-Flash": [
@@ -74,7 +83,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-Flash-Vision-Exp": [
+    "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]

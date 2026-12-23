@@ -445,6 +445,18 @@ export class WorkflowsRedis extends WorkflowsStorage {
     workflowName?: string;
   }): Promise<WorkflowRun | null> {
     try {
+      // A named lookup knows the run's canonical key, so read it directly and only fall back to
+      // scanning (for legacy `:resourceId:` keys) when it is missing or holds another run's record.
+      if (workflowName) {
+        const canonicalData = await this.client.get(snapshotKey('workflows', workflowName, runId));
+        if (canonicalData) {
+          const record = JSON.parse(canonicalData) as SnapshotRecord;
+          if (record.run_id === runId && record.workflow_name === workflowName) {
+            return parseWorkflowRun(record as unknown as Record<string, unknown>);
+          }
+        }
+      }
+
       const workflowNamePattern = workflowName ? escapeGlob(workflowName) : '*';
       const canonicalPattern = `${escapeGlob(getKey(TABLE_WORKFLOW_SNAPSHOT, { namespace: 'workflows' }))}:workflow_name:${workflowNamePattern}:run_id:${escapeGlob(runId)}`;
       const keys = [

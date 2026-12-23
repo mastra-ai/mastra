@@ -1,4 +1,5 @@
 import type { Tool, ToolSet } from '@internal/ai-sdk-v5';
+import type { ChunkType } from '../stream/types';
 import { getProviderToolName, isProviderTool } from './toolchecks';
 
 /**
@@ -26,4 +27,18 @@ export function inferProviderExecuted(providerExecuted: boolean | undefined, too
   const hasExecute =
     typeof tool === 'object' && tool !== null && 'execute' in tool && typeof (tool as any).execute === 'function';
   return !hasExecute;
+}
+
+/**
+ * Marks a tool-call or tool-result chunk as provider-executed when its stream leaves the
+ * flag out and the tool definition shows that the provider runs the tool.
+ */
+export function withInferredProviderExecuted<OUTPUT>(
+  chunk: ChunkType<OUTPUT>,
+  resolveTool: (toolName: string) => unknown,
+): ChunkType<OUTPUT> {
+  if (chunk.type !== 'tool-call' && chunk.type !== 'tool-result') return chunk;
+  const { toolName, providerExecuted } = chunk.payload;
+  if (!inferProviderExecuted(providerExecuted, resolveTool(toolName))) return chunk;
+  return { ...chunk, payload: { ...chunk.payload, providerExecuted: true } } as ChunkType<OUTPUT>;
 }

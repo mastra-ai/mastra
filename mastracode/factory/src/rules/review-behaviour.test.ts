@@ -16,6 +16,7 @@ import { workItemStarters } from '../routes/work-item-starters.js';
 import { phaseToolRefusal } from '../session/self-review-gate.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
+import { exitOutcome } from './exit-result.js';
 import { applyPhaseOutcome } from './phase-outcome-move.js';
 import { openChangeRequestWith } from './self-review-tool.js';
 import { ingestToolResult } from './test-utils.js';
@@ -145,6 +146,19 @@ async function reviewRunReports(
     return;
   }
   const outcome = verdict === 'approve' ? 'approve' : park ? 'park' : 'request-changes';
+  if (phase?.kind === 'working' && phase.exitTool?.id === 'source_control_review_change_request') {
+    // Work's Review ends with the review it publishes; on Factory's own pull request, requested
+    // changes go back to its builder.
+    await ingestToolResult({
+      storage,
+      boards,
+      requestContext: context,
+      toolCallId,
+      toolName: 'source_control_review_change_request',
+      result: { id: 'review-1', ...exitOutcome({ outcome, reason: `Result: ${verdict}`, headSha: head }) },
+    });
+    return;
+  }
   const result = await (tools.factory_report_outcome as ExecutableTool).execute(
     { outcome, reason: `Result: ${verdict}`, headSha: head },
     execution,

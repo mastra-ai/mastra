@@ -48,6 +48,7 @@ function normalizeWorkspaceOpenAIRequest({ url, body }: { url: string; body: unk
 } {
   let serialized = JSON.stringify(removeRequestNoise(body));
 
+  // The fixture uses /tmp/ws-openai-test-; normalize the local temp directory but keep the tool schemas in the hash.
   serialized = serialized.replaceAll(
     /Local filesystem at \\\"[^\\"]*ws-openai-test-\\\"/g,
     'Local filesystem at \\\"NORMALIZED_WORKSPACE\\\"',

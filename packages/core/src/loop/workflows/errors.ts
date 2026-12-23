@@ -6,6 +6,27 @@ export class ToolNotFoundError extends Error {
 }
 
 /**
+ * Model-facing text for a call to a tool that is not offered this step. When a
+ * tool-search meta-tool is offered, the requested tool may exist but still need
+ * discovery or loading, so point the model at the meta-tool that can recover.
+ */
+export function formatToolNotFoundMessage(toolName: string, availableToolNames: string[]): string {
+  const availableToolsStr = availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}.` : '';
+  let message = `Tool "${toolName}" not found.${availableToolsStr} Call tools by their exact name only — never add prefixes, namespaces, or colons.`;
+  if (availableToolNames.includes('load_tool')) {
+    message +=
+      ' If the tool you need has not been loaded yet, call load_tool with its name first, then call it in the next step.';
+    if (availableToolNames.includes('search_tools')) {
+      message += ' Call search_tools with a keyword to discover tools you can load.';
+    }
+  } else if (availableToolNames.includes('search_tools')) {
+    message +=
+      ' If the tool you need has not been loaded yet, call search_tools with a keyword first and follow the instructions in its result.';
+  }
+  return message;
+}
+
+/**
  * Plain shape an Error gets reduced to when it crosses the evented engine's
  * pubsub boundary. `JSON.stringify(error)` returns `{}` since `name`, `message`,
  * and `stack` live on the prototype, so we capture them explicitly — plus any

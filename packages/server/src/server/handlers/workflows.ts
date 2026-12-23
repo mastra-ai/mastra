@@ -302,8 +302,8 @@ export const LIST_WORKFLOW_RUN_COUNTS_ROUTE = createRoute({
         // status into the same store. Deliberately not listActiveWorkflowRuns,
         // which means running+waiting and covers the default engine only.
         const [running, suspended] = await Promise.all([
-          workflowsStore.listWorkflowRuns({ status: 'running', resourceId: effectiveResourceId }),
-          workflowsStore.listWorkflowRuns({ status: 'suspended', resourceId: effectiveResourceId }),
+          workflowsStore.listWorkflowRuns({ status: 'running', resourceId: effectiveResourceId, summary: true }),
+          workflowsStore.listWorkflowRuns({ status: 'suspended', resourceId: effectiveResourceId, summary: true }),
         ]);
         for (const run of running.runs) {
           const registryKey = workflowIdToRegistryKey.get(run.workflowName);
