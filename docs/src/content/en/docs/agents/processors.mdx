@@ -440,18 +440,30 @@ export class WordCounter implements Processor {
 }
 ```
 
-On a [durable agent](/docs/harness/durable-agents), each step of a run can execute in a different process, and `state` starts empty in a process that hasn't run the processor for that run. List the keys to keep in `durableState`, and the run carries their values to whichever process runs the next step:
+`state` lives in the process that runs the processor. On a [durable agent](/docs/harness/durable-agents), a later step of the run can execute in another process, and a resumed run can continue in one, where `state` starts empty. Keep values that later steps rely on in `durableState` instead. Every processor method receives it next to `state`, and it holds the processor's values for the whole run, in every process:
 
 ```typescript title="src/mastra/processors/word-counter.ts"
 export class WordCounter implements Processor {
   id = 'word-counter'
-  durableState = ['wordCount']
 
-  // ...
+  async processOutputStream({ part, durableState }) {
+    durableState.wordCount ??= 0
+    if (part.type === 'text-delta') {
+      durableState.wordCount += part.payload.text.split(/\s+/).filter(Boolean).length
+    }
+    return part
+  }
+
+  async processOutputResult({ messages, durableState }) {
+    console.log(`Total words: ${durableState.wordCount}`)
+    return messages
+  }
 }
 ```
 
-Values in `durableState` keys must be JSON-serializable. The run saves them in its workflow storage, so don't keep secrets or personal data in these keys. Only the values a model step leaves carry forward: changes made while processing a tool call stay with that call. Output processors passed to `stream()` or `generate()` keep their `state` in the process that called the agent, and processors inside a [workflow used as a processor](#use-workflows-as-processors) don't carry their `durableState`.
+`durableState` holds JSON values only: plain objects, arrays, strings, finite numbers, booleans, and `null`. A run fails when a processor puts anything else in it, with or without a durable agent. Durable runs save it in the run's workflow storage, so keep secrets and personal data out of it. Keep caches and live objects, such as clients, timers, and open streams, in `state`, and look them up or rebuild them when `state` is empty.
+
+While a tool call runs, `processToolResult` and `processOutputStream` can read `durableState` but not change it. See [State lifecycle](/reference/processors/processor-interface#state-lifecycle) for when it's saved and the other rules.
 
 ## Built-in utility processors
 

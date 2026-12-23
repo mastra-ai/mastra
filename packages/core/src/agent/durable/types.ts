@@ -157,7 +157,7 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  */
 export interface SerializableDurableState {
   scopeGrant?: DurableRunScopeGrant;
-  /** Values of each processor's `durableState` keys after the last model step, by processor id */
+  /** Each processor's `durableState` as the last model step left it, or `processInput` before the first, by processor id */
   processorState?: CarriedProcessorState;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
@@ -1286,6 +1286,11 @@ export interface RunRegistryEntry {
    * the agent's own list there.
    */
   holdsCallOutputProcessors?: boolean;
+  /**
+   * The processors' `durableState` this process last saved with a step or put back from one, as JSON
+   * with sorted keys. Tells whether another process ran a step since.
+   */
+  carriedProcessorStateSeen?: string;
   /**
    * Call-time `returnScorerData` flag. Also serialized into
    * `SerializableDurableOptions`, but parked here too so warm resume() and

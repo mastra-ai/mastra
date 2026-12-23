@@ -1,222 +1,159 @@
 import { describe, expect, it } from 'vitest';
+import { MastraError } from '../../../error';
 import type { OutputProcessor } from '../../../processors';
+import { checkDurableStates, readOnlyDurableState } from '../../../processors/durable-state';
 import { ProcessorState } from '../../../processors/runner';
-import {
-  applyCarriedProcessorState,
-  readCarriedProcessorState,
-  toolStepProcessorStates,
-} from './carried-processor-state';
+import { applyCarriedProcessorState, readCarriedProcessorState } from './carried-processor-state';
 
-const counter: OutputProcessor = {
-  id: 'counter',
-  durableState: ['tally'],
-  processOutputStream: async ({ part }) => part,
-};
-
-function entry(customState?: Record<string, unknown>) {
-  const processorStates = new Map<string, ProcessorState>();
-  if (customState) {
-    const state = new ProcessorState();
-    Object.assign(state.customState, customState);
-    processorStates.set(counter.id, state);
-  }
-  return { outputProcessors: [counter], processorStates };
+function stateWith(durableState: Record<string, unknown>) {
+  const state = new ProcessorState();
+  Object.assign(state.durableState, durableState);
+  return state;
 }
 
-describe('carried processor state', () => {
-  it("keeps a step's values when the live state is edited in place afterwards", () => {
-    const run = entry({ tally: { answers: 1 } });
+function entry(durableStates: Record<string, Record<string, unknown>> = {}) {
+  return {
+    processorStates: new Map(Object.entries(durableStates).map(([id, values]) => [id, stateWith(values)])),
+  } as Parameters<typeof readCarriedProcessorState>[0] & { processorStates: Map<string, ProcessorState> };
+}
+
+function thrown(fn: () => unknown): MastraError {
+  try {
+    fn();
+  } catch (error) {
+    return error as MastraError;
+  }
+  throw new Error('expected a throw');
+}
+
+describe("saving and restoring processors' durableState", () => {
+  it("saves a copy that later edits to the processor's values don't reach", () => {
+    const run = entry({ counter: { tally: { answers: 1 } } });
 
     const carried = readCarriedProcessorState(run);
-    (run.processorStates.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
+    (run.processorStates.get('counter')!.durableState.tally as { answers: number }).answers = 99;
 
     expect(carried).toEqual({ counter: { tally: { answers: 1 } } });
   });
 
-  it('keeps the carried values when the restored live state is edited in place', () => {
+  it('restores a copy, so editing the restored values leaves the saved ones alone', () => {
     const run = entry();
     const carried = { counter: { tally: { answers: 1 } } };
 
     applyCarriedProcessorState(run, carried);
-    (run.processorStates.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
+    (run.processorStates.get('counter')!.durableState.tally as { answers: number }).answers = 99;
 
     expect(carried).toEqual({ counter: { tally: { answers: 1 } } });
   });
 
-  it("gives each tool call step its own copy of the carried values, and leaves the run's alone", () => {
-    const run = entry({ tally: { answers: 5 } });
-    const carried = { counter: { tally: { answers: 1 } } };
+  it("replaces another process's values wholesale, clearing keys and processors the step didn't save", () => {
+    const run = entry({ counter: { tally: 5, stale: true }, gone: { flag: true } });
 
-    const first = toolStepProcessorStates(run, carried)!;
-    const second = toolStepProcessorStates(run, carried)!;
-    (first.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
-    first.get(counter.id)!.customState.tally = { answers: 98 };
+    applyCarriedProcessorState(run, { counter: { tally: 7 } });
 
-    expect(second.get(counter.id)!.customState.tally).toEqual({ answers: 1 });
-    expect(run.processorStates.get(counter.id)!.customState.tally).toEqual({ answers: 5 });
-    expect(carried).toEqual({ counter: { tally: { answers: 1 } } });
+    expect(run.processorStates.get('counter')!.durableState).toEqual({ tally: 7 });
+    expect(run.processorStates.get('gone')!.durableState).toEqual({});
   });
 
-  it("starts a tool call step from this process's values when none were carried", () => {
-    const run = entry({ tally: { answers: 5 } });
+  it("keeps this process's values when the step restores what this process saved last", () => {
+    const run = entry({ counter: { tally: 1 } });
+    const carried = readCarriedProcessorState(run)!;
+    run.processorStates.get('counter')!.durableState.tally = 2;
 
-    const step = toolStepProcessorStates(run, undefined)!;
-    (step.get(counter.id)!.customState.tally as { answers: number }).answers = 99;
+    applyCarriedProcessorState(run, JSON.parse(JSON.stringify(carried)));
 
-    expect(run.processorStates.get(counter.id)!.customState.tally).toEqual({ answers: 5 });
+    expect(run.processorStates.get('counter')!.durableState).toEqual({ tally: 2 });
   });
 
-  it("keeps a tool call step's other keys and new states in the run's state", () => {
-    const run = entry({ tally: { answers: 1 }, buffered: 'a' });
-
-    const step = toolStepProcessorStates(run, undefined)!;
-    const state = step.get(counter.id)!;
-    state.customState.buffered = 'b';
-    state.streamParts.push({ type: 'text-delta' } as never);
-    step.set('other', new ProcessorState());
-
-    expect(Object.keys(state.customState).sort()).toEqual(['buffered', 'tally']);
-    expect(run.processorStates.get(counter.id)!.customState.buffered).toBe('b');
-    expect(run.processorStates.get(counter.id)!.streamParts).toHaveLength(1);
-    expect(run.processorStates.get('other')).toBe(step.get('other'));
+  it('saves nothing while no processor has put anything in durableState', () => {
+    expect(readCarriedProcessorState(entry({ counter: {} }))).toBeUndefined();
   });
 
-  it('gives every tool call step a state another step creates later', () => {
-    const run = entry({ tally: { answers: 1 } });
-    const first = toolStepProcessorStates(run, undefined)!;
-    const second = toolStepProcessorStates(run, undefined)!;
+  it('saves an empty set once values were saved, so a process holding them clears them', () => {
+    const run = entry({ counter: { tally: 1 } });
+    readCarriedProcessorState(run);
+    delete run.processorStates.get('counter')!.durableState.tally;
 
-    const created = new ProcessorState();
-    first.set('tool-only', created);
+    expect(readCarriedProcessorState(run)).toEqual({});
 
-    expect(second.get('tool-only')).toBe(created);
-    expect(second.has('tool-only')).toBe(true);
-    expect(second.size).toBe(2);
-    expect([...second.keys()]).toEqual([counter.id, 'tool-only']);
-    const [view, other] = [...second.values()];
-    expect(view).toBe(second.get(counter.id));
-    expect(other).toBe(created);
+    const other = entry({ counter: { tally: 1 } });
+    applyCarriedProcessorState(other, {});
+    expect(other.processorStates.get('counter')!.durableState).toEqual({});
   });
 
-  it("lets a tool call step define its own keys and the run's as non-configurable", () => {
-    const run = entry({ tally: { answers: 1 } });
-    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
+  it('leaves the values of output processors passed with the call, and of their workflows, to the starting process', () => {
+    const passed: OutputProcessor = { id: 'passed', processOutputStream: async ({ part }) => part };
+    const workflow = {
+      id: 'passed-workflow',
+      inputSchema: {},
+      outputSchema: {},
+      execute: async () => ({}),
+      steps: { 'processor:inner': { processorId: 'inner' } },
+    };
+    const run = {
+      ...entry({ passed: { tally: 1 }, 'passed-workflow': { tally: 2 }, inner: { tally: 3 }, agent: { tally: 4 } }),
+      holdsCallOutputProcessors: true,
+      outputProcessors: [passed, workflow as never],
+    };
 
-    Object.defineProperty(state, 'tally', { value: { answers: 99 }, enumerable: true, configurable: false });
-    Object.defineProperty(state, 'pinned', { value: 'p', writable: true, enumerable: true, configurable: false });
-    state.pinned = 'q';
-    Object.defineProperty(state, 'pinned', { writable: false });
+    expect(readCarriedProcessorState(run)).toEqual({ agent: { tally: 4 } });
 
-    expect(Object.getOwnPropertyDescriptor(state, 'tally')).toMatchObject({
-      value: { answers: 99 },
-      configurable: false,
-    });
-    expect(Object.getOwnPropertyDescriptor(state, 'pinned')).toMatchObject({ value: 'q', writable: false });
-    expect(Reflect.set(state, 'pinned', 'r')).toBe(false);
-    expect(Object.keys(state).sort()).toEqual(['pinned', 'tally']);
-    expect(run.processorStates.get(counter.id)!.customState).toEqual({ tally: { answers: 1 }, pinned: 'q' });
+    applyCarriedProcessorState(run, { agent: { tally: 5 } });
+    expect(run.processorStates.get('passed')!.durableState).toEqual({ tally: 1 });
+    expect(run.processorStates.get('passed-workflow')!.durableState).toEqual({ tally: 2 });
+    expect(run.processorStates.get('inner')!.durableState).toEqual({ tally: 3 });
+    expect(run.processorStates.get('agent')!.durableState).toEqual({ tally: 5 });
   });
 
   it.each([
-    { change: 'seal', apply: Object.seal, applied: Object.isSealed },
-    { change: 'freeze', apply: Object.freeze, applied: Object.isFrozen },
-    { change: 'preventExtensions', apply: Object.preventExtensions, applied: (o: object) => !Object.isExtensible(o) },
-  ])("lets a tool call step $change state that mixes its own keys and the run's", ({ apply, applied }) => {
-    const run = entry({ tally: { answers: 1 }, buffered: 'b' });
-    const runState = run.processorStates.get(counter.id)!.customState;
-    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
+    { value: new Date(0), kind: 'Date', path: 'durableState.at' },
+    { value: new Map(), kind: 'Map', path: 'durableState.at' },
+    { value: () => {}, kind: 'function', path: 'durableState.at' },
+    { value: Number.NaN, kind: 'NaN', path: 'durableState.at' },
+    { value: [1, { deep: Infinity }], kind: 'Infinity', path: 'durableState.at[1].deep' },
+  ])('throws naming the processor and the key when it holds a $kind', ({ value, kind, path }) => {
+    const run = entry({ counter: { at: value } });
 
-    apply(state);
+    const error = thrown(() => readCarriedProcessorState(run));
 
-    expect(applied(state)).toBe(true);
-    expect(Object.keys(state).sort()).toEqual(['buffered', 'tally']);
-    expect({ ...state }).toEqual({ tally: { answers: 1 }, buffered: 'b' });
-    expect(Reflect.set(state, 'added', 1)).toBe(false);
-    expect(Object.isExtensible(runState)).toBe(false);
-    expect(Object.getOwnPropertyDescriptor(runState, 'tally')).toMatchObject({ configurable: true, writable: true });
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error.id).toBe('PROCESSOR_DURABLE_STATE_NOT_JSON');
+    expect(error.details).toEqual({ processorId: 'counter', path, kind });
+    expect(error.message).toContain('Keep other values in state');
   });
 
-  it("keeps a tool call step's state consistent when another step stops the run's state taking keys", () => {
-    const run = entry({ tally: { answers: 1 }, buffered: 'b', dropped: 'd' });
-    const [first, second] = [run, run].map(r => toolStepProcessorStates(r, undefined)!.get(counter.id)!.customState);
+  it('checks the values of output processors passed with the call too', () => {
+    const passed: OutputProcessor = { id: 'passed', processOutputStream: async ({ part }) => part };
+    const run = {
+      ...entry({ passed: { at: new Date(0) } }),
+      holdsCallOutputProcessors: true,
+      outputProcessors: [passed],
+    };
 
-    Object.preventExtensions(first!);
-    expect(Object.isExtensible(second!)).toBe(false);
-    delete second!.dropped;
-
-    expect(Reflect.set(second!, 'added', 1)).toBe(false);
-    expect(Object.keys(first!).sort()).toEqual(['buffered', 'tally']);
-    expect('dropped' in first!).toBe(false);
-    expect(Object.getOwnPropertyDescriptor(first!, 'dropped')).toBeUndefined();
-    expect(first!.buffered).toBe('b');
+    expect(thrown(() => readCarriedProcessorState(run)).id).toBe('PROCESSOR_DURABLE_STATE_NOT_JSON');
   });
 
-  it("gives a tool call step's state the prototype it sets", () => {
-    const run = entry({ tally: { answers: 1 } });
-    const state = toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState;
-    const prototype = { inherited: 'i' };
+  it('accepts JSON values and keys set to undefined, which storage drops', () => {
+    const run = entry({ counter: { a: null, b: 'x', c: [1, true, { d: 2 }], e: undefined, f: Object.create(null) } });
 
-    Object.setPrototypeOf(state, prototype);
-
-    expect(Object.getPrototypeOf(state)).toBe(prototype);
-    expect(state.inherited).toBe('i');
-    expect(Object.getPrototypeOf(run.processorStates.get(counter.id)!.customState)).toBe(prototype);
-    expect(Object.getPrototypeOf(toolStepProcessorStates(run, undefined)!.get(counter.id)!.customState)).toBe(
-      prototype,
-    );
+    expect(() => checkDurableStates(run.processorStates)).not.toThrow();
+    expect(readCarriedProcessorState(run)).toEqual({ counter: { a: null, b: 'x', c: [1, true, { d: 2 }], f: {} } });
   });
+});
 
-  it('gives every tool call step the prototype another step sets, even once its state takes no new keys', () => {
-    const run = entry({ tally: { answers: 1 } });
-    const [first, second] = [run, run].map(r => toolStepProcessorStates(r, undefined)!.get(counter.id)!.customState);
-    const prototype = { inherited: 'i' };
+describe('a read-only durableState', () => {
+  it('throws on writes at any depth and leaves the source alone', () => {
+    const source = { tally: { answers: 1 }, list: [1] };
+    const copy = readOnlyDurableState(source) as { tally: { answers: number }; list: number[]; added?: number };
 
-    Object.setPrototypeOf(first!, prototype);
-
-    expect(Object.getPrototypeOf(second!)).toBe(prototype);
-    Object.preventExtensions(second!);
-    expect(Object.getPrototypeOf(second!)).toBe(prototype);
-    expect(() => Object.setPrototypeOf(second!, prototype)).not.toThrow();
-    expect(second!.inherited).toBe('i');
-  });
-
-  it("runs a tool call step's accessors on the step's state", () => {
-    const run = entry({ tally: { answers: 1 }, buffered: 'b' });
-    const runState = run.processorStates.get(counter.id)!.customState;
-    Object.defineProperty(runState, 'answers', {
-      get(this: { tally: { answers: number } }) {
-        return this.tally.answers;
-      },
-      set(this: { tally: { answers: number } }, answers: number) {
-        this.tally = { answers };
-      },
-      enumerable: true,
-      configurable: true,
-    });
-    Object.defineProperty(runState, 'note', {
-      get(this: { buffered: string }) {
-        return this.buffered;
-      },
-      set(this: { buffered: string }, note: string) {
-        this.buffered = note;
-      },
-      configurable: true,
-    });
-    const state = toolStepProcessorStates(run, { [counter.id]: { tally: { answers: 7 } } })!.get(
-      counter.id,
-    )!.customState;
-
-    expect(state.answers).toBe(7);
-    state.answers = 8;
-    expect(state.tally).toEqual({ answers: 8 });
-    expect(state.answers).toBe(8);
-    state.note = 'n';
-    expect(state.note).toBe('n');
-    expect(runState.buffered).toBe('n');
-    expect(runState.tally).toEqual({ answers: 1 });
-  });
-
-  it("leaves a run whose processors carry no state on the run's states", () => {
-    expect(toolStepProcessorStates({ outputProcessors: [], processorStates: new Map() }, undefined)).toBeUndefined();
+    expect(() => {
+      copy.tally.answers = 2;
+    }).toThrow(TypeError);
+    expect(() => copy.list.push(2)).toThrow(TypeError);
+    expect(() => {
+      copy.added = 1;
+    }).toThrow(TypeError);
+    source.tally.answers = 3;
+    expect(copy.tally.answers).toBe(1);
   });
 });

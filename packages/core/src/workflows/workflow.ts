@@ -43,6 +43,7 @@ import type {
   ProcessorStreamWriter,
   ProcessorStreamWriterOptions,
 } from '../processors';
+import { readOnlyDurableState } from '../processors/durable-state';
 import {
   OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX,
   ProcessorRunner,
@@ -978,6 +979,8 @@ export function createStepFromProcessor<TProcessorId extends string>(
       // we need access to all possible properties
       const input = inputData as ProcessorStepOutput & {
         processorStates?: Map<string, ProcessorState>;
+        /** Set by a runner whose processors' durableState no step saves, so writes to it throw. */
+        readOnlyDurableState?: boolean;
         llmRequestProcessorIds?: ReadonlySet<string>;
         abortSignal?: AbortSignal;
         agent?: Agent;
@@ -993,6 +996,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         part,
         streamParts,
         state,
+        durableState,
         result: outputResult,
         finishReason,
         providerMetadata,
@@ -1020,6 +1024,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         providerExecuted,
         // Shared processor states map for accessing persisted state
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         // Processors whose processLLMRequest runs after this inputStep phase
         llmRequestProcessorIds,
         // Abort signal for cancelling in-flight processor work (e.g. OM observations)
@@ -1270,6 +1275,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
       // If processorStates map is provided (from ProcessorRunner), use it to get this processor's state
       // Otherwise fall back to the state passed in inputData
       let processorState: Record<string, unknown>;
+      let processorDurableState: Record<string, unknown>;
       if (processorStates) {
         // Get or create the ProcessorState for this processor
         let ps = processorStates.get(processor.id);
@@ -1278,9 +1284,12 @@ export function createStepFromProcessor<TProcessorId extends string>(
           processorStates.set(processor.id, ps);
         }
         processorState = ps.customState;
+        processorDurableState = ps.durableState;
       } else {
         processorState = state ?? {};
+        processorDurableState = durableState ?? {};
       }
+      if (durableStateIsReadOnly) processorDurableState = readOnlyDurableState(processorDurableState);
 
       const processorMessageList =
         messageList ??
@@ -1297,6 +1306,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
         requestContext,
         ...processorObservabilityContext,
         state: processorState,
+        durableState: processorDurableState,
         writer: processorWriter,
         abortSignal,
         messageId: currentMessageId,
@@ -1330,7 +1340,9 @@ export function createStepFromProcessor<TProcessorId extends string>(
         systemMessages,
         streamParts,
         state: processorState,
+        durableState: processorDurableState,
         processorStates,
+        readOnlyDurableState: durableStateIsReadOnly,
         llmRequestProcessorIds,
         result: outputResult,
         finishReason,
@@ -1836,6 +1848,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
 
               const result = await processor.processToolResult({
                 ...baseContext,
+                durableState: readOnlyDurableState(processorDurableState),
                 messages: messages as MastraDBMessage[],
                 messageList: checkedMessageList,
                 stepNumber: stepNumber ?? 0,

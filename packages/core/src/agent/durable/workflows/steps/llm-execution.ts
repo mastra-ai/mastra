@@ -55,6 +55,7 @@ import type { SpanTermination } from '../../../../observability/types/outcome';
 import { extractUsageMetrics } from '../../../../observability/usage';
 import { executeWithContextSync, getRootExportSpan } from '../../../../observability/utils';
 import type { CachedLLMStepResponse } from '../../../../processors';
+import { checkDurableStates } from '../../../../processors/durable-state';
 import { PrepareStepProcessor } from '../../../../processors/processors/prepare-step';
 import { resolveMaxProcessorRetries } from '../../../../processors/retry-budget';
 import type { ProcessorState } from '../../../../processors/runner';
@@ -427,7 +428,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               : undefined,
         },
       });
-      // Another process may have run the earlier steps, so the processors' carried state replaces this process's copy.
+      // Another process may have run the earlier steps. Their processors' durableState then replaces this process's.
       applyCarriedProcessorState(
         getRunRegistryEntry(runId, mastra as Mastra | undefined),
         typedInput.state?.processorState,
@@ -3816,6 +3817,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
             }
+            // The step saves durableState, so a value storage can't keep fails here, as a step processor's error does.
+            checkDurableStates(registryEntry?.processorStates);
             // The step processors ran over the streamed text and it is in the list; a deadline no longer cuts it off.
             // Publish the accepted step first, in the same tick, so a deadline before the mapping step's snapshot
             // still saves it (and never both the snapshot and the cut-off text). A rejected response is rolled
