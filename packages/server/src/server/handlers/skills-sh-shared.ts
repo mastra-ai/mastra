@@ -17,7 +17,7 @@ import { HTTPException } from '../http-exception';
 // =============================================================================
 
 /** Upstream skills.sh API base URL. */
-export const SKILLS_SH_API_URL = 'https://skills-api-production.up.railway.app';
+export const SKILLS_SH_API_URL = 'https://skills.sh';
 
 /**
  * Directory path for skills installed via skills.sh, relative to the workspace
@@ -29,6 +29,12 @@ export const SKILLS_SH_DIR = '.agents/skills';
 const SEARCH_TIMEOUT_MS = 10_000;
 const PREVIEW_TIMEOUT_MS = 10_000;
 const FILE_FETCH_TIMEOUT_MS = 30_000;
+
+/** The popular list regularly takes 7-8 seconds to respond. */
+const POPULAR_TIMEOUT_MS = 30_000;
+
+/** Fixed page size of the skills.sh popular list. */
+const POPULAR_PAGE_SIZE = 200;
 
 // =============================================================================
 // Types
@@ -56,19 +62,17 @@ export interface SkillsShPopularResult {
   offset: number;
 }
 
-/** A single file from the skills.sh files endpoint. */
+/** A single skill file. */
 export interface SkillFileEntry {
   path: string;
   content: string;
-  encoding: 'utf-8' | 'base64';
 }
 
-/** Response from the skills.sh files endpoint. */
+/** All files of a skill. */
 export interface SkillFilesResponse {
   skillId: string;
   owner: string;
   repo: string;
-  branch: string;
   files: SkillFileEntry[];
 }
 
@@ -101,7 +105,7 @@ export function assertSafeSkillName(name: string): string {
  * directory.
  */
 export function assertSafeFilePath(filePath: string): string {
-  if (filePath.startsWith('/') || filePath.startsWith('\\') || /^[a-zA-Z]:[\\/]/.test(filePath)) {
+  if (filePath.startsWith('/') || filePath.startsWith('\\') || /^[a-zA-Z]:/.test(filePath)) {
     throw new HTTPException(400, {
       message: `Invalid file path "${filePath}". Absolute paths are not allowed.`,
     });
@@ -123,51 +127,66 @@ export function assertSafeFilePath(filePath: string): string {
 // API calls
 // =============================================================================
 
-interface UpstreamSkillsList {
-  skills: Array<{
-    skillId: string;
-    name: string;
-    installs: number;
-    source: string;
-    owner: string;
-    repo: string;
-    githubUrl: string;
-    displayName: string;
-  }>;
-  total: number;
-  page?: number;
-  pageSize?: number;
-  totalPages?: number;
+interface UpstreamSkill {
+  skillId: string;
+  name: string;
+  installs: number;
+  source: string;
 }
 
-/** Search skills.sh by query string. Throws HTTPException on upstream failure. */
-export async function searchSkillsSh({ q, limit }: { q: string; limit: number }): Promise<SkillsShSearchResult> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+/**
+ * GET a skills.sh endpoint as JSON. Returns null on 404. Throws HTTPException
+ * 504 on timeout, and 502 when skills.sh is unreachable or returns an error.
+ */
+async function fetchSkillsShJson<T>(path: string, timeoutMs: number): Promise<T | null> {
+  const signal = AbortSignal.timeout(timeoutMs);
 
   try {
-    const url = `${SKILLS_SH_API_URL}/api/skills?query=${encodeURIComponent(q)}&pageSize=${limit}`;
-    const response = await fetch(url, { signal: controller.signal });
-
+    const response = await fetch(`${SKILLS_SH_API_URL}${path}`, { signal });
+    if (response.status === 404) return null;
     if (!response.ok) {
       throw new HTTPException(502, {
         message: `Skills API error: ${response.status} ${response.statusText}`,
       });
     }
-
-    const data = (await response.json()) as UpstreamSkillsList;
-    return {
-      query: q,
-      searchType: 'query',
-      skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-      count: data.total,
-    };
-  } finally {
-    clearTimeout(timeoutId);
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof HTTPException) throw error;
+    if (signal.aborted) {
+      throw new HTTPException(504, { message: `Skills API timed out after ${timeoutMs / 1000}s`, cause: error });
+    }
+    throw new HTTPException(502, {
+      message: `Skills API request failed: ${error instanceof Error ? error.message : String(error)}`,
+      cause: error,
+    });
   }
 }
 
-/** Fetch the popular skills list from skills.sh. */
+function notFound(): never {
+  throw new HTTPException(502, { message: 'Skills API error: 404 Not Found' });
+}
+
+function toSkillSummary(skill: UpstreamSkill): SkillsShSkillSummary {
+  return { id: skill.skillId, name: skill.name, installs: skill.installs, topSource: skill.source };
+}
+
+/** Search skills.sh by query string. Throws HTTPException on upstream failure. */
+export async function searchSkillsSh({ q, limit }: { q: string; limit: number }): Promise<SkillsShSearchResult> {
+  // skills.sh rejects queries shorter than two characters.
+  if (q.trim().length < 2) {
+    return { query: q, searchType: 'query', skills: [], count: 0 };
+  }
+
+  const data =
+    (await fetchSkillsShJson<{ skills: UpstreamSkill[]; count: number }>(
+      `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      SEARCH_TIMEOUT_MS,
+    )) ?? notFound();
+
+  return { query: q, searchType: 'query', skills: data.skills.map(toSkillSummary), count: data.count };
+}
+
+/** Fetch the popular skills list from skills.sh, at most 200 per call. */
 export async function getPopularSkillsSh({
   limit,
   offset,
@@ -175,36 +194,28 @@ export async function getPopularSkillsSh({
   limit: number;
   offset: number;
 }): Promise<SkillsShPopularResult> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  const fetchPage = async (page: number) =>
+    (await fetchSkillsShJson<{ skills: UpstreamSkill[]; total: number; hasMore: boolean }>(
+      `/api/skills/all-time/${page}`,
+      POPULAR_TIMEOUT_MS,
+    )) ?? notFound();
 
-  try {
-    const page = offset > 0 ? Math.floor(offset / limit) + 1 : 1;
-    const url = `${SKILLS_SH_API_URL}/api/skills/top?pageSize=${limit}&page=${page}`;
-    const response = await fetch(url, { signal: controller.signal });
+  const firstPage = Math.floor(offset / POPULAR_PAGE_SIZE);
+  const start = offset % POPULAR_PAGE_SIZE;
+  const end = start + Math.min(limit, POPULAR_PAGE_SIZE);
 
-    if (!response.ok) {
-      throw new HTTPException(502, {
-        message: `Skills API error: ${response.status} ${response.statusText}`,
-      });
-    }
-
-    const data = (await response.json()) as UpstreamSkillsList;
-    return {
-      skills: data.skills.map(s => ({ id: s.skillId, name: s.name, installs: s.installs, topSource: s.source })),
-      count: data.total,
-      limit,
-      offset,
-    };
-  } finally {
-    clearTimeout(timeoutId);
+  const data = await fetchPage(firstPage);
+  const skills = [...data.skills];
+  if (end > POPULAR_PAGE_SIZE && data.hasMore) {
+    skills.push(...(await fetchPage(firstPage + 1)).skills);
   }
+
+  return { skills: skills.slice(start, end).map(toSkillSummary), count: data.total, limit, offset };
 }
 
 /**
- * Fetch the rendered SKILL.md / instructions content for a single skill.
- * Returns the content string, or throws HTTPException(404) when the skill
- * doesn't exist or has no content.
+ * Fetch the SKILL.md content for a single skill, without its frontmatter.
+ * Throws HTTPException(404) when the skill doesn't exist or has no content.
  */
 export async function previewSkillsSh({
   owner,
@@ -215,66 +226,53 @@ export async function previewSkillsSh({
   repo: string;
   skillName: string;
 }): Promise<{ content: string }> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT_MS);
-
-  try {
-    const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/content`;
-    const response = await fetch(url, { signal: controller.signal });
-
-    if (!response.ok) {
-      if (response.status === 404) {
-        throw new HTTPException(404, {
-          message: `Could not find skill "${skillName}" for ${owner}/${repo}`,
-        });
-      }
-      throw new HTTPException(502, {
-        message: `Skills API error: ${response.status} ${response.statusText}`,
-      });
-    }
-
-    const data = (await response.json()) as { instructions?: string; raw?: string };
-    const content = data.instructions || data.raw || '';
-
-    if (!content) {
-      throw new HTTPException(404, {
-        message: `No content available for skill "${skillName}"`,
-      });
-    }
-
-    return { content };
-  } finally {
-    clearTimeout(timeoutId);
+  const result = await downloadSkill(owner, repo, skillName, PREVIEW_TIMEOUT_MS);
+  if (!result) {
+    throw new HTTPException(404, {
+      message: `Could not find skill "${skillName}" for ${owner}/${repo}`,
+    });
   }
+
+  const raw = result.files.find(file => file.path === 'SKILL.md')?.content ?? '';
+  const content = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim() || raw;
+  if (!content) {
+    throw new HTTPException(404, {
+      message: `No content available for skill "${skillName}"`,
+    });
+  }
+
+  return { content };
 }
 
 /**
- * Fetch the full file tree for a skill from the skills.sh files endpoint.
- * Returns null when the skill doesn't exist (404). Throws on other upstream
- * errors. Caller is responsible for validating each returned file path with
- * `assertSafeFilePath` before writing to disk.
+ * Fetch all files of a skill. Returns null when the skill doesn't exist (404).
+ * Throws on other upstream errors. Caller is responsible for validating each
+ * returned file path with `assertSafeFilePath` before writing to disk.
  */
 export async function fetchSkillFiles(
   owner: string,
   repo: string,
   skillName: string,
 ): Promise<SkillFilesResponse | null> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FILE_FETCH_TIMEOUT_MS);
+  return downloadSkill(owner, repo, skillName, FILE_FETCH_TIMEOUT_MS);
+}
 
-  try {
-    const url = `${SKILLS_SH_API_URL}/api/skills/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}/files`;
-    const response = await fetch(url, { signal: controller.signal });
+async function downloadSkill(
+  owner: string,
+  repo: string,
+  skillName: string,
+  timeoutMs: number,
+): Promise<SkillFilesResponse | null> {
+  const data = await fetchSkillsShJson<{ files: Array<{ path: string; contents: string }> }>(
+    `/api/download/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(skillName)}`,
+    timeoutMs,
+  );
+  if (!data) return null;
 
-    if (!response.ok) {
-      if (response.status === 404) {
-        return null;
-      }
-      throw new Error(`Skills API error: ${response.status} ${response.statusText}`);
-    }
-
-    return (await response.json()) as SkillFilesResponse;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return {
+    skillId: skillName,
+    owner,
+    repo,
+    files: data.files.map(file => ({ path: file.path, content: file.contents })),
+  };
 }

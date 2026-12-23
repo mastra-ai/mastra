@@ -11,6 +11,11 @@ import {
   previewSkillsSh,
   searchSkillsSh,
 } from './skills-sh-shared';
+import {
+  WORKSPACE_SKILLS_SH_POPULAR_ROUTE,
+  WORKSPACE_SKILLS_SH_PREVIEW_ROUTE,
+  WORKSPACE_SKILLS_SH_SEARCH_ROUTE,
+} from './workspace';
 
 describe('skills-sh-shared constants', () => {
   it('points SKILLS_SH_DIR at the .agents/skills convention', () => {
@@ -18,7 +23,7 @@ describe('skills-sh-shared constants', () => {
   });
 
   it('exposes the skills.sh API URL', () => {
-    expect(SKILLS_SH_API_URL).toBe('https://skills-api-production.up.railway.app');
+    expect(SKILLS_SH_API_URL).toBe('https://skills.sh');
   });
 });
 
@@ -56,8 +61,13 @@ describe('assertSafeFilePath', () => {
   });
 });
 
-describe('searchSkillsSh', () => {
+describe('skills.sh requests', () => {
   const mockFetch = vi.fn();
+  const json = (body: unknown) => Response.json(body);
+  const skill = (n: number) => ({ source: 'acme/skills', skillId: `s${n}`, name: `S${n}`, installs: n });
+  const summary = (n: number) => ({ id: `s${n}`, name: `S${n}`, installs: n, topSource: 'acme/skills' });
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+  const urls = () => mockFetch.mock.calls.map(call => call[0]);
 
   beforeEach(() => {
     vi.stubGlobal('fetch', mockFetch);
@@ -65,179 +75,117 @@ describe('searchSkillsSh', () => {
 
   afterEach(() => {
     mockFetch.mockReset();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it('shapes upstream response into the wire format', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        skills: [
-          {
-            skillId: 'mastra',
-            name: 'mastra',
-            installs: 42,
-            source: 'mastra-ai/mastra/mastra',
-            owner: 'mastra-ai',
-            repo: 'mastra',
-            githubUrl: '',
-            displayName: 'Mastra',
-          },
-        ],
-        total: 1,
-      }),
+  describe('searchSkillsSh', () => {
+    it('shapes the upstream response', async () => {
+      mockFetch.mockResolvedValueOnce(json({ skills: [skill(1)], count: 1 }));
+
+      expect(await searchSkillsSh({ q: 'a b', limit: 10 })).toEqual({
+        query: 'a b',
+        searchType: 'query',
+        skills: [summary(1)],
+        count: 1,
+      });
+      expect(urls()).toEqual(['https://skills.sh/api/search?q=a%20b&limit=10']);
     });
 
-    const result = await searchSkillsSh({ q: 'mastra', limit: 10 });
-
-    expect(result).toEqual({
-      query: 'mastra',
-      searchType: 'query',
-      skills: [{ id: 'mastra', name: 'mastra', installs: 42, topSource: 'mastra-ai/mastra/mastra' }],
-      count: 1,
+    it('returns no results for a query skills.sh would reject as too short', async () => {
+      expect(await searchSkillsSh({ q: 'a', limit: 10 })).toMatchObject({ skills: [], count: 0 });
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 
-  it('throws HTTPException 502 on upstream failure', async () => {
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 503, statusText: 'Service Unavailable' });
+  describe('getPopularSkillsSh', () => {
+    it('takes the requested slice of a page', async () => {
+      mockFetch.mockResolvedValueOnce(json({ skills: range(200, 400).map(skill), total: 900, hasMore: true }));
 
-    await expect(searchSkillsSh({ q: 'foo', limit: 10 })).rejects.toThrow(HTTPException);
-  });
-});
-
-describe('getPopularSkillsSh', () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.stubGlobal('fetch', mockFetch);
-  });
-
-  afterEach(() => {
-    mockFetch.mockReset();
-    vi.unstubAllGlobals();
-  });
-
-  it('translates offset to a 1-indexed page parameter', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ skills: [], total: 0 }),
+      expect(await getPopularSkillsSh({ limit: 2, offset: 215 })).toEqual({
+        skills: [summary(215), summary(216)],
+        count: 900,
+        limit: 2,
+        offset: 215,
+      });
+      expect(urls()).toEqual(['https://skills.sh/api/skills/all-time/1']);
     });
 
-    await getPopularSkillsSh({ limit: 10, offset: 20 });
+    it('reads the next page when the slice crosses into it', async () => {
+      mockFetch.mockResolvedValueOnce(json({ skills: range(0, 200).map(skill), total: 900, hasMore: true }));
+      mockFetch.mockResolvedValueOnce(json({ skills: range(200, 400).map(skill), total: 900, hasMore: true }));
 
-    const url = mockFetch.mock.calls[0]?.[0] as string;
-    expect(url).toContain('pageSize=10');
-    expect(url).toContain('page=3');
+      const result = await getPopularSkillsSh({ limit: 4, offset: 198 });
+      expect(result.skills).toEqual(range(198, 202).map(summary));
+    });
   });
 
-  it('uses page=1 when offset is zero', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ skills: [], total: 0 }),
+  describe('previewSkillsSh', () => {
+    const preview = () => previewSkillsSh({ owner: 'a', repo: 'b', skillName: 'c' });
+
+    it('returns SKILL.md without its frontmatter', async () => {
+      mockFetch.mockResolvedValueOnce(
+        json({
+          files: [
+            { path: 'README.md', contents: 'readme' },
+            { path: 'SKILL.md', contents: '---\nname: c\n---\n\n# Use it\n\n---\n\nmore' },
+          ],
+        }),
+      );
+
+      expect(await preview()).toEqual({ content: '# Use it\n\n---\n\nmore' });
+      expect(urls()).toEqual(['https://skills.sh/api/download/a/b/c']);
     });
 
-    await getPopularSkillsSh({ limit: 10, offset: 0 });
-
-    const url = mockFetch.mock.calls[0]?.[0] as string;
-    expect(url).toContain('page=1');
-  });
-
-  it('echoes limit and offset in the response', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ skills: [], total: 0 }),
+    it('throws 404 when the skill does not exist', async () => {
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await expect(preview()).rejects.toMatchObject({ status: 404 });
     });
 
-    const result = await getPopularSkillsSh({ limit: 25, offset: 50 });
-    expect(result.limit).toBe(25);
-    expect(result.offset).toBe(50);
-  });
-});
-
-describe('previewSkillsSh', () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.stubGlobal('fetch', mockFetch);
+    it('throws 404 when there is no SKILL.md', async () => {
+      mockFetch.mockResolvedValueOnce(json({ files: [] }));
+      await expect(preview()).rejects.toMatchObject({ status: 404 });
+    });
   });
 
-  afterEach(() => {
-    mockFetch.mockReset();
-    vi.unstubAllGlobals();
-  });
+  describe('fetchSkillFiles', () => {
+    it('returns the skill files', async () => {
+      mockFetch.mockResolvedValueOnce(json({ files: [{ path: 'SKILL.md', contents: '# hi' }], hash: 'x' }));
 
-  it('prefers instructions over raw', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ instructions: 'use this skill', raw: 'raw markdown' }),
+      expect(await fetchSkillFiles('a', 'b', 'c')).toEqual({
+        skillId: 'c',
+        owner: 'a',
+        repo: 'b',
+        files: [{ path: 'SKILL.md', content: '# hi' }],
+      });
     });
 
-    const result = await previewSkillsSh({ owner: 'a', repo: 'b', skillName: 'c' });
-    expect(result.content).toBe('use this skill');
+    it('returns null on 404', async () => {
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect(await fetchSkillFiles('a', 'b', 'missing')).toBeNull();
+    });
   });
 
-  it('falls back to raw when instructions are missing', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ raw: 'raw markdown' }),
+  describe.each([
+    ['search', () => WORKSPACE_SKILLS_SH_SEARCH_ROUTE.handler({ q: 'foo', limit: 10 } as any)],
+    ['popular', () => WORKSPACE_SKILLS_SH_POPULAR_ROUTE.handler({ limit: 10, offset: 0 } as any)],
+    ['preview', () => WORKSPACE_SKILLS_SH_PREVIEW_ROUTE.handler({ owner: 'a', repo: 'b', path: 'c' } as any)],
+    ['files', () => fetchSkillFiles('a', 'b', 'c')],
+  ])('%s, when skills.sh fails', (_name, call) => {
+    it('reports a timeout as 504', async () => {
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+      mockFetch.mockImplementationOnce(async (_url, { signal }) => signal.throwIfAborted());
+      await expect(call()).rejects.toMatchObject({ status: 504 });
     });
 
-    const result = await previewSkillsSh({ owner: 'a', repo: 'b', skillName: 'c' });
-    expect(result.content).toBe('raw markdown');
-  });
-
-  it('throws 404 when upstream is not OK', async () => {
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 404, statusText: 'Not Found' });
-
-    await expect(previewSkillsSh({ owner: 'a', repo: 'b', skillName: 'missing' })).rejects.toThrow(HTTPException);
-  });
-
-  it('throws 404 when upstream returns empty content', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({}),
+    it('reports a network error as 502', async () => {
+      mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+      await expect(call()).rejects.toMatchObject({ status: 502 });
     });
 
-    await expect(previewSkillsSh({ owner: 'a', repo: 'b', skillName: 'empty' })).rejects.toThrow(HTTPException);
-  });
-});
-
-describe('fetchSkillFiles', () => {
-  const mockFetch = vi.fn();
-
-  beforeEach(() => {
-    vi.stubGlobal('fetch', mockFetch);
-  });
-
-  afterEach(() => {
-    mockFetch.mockReset();
-    vi.unstubAllGlobals();
-  });
-
-  it('returns the upstream response unchanged on success', async () => {
-    const payload = {
-      skillId: 'skill-1',
-      owner: 'a',
-      repo: 'b',
-      branch: 'main',
-      files: [{ path: 'SKILL.md', content: '# hi', encoding: 'utf-8' as const }],
-    };
-    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => payload });
-
-    const result = await fetchSkillFiles('a', 'b', 'skill-1');
-    expect(result).toEqual(payload);
-  });
-
-  it('returns null on 404', async () => {
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 404, statusText: 'Not Found' });
-
-    const result = await fetchSkillFiles('a', 'b', 'missing');
-    expect(result).toBeNull();
-  });
-
-  it('throws on non-404 upstream errors', async () => {
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Internal Server Error' });
-
-    await expect(fetchSkillFiles('a', 'b', 'broken')).rejects.toThrow();
+    it('reports an upstream error as 502', async () => {
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await expect(call()).rejects.toMatchObject({ status: 502 });
+    });
   });
 });
