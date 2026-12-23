@@ -57,9 +57,11 @@ describe('a tool a processor removed from the step, on the evented engine', () =
     const broker = new SerializingPubSub();
     const cache = new InMemoryServerCache();
     const executed: string[] = [];
+    let lastPrompt: LanguageModelV2Prompt = [];
 
     const model = new MockLanguageModelV2({
       doStream: async ({ prompt }: { prompt: LanguageModelV2Prompt }) => {
+        lastPrompt = prompt;
         const step = prompt.filter(message => message.role === 'tool').length;
         const toolName = calledTools[step];
         const parts: LanguageModelV2StreamPart[] = toolName
@@ -146,6 +148,12 @@ describe('a tool a processor removed from the step, on the evented engine', () =
     for await (const _chunk of output.fullStream);
 
     expect(await output.text).toBe('Done.');
+    if (calledTools === searchedTools) {
+      const loadResult = lastPrompt
+        .flatMap(message => (message.role === 'tool' ? message.content : []))
+        .find(part => part.toolName === 'load_tool');
+      expect(loadResult?.output).toMatchObject({ type: 'json', value: { success: true } });
+    }
     expect(executed).toEqual(calledTools.filter(name => name === 'find_invoice'));
   });
 });
