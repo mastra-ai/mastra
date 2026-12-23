@@ -117,32 +117,12 @@ export function applyCarriedProcessorState(
       state = new ProcessorState();
       entry.processorStates.set(processor.id, state);
     }
-    const custom = state.customState;
-    const refused = processor.durableState.flatMap(key => {
+    for (const key of processor.durableState) {
       const value = jsonCopy(values[key]);
-      const applied = value === undefined ? Reflect.deleteProperty(custom, key) : Reflect.set(custom, key, value);
-      return applied ? [] : [[key, value] as const];
-    });
-    if (refused.length > 0) state.customState = withCarriedValues(custom, refused);
+      if (value === undefined) delete state.customState[key];
+      else state.customState[key] = value;
+    }
   }
-}
-
-/**
- * A copy of a state that refused carried values, because a processor sealed or froze it, holding
- * those values. Its other keys and whether it takes new ones stay as they were.
- */
-function withCarriedValues(
-  state: Record<string, unknown>,
-  values: ReadonlyArray<readonly [string, unknown]>,
-): Record<string, unknown> {
-  const descriptors = Object.getOwnPropertyDescriptors(state);
-  for (const [key, value] of values) {
-    if (value === undefined) delete descriptors[key];
-    else descriptors[key] = { value, writable: true, enumerable: true, configurable: true };
-  }
-  const copy = Object.create(Reflect.getPrototypeOf(state), descriptors) as Record<string, unknown>;
-  if (!Reflect.isExtensible(state)) Reflect.preventExtensions(copy);
-  return copy;
 }
 
 /**
