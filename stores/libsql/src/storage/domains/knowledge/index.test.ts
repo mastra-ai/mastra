@@ -81,6 +81,26 @@ it('propagates a failed definitions CREATE like other startup failures', async (
   }
 });
 
+it('keeps pages if clearing definitions fails', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    const store = new KnowledgeLibSQL({ client });
+    await store.init();
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    client.close();
+  }
+});
+
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }),
   () => createClient({ url: 'file::memory:?cache=shared' }).execute('DROP TABLE mastra_knowledge_schema_definitions'),

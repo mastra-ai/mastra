@@ -48,7 +48,7 @@ export class PgKnowledgeSchemaDefinitions {
     return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
   }
 
-  async clear(): Promise<void> {
-    await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
+  get clearTable(): string {
+    return table(this.schemaName);
   }
 }
