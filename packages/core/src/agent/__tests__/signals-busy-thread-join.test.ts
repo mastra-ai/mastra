@@ -463,6 +463,24 @@ describe('a message that arrives while a read-only run works beside the reply', 
     },
   );
 
+  it('is discarded when it is only for the read-only run', async () => {
+    const held = gate();
+    const { model, prompts } = replyingModel(() => held.opened);
+    const { agent } = supportAgent({ model });
+    const reply = await agent.stream('first question', { memory });
+    await waitForCondition(() => prompts.length === 1, 2000);
+    const readOnly = await agent.stream('summarize', { memory: { ...memory, options: { readOnly: true } } });
+    await waitForCondition(() => prompts.length === 2, 2000);
+
+    const sent = agent.sendMessage('for the summary', { runId: readOnly.runId });
+    expect(await sent.accepted).toEqual({ action: 'discard' });
+    held.open();
+    await Promise.all([reply.consumeStream(), readOnly.consumeStream()]);
+
+    await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+    expect(prompts).toHaveLength(2);
+  });
+
   it('still goes to a read-only run that is alone on its thread', async () => {
     const held = gate();
     const { model, prompts } = replyingModel(call => (call === 1 ? held.opened : undefined));
