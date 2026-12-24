@@ -129,6 +129,10 @@ export function createKnowledgeTypedPageTests(
         };
         expect(await find(`a${odd}b`)).toEqual([page.id]);
         expect(await find(`a${escaped}b`)).toHaveLength(1);
+        const slash = await create('Slash', { note: `\\${odd}` });
+        expect(await find(`\\${odd}`)).toEqual([slash.id]);
+        const two = await create('Two', { note: `${odd}${odd}` });
+        expect(await find(`${odd}${odd}`)).toEqual([two.id]);
         expect(await find(`a${odd}d`)).toEqual([]);
       });
 
