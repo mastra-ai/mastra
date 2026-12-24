@@ -949,6 +949,22 @@ describe('CachingPubSub', () => {
       expect(inner.clearTopic).toHaveBeenCalledWith('some-topic');
     });
 
+    it('clears the inner transport when the cache throws synchronously', async () => {
+      const failure = new Error('attempt to write a readonly database');
+      vi.spyOn(cache, 'delete').mockImplementation(() => {
+        throw failure;
+      });
+      const inner = new EventEmitterPubSub();
+      const clearInner = vi.spyOn(inner, 'clearTopic');
+      const logger = { error: vi.fn() };
+      const wrapped = new CachingPubSub(inner, cache, { logger: logger as any });
+
+      await expect(wrapped.clearTopic('some-topic')).resolves.toBeUndefined();
+
+      expect(clearInner).toHaveBeenCalledWith('some-topic');
+      expect(logger.error).toHaveBeenCalled();
+    });
+
     it('does not throw when the inner transport does not override clearTopic', async () => {
       // EventEmitterPubSub retains nothing per topic and relies on the
       // PubSub base class's no-op clearTopic; forwarding must resolve cleanly.

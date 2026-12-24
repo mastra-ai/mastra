@@ -755,18 +755,20 @@ export class CachingPubSub extends PubSub {
    */
   override async clearTopic(topic: string): Promise<void> {
     this.undeliveredIndices.delete(topic);
-    try {
-      await Promise.all([
-        this.cache.delete(this.getCacheKey(topic)),
-        this.cache.delete(this.getCounterKey(topic)),
-        this.inner.clearTopic(topic),
-      ]);
-    } catch (error) {
+    // Async wrappers turn a synchronous throw into a rejection, so one failed
+    // delete can't keep the others from starting.
+    const results = await Promise.allSettled([
+      (async () => this.cache.delete(this.getCacheKey(topic)))(),
+      (async () => this.cache.delete(this.getCounterKey(topic)))(),
+      (async () => this.inner.clearTopic(topic))(),
+    ]);
+    for (const result of results) {
+      if (result.status === 'fulfilled') continue;
       // Honor the base-class contract: clearTopic is best-effort and callers
       // invoke it fire-and-forget, so a cache failure must not become an
       // unhandled rejection. A failed delete means retained state may leak
       // until the transport-level TTL backstop, so make it visible.
-      this.logError(`[CachingPubSub] Failed to clear topic ${topic}`, error);
+      this.logError(`[CachingPubSub] Failed to clear topic ${topic}`, result.reason);
     }
   }
 
