@@ -51,7 +51,8 @@ it('opens a set-up database while a write to every Knowledge table is still unco
     );
     // The lock every insert, update and delete holds until it commits.
     await writer.query(`LOCK TABLE ${rows[0].tables} IN ROW EXCLUSIVE MODE`);
-    await expect(open('second')).resolves.toBeDefined();
+    const second = await open('second');
+    await expect(second.createSchemaDefinitionStorage!()).resolves.toBeUndefined();
   } finally {
     await writer.query('ROLLBACK');
     writer.release();

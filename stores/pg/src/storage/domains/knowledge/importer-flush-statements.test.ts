@@ -128,7 +128,9 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
           digest: await knowledgeImporterFlushDigest({ ops }),
           ops,
         });
-        return { receipt, statements: query.mock.calls.length };
+        // A slow connection sends its timeouts again, so those would make the count depend on speed.
+        const counted = query.mock.calls.filter(([sql]) => !String(sql).startsWith('SET LOCAL statement_timeout'));
+        return { receipt, statements: counted.length };
       } finally {
         query.mockRestore();
       }
@@ -154,7 +156,7 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     }
     // Five more than a plain save: the stored property schemas are read once, then the one definition
     // used is kept (checking for the table, then inserting inside a savepoint).
-    expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(66);
+    expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(64);
   });
 
   it('saves pages whose name more than 99 pages share in as few statements', async () => {
