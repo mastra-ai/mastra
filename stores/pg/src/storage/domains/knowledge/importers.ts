@@ -13,6 +13,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { bindable } from './sequences';
 import { runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -442,6 +443,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }
 
   async getNode(bindingId: string, sourceId: string) {
+    if (!bindable(sourceId)) return null;
     const row = await this.#client.oneOrNone(
       `SELECT * FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = $2`,
       [bindingId, sourceId],
@@ -449,10 +451,11 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return row ? toNode(row) : null;
   }
   async getNodes(bindingId: string, sourceIds: string[]) {
-    if (sourceIds.length === 0) return [];
+    const ids = [...new Set(sourceIds)].filter(bindable);
+    if (ids.length === 0) return [];
     const rows = await this.#client.manyOrNone(
       `SELECT * FROM ${this.#t.nodes} WHERE binding_id = $1 AND source_id = ANY($2::text[])`,
-      [bindingId, [...new Set(sourceIds)]],
+      [bindingId, ids],
     );
     return rows.map(toNode);
   }
