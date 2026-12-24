@@ -368,9 +368,6 @@ export function createKnowledgeUlid(now = Date.now()): string {
   return `${encodeCrockford(BigInt(now), 10)}${encodeCrockford(lastUlidRandom, 16)}`;
 }
 
-/** Rolls a schema plan back, so the definitions it replaces can be kept first. */
-class ReplacedDefinitions extends Error {}
-
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
   verifyKnowledgeLimits?(): Promise<void>;
   get knowledgeLimits(): KnowledgeLimits | undefined {
@@ -632,7 +629,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * without that importer still resolves them. A new name or a safe change (new types, labels,
    * descriptions, new optional properties) is saved without reading saved records. A new `revision`
    * can change anything: the definition it replaces is kept with {@link saveSchemaDefinition} first,
-   * and the save is refused on a database without storage for it. Any other change refuses the whole
+   * and the save is refused on a database without storage for it. Going back to a revision used before
+   * keeps that revision's definitions, and refuses a shape they can't take. Any other change refuses the whole
    * save with `KnowledgeSequenceSchemaInvalidError`, leaving the saved schemas as they are. Saved
    * schemas, types and optional properties the importer no longer declares stay. Refuses with
    * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
@@ -652,42 +650,46 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     const declared = checkKnowledgeSchemas(input.propertySchemas);
     let saved: string[] = [];
-    const kept = new Set<string>();
+    /** Every definition stored for a schema, by the replaced definition it was read after keeping. */
+    const kept = new Map<string, KnowledgePropertySchema[]>();
     for (;;) {
       const replaced = new Map<string, Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]>();
-      try {
-        await sequences.saveImporterSchemas({
-          importer: input.importer,
-          plan: stored => {
-            const write = planKnowledgeImporterSchemas({
-              importer: input.importer,
-              stored,
-              declared,
-              replaces: (local, definition) => {
-                const name = `${input.importer}/${local}`;
-                const fingerprint = knowledgeSchemaFingerprint(definition);
-                const key = `${name}\0${fingerprint}`;
-                if (!kept.has(key)) replaced.set(key, { name, fingerprint, definition });
-              },
-            });
-            if (replaced.size) throw new ReplacedDefinitions();
-            saved = Object.keys(write).map(name => `${input.importer}/${name}`);
-            return write;
-          },
-        });
-        return { saved };
-      } catch (error) {
-        if (!(error instanceof ReplacedDefinitions)) throw error;
-      }
+      await sequences.saveImporterSchemas({
+        importer: input.importer,
+        plan: stored => {
+          const write = planKnowledgeImporterSchemas({
+            importer: input.importer,
+            stored,
+            declared,
+            replaces: (local, definition) => {
+              const name = `${input.importer}/${local}`;
+              const fingerprint = knowledgeSchemaFingerprint(definition);
+              const key = `${name}\0${fingerprint}`;
+              if (!kept.has(key)) replaced.set(key, { name, fingerprint, definition });
+              return kept.get(key) ?? [];
+            },
+          });
+          // Nothing is written until the definitions this replaces are kept.
+          if (replaced.size) return {};
+          saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+          return write;
+        },
+      });
+      if (!replaced.size) return { saved };
       // Kept before the schemas change, then planned again: another run may have saved in between.
       for (const [key, definition] of replaced) {
-        if (!(await this.saveSchemaDefinition?.(definition))) {
+        // A store that can't list definitions couldn't find the ones earlier pages follow.
+        if (!this.listSchemaDefinitions || !(await this.saveSchemaDefinition?.(definition))) {
           throw new KnowledgeSequenceSchemaInvalidError(
             `propertySchemas.${definition.name}`,
             'can only change its revision in a database that stores schema definitions; run createSchemaDefinitionStorage() on the Knowledge store once.',
           );
         }
-        kept.add(key);
+        const stored = await this.listSchemaDefinitions({ name: definition.name });
+        kept.set(
+          key,
+          stored.map(entry => entry.definition),
+        );
       }
     }
   }
