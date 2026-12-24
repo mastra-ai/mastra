@@ -339,9 +339,11 @@ export class MastraAuthWorkos
    */
   async getUser(userId: string): Promise<WorkOSUser | null> {
     try {
-      const user = await this.workos.userManagement.getUser(userId);
       // Always with the memberships: without a session, only they tell which organizations the user belongs to.
-      const memberships = await this.getMemberships(user.id).catch(() => undefined);
+      const [user, memberships] = await Promise.all([
+        this.workos.userManagement.getUser(userId),
+        this.getMemberships(userId).catch(() => undefined),
+      ]);
       return {
         ...mapWorkOSUserToEEUser(user),
         workosId: user.id,

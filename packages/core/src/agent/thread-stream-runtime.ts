@@ -786,6 +786,8 @@ type PendingIdleSignal<OUTPUT = unknown> = {
   cancelled?: boolean;
   /** Queued with `queueSignal`: it waits for the thread to be idle, so a run in flight elsewhere must not take it. */
   queued?: boolean;
+  /** Its sender chose the id, so storage can know it already. An id made here is always new. */
+  mayBeRetry?: boolean;
 };
 
 type PendingContinuation<OUTPUT = unknown> = {
@@ -12044,6 +12046,7 @@ export class AgentThreadStreamRuntime {
     }
 
     key ??= this.#threadKey(resourceId, threadId);
+    const mayBeRetry = signalInput.id !== undefined;
     const signal = createSignal({
       ...signalInput,
       id: signalInput.id ?? this.#generateSignalMessageId(agent, { resourceId, threadId }),
@@ -12093,6 +12096,7 @@ export class AgentThreadStreamRuntime {
         streamOptions: queuedStreamOptions,
         queueOwnerId: target.queueOwnerId,
         queued: true,
+        mayBeRetry,
       };
       const accepted = { action: 'deliver' as const, runId: queuedRunId };
       const threadKey = key;
@@ -12150,6 +12154,7 @@ export class AgentThreadStreamRuntime {
       { ...target, runId, resourceId, threadId, ifIdle: { ...target.ifIdle, behavior: 'wake' } },
       pubsub,
       true,
+      mayBeRetry,
     );
   }
 
@@ -12187,7 +12192,7 @@ export class AgentThreadStreamRuntime {
     pending: PendingIdleSignal<any>,
     behindRunId: string,
   ): Promise<string> {
-    const { agent, runId, streamOptions } = pending;
+    const { agent, runId, streamOptions, mayBeRetry } = pending;
     const signal = withQueuedRunId(pending.signal, runId);
     // Its turn may start on the server of the run it waits for, which never saw this request.
     const startsHere = state.threadKeysByRunId.get(state.activeThreadRunIds.get(key) ?? '') === key;
@@ -12198,7 +12203,7 @@ export class AgentThreadStreamRuntime {
     await this.#ensureThreadControlSubscription(state, pubsub, key).ready;
     // Remembered in the same write, so nothing finds one without the other.
     const answeringRunId = await state.storedSignals.runWrite(key, async () => {
-      const before = await this.#queuedBefore(store, signal);
+      const before = mayBeRetry ? await this.#queuedBefore(store, signal) : undefined;
       if (before) {
         // Sent to a run instead of queued. The store keeps one message per id, so this one would be lost.
         if (!before.queuedRunId) throw signalIdInUse(signal.id);
@@ -12207,12 +12212,14 @@ export class AgentThreadStreamRuntime {
 
       await this.#insertStoredSignal(state, key, store, signal, undefined, true, turn);
       // Another server may have stored a message under this id since the read above. The store kept only the first.
-      const first = await this.#queuedBefore(store, signal).catch(error => {
-        if (error?.id === SIGNAL_ID_IN_USE_ERROR_ID) throw error;
-        // This one is stored now, so a failed read must not tell the sender otherwise.
-        return undefined;
-      });
-      if (first?.queuedRunId && first.queuedRunId !== runId) return first.queuedRunId;
+      if (mayBeRetry) {
+        const first = await this.#queuedBefore(store, signal).catch(error => {
+          if (error?.id === SIGNAL_ID_IN_USE_ERROR_ID) throw error;
+          // This one is stored now, so a failed read must not tell the sender otherwise.
+          return undefined;
+        });
+        if (first?.queuedRunId && first.queuedRunId !== runId) return first.queuedRunId;
+      }
 
       const waiting = state.storedQueuedTurns.get(key) ?? new Map<string, PendingIdleSignal<any>>();
       waiting.set(signal.id, { ...pending, signal });
@@ -12481,6 +12488,7 @@ export class AgentThreadStreamRuntime {
     inputTarget: SendAgentSignalOptions<OUTPUT>,
     pubsub: PubSub | undefined,
     waitForIdle: boolean,
+    mayBeRetry = true,
   ): SendAgentSignalResult<OUTPUT> {
     const target = withThreadTargetScopes(inputTarget, agent.getMastraInstance?.());
     const state = this.#getState(pubsub);
@@ -12829,11 +12837,7 @@ export class AgentThreadStreamRuntime {
       ifActive: waitForIdle ? 'deliver' : activeBehavior,
     };
     const memory = new CallMemory(agent, target.ifIdle?.streamOptions?.requestContext ?? new RequestContext());
-    // Queued input is refused when storage can't be asked: on the lease it would not see the run it has to wait for.
-    const pickHold = () =>
-      waitForIdle
-        ? this.threadHold(agent, { resourceId, threadId }, memory, pubsub)
-        : this.#holdOrLease(agent, reservedKey, memory, pubsub);
+    const pickHold = () => this.#holdOrLease(agent, reservedKey, memory, pubsub);
     if (idleBehavior !== 'wake') {
       const save = { agent, signal, resourceId, threadId, memory, pickHold };
       return this.#sendWithoutWaking(state, pubsub, key, runId, { save, message, idleBehavior });
@@ -12902,8 +12906,6 @@ export class AgentThreadStreamRuntime {
     // No active same-agent run accepted the signal. Reserve the thread before starting
     // the idle stream so concurrent callers do not launch duplicate runs.
     const picked = pickHold();
-    // Awaited below, but a claimed owner answers without it.
-    if (picked instanceof Promise) picked.catch(() => {});
     const mayUseStorage = this.#mayUseStorage(picked);
     state.activeThreadRunIds.set(key, runId);
     state.threadKeysByRunId.set(runId, key);
@@ -13005,17 +13007,12 @@ export class AgentThreadStreamRuntime {
         throw error;
       }
 
-      const refuse = (error: unknown): never => {
-        this.#dropReservation(state, reservedKey, reservedRunId);
-        startsNoRun = true;
-        throw error;
-      };
-      const hold = picked instanceof Promise ? await picked.catch(refuse) : picked;
+      const hold = picked instanceof Promise ? await picked : picked;
       const { signalsStore } = hold;
       const queueInStorage = async (store: ThreadSignalsStore) => {
-        const holderRunId = await hold.runAhead();
+        const [holderRunId, hasWaiting] = await Promise.all([hold.runAhead(), this.#hasStoredTurns(store)]);
         // On a free thread, the messages that wait already come first.
-        if (holderRunId || (await this.#hasStoredTurns(store))) {
+        if (holderRunId || hasWaiting) {
           this.#dropReservation(state, reservedKey, reservedRunId);
           keptFromRunId = holderRunId;
           startsNoRun = !holderRunId;
@@ -13023,13 +13020,14 @@ export class AgentThreadStreamRuntime {
 
           const { streamOptions } = target.ifIdle ?? {};
           const { queueOwnerId } = target as QueueAgentSignalOptions<OUTPUT>;
-          const queued = { agent, signal, runId: reservedRunId, resourceId, threadId, queueOwnerId };
+          const queued = { agent, signal, runId: reservedRunId, resourceId, threadId, queueOwnerId, mayBeRetry };
           const pending: PendingIdleSignal<any> = { ...queued, streamOptions: streamOptions as any };
           const behindRunId = holderRunId ?? reservedRunId;
           const answeredBy = await this.#storeQueuedTurn(state, pubsub, reservedKey, hold, store, pending, behindRunId);
           return { action: 'deliver' as const, runId: answeredBy };
         }
 
+        if (!mayBeRetry) return undefined;
         // The sender retries. Their id stands for the run it started, also when that run failed.
         const before = await this.#queuedBefore(store, signal);
         if (!before?.queuedRunId) return undefined;
@@ -13042,8 +13040,14 @@ export class AgentThreadStreamRuntime {
         return { action: 'deliver' as const, runId: before.queuedRunId };
       };
       if (waitForIdle && signalsStore) {
-        const queued = await queueInStorage(signalsStore).catch(refuse);
-        if (queued) return queued;
+        try {
+          const queued = await queueInStorage(signalsStore);
+          if (queued) return queued;
+        } catch (error) {
+          this.#dropReservation(state, reservedKey, reservedRunId);
+          startsNoRun = true;
+          throw error;
+        }
       }
 
       // Queued input that got here starts its own run. When another run takes the thread first, that run waits for it.

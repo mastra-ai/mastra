@@ -9451,14 +9451,15 @@ export class Agent<
     if (!this.#mastra?.getServer()?.fga) return;
 
     const { requestContext, memory, actor } = options;
-    await this.requireAgentExecutionFGA({ requestContext, memory, actor });
+    const user = startsHere ? undefined : queuedUserOf(this.#mastra, requestContext);
+    const [found] = await Promise.all([
+      user && lookUpQueuedUser(this.#mastra, user),
+      this.requireAgentExecutionFGA({ requestContext, memory, actor }),
+    ]);
     if (startsHere) return;
 
     // An `actor` is never stored. A user the app itself keeps in the request context is, with the rest of it.
-    const user = queuedUserOf(this.#mastra, requestContext);
-    const isKnownThere = user
-      ? (await lookUpQueuedUser(this.#mastra, user)) !== undefined
-      : !hasSignedInUser(requestContext);
+    const isKnownThere = user ? found !== undefined : !hasSignedInUser(requestContext);
     if (!actor && isKnownThere) return;
     throw new MastraError({
       id: 'AGENT_QUEUED_USER_LOOKUP_FAILED',

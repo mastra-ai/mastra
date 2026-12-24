@@ -207,7 +207,8 @@ describe('a queued message on a thread of several servers', () => {
   it('leaves the thread free when storage fails while it is queued', async () => {
     const d = await twoServers();
     vi.spyOn(d.store, 'listMessagesById').mockRejectedValueOnce(new Error('storage unavailable'));
-    await expect(d.b.support.queueMessage('from bob', asUser('bob')).accepted).rejects.toThrow('storage unavailable');
+    const bob = { id: 'bob-1', type: 'user' as const, contents: 'from bob' };
+    await expect(d.b.support.queueSignal(bob, asUser('bob')).accepted).rejects.toThrow('storage unavailable');
     await d.b.support.queueMessage('from carol', asUser('carol')).accepted;
     await expect.poll(() => d.calls, { timeout: 10_000 }).toEqual(['B/support as carol: carol']);
   }, 30_000);
@@ -242,12 +243,14 @@ describe('a queued message on a thread of several servers', () => {
     d.finishAlice();
   }, 30_000);
 
-  it('is refused when its server can not find out where the thread is stored', async () => {
+  // Kept in memory instead, it would run as Alice.
+  it('is refused when the server of the running turn can not find out where the thread is stored', async () => {
     const d = await twoServers();
     await d.aliceRuns();
-    // Server A already knows from Alice's run.
-    vi.spyOn(d.b.support, 'getMemory').mockRejectedValueOnce(new Error('storage unavailable'));
-    await expect(d.b.support.queueMessage('from bob', target).accepted).rejects.toThrow('storage unavailable');
+    vi.spyOn(d.a.support, '__findThreadStore').mockImplementationOnce(async () => {
+      throw new Error('storage unavailable');
+    });
+    await expect(d.a.support.queueMessage('from bob', target).accepted).rejects.toThrow('storage unavailable');
     d.finishAlice();
     await expect.poll(() => d.store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
     expect(d.calls).toEqual(['A/support as alice: alice']);
