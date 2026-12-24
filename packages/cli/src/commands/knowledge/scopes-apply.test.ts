@@ -168,8 +168,38 @@ describe('mastra knowledge scopes apply', () => {
     replies = [{ body: { result: ADDED } }, 'drop', { body: { result: ADDED } }];
     const lost = await apply('--yes');
     expect(lost.exitCode).toBe(1);
-    expect(lost.stderr).toContain('was not applied');
+    expect(lost.stderr).toContain('These changes are not in place yet. Run this again.');
     expect(operations().filter(name => name === 'applyCodeDefinitions')).toHaveLength(2);
+  }, 60_000);
+
+  it('never reports a lost change as applied when the second preview refuses it', async () => {
+    // Another app declared the scope with its current rules in between, so nothing is left to change.
+    const narrowing = { path: 'scopes.team:$teamId', action: 'change', lines: ['self: editor → viewer'] };
+    const refusal = { path: 'scopes.team:$teamId', reason: 'shared', message: 'billing also declares this scope.' };
+    replies = [
+      { body: { result: { ...ADDED, changes: [narrowing] } } },
+      'drop',
+      { body: { result: { ...UNCHANGED, refused: [refusal] } } },
+    ];
+    const result = await apply('--yes', '--json');
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ applied: false, refused: [refusal] });
+    expect(result.stderr).toContain('not in place');
+  }, 60_000);
+
+  it('treats a blank API URL as unset and trims one with spaces', async () => {
+    const url = cli.env.MASTRA_KNOWLEDGE_API_URL;
+    answers(UNCHANGED);
+    cli.env.MASTRA_KNOWLEDGE_API_URL = ` ${url}/ `;
+    const padded = await apply();
+    expect(padded.exitCode, padded.stderr).toBe(0);
+    cli.env.MASTRA_KNOWLEDGE_API_URL = ' ';
+    // Stands in for the network, so this never calls the real service.
+    cli.env.NODE_OPTIONS = `--import data:text/javascript,${encodeURIComponent(
+      `globalThis.fetch = async url => { throw new Error(String(url)); };`,
+    )}`;
+    const blank = await apply();
+    expect(blank.stderr).toContain('Knowledge at https://knowledge-api.mastra.ai did not answer.');
   }, 60_000);
 
   it('needs an API key, an app name and an instance before it calls Knowledge', async () => {
@@ -312,5 +342,26 @@ describe('saved definitions', () => {
     const retry = await apply('--artifact', 'knowledge.json', '--rollback', '--yes');
     expect(retry.exitCode).toBe(1);
     expect(operations()).toEqual(['previewCodeDefinitions']);
+  }, 90_000);
+
+  it('uses what the second preview refuses after a lost rollback', async () => {
+    await cli.run(['knowledge', 'scopes', 'apply', '--app', 'support', '--generate', 'knowledge.json']);
+    const change = { path: 'scopes.team:$teamId', action: 'change', lines: ['self: editor → viewer'] };
+    const rollback = (...refused: unknown[]) => {
+      const reply = (body: object) => ({ body: { result: { ...ADDED, ...body } } });
+      replies = [reply({ changes: [change] }), 'drop', reply({ changes: [], refused })];
+      return apply('--artifact', 'knowledge.json', '--rollback', '--yes', '--json');
+    };
+    const landed = await rollback(WIDENS);
+    expect(landed.exitCode).toBe(1);
+    expect(JSON.parse(landed.stdout)).toMatchObject({ applied: true, refused: [WIDENS] });
+    expect(landed.stderr).toContain('Do not launch');
+
+    // Refusing the very change that was sent means it is not there.
+    const refusal = { ...WIDENS, path: change.path, reason: 'shared' };
+    const lost = await rollback(refusal);
+    expect(lost.exitCode).toBe(1);
+    expect(JSON.parse(lost.stdout)).toMatchObject({ applied: false, refused: [refusal] });
+    expect(lost.stderr).toContain('not in place');
   }, 90_000);
 });
