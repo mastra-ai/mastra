@@ -173,6 +173,48 @@ await ctx.items.declare({ sourceId: `folder-${folder.id}`, title: folder.name })
 
 Upsert the same `sourceId` later to give it a body. Items can also link to each other with `links: [{ sourceId: '42' }]`. Each link becomes a page link after the item it points to is imported, and it follows that page when an import moves it. When a person moves the page, the link keeps its old path until the linking item is imported again. Knowledge writes these links in a `Links:` section it adds after the item's body, and only ever rewrites that section, so the body your importer sent stays as it is. Knowledge repairs links in the same bounded batches as moves.
 
+## Save the page tree before its text
+
+When a source lists its pages quickly but serves their text slowly, save the whole tree first and fill in the text over as many runs as it takes. Knowledge keeps the list of pages that still wait, so your importer doesn't need one. This API is experimental.
+
+`ctx.items.bodies.declare()` places a page whose text is still to come. `list()` returns the pages that still wait, from this run or an earlier one, each with a ticket. `fill()` takes the ticket and writes the page's first text:
+
+```ts title="src/mastra/importers/wiki.ts"
+import { KnowledgeImporter } from '@mastra/core/knowledge'
+
+export class Wiki extends KnowledgeImporter({ id: 'wiki', label: 'Wiki' }) {
+  async import(ctx) {
+    const { bodies } = ctx.items
+    if (!bodies) throw new Error('This database needs the page fills upgrade.')
+
+    if ((await ctx.state.get('tree')) !== 'done') {
+      for await (const page of listPages(ctx)) {
+        await bodies.declare({ sourceId: page.id, title: page.title, parent: page.parentId })
+      }
+      await ctx.state.set('tree', 'done', { strict: true })
+    }
+
+    let cursor: string | undefined
+    do {
+      const waiting = await bodies.list({ limit: 50, cursor })
+      for (const { sourceId, ticket } of waiting.items) {
+        const page = await fetchPage(ctx, sourceId)
+        if (page) await bodies.fill({ ticket, body: page.text })
+      }
+      cursor = waiting.nextCursor
+    } while (cursor)
+  }
+}
+```
+
+Don't fill a page when fetching its text fails. The page keeps waiting, and the next run lists it again. Fill a page with an empty string only when the source has no text for it.
+
+If someone saves the page's text before the fill arrives, their text stays, even when they saved it empty. Renaming or moving the page doesn't count as saving its text. The run result reports this in `counts.bodies`: `filled` pages, `skippedEdited` pages someone wrote first, and `stale` tickets for pages that no longer wait. This protects only the first text. A later `ctx.items.upsert()` replaces the page's text, as for any item.
+
+`bodies.declare()` is refused with the reason `occupied` when someone else's page is already at the item's place. Declaring a page again never clears its text or makes it wait again.
+
+`ctx.items.bodies` is `undefined` when the storage doesn't support it. PostgreSQL, LibSQL and in-memory storage do. A PostgreSQL or LibSQL database created with an earlier version [needs an upgrade first](#upgrade-an-existing-database).
+
 ## Read back what you imported
 
 Some sources can't tell an importer everything it needs on every run, for example when a field is refused or a file can't be read this time. `ctx.items.lookup` and `ctx.knowledge` read back what earlier runs stored. They're read-only, and `undefined` on a host that doesn't support them, so check before you use them:
@@ -296,9 +338,9 @@ An item is refused when it can't be written, for example when someone changes th
 
 ## Upgrade an existing database
 
-The `mastra_knowledge_importer_page_fills` table prepares for a later importer feature: saving pages first and filling in their text over later runs. That feature isn't available yet, and nothing uses the table.
+[Saving the page tree before its text](#save-the-page-tree-before-its-text) needs the `mastra_knowledge_importer_page_fills` table, which keeps the list of pages that still wait.
 
-PostgreSQL and LibSQL databases created with the current adapter version already have the table. Opening a store never adds it to an existing database. Without it, your current importers and everything else in Knowledge keep working.
+PostgreSQL and LibSQL databases created with the current adapter version already have the table. Opening a store never adds it to an existing database. Without it, `ctx.items.bodies` is `undefined`, and other importers and everything else in Knowledge keep working.
 
 Run the upgrade once for each existing database, or once for each PostgreSQL schema:
 

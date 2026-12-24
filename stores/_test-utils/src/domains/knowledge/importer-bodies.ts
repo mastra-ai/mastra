@@ -118,6 +118,34 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
       expect(fingerprints).toEqual({ a: 'v1-a', b: 'v1-b' });
     });
 
+    it('keeps the properties of a page it fills', async () => {
+      const { run, page } = setup();
+      await run(async (_, bodies) => bodies.declare({ sourceId: 'a', title: 'A', properties: { status: 'open' } }));
+      expect((await run(fillAll())).counts.bodies).toEqual({ filled: 1, skippedEdited: 0, stale: 0 });
+      expect(await page('notion/a')).toMatchObject({ body: 'Text of a.', properties: { status: 'open' } });
+    });
+
+    it('fills a nested tree over several runs, keeping the pages people wrote', async () => {
+      const { run, page, save } = setup();
+      const ids = Array.from({ length: 60 }, (_, i) => `n${String(i).padStart(2, '0')}`);
+      const parentOf = (i: number) => (i === 0 ? undefined : ids[Math.floor((i - 1) / 4)]);
+      await run(declare(...ids.map((sourceId, i) => ({ sourceId, ...(i ? { parent: parentOf(i) } : {}) })).reverse()));
+      const pathOf = (i: number): string => (i === 0 ? 'notion/n00' : `${pathOf(Math.floor((i - 1) / 4))}/${ids[i]}`);
+      for (const i of [0, 7, 33]) await save(pathOf(i), `Mine ${i}.`);
+      const totals = { filled: 0, skippedEdited: 0, stale: 0 };
+      for (let sweep = 0; sweep < 3; sweep++) {
+        const { counts } = await run(async (_, bodies) => {
+          const { items } = await bodies.list({ limit: 20 });
+          for (const { sourceId, ticket } of items) await bodies.fill({ ticket, body: `Text of ${sourceId}.` });
+        });
+        for (const key of ['filled', 'skippedEdited', 'stale'] as const) totals[key] += counts.bodies?.[key] ?? 0;
+      }
+      expect(totals).toEqual({ filled: 57, skippedEdited: 3, stale: 0 });
+      for (const [i, id] of ids.entries()) {
+        expect((await page(pathOf(i)))?.body).toBe([0, 7, 33].includes(i) ? `Mine ${i}.` : `Text of ${id}.`);
+      }
+    });
+
     it('fills a page where a person moved it to', async () => {
       const { knowledge, run, page } = setup();
       await run(declare({ sourceId: 'a' }, { sourceId: 'b' }));
@@ -285,6 +313,19 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
       await run(fillAll());
       expect((await page('notion/one'))?.body).toBe('Text of one.');
       expect((await page('notion/two'))?.body).toBe('');
+    });
+
+    it('no longer waits once another importer takes it over', async () => {
+      const { run, page } = setup([
+        { id: 'b1', target: 'docs:acme#notion' },
+        { id: 'b2', target: 'docs:acme#notion' },
+      ]);
+      await run(declare({ sourceId: 'a' }, { sourceId: 'b' }));
+      await run(async ctx => ctx.items.upsert({ sourceId: 'a', title: 'A', body: 'From the other source.' }), 'b2');
+      const seen: string[] = [];
+      expect((await run(fillAll(seen))).counts.bodies).toEqual({ filled: 1, skippedEdited: 0, stale: 0 });
+      expect(seen).toEqual(['b']);
+      expect((await page('notion/a'))?.body).toBe('From the other source.');
     });
 
     it('is not filled when it already had its text', async () => {

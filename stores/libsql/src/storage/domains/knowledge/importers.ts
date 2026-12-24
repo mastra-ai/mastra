@@ -461,9 +461,29 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
           id: input.pageId,
           expectedVersion: Number(page.version),
           body: input.body,
+          ...(input.record && { record: input.record }),
           provenance: input.provenance,
         }),
       };
+    });
+  }
+
+  async hasPageFills(): Promise<boolean> {
+    return this.#hasPageFills(this.#read);
+  }
+
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    if (pageIds.length) await this.#transaction(tx => this.pagesDeleted(tx, pageIds));
+  }
+
+  async takeEditedPageFills(input: KnowledgePageFillQueue): Promise<number> {
+    return this.#transaction(async tx => {
+      if (!(await this.#hasPageFills(tx))) return 0;
+      const { rows } = await tx.execute({
+        sql: `DELETE FROM "${FILLS}" WHERE owner = ? AND bindingId = ? AND state = 'edited' RETURNING pageId`,
+        args: [input.owner, input.bindingId],
+      });
+      return rows.length;
     });
   }
 

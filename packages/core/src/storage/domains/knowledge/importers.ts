@@ -8,7 +8,7 @@
  *
  * @experimental
  */
-import type { KnowledgePage, KnowledgeProvenance } from './pages';
+import type { KnowledgePage, KnowledgeProvenance, UpdateKnowledgePageInput } from './pages';
 
 export interface KnowledgeImporterBindingRecord {
   id: string;
@@ -428,7 +428,14 @@ export abstract class KnowledgeImportersStorage {
    * @experimental
    */
   fillPage?(
-    input: KnowledgePageFillQueue & { pageId: string; token: string; body: string; provenance: KnowledgeProvenance },
+    input: KnowledgePageFillQueue & {
+      pageId: string;
+      token: string;
+      body: string;
+      /** As `updatePage`'s: a page with a record needs it, checked by the caller. */
+      record?: UpdateKnowledgePageInput['record'];
+      provenance: KnowledgeProvenance;
+    },
   ): Promise<KnowledgePageFillResult>;
   /**
    * Pages still waiting, in source ID order. Deleted pages are left out.
@@ -438,6 +445,27 @@ export abstract class KnowledgeImportersStorage {
   listPageFills?(
     input: KnowledgePageFillQueue & { after?: string; limit?: number },
   ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>>;
+
+  /**
+   * Whether this database has the storage these methods need. An older one may not.
+   *
+   * @experimental
+   */
+  hasPageFills?(): Promise<boolean>;
+  /**
+   * Inside a transaction: forgets the pages' waits, whoever keeps them and whatever their state. For
+   * an importer's own save, which ends a wait without being anyone's edit.
+   *
+   * @experimental
+   */
+  dropPageFills?(pageIds: string[]): Promise<void>;
+  /**
+   * Inside a transaction: forgets the waits that ended because someone saved the page's text, and
+   * returns how many, so each is reported once. Leaves out those another transaction holds.
+   *
+   * @experimental
+   */
+  takeEditedPageFills?(input: KnowledgePageFillQueue): Promise<number>;
 
   /** The guard row, created at generation 1, path `'new'` on first read. */
   abstract readWriterGuard(): Promise<KnowledgeImporterWriterGuard>;

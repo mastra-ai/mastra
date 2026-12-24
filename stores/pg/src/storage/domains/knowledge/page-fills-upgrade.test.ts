@@ -1,8 +1,13 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 
-import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
-import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
+import {
+  Knowledge,
+  KnowledgeImporter,
+  createKnowledgeImporterHost,
+  knowledgeImporterFlushDigest,
+} from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -269,6 +274,43 @@ it('runs existing importers the same before and after the upgrade', async () => 
   const upgraded = await runImport(schemaName, second);
   expect(upgraded).toEqual(await runImport(never, second));
   expect(upgraded).toMatchObject({ outcome: 'succeeded', counts: { created: 1, updated: 1 } });
+});
+
+it('offers tree-first imports only once the database is upgraded', async () => {
+  await openExisting();
+  const offered: boolean[] = [];
+  class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+    async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+      offered.push(!!ctx.items.bodies);
+    }
+  }
+  const binding = { id: 'b1', importer: 'notes', target: 'docs:acme#notes', settings: {}, credentials: {} };
+  const start = () => {
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'page-fills-tree', pool, schemaName }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
+    });
+    return { knowledge, host: createKnowledgeImporterHost(knowledge, { bindings: [binding] }) };
+  };
+  const { knowledge, host } = start();
+  await knowledge.importers!.run('b1');
+
+  // A client that sends the ops anyway is refused, and its seq stays free.
+  const started = await host.startRun('b1');
+  if (started.status !== 'started') throw new Error('not started');
+  const { runId, generation } = started;
+  const send = async (ops: KnowledgeImporterOp[]) =>
+    host.flush({ runId, generation, seq: 1, digest: await knowledgeImporterFlushDigest({ ops }), ops });
+  const item = { sourceId: 'a', title: 'A' };
+  await expect(send([{ op: 'declareBody', item }])).rejects.toMatchObject({ code: 'unsupported' });
+  await expect(host.listBodies!({ runId, generation })).rejects.toMatchObject({ code: 'unsupported' });
+  await expect(send([{ op: 'declare', item }])).resolves.toMatchObject({ created: 1 });
+  await host.finishRun({ runId, generation, outcome: 'succeeded', backlog: false, lastSeq: 1 });
+
+  await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
+  await knowledge.importers!.run('b1');
+  expect(offered).toEqual([false, true]);
 });
 
 it('empties the table when Knowledge is reset or its importers are cleared', async () => {

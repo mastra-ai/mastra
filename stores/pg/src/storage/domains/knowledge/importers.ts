@@ -365,10 +365,32 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
           id: input.pageId,
           expectedVersion: Number(page.version),
           body: input.body,
+          ...(input.record && { record: input.record }),
           provenance: input.provenance,
         }),
       };
     });
+  }
+
+  async hasPageFills(): Promise<boolean> {
+    return !!(await this.#pageFills(this.#client));
+  }
+
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    if (pageIds.length) await this.pagesDeleted(this.#client, pageIds);
+  }
+
+  async takeEditedPageFills(input: KnowledgePageFillQueue): Promise<number> {
+    const table = await this.#pageFills(this.#client);
+    if (!table) return 0;
+    // Skips a row another save holds: waiting for it could deadlock, and a later run still finds it.
+    const rows = await this.#client.any(
+      `DELETE FROM ${table} WHERE page_id IN (
+         SELECT page_id FROM ${table} WHERE owner = $1 AND binding_id = $2 AND state = 'edited' FOR UPDATE SKIP LOCKED
+       ) RETURNING page_id`,
+      [input.owner, input.bindingId],
+    );
+    return rows.length;
   }
 
   async listPageFills(

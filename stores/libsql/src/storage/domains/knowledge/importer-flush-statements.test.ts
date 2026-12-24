@@ -470,7 +470,8 @@ describe('importer flush statements (LibSQL)', () => {
       // Before, the old linkers of "Page 0" passed the batched repair's 100-page cap: the flush fell
       // back to saving op by op and re-resolved them (2,237 statements).
       expect(created.receipt).not.toHaveProperty('fallback');
-      expect(created.save + created.settle).toBeLessThanOrEqual(60);
+      // One statement ends waits for a first text, and a run's first flush reports edited pages in another.
+      expect(created.save + created.settle).toBeLessThanOrEqual(60 + 2);
     } finally {
       pathClient.close();
     }
@@ -497,7 +498,7 @@ describe('importer flush statements (LibSQL)', () => {
       expect(renamed.receipt).toMatchObject({ updated: 1, refused: [], pending: false });
       // Before, its 149 linkers passed the batched repair's 100-page cap and the flush fell back.
       expect(renamed.receipt).not.toHaveProperty('fallback');
-      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(61);
+      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(61 + 2);
     } finally {
       pathClient.close();
     }

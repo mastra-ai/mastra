@@ -88,10 +88,11 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const created = await flush(pages(n, `c${n}`));
       expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
       expect(created.receipt).not.toHaveProperty('fallback');
-      expect(created.statements).toBeLessThanOrEqual(60 + 1);
+      // One statement ends waits for a first text, and a run's first flush reports edited pages in another.
+      expect(created.statements).toBeLessThanOrEqual(60 + 3);
       const edited = await flush(pages(n, `c${n}`, 'edited'));
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
-      expect(edited.statements).toBeLessThanOrEqual(60 + 1);
+      expect(edited.statements).toBeLessThanOrEqual(60 + 3);
     }
   });
 

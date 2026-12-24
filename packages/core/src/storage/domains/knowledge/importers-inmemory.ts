@@ -112,9 +112,25 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
         id: page.id,
         expectedVersion: page.version,
         body: input.body,
+        ...(input.record && { record: input.record }),
         provenance: input.provenance,
       }),
     };
+  }
+  async hasPageFills(): Promise<boolean> {
+    return true;
+  }
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    for (const id of pageIds) this.#s.fills.delete(id);
+  }
+  async takeEditedPageFills(queue: KnowledgePageFillQueue): Promise<number> {
+    let taken = 0;
+    for (const [id, fill] of this.#s.fills) {
+      if (!fill.edited || !inQueue(fill, queue)) continue;
+      this.#s.fills.delete(id);
+      taken++;
+    }
+    return taken;
   }
   async listPageFills(
     input: KnowledgePageFillQueue & { after?: string; limit?: number },
