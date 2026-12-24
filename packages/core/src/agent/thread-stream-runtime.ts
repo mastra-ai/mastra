@@ -3455,8 +3455,9 @@ export class AgentThreadStreamRuntime {
     if (!run) return save();
 
     run.isSavingReply = true;
+    const callers = savingRuns.getStore()?.filter(caller => caller.isSavingReply) ?? [];
     try {
-      return await savingRuns.run([...(savingRuns.getStore() ?? []), run], save);
+      return await savingRuns.run([...callers, run], save);
     } finally {
       run.isSavingReply = false;
     }
@@ -7829,7 +7830,8 @@ export class AgentThreadStreamRuntime {
       return this.#registerRunStrict(agent, output, streamOptions, pubsub, threadId, resourceId, registrationOptions);
     }
 
-    // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools.
+    // A run without a lease sets no check of its own, so one a shutdown left would refuse its tools. On a pubsub
+    // without leases, the old check stays.
     const oldFence = getRunLeaseFence(output.runId);
     const state = this.#getState(pubsub);
     this.#sweepStaleSuspendedRecords(state, pubsub);
@@ -7967,6 +7969,7 @@ export class AgentThreadStreamRuntime {
     resourceId: string | undefined,
     registrationOptions: AgentThreadStrictRegistrationOptions,
   ): Promise<AgentThreadRunRegistration> {
+    // As in registerRun: cleared once this run is registered without a lease.
     const oldFence = getRunLeaseFence(output.runId);
     await registrationOptions.validate?.();
 
