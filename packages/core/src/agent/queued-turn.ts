@@ -26,6 +26,7 @@ const SAVED_OPTIONS = [
   'instructions',
   'system',
   'maxSteps',
+  'savePerStep',
   'toolChoice',
   'activeTools',
   'toolCallConcurrency',
@@ -97,7 +98,9 @@ export function createQueuedTurn(
   agent: { id: string; getMastraInstance?: () => Mastra | undefined },
   options: AgentExecutionOptions<any> = {},
 ): QueuedTurn {
-  const { requestContext, scopes, runId } = options;
+  const { requestContext, runId } = options;
+  const contextScopes = requestContext?.getRaw(MASTRA_SCOPES_KEY);
+  const scopes = Array.isArray(contextScopes) ? [...contextScopes, ...(options.scopes ?? [])] : options.scopes;
   const saved = savedOptions(options);
   const user = queuedUserOf(agent.getMastraInstance?.(), requestContext);
   const controller = controllerOf(requestContext);
@@ -106,7 +109,7 @@ export function createQueuedTurn(
     requestContext: savedContext(requestContext),
     ...(user ? { user } : {}),
     ...(controller ? { controller } : {}),
-    ...(scopes ? { scopes: [...scopes] } : {}),
+    ...(scopes ? { scopes: [...new Set(scopes)] } : {}),
     ...(runId ? { runId } : {}),
     ...(Object.keys(saved).length > 0 ? { options: saved } : {}),
   };

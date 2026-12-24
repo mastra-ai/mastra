@@ -46,6 +46,7 @@ function startServer(engine: 'default' | 'evented', storage: InMemoryStore, call
           const asked = [...seen.matchAll(/from (\w+)/g)].at(-1)?.[1];
           calls.push(`${id} as ${seen.match(/USER=(\w+)/)?.[1]}: ${asked}`);
           if (calls.length === 1) await first;
+          if (asked === 'mallory') throw new Error('the model failed');
           return {
             rawCall: { rawPrompt: null, rawSettings: {} },
             warnings: [],
@@ -149,6 +150,22 @@ describe.each(['default', 'evented'] as const)('a message queued on the server o
     await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(3);
     await threadIsFree();
     expect(calls.map(call => call.split(': ')[1])).toEqual(['alice', 'bob', 'carol']);
+  }, 30_000);
+
+  it('stands for the run it started, also when that run failed', async () => {
+    const { calls, server, finishAlice, threadIsFree } = await aliceIsRunning(engine);
+    await finishAlice();
+    await threadIsFree();
+    const signal = { id: 'mallory-1', type: 'user' as const, contents: 'from mallory' };
+    const queue = async () =>
+      ((await server.support.queueSignal(signal, asUser('mallory')).accepted) as Accepted).runId;
+    const first = await queue();
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBeGreaterThan(1);
+    await threadIsFree();
+    const callsBefore = calls.length;
+    expect(await queue()).toBe(first);
+    await threadIsFree();
+    expect(calls).toHaveLength(callsBefore);
   }, 30_000);
 
   it('is answered by the agent it was queued for', async () => {

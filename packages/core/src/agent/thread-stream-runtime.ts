@@ -47,7 +47,6 @@ import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
 import { EXECUTION_CONFLICT_ERROR_ID } from './durable/execution-fence';
 import { RemoteRunWait } from './durable/thread-hold/remote-run-wait';
-import { hasAnswerAfter } from './durable/thread-hold/repeated-wake-signal';
 import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
 import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
 import type { MessageListInput } from './message-list';
@@ -1876,16 +1875,13 @@ export class AgentThreadStreamRuntime {
     { pubsub, key, threadId, resourceId }: HeldThread,
     agent: Agent<any, any, any, any>,
     store: MemoryStorage,
-    message: { runId: string; signal: CreatedAgentSignal; queued: boolean },
+    { runId, signal }: { runId: string; signal: CreatedAgentSignal },
   ): Promise<boolean> {
     if (!resourceId || !store.pendingSignalsSharedAcrossProcesses) return false;
 
-    const { runId, signal, queued } = message;
     const signalsStore = { store, threadId, resourceId };
-    const state = this.#getState(pubsub);
-    const turn = queued ? createQueuedTurn(agent) : undefined;
     try {
-      return await this.#forwardSignal(state, pubsub, key, agent, runId, signal, queued, signalsStore, turn);
+      return await this.#forwardSignal(this.#getState(pubsub), pubsub, key, agent, runId, signal, false, signalsStore);
     } catch {
       return false;
     }
@@ -12094,7 +12090,7 @@ export class AgentThreadStreamRuntime {
   async #queuedBefore(
     { store, threadId }: ThreadSignalsStore,
     signal: CreatedAgentSignal,
-  ): Promise<{ message: MastraDBMessage; queuedRunId?: string } | undefined> {
+  ): Promise<{ queuedRunId?: string } | undefined> {
     const { messages } = await store.listMessagesById({ messageIds: [signal.id] });
     const message = messages.find(({ id }) => id === signal.id);
     if (!message) return undefined;
@@ -12108,7 +12104,7 @@ export class AgentThreadStreamRuntime {
     if (!isSame) throw new Error(`The id "${signal.id}" is already used by another message`);
 
     const { queuedRunId } = message.role === 'signal' ? mastraDBMessageToSignal(message) : {};
-    return { message, queuedRunId };
+    return { queuedRunId };
   }
 
   /**
@@ -12128,7 +12124,9 @@ export class AgentThreadStreamRuntime {
     const signal = createSignal({ ...pending.signal, queuedRunId: runId });
     // Its turn may start on the server of the run it waits for, which never saw this request.
     const startsHere = state.threadKeysByRunId.get(state.activeThreadRunIds.get(key) ?? '') === key;
-    await agent.__authorizeQueuedTurn?.(streamOptions, { startsHere });
+    // The memory its turn runs with, so that both checks see the same resource.
+    const memory = withThreadMemory(streamOptions?.memory, store.resourceId, store.threadId);
+    await agent.__authorizeQueuedTurn?.({ ...streamOptions, memory }, { startsHere });
     const turn = { ...createQueuedTurn(agent, streamOptions), runId };
     await this.#ensureThreadControlSubscription(state, pubsub, key).ready;
     // Remembered in the same write, so nothing finds one without the other.
@@ -12645,7 +12643,7 @@ export class AgentThreadStreamRuntime {
               const picked = this.#startHold(agent, pendingKey, target.ifIdle?.streamOptions, pubsub);
               const hold = picked instanceof Promise ? await picked : picked;
               const holderRunId = admission.runId;
-              const asking = hold.sendToHolder({ signal, queued: false, ifActive: 'deliver', holderRunId });
+              const asking = hold.sendToHolder({ signal, ifActive: 'deliver', holderRunId });
               const answer = asking && (await asking);
               if (answer) return answer.accepted;
 
@@ -12737,7 +12735,6 @@ export class AgentThreadStreamRuntime {
     // For a run that is already on the thread. Queued input never joins it, so `ifActive` doesn't apply then.
     const message: ThreadMessage = {
       signal: waitForIdle ? signal : (joinSignal ?? signal),
-      queued: waitForIdle,
       scopes: messageScopes,
       onlyRunId: target.runId,
       ifActive: waitForIdle ? 'deliver' : activeBehavior,
@@ -12915,10 +12912,10 @@ export class AgentThreadStreamRuntime {
 
       const hold = picked instanceof Promise ? await picked : picked;
       const { signalsStore } = hold;
-      if (waitForIdle && signalsStore) {
+      const queueInStorage = async (store: ThreadSignalsStore) => {
         const holderRunId = await hold.runAhead();
         // On a free thread, the messages that wait already come first.
-        if (holderRunId || (await this.#hasStoredTurns(signalsStore))) {
+        if (holderRunId || (await this.#hasStoredTurns(store))) {
           this.#dropReservation(state, reservedKey, reservedRunId);
           keptFromRunId = holderRunId;
           startsNoRun = !holderRunId;
@@ -12929,21 +12926,29 @@ export class AgentThreadStreamRuntime {
           const queued = { agent, signal, runId: reservedRunId, resourceId, threadId, queueOwnerId };
           const pending: PendingIdleSignal<any> = { ...queued, streamOptions: streamOptions as any };
           const behindRunId = holderRunId ?? reservedRunId;
-          const store = signalsStore;
           const answeredBy = await this.#storeQueuedTurn(state, pubsub, reservedKey, hold, store, pending, behindRunId);
           return { action: 'deliver' as const, runId: answeredBy };
         }
 
-        // A sender who retries after the answer. One that was never answered, as its run failed, gets a new run.
-        const before = await this.#queuedBefore(signalsStore, signal);
-        if (before?.queuedRunId && (await hasAnswerAfter(signalsStore.store, threadId, before.message))) {
+        // The sender retries. Their id stands for the run it started, also when that run failed.
+        const before = await this.#queuedBefore(store, signal);
+        if (!before?.queuedRunId) return undefined;
+        this.#dropReservation(state, reservedKey, reservedRunId);
+        startsNoRun = true;
+        return { action: 'deliver' as const, runId: before.queuedRunId };
+      };
+      if (waitForIdle && signalsStore) {
+        try {
+          const queued = await queueInStorage(signalsStore);
+          if (queued) return queued;
+        } catch (error) {
           this.#dropReservation(state, reservedKey, reservedRunId);
-          startsNoRun = true;
-          return { action: 'deliver' as const, runId: before.queuedRunId };
+          throw error;
         }
       }
 
-      const asking = hold.sendToHolder(message);
+      // Queued input that got here starts its own run. When another run takes the thread first, that run waits for it.
+      const asking = waitForIdle && signalsStore ? undefined : hold.sendToHolder(message);
       const answer = asking && (await asking);
       if (answer) {
         this.#dropReservation(state, reservedKey, reservedRunId);

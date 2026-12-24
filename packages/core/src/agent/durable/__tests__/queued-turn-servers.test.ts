@@ -174,6 +174,31 @@ describe('a queued message on a thread of several servers', () => {
     ]);
   }, 40_000);
 
+  // Alice's run takes the thread right after server B saw it free.
+  it('runs as its sender when another run takes the thread while it is queued', async () => {
+    const d = await twoServers();
+    const list = d.store.listPendingSignals.bind(d.store);
+    vi.spyOn(d.store, 'listPendingSignals').mockImplementationOnce(async args => {
+      const rows = await list(args);
+      await d.aliceRuns();
+      return rows;
+    });
+    const queued = d.b.support.queueMessage('from bob', asUser('bob'));
+    await expect.poll(() => d.calls.length, { timeout: 10_000 }).toBe(1);
+    d.finishAlice();
+    await queued.accepted;
+    await expect.poll(() => d.calls.length, { timeout: 10_000 }).toBe(2);
+    expect(d.calls.map(call => call.slice(2))).toEqual(['support as alice: alice', 'support as bob: bob']);
+  }, 30_000);
+
+  it('leaves the thread free when storage fails while it is queued', async () => {
+    const d = await twoServers();
+    vi.spyOn(d.store, 'listMessagesById').mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(d.b.support.queueMessage('from bob', asUser('bob')).accepted).rejects.toThrow('storage unavailable');
+    await d.b.support.queueMessage('from carol', asUser('carol')).accepted;
+    await expect.poll(() => d.calls, { timeout: 10_000 }).toEqual(['B/support as carol: carol']);
+  }, 30_000);
+
   // The run ends without its server starting the next turn, as when that server dies.
   it('left on a free thread is answered when the next one is queued, and before it', async () => {
     const d = await twoServers();

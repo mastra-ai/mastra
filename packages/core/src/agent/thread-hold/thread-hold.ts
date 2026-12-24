@@ -74,8 +74,6 @@ export interface AnnouncedRun {
 
 export interface ThreadMessage {
   signal: CreatedAgentSignal;
-  /** Waits for the running turn to end instead of joining it. */
-  queued: boolean;
   scopes?: readonly string[];
   /** The only run this message may go to. */
   onlyRunId?: string;

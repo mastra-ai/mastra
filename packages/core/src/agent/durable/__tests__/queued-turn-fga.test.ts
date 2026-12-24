@@ -44,6 +44,7 @@ async function deployment({ canLookUp = true } = {}) {
     ['bob', { id: 'bob', memberships: [{ organizationId: 'acme' }, { organizationId: 'globex' }] }],
   ]);
   const turns: Array<{ user?: User; token?: unknown }> = [];
+  const checked: Array<string | undefined> = [];
   let finishAlice!: () => void;
   const aliceMayFinish = new Promise<void>(resolve => (finishAlice = resolve));
 
@@ -88,7 +89,10 @@ async function deployment({ canLookUp = true } = {}) {
     const check = async (user: User) => allowed.has(user.id);
     const fga = {
       check,
-      require: async (user: User) => {
+      // As a policy that goes by the resource, and by the first organization of a user.
+      require: async (user: User, { context }: { context?: { resourceId?: string } }) => {
+        checked.push(user.memberships?.[0]?.organizationId);
+        if (context?.resourceId !== memory.resource) throw new Error(`no access to ${context?.resourceId}`);
         if (!(await check(user))) throw new Error(`${user.id} is denied`);
       },
       filterAccessible: async (_user: User, resources: unknown[]) => resources,
@@ -116,6 +120,7 @@ async function deployment({ canLookUp = true } = {}) {
     allowed,
     directory,
     turns,
+    checked,
     waiting: () => store.listPendingSignals({ threadId: memory.thread }),
     finishAlice: async () => {
       finishAlice();
@@ -136,6 +141,9 @@ describe('a message queued with FGA on', () => {
     await expect.poll(() => d.turns.length, { timeout: 10_000 }).toBe(2);
     expect(d.turns[1]).toMatchObject({ user: { id: 'bob', organizationId: 'globex' } });
     expect(d.turns[1]!.token).toBeUndefined();
+    // Bob is in acme too, and first. The access he has there is not what he sent the message with.
+    expect(d.checked.at(-1)).toBe('globex');
+    expect(d.checked).not.toContain('acme');
   }, 30_000);
 
   it.each(['the agent', 'the organization'])(

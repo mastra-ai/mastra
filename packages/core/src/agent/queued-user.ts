@@ -78,9 +78,11 @@ export async function lookUpQueuedUser(mastra: Mastra | undefined, queued: Queue
   if (user?.id !== queued.id) return undefined;
 
   const { organizationId } = queued;
-  if (!organizationId || user.organizationId === organizationId) return user;
-  const isMember = user.memberships?.some(membership => membership.organizationId === organizationId);
-  return isMember ? { ...user, organizationId } : undefined;
+  if (!organizationId) return user;
+  // Only the one they were signed in to: an access check may go by the first membership it finds.
+  const memberships = user.memberships?.filter(membership => membership.organizationId === organizationId);
+  if (memberships?.length) return { ...user, organizationId, memberships };
+  return user.organizationId === organizationId ? user : undefined;
 }
 
 /** Signs the sender in again on a server that never saw their request. Their token is gone, so nothing can use it. */

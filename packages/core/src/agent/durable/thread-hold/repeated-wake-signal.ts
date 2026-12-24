@@ -35,32 +35,28 @@ export class RepeatedWakeSignal {
     if (!copy.acceptedAt || copy.acceptedAt <= this.#ignoredUntil) return false;
     if (signalContentKey(copy) !== signalContentKey(this.signal)) return false;
 
-    const failed = endStatus ? endStatus === 'failed' : !(await hasAnswerAfter(this.store, this.threadId, saved));
+    const failed = endStatus ? endStatus === 'failed' : !(await this.#hasAnswerAfter(saved));
     if (failed) this.#ignoredUntil = copy.acceptedAt;
     return !failed;
   }
-}
 
-/** Answering twice is better than not at all, so a run that saved no answer, or an error, counts as failed. */
-export async function hasAnswerAfter(
-  store: Pick<SignalRunAdmissionStore, 'listMessages'>,
-  threadId: string,
-  saved: MastraDBMessage,
-): Promise<boolean> {
-  const { messages } = await store.listMessages({
-    threadId,
-    perPage: false,
-    filter: { dateRange: { start: saved.createdAt } },
-    orderBy: { field: 'createdAt', direction: 'ASC' },
-  });
+  /** Answering twice is better than not at all, so a run that saved no answer, or an error, counts as failed. */
+  async #hasAnswerAfter(saved: MastraDBMessage): Promise<boolean> {
+    const { messages } = await this.store.listMessages({
+      threadId: this.threadId,
+      perPage: false,
+      filter: { dateRange: { start: saved.createdAt } },
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
 
-  const later = messages.slice(messages.findIndex(message => message.id === saved.id) + 1);
-  const start = later.findIndex(message => message.role === 'assistant');
-  if (start === -1) return false;
+    const later = messages.slice(messages.findIndex(message => message.id === saved.id) + 1);
+    const start = later.findIndex(message => message.role === 'assistant');
+    if (start === -1) return false;
 
-  // Its reply can be several messages. The next message of another role starts a new turn.
-  const reply = later.slice(start);
-  const end = reply.findIndex(message => message.role !== 'assistant');
-  const last = reply.at(end === -1 ? -1 : end - 1)!;
-  return !last.content.parts.some(part => part.type === 'error');
+    // Its reply can be several messages. The next message of another role starts a new turn.
+    const reply = later.slice(start);
+    const end = reply.findIndex(message => message.role !== 'assistant');
+    const last = reply.at(end === -1 ? -1 : end - 1)!;
+    return !last.content.parts.some(part => part.type === 'error');
+  }
 }

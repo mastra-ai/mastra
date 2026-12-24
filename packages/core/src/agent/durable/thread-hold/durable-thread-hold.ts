@@ -88,7 +88,7 @@ export class DurableThreadHold implements ThreadHold {
 
   async sendToHolder(message: ThreadMessage): Promise<HolderAnswer | undefined> {
     const { runtime, thread, agent, store } = this.options;
-    const { signal, queued, scopes, onlyRunId, ifActive } = message;
+    const { signal, scopes, onlyRunId, ifActive } = message;
     const holderRunId = message.holderRunId ?? (await this.runAhead());
     if (!holderRunId) return undefined;
 
@@ -104,7 +104,7 @@ export class DurableThreadHold implements ThreadHold {
       return { holderRunId, accepted: { action: 'blocked', reason: 'scope-mismatch', runId: holderRunId } };
     }
 
-    const stored = await runtime.storeSignalForRun(thread, agent, store, { runId: holderRunId, signal, queued });
+    const stored = await runtime.storeSignalForRun(thread, agent, store, { runId: holderRunId, signal });
     if (stored) return { holderRunId, accepted: { action: 'deliver', runId: holderRunId } };
 
     // A caller that was told the holder has no turn of its own to start.
