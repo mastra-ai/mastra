@@ -1024,8 +1024,11 @@ type AgentThreadRuntimeState = {
   preparedRunsById: Map<string, PreparedThreadRun>;
   resumeTailsByRunId: Map<string, Promise<void>>;
   abortedRunIds: Set<string>;
-  /** Durable runs started here that wait for the thread, with the run each waits for. A thread abort stops that one. */
-  awaitedRunIds: Map<string, string>;
+  /**
+   * Durable runs of this process that asked for the thread and don't have it yet. `waitsFor` is the run they wait for,
+   * once they know it. A thread abort is not for them while another run is the thread's reply.
+   */
+  enteringRuns: Map<string, { hold: ThreadHold; waitsFor?: string }>;
   resumeFencedRunIds: Set<string>;
   startingQueuedRunIds: Set<string>;
   /** Run ids an idle `persist` signal holds while its storage write is pending. */
@@ -1441,7 +1444,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     preparedRunsById: new Map(),
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
-    awaitedRunIds: new Map(),
+    enteringRuns: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
     persistingIdleRunIds: new Set(),
@@ -1911,9 +1914,22 @@ export class AgentThreadStreamRuntime {
 
   /** @internal While `wait` lasts, a "stop" of the thread reaches `runId` instead of `waitingRunId`. */
   async whileAwaiting<T>({ pubsub }: HeldThread, waitingRunId: string, runId: string, wait: Promise<T>): Promise<T> {
-    const { awaitedRunIds } = this.#getState(pubsub);
-    awaitedRunIds.set(waitingRunId, runId);
-    return wait.finally(() => awaitedRunIds.delete(waitingRunId));
+    const entering = this.#getState(pubsub).enteringRuns.get(waitingRunId);
+    if (!entering) return wait;
+
+    entering.waitsFor = runId;
+    return wait.finally(() => (entering.waitsFor = undefined));
+  }
+
+  /** @internal Until `enter` settles, a "stop" of the thread is for `runId` only when no other run has the thread. */
+  async whileEntering({ pubsub }: HeldThread, runId: string, hold: ThreadHold, enter: () => Promise<void>) {
+    const { enteringRuns } = this.#getState(pubsub);
+    enteringRuns.set(runId, { hold });
+    try {
+      await enter();
+    } finally {
+      enteringRuns.delete(runId);
+    }
   }
 
   /** @internal Wakes the runs that wait for a thread whose run failed before it registered. */
@@ -6059,9 +6075,9 @@ export class AgentThreadStreamRuntime {
     }
     try {
       if (!runId) return false;
-      // A run that still waits for the thread is not its running reply: the agent stops the run it waits for.
+      // A run that doesn't have the thread yet may not be its running reply: the agent finds out which run is.
       const stopsReply = !options.expectedRunId && !options.localOnly;
-      if (stopsReply && state.awaitedRunIds.has(runId)) return false;
+      if (stopsReply && state.enteringRuns.has(runId)) return false;
       if (options.localOnly && this.#isParkedRun(state, runId) && !state.preparedRunsById.has(runId)) {
         this.#releaseSupersededParkedRun(state, resolvedPubSub, key, runId);
         return true;
@@ -9888,10 +9904,14 @@ export class AgentThreadStreamRuntime {
     });
   }
 
-  /** The run that this process's run on the thread waits for. */
-  awaitedRunOn(thread: AgentThreadIdentityOptions, pubsub?: PubSub): string | undefined {
+  /** This process's run on the thread, when it doesn't have the thread yet. */
+  enteringRunOn(
+    thread: AgentThreadIdentityOptions,
+    pubsub?: PubSub,
+  ): { runId: string; hold: ThreadHold; waitsFor?: string } | undefined {
     const runId = this.getActiveThreadRunId(thread, pubsub);
-    return runId === undefined ? undefined : this.#getState(pubsub).awaitedRunIds.get(runId);
+    const entering = runId && this.#getState(pubsub).enteringRuns.get(runId);
+    return entering ? { runId, ...entering } : undefined;
   }
 
   /**
@@ -11452,7 +11472,7 @@ export class AgentThreadStreamRuntime {
       abort: abortOptions => {
         const abort = { ...options, ...abortOptions };
         // The run to stop may be on another server, and only an agent reaches it there.
-        if (this.awaitedRunOn(abort, resolvedPubSub)) return agent.abortThreadStream(abort);
+        if (this.enteringRunOn(abort, resolvedPubSub)) return agent.abortThreadStream(abort);
         const parked = this.#parkedRunToStop(abort, resolvedPubSub);
         if (parked) return parked.agent.abortThreadStream(abort);
 

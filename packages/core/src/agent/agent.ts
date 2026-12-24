@@ -11115,13 +11115,33 @@ export class Agent<
     const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
     if (parked) return { stopped: true, pending: this.#stopParkedThread(parked, options) };
 
-    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
-    const expectedRunId = options.expectedRunId ?? agentThreadStreamRuntime.awaitedRunOn(options, pubsub);
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const entering = namesRun ? undefined : agentThreadStreamRuntime.enteringRunOn(options, pubsub);
     const stopped = this.#abortThreadStreamLocally(options);
     if (stopped || options.localOnly) return { stopped };
 
+    if (entering && !entering.waitsFor) return { stopped: true, pending: this.#stopReplyBefore(entering, options) };
+
     if (!this.#engine().abortsRemoteExecutors) return { stopped };
+    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
+    const expectedRunId = options.expectedRunId ?? entering?.waitsFor;
     return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
+  }
+
+  /** The run here asked for the thread and has no answer yet. It is only the one to stop when no other run is live. */
+  async #stopReplyBefore(
+    { runId, hold }: { runId: string; hold: ThreadHold },
+    options: AgentAbortThreadOptions,
+  ): Promise<boolean> {
+    const holder = await hold.activeRun();
+    const isOther = holder !== undefined && holder !== runId;
+    if (isOther && (await hold.holdsThread({ runId: holder, hasClaim: true, storesSignals: true }))) {
+      const isReachable = (await hold.runToStop()) === holder;
+      return isReachable && this.#requestRunStop(holder, options);
+    }
+
+    // Queued input was cleared when the stop was asked for. What was queued since stays.
+    return this.#abortThreadStreamLocally({ ...options, clearPendingSignals: false, expectedRunId: runId });
   }
 
   /** Stopping the parked run cancels its approval, so a newer reply that took the thread over is stopped instead. */
@@ -11197,7 +11217,10 @@ export class Agent<
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
     const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
     const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
-    if (wrapperClose) {
+    // The wrapper of a run that doesn't have the thread yet is not the running reply either.
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const isEntering = !namesRun && agentThreadStreamRuntime.enteringRunOn(options, this.getPubSub()) !== undefined;
+    if (wrapperClose && !isEntering) {
       wrapperClose();
       return true;
     }

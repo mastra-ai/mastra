@@ -169,6 +169,44 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
     180_000,
   );
 
+  // The other turn asked for the thread and has not heard yet that it is taken. It used to be stopped in place of the
+  // running reply, while the user was told that the reply had stopped.
+  it('stops the running reply and not a turn that is just asking for the thread', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const [owner, waiter] = await d.servers('owner', 'waiter');
+    d.hold('first');
+    const running = owner.next('done');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    d.hold('refusal');
+    const waited = waiter.next('done');
+    waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+    await until(() => waiter.all('refusal-held')[0], 'the other turn to be refused');
+    expect(await waiter.ask({ cmd: 'abort', ...d.thread }, 'abort')).toMatchObject({ aborted: true });
+
+    expect(await d.closed('first')).toMatchObject({ aborted: true });
+    expect((await running).reply).toBe('');
+    d.release('refusal');
+    const second = await waited;
+    expect(second.error).toBeUndefined();
+    expect(second.reply).toMatch(/^name-known:/);
+  }, 180_000);
+
+  // With no other run on the thread, that turn is the reply the user means.
+  it('stops a turn that is asking for a free thread', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const owner = await d.server('owner', { HOLD_ADMIT: '1' });
+    d.hold('admit');
+    const done = owner.next('done');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await until(() => owner.all('admitting')[0], 'the turn to ask for the thread');
+    expect(await owner.ask({ cmd: 'abort', ...d.thread }, 'abort')).toMatchObject({ aborted: true });
+    d.release('admit');
+    await done;
+    expect((await owner.ask({ cmd: 'stream', text: 'look: a later turn' }, 'done')).error).toBeUndefined();
+    expect(d.events('model-close', 'first').filter(call => !call.aborted)).toEqual([]);
+  }, 180_000);
+
   // R18: a stop without a resource finds a turn without one, and only that.
   it('stops a turn without a resource, and none of a resource', async ctx => {
     const d = await startDeployment(ctx, engine);
