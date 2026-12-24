@@ -156,6 +156,52 @@ export function createKnowledgeSchemaDefinitionTests(
       ).rejects.toThrow(/isbn|price/);
     });
 
+    it('moves pages to a new revision in batches, converting their values', async () => {
+      const store = await setup();
+      const revised = (revision: string, required: string[]): KnowledgePropertySchema => ({
+        strict: true,
+        revision,
+        types: { book: { propertiesSchema: { type: 'object', properties: { price: { type: 'number' } }, required } } },
+      });
+      const before = open(store, revised('r1', []));
+      const facts = { schema: 'books', type: 'book' };
+      const ids = [];
+      for (const price of [1, 2, 3])
+        ids.push((await before.upsertPage({ ...at(`book-${price}`), ...facts, properties: { price } })).page.id);
+      const { page: unpriced } = await before.upsertPage({ ...at('unpriced'), ...facts, properties: {} });
+
+      const after = open(store, revised('r2', ['price']));
+      const move = async (dryRun: boolean) => {
+        const unfit = new Set<string>();
+        for (let cursor, moved = 0, call = 1; call < 20; call++) {
+          const result = await after.movePagesToRevision({
+            schema: 'books',
+            revision: 'r2',
+            limit: 2,
+            dryRun,
+            cursor,
+            convert: ({ properties }) =>
+              properties!.price === undefined ? {} : { price: (properties!.price as number) * 100 },
+          });
+          moved += result.moved;
+          for (const { id } of result.unfit) unfit.add(id);
+          cursor = result.cursor;
+          if (!cursor) return { moved, unfit: [...unfit], pass: result.pass };
+        }
+        throw new Error('The move never finished.');
+      };
+      const read = (id: string) => store.getPage({ id, read: 'all' });
+      expect(await move(true)).toEqual({ moved: 3, unfit: [unpriced.id], pass: 1 });
+      expect((await read(ids[0]!))!.version).toBe(1);
+      expect(await move(false)).toEqual({ moved: 3, unfit: [unpriced.id], pass: 2 });
+      for (const [i, id] of ids.entries())
+        expect(await read(id)).toMatchObject({
+          properties: { price: (i + 1) * 100 },
+          schemaBinding: { revision: 'r2' },
+        });
+      expect(await read(unpriced.id)).toEqual(unpriced);
+    });
+
     it.runIf(dropDefinitions)(
       'keeps pages on an earlier revision read-only in a database without stored definitions',
       async () => {

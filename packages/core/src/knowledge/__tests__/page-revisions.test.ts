@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge';
+import { KnowledgeConflictError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { KnowledgeImporter } from '../importers';
@@ -121,6 +122,99 @@ describe('moving pages to a new schema revision', () => {
     expect(await moveAll(knowledge)).toMatchObject({ moved: 1, unfit: [] });
     spy.mockRestore();
     expect(await read(page.id)).toMatchObject({ properties: { price: 7 }, schemaBinding: { revision: 'r2' } });
+  });
+
+  it('skips a page that keeps changing, and moves it on the next pass', async () => {
+    const { open, add, read } = setup();
+    const pages = [await add(r1, 'one'), await add(r1, 'two'), await add(r1, 'three')];
+    const busy = pages.toSorted((a, b) => (a.id < b.id ? -1 : 1))[0]!;
+    const knowledge = open(r2);
+    const store = await knowledge.getStorage();
+    const replace = store.replacePageRecord!.bind(store);
+    let edits = 0;
+    vi.spyOn(store, 'replacePageRecord').mockImplementation(async input => {
+      if (input.id === busy.id && edits++ < 8)
+        await open(r1).upsertPage({ scope, path: busy.name, name: busy.name, body: `edit ${edits}` });
+      return replace(input);
+    });
+    const move = (cursor?: string) => knowledge.movePagesToRevision({ schema: 'books', revision: 'r2', cursor });
+    const first = await move();
+    expect(first).toMatchObject({ moved: 2, skipped: 1, unfit: [], pass: 1, cursor: expect.any(String) });
+    const second = await move(first.cursor);
+    expect(second).toMatchObject({ moved: 1, skipped: 0, pass: 2, cursor: expect.any(String) });
+    expect(await move(second.cursor)).toEqual({ moved: 0, skipped: 0, unfit: [], pass: 3 });
+    expect(await read(busy.id)).toMatchObject({ body: 'edit 8', schemaBinding: { revision: 'r2' } });
+  });
+
+  it('starts another pass when the last one only skipped pages', async () => {
+    const { open, add } = setup();
+    await add(r1, 'busy');
+    const knowledge = open(r2);
+    vi.spyOn(await knowledge.getStorage(), 'replacePageRecord').mockImplementation(async ({ id }) => {
+      throw new KnowledgeConflictError(`${id} changed`);
+    });
+    expect(await knowledge.movePagesToRevision({ schema: 'books', revision: 'r2' })).toEqual({
+      moved: 0,
+      skipped: 1,
+      unfit: [],
+      pass: 1,
+      cursor: expect.any(String),
+    });
+  });
+
+  it('passes over a page deleted between the read and the move', async () => {
+    const { open, add } = setup();
+    const page = await add(r1, 'book');
+    const knowledge = open(r2);
+    const store = await knowledge.getStorage();
+    const replace = store.replacePageRecord!.bind(store);
+    vi.spyOn(store, 'replacePageRecord').mockImplementationOnce(async input => {
+      await open(r1).removePage({ scope, path: page.name });
+      return replace(input);
+    });
+    expect(await knowledge.movePagesToRevision({ schema: 'books', revision: 'r2' })).toEqual({
+      moved: 0,
+      skipped: 0,
+      unfit: [],
+      pass: 1,
+    });
+  });
+
+  it('shows in one dry pass what would move and what does not fit, and writes nothing', async () => {
+    const { open, add, read } = setup();
+    const pages = [];
+    for (const price of [1, 2, 3, 4]) pages.push(await add(r1, `book-${price}`, { price }));
+    const knowledge = open(r2);
+    const store = await knowledge.getStorage();
+    const convert = ({ properties }: { properties?: Record<string, unknown> }) =>
+      properties!.price === 2 ? {} : { price: Number(properties!.price) * 100 };
+    const result = await moveAll(knowledge, { dryRun: true, convert });
+    expect(result).toMatchObject({ moved: 3, unfit: [{ id: pages[1]!.id, field: 'properties.price' }] });
+    expect(result.calls).toBe(3);
+    for (const page of pages) expect(await read(page.id)).toEqual(page);
+    const stored = await store.listSchemaDefinitions!({ name: 'books' });
+    expect(stored.map(({ definition }) => definition.revision)).toEqual(['r1']);
+  });
+
+  it('refuses a cursor from another schema, another revision or a dry run', async () => {
+    const { open, add } = setup();
+    for (const path of ['one', 'two']) await add(r1, path);
+    const input = { schema: 'books', revision: 'r2', limit: 1 };
+    const { cursor } = await open(r2).movePagesToRevision({ ...input, dryRun: true });
+    await expect(open(r2).movePagesToRevision({ ...input, cursor })).rejects.toThrow(/cursor/i);
+    const started = await open(r2).movePagesToRevision(input);
+    const r3 = open(define('r3', 'number'));
+    await expect(r3.movePagesToRevision({ ...input, revision: 'r3', cursor: started.cursor })).rejects.toThrow(
+      /cursor/i,
+    );
+    const papers = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: knowledgeMemoryScopes(),
+      propertySchemas: { papers: r2 },
+    });
+    await expect(papers.movePagesToRevision({ ...input, schema: 'papers', cursor: started.cursor })).rejects.toThrow(
+      /cursor/i,
+    );
   });
 
   it('converts values once, and records each converted page as edited by the author', async () => {
