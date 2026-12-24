@@ -1,4 +1,9 @@
-import type { KnowledgePageWrite, KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
+import type {
+  KnowledgePageActivityEvent,
+  KnowledgePageWrite,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '@mastra/core/storage';
 import { knowledgePositionBetween, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2779,6 +2784,146 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
             expect(scoped.events.map(event => [event.action, event.pageId])).toEqual([['page-created', stays.id]]);
             const all = await store.listPageActivity({ read: r, since: new Date(T0), order: 'asc', limit: 1 });
             expect(all.events.map(event => event.pageId)).toEqual([stays.id]);
+          });
+
+          it('reads a folder and every page under it with folderId, by where pages are now', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const secret = await scopeAt('org:secret');
+            const user = await scopeAt('resource:u1');
+            const r = read(['org:acme']);
+            const folder = await at(T0 + 1000, () => page(acme.id, 'folder', { key: 'folder' }));
+            const child = await at(T0 + 1100, () => page(folder.id, 'child'));
+            const grandchild = await at(T0 + 1200, () => page(child.id, 'grandchild'));
+            const outside = await at(T0 + 1300, () => page(acme.id, 'outside'));
+            const arrives = await at(T0 + 1400, () => page(outside.id, 'arrives'));
+            const leaves = await at(T0 + 1500, () => page(child.id, 'leaves'));
+            const hidden = await at(T0 + 1600, () => page(child.id, 'hidden'));
+            const deleted = await at(T0 + 1700, () => page(folder.id, 'deleted'));
+            await at(T0 + 1800, () => note(grandchild.id, [acme.id]));
+            await at(T0 + 1900, () => note(grandchild.id, [user.id]));
+            await at(T0 + 2000, () => page(outside.id, 'stays outside'));
+            await at(T0 + 2100, () => move(arrives.id, grandchild.id));
+            await at(T0 + 2200, () => move(leaves.id, outside.id));
+            await at(T0 + 2300, () => move(hidden.id, secret.id));
+            await at(T0 + 2400, () => store.deletePage({ id: deleted.id, expectedVersion: 1, deletedBy: 'alex' }));
+            const inside = new Set([folder.id, child.id, grandchild.id, arrives.id, deleted.id]);
+            const since = new Date(T0);
+            const whole = (await store.listPageActivity({ read: r, since, order: 'asc', limit: 100 })).events;
+            const expected = whole.filter(event => inside.has(event.pageId));
+            // The same visibility as without the filter: the note stamped for another reader stays hidden.
+            expect(expected.filter(event => event.action === 'note-added')).toHaveLength(1);
+            expect(expected.some(event => event.pageId === arrives.id && event.action === 'page-moved')).toBe(true);
+            expect(expected.some(event => event.pageId === deleted.id && event.action === 'page-deleted')).toBe(true);
+
+            const folderRead = (input: { limit?: number; after?: string } = {}) =>
+              store.listPageActivity({ read: r, since, order: 'asc', folderId: folder.id, ...input });
+            expect((await folderRead({ limit: 100 })).events.map(event => event.id)).toEqual(
+              expected.map(event => event.id),
+            );
+            for (const limit of [1, 2, 3]) {
+              const walked: typeof whole = [];
+              let after: string | undefined;
+              for (let guard = 0; guard < 30; guard++) {
+                const result = await folderRead({ limit, after });
+                walked.push(...result.events);
+                if (!result.nextCursor) break;
+                after = result.nextCursor;
+              }
+              expect(walked.map(event => event.id)).toEqual(expected.map(event => event.id));
+            }
+            const sub = await store.listPageActivity({ read: r, since, order: 'asc', folderId: grandchild.id });
+            expect(new Set(sub.events.map(event => event.pageId))).toEqual(new Set([grandchild.id, arrives.id]));
+            // A folder the reader can't see has no events for it.
+            const unreadable = await store.listPageActivity({
+              read: read(['org:secret']),
+              since,
+              order: 'asc',
+              folderId: folder.id,
+            });
+            expect(unreadable.events).toEqual([]);
+          });
+
+          it('says how far it checked, so a reader continues past skipped events without missing later ones', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const r = read(['org:acme']);
+            const folder = await at(T0 + 1000, () => page(acme.id, 'folder'));
+            const outside = await at(T0 + 1100, () => page(acme.id, 'outside'));
+            for (let i = 0; i < 5; i++) await at(T0 + 1200 + i, () => page(outside.id, `noise ${i}`));
+            const first = await store.listPageActivity({ read: r, order: 'asc', folderId: folder.id, limit: 10 });
+            expect(first.events.map(event => event.pageId)).toEqual([folder.id]);
+            expect(first.nextCursor).toBeUndefined();
+            const everything = (await store.listPageActivity({ read: 'all', order: 'asc', limit: 100 })).events;
+            expect(first.scannedTo).toBe(everything[everything.length - 1]!.position);
+
+            // Nothing new: an empty answer that still says where it checked to.
+            const quiet = await store.listPageActivity({
+              read: r,
+              order: 'asc',
+              folderId: folder.id,
+              after: first.scannedTo,
+            });
+            expect(quiet.events).toEqual([]);
+            expect(quiet.scannedTo === undefined || quiet.scannedTo === first.scannedTo).toBe(true);
+
+            const later = await at(T0 + 2000, () => page(folder.id, 'later'));
+            await at(T0 + 2100, () => page(outside.id, 'more noise'));
+            const next = await store.listPageActivity({
+              read: r,
+              order: 'asc',
+              folderId: folder.id,
+              after: first.scannedTo,
+            });
+            expect(next.events.map(event => event.pageId)).toEqual([later.id]);
+            const tail = (await store.listPageActivity({ read: 'all', order: 'asc', after: first.scannedTo })).events;
+            expect(next.scannedTo).toBe(tail[tail.length - 1]!.position);
+          });
+
+          it('keeps a folder with deep and wide subtrees whole', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const r = read(['org:acme']);
+            const folder = await at(T0 + 1000, () => page(acme.id, 'folder'));
+            // The folder sits at depth 1 under the scope, so the deepest level is at 8.
+            let deepest = folder;
+            for (let depth = 0; depth < 7; depth++) {
+              const parentId = deepest.id;
+              deepest = await at(T0 + 1100 + depth, () => page(parentId, `level ${depth}`));
+            }
+            await at(T0 + 1200, () => seedChildren(deepest, 9, 120, 'wide'));
+            const outside = await at(T0 + 1300, () => page(acme.id, 'outside'));
+            const since = new Date(T0);
+            const walk = async (folderId?: string) => {
+              const seen: KnowledgePageActivityEvent[] = [];
+              let after: string | undefined;
+              for (let guard = 0; guard < 20; guard++) {
+                const result = await store.listPageActivity({
+                  read: r,
+                  since,
+                  order: 'asc',
+                  limit: 100,
+                  folderId,
+                  after,
+                });
+                seen.push(...result.events);
+                if (!result.nextCursor) break;
+                after = result.nextCursor;
+              }
+              return seen;
+            };
+            const all = await walk();
+            const folderEvents = await walk(folder.id);
+            expect(folderEvents.map(event => event.id)).toEqual(
+              all.filter(event => event.pageId !== outside.id).map(event => event.id),
+            );
+            expect(folderEvents).toHaveLength(1 + 7 + 120);
+          });
+
+          it('takes folderId only oldest first', async () => {
+            const acme = await scope('org:acme', ORG);
+            const folder = await page(acme.id, 'folder');
+            await expect(store.listPageActivity({ read: 'all', folderId: folder.id })).rejects.toThrow(RangeError);
           });
 
           it('refuses after without order asc, after with a cursor, before with order asc, and a position it did not issue', async () => {
