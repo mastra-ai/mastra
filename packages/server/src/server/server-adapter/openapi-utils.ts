@@ -273,12 +273,16 @@ const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head',
 
 /** The dialect OpenAPI 3.1 reads a schema in when neither it nor the document names one. */
 const OPENAPI_DEFAULT_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
-// Keywords that only some dialects know, or that changed meaning between draft-07 and 2020-12.
+// Assertions and applicators that draft-07, 2019-09 and 2020-12 don't all share: draft-07 ignores the
+// ones added later, and 2020-12 ignores the ones it dropped.
 const DIALECT_KEYWORDS = new Set([
   'additionalItems',
   'dependencies',
   'dependentRequired',
   'dependentSchemas',
+  'minContains',
+  'maxContains',
+  'contentSchema',
   'prefixItems',
   'unevaluatedItems',
   'unevaluatedProperties',

@@ -204,6 +204,23 @@ describe('shared OpenAPI schemas (#33659)', () => {
     expect(inline(plain, document.components.schemas)).toEqual(tuple());
   });
 
+  it.each([
+    ['minContains', { type: 'array', contains: { type: 'string' }, minContains: 2 }],
+    ['maxContains', { type: 'array', contains: { type: 'string' }, maxContains: 2 }],
+    ['dependentRequired', { type: 'object', dependentRequired: { street: ['city'] } }],
+    ['unevaluatedProperties', { type: 'object', unevaluatedProperties: false }],
+    ['additionalItems', { type: 'array', additionalItems: false }],
+    ['a $ref with siblings', { $ref: '#/components/schemas/Label', minLength: 1 }],
+  ])('keeps the dialect of a shared child that uses %s', (_, body) => {
+    const draft07 = 'http://json-schema.org/draft-07/schema#';
+    const child = () => ({ ...structuredClone(body), description: 'A child schema in a draft-07 root. '.repeat(6) });
+    const root = { $schema: draft07, type: 'object', properties: { first: child(), second: child() } };
+    const document = documentOf([], [rawRoute('/root', root)], { Label: { type: 'string' } });
+    const shared = responseSchemaOf(document.paths, '/root').properties.first;
+    expect(shared.$ref).toMatch(/^#\/components\/schemas\//);
+    expect(document.components.schemas[shared.$ref.split('/').pop()].$schema).toBe(draft07);
+  });
+
   describe('component names', () => {
     const post = (operationId: string, body: unknown) => ({
       post: {
