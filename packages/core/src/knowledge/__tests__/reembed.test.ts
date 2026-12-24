@@ -219,6 +219,20 @@ describe('Knowledge reembed()', () => {
     return (await store.listPages({ read: 'all', scopeId: s!.id })).pages;
   };
 
+  it('checks for notes and sequences once per listing, not once per page', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    const counts = vi.spyOn(store, 'countNotes');
+    const notes = vi.spyOn(store, 'listNotes');
+    const summaries = vi.spyOn(store.sequences!, 'listSequenceSummaries');
+    const sequence = vi.spyOn(store.sequences!, 'getSequence');
+    const result = await knowledge.reembed({ limit: 6 });
+    expect(result.embedded).toEqual({ pages: 6, notes: 1, items: 0 });
+    expect(notes).toHaveBeenCalledTimes(1);
+    expect(sequence).not.toHaveBeenCalled();
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(summaries).toHaveBeenCalledTimes(1);
+  });
+
   describe('mixed embedding batches', () => {
     const scope = 'org:acme';
     const batches: string[][] = [];
