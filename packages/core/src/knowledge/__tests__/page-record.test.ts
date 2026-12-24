@@ -32,6 +32,24 @@ function setup() {
 }
 
 describe('page records', () => {
+  it('drops only top-level undefined properties', async () => {
+    const { knowledge } = setup();
+    const sparse = { a: null, b: false, c: 0, d: undefined };
+    const { page: saved } = await knowledge.upsertPage({ ...page('entry'), properties: sparse });
+    expect(saved.properties).toStrictEqual({ a: null, b: false, c: 0 });
+    expect(sparse).toHaveProperty('d');
+    const again = await knowledge.upsertPage({ ...page('entry'), expected: saved, properties: sparse });
+    expect(again.status).toBe('unchanged');
+    const refused = [{ a: { b: undefined } }, { a: [undefined] }, { a: undefined, b: { c: undefined } }];
+    for (const properties of refused) {
+      await expect(knowledge.upsertPage({ ...page('other'), properties })).rejects.toThrow(/JSON object/);
+    }
+    const read = vi.fn();
+    const getter = Object.defineProperty({ a: undefined }, 'b', { get: read, enumerable: true });
+    await expect(knowledge.upsertPage({ ...page('other'), properties: getter })).rejects.toThrow(/JSON object/);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('limits explicit properties by UTF-8 JSON bytes before creating parents or replacing a record', async () => {
     const { knowledge } = setup();
     const store = await knowledge.getStorage();
