@@ -1037,12 +1037,12 @@ interface RecoveryPass {
 /** Whether the recovery rule restarts a run now, or when it should look at it again. */
 type RecoveryVerdict = { restart: true } | { restart: false; live: boolean; dueAt: number };
 
-/** Identifies a run across the workflows of one recovery pass. */
 /** Encodes both parts, so ids that contain ':' can't produce another pair's key. */
 function runScopedWorkflowKey(workflowId: string, runId: string): string {
   return JSON.stringify([workflowId, runId]);
 }
 
+/** Identifies a run across the workflows of one recovery pass. */
 function recoveryRunKey(workflowName: string, runId: string): string {
   return JSON.stringify([workflowName, runId]);
 }
