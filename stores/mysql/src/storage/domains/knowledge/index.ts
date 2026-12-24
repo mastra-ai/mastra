@@ -376,8 +376,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll();
-    await this.#definitions.clear();
+    await this.#pages.clearAll([TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS]);
   }
 
   override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
