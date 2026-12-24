@@ -1418,6 +1418,50 @@ mastra knowledge create
 mastra knowledge delete <instanceId> [--yes]
 ```
 
+### `mastra knowledge scopes apply`
+
+Previews the scopes and property schemas your app declares in code, then applies them to a hosted Knowledge instance after you confirm. An instance's access rules change only when you run this, never when a server starts. See [Declare scopes in code](/docs/mastra-platform/knowledge#declare-scopes-in-code).
+
+```bash
+mastra knowledge scopes apply --app support --instance <instanceId>
+```
+
+Set `MASTRA_API_TOKEN` to an organization API key with the `knowledge:write` and `org:settings:manage` permissions. Your own sign-in can't apply, even for local use. Don't give this key to your app or its build.
+
+The command exits with an error, and applies nothing, when any change is refused or when the instance changed after the preview. `--rollback` is the exception described below.
+
+#### `--app`
+
+The app's name on the instance. Required. Each apply replaces everything this app applied before, so give every app its own name and don't change it.
+
+#### `--instance`
+
+Knowledge instance ID. Defaults to `MASTRA_KNOWLEDGE_INSTANCE_ID`.
+
+#### `--file`
+
+The module that exports `knowledge`. By default the command looks for `knowledge.scopes.ts` or `knowledge.scopes.js` in the current directory, `src` and `src/mastra`. It runs this module and its imports without your environment variables or `.env` file.
+
+#### `--generate`
+
+Saves the definitions to a file and stops. It needs no API key, so a build job can run it.
+
+#### `--artifact`
+
+Applies a file saved by `--generate` without running any app code. The file must have been generated for the same `--app`. Keep the file with the release it belongs to.
+
+#### `--rollback`
+
+Use with `--artifact` when you go back to an older release. It applies only the changes that narrow access. Anything that could restore access is refused, and the command exits with an error so your pipeline doesn't launch the old release. To restore that access, apply the same file again without `--rollback`.
+
+#### `--yes`
+
+Applies without asking. Scripts and CI need it. It never overrides a refusal.
+
+#### `--json`
+
+Prints `applied`, `configVersion`, `changes`, `refused` and `warning` as JSON.
+
 ## `mastra filesystems`
 
 Provisions file systems. A file system belongs to an environment: pass `--env`, or the CLI uses the production environment.

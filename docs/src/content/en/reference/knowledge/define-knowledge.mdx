@@ -68,6 +68,8 @@ export const knowledge = new Knowledge({ id: 'acme', ...definition })
 
 Required fields and enum choices come back sorted, so listing them in another order isn't a schema change. A scope can refer to one that isn't declared here, such as `org:$orgId`. `new Knowledge()` or hosted Knowledge checks that it exists.
 
+To use the definition on hosted Knowledge, see [Declare scopes in code](/docs/mastra-platform/knowledge#declare-scopes-in-code).
+
 ## Supported Zod schemas
 
 Use Zod 4's `z.strictObject()`, and set `strict: true` on the property schema. Both refuse undeclared fields. Each field can be:
