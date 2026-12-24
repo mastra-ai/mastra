@@ -1651,7 +1651,6 @@ export class FactoryDecisionDispatcher {
     runStillActive: () => boolean,
   ): Promise<void> {
     if (!(await this.#isReviewRun(record, decision))) return;
-    let completed = false;
     if (runStillActive()) {
       const run = watchRun(session, {
         timeoutMs: this.#skillCompletionObservationTimeoutMs,
@@ -1659,9 +1658,7 @@ export class FactoryDecisionDispatcher {
         runStillActive,
       });
       try {
-        if (runStillActive()) {
-          completed = (await run.wait()) && run.endReason() === 'complete';
-        }
+        if (runStillActive()) await run.wait();
       } finally {
         run.close();
       }
@@ -1673,9 +1670,12 @@ export class FactoryDecisionDispatcher {
       if (await this.#runStopRequested(record.orgId, binding.id)) throw new FactoryRunStopped();
       // The landed run is over, so a retry may speak over its status.
       this.#reviewQueued.add(record);
-      throw completed
-        ? new FactoryDispatchError('run_incomplete', 'Factory review run ended before recording a verdict.')
-        : new FactoryDispatchError('session_unavailable', 'Factory review run was lost before recording a verdict.');
+      // Always retryable: whether this wait or an earlier one saw the run end must not decide it.
+      // The retry sends a new kickoff and counts toward the usual attempt limit.
+      throw new FactoryDispatchError(
+        'session_unavailable',
+        'Factory review run was lost or ended before recording a verdict.',
+      );
     }
     this.#reviewReplayed.add(record);
   }

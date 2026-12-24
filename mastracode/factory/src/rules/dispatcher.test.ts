@@ -12369,7 +12369,7 @@ describe('review status comment lifecycle', () => {
 
   it.each([
     ['finalizes it on its verdict', true],
-    ['fails it without one', false],
+    ['runs it again without one', false],
   ])('waits out a landed run that never reached the open-run ledger, then %s', async (_case, reviewed) => {
     const { storage, lostAt, conversation, recordVerdict, transitionService } =
       await lostReview('review-status-replay-live');
@@ -12403,9 +12403,30 @@ describe('review status comment lifecycle', () => {
     await tick;
     if (!reviewed) {
       expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
-        failureCode: 'run_incomplete',
+        status: 'retry',
+        failureCode: 'session_unavailable',
+        attempts: 2,
+        deliveryGeneration: 1,
       });
+      expect(conversation.events.map(event => event.phase)).toEqual(['retrying']);
       expect(conversation.comments()[0]!.body).not.toContain('Review finished');
+
+      // The retry sends a new kickoff, and still counts toward the attempt limit.
+      const retry = createSession(undefined, {
+        agentEndReason: 'complete',
+        initialDeliveredSignalIds: [record!.id],
+      });
+      await new FactoryDecisionDispatcher({
+        controller: retry.controller as never,
+        transitionService,
+        storage,
+        ownerId: 'worker-3',
+        boards: autoStartingBoards(),
+        reportReviewStatus: conversation.reportReviewStatus,
+      }).runOnce(new Date(lostAt.getTime() + 125_000));
+      expect(retry.session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(retry.session.sendSignal.mock.calls[0]![0].id).toBe(`${record!.id}:retry:1`);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ attempts: 3 });
       return;
     }
     expect(conversation.events).toEqual([expect.objectContaining({ phase: 'completed', attempt: 2, replayed: true })]);
