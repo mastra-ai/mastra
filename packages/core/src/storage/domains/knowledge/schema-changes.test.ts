@@ -64,6 +64,10 @@ describe('risky property schema changes', () => {
     expect(risky(after)).toEqual([expect.stringMatching(message)]);
   });
 
+  it('names a new sensitive type', () => {
+    expect(risky({ types: { secret: { sensitive: true } } }, {})).toEqual(['types.secret changed sensitive']);
+  });
+
   it('names a type that is no longer sensitive', () => {
     const before = schema({ types: { deploy: { propertiesSchema: deploy, sensitive: true } } });
     expect(risky(schema(), before)).toEqual([expect.stringMatching(/types\.deploy.*sensitive/)]);
