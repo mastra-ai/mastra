@@ -100,6 +100,8 @@ const position = async (behind: number) =>
     })
   ).events[0]!.position!;
 
+const inJanuary = (second: number) => new Date(Date.UTC(2026, 0, 1) + second * 1000);
+
 describe('oldest-first activity in a scope that holds most pages', () => {
   // No statistics is what a table has between a large import and its first ANALYZE.
   describe.each(['missing', 'fresh'])('with %s table statistics', statistics => {
@@ -116,6 +118,16 @@ describe('oldest-first activity in a scope that holds most pages', () => {
       ).toBeLessThan(1_500);
     });
 
+    it.each([
+      ['from a time long ago', { since: inJanuary(1_000) }],
+      ['from a recent time', { since: inJanuary(EVENTS - 100) }],
+      ['between two times', { since: inJanuary(2_000), until: inJanuary(8_000) }],
+    ])('reads only the feed up to the events it returns, %s', async (_name, dates) => {
+      expect(
+        await blocksRead(() => store.listPageActivity({ read: only('team:big'), order: 'asc', limit: 25, ...dates })),
+      ).toBeLessThan(1_500);
+    });
+
     it('finds the newest position without reading the whole scope', async () => {
       expect(await blocksRead(() => store.getPageActivityBoundary({ read: only('team:big') }))).toBeLessThan(1_500);
     });
@@ -124,7 +136,6 @@ describe('oldest-first activity in a scope that holds most pages', () => {
 
 // Newest first runs a different query, so it is an independent answer to which events a reader may see.
 describe('oldest-first activity returns what newest-first does', () => {
-  const inJanuary = (second: number) => new Date(Date.UTC(2026, 0, 1) + second * 1000);
   it.each<[string, { read: KnowledgeReadScope; scopeId?: string; pageId?: string; since?: Date; until?: Date }]>([
     ['every scope', { read: 'all' }],
     ['one large scope', { read: only('team:big') }],
