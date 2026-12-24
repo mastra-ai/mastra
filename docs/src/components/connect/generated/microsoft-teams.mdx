@@ -21,7 +21,7 @@ export const microsoftTeamsAgent = new Agent({
   name: 'Microsoft Teams agent',
   instructions:
     'You help people read and send channel and chat messages, and manage teams, channels, chats, and members in Microsoft Teams.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['microsoft-teams'] }),
 })
 ```

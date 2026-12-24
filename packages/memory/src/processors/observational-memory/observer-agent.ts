@@ -1303,7 +1303,8 @@ function formatObserverMessage(
         if (!reasoning || options?.includeReasoning === false) {
           return;
         }
-        pushLine('Reasoning', maybeTruncate(reasoning, maxLen), partCreatedAt);
+        // Keep the timestamp before the label so it never splits the attribution.
+        pushLine('', `assistant private thought: ${maybeTruncate(reasoning, maxLen)}`, partCreatedAt);
         return;
       }
 

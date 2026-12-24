@@ -22,6 +22,7 @@ import {
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { KnowledgeToolInputError } from './tool-input-error';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
@@ -30,10 +31,16 @@ export type KnowledgeRunContext = {
 };
 
 /** A page reference the run can't resolve; identical for missing and unreadable pages. */
-export class KnowledgeNotFoundError extends Error {
+export class KnowledgeNotFoundError extends KnowledgeToolInputError {
+  // Read-enabled tools append a recovery hint before rethrowing this same error.
+  declare message: string;
+
   constructor(ref: string, closeMatches: string[] = []) {
     super(
-      `Knowledge page "${ref}" not found.${closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''}`,
+      'KNOWLEDGE_PAGE_NOT_FOUND',
+      `Knowledge page "${ref}" not found or not readable. ` +
+        'Check the reference and your held scopes and access.' +
+        (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
     );
     this.name = 'KnowledgeNotFoundError';
   }
@@ -172,7 +179,11 @@ export class KnowledgeRun {
    */
   async targetScope(address: string, min: KnowledgeRole, action: string): Promise<KnowledgePage> {
     const match = this.runtime.compiled.match(address);
-    if (!match) throw new Error(`Knowledge scope "${address}" does not match a declared scope type.`);
+    if (!match)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_UNDECLARED_SCOPE',
+        `Knowledge scope "${address}" does not match a declared scope type.`,
+      );
     let [scope] = await this.storage.getScopesByAddress([address]);
     if (!scope) {
       const role = knowledgeRoleOn(this.runtime.compiled, this.principals, { address });
@@ -196,6 +207,23 @@ export class KnowledgeRun {
     if (!this.writes || !this.principals.includes(address) || !this.runtime.defersOnWrite(address)) return false;
     if ((await this.storage.getScopesByAddress([address])).length) return false;
     return knowledgeRoleAtLeast(knowledgeRoleOn(this.runtime.compiled, this.principals, { address }), min);
+  }
+
+  /**
+   * The scope addresses `ref` points into by its spelling, as {@link page} reads it: the scope of a
+   * `<scope>#<key>` path, a scope address, or held deferred addresses whose canonical name matches. A caller
+   * can check a scope against them before a write lookup creates any of them.
+   */
+  addressesOf(ref: string): string[] {
+    if (ref.indexOf('#') > 0) {
+      const parsed = parseKnowledgePageRef(ref);
+      return parsed ? [parsed.scope] : [];
+    }
+    if (this.runtime.compiled.match(ref)) return [ref];
+    const name = canonicalKnowledgeName(ref);
+    return this.principals.filter(
+      address => canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+    );
   }
 
   /**

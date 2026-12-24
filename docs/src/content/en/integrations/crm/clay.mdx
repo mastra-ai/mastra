@@ -39,7 +39,7 @@ export const clayMcpAgent = new Agent({
   id: 'clay-mcp-agent',
   name: 'Clay agent',
   instructions: 'You help people find and research people and companies and run workflows in Clay.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['clay-mcp'] }),
 })
 ```

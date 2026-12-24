@@ -57,6 +57,7 @@ import {
   runExperimentItemBodySchema,
   runExperimentItemResponseSchema,
   submitExperimentResultBodySchema,
+  submitExperimentResultResponseSchema,
 } from '../schemas/datasets';
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { getCallerPermissions } from './authorship';
@@ -227,6 +228,9 @@ function getHttpStatusForMastraError(errorId: string): number {
       return 400;
     case 'EXPERIMENT_TARGET_NOT_FOUND':
       return 404;
+    case 'DATASET_ITEM_VERSION_UNSUPPORTED':
+      return 501;
+    case 'DATASET_ITEM_VERSION_CONFLICT':
     case 'DATASET_ITEM_IDENTITY_CONFLICT':
     case 'EXPERIMENT_ID_CONFLICT':
     case 'EXPERIMENT_ALREADY_FINALIZED':
@@ -624,8 +628,15 @@ export const UPDATE_ITEM_ROUTE = createRoute({
   requiresAuth: true,
   handler: async ({ mastra, datasetId, itemId, ...params }) => {
     assertDatasetsAvailable();
+    // Older cores can pass the version through to a store that silently ignores it.
+    if (params.expectedItemVersion !== undefined && !coreFeatures.has('dataset-item-version-check')) {
+      throw new HTTPException(501, {
+        message: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
     try {
       const {
+        expectedItemVersion,
         input,
         groundTruth,
         requestContext,
@@ -635,6 +646,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
         unmockedToolPolicy,
         scorerIds,
       } = params as {
+        expectedItemVersion?: number;
         input?: unknown;
         groundTruth?: unknown;
         requestContext?: Record<string, unknown> | RequestContext;
@@ -652,6 +664,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
       }
       return await ds.updateItem({
         itemId,
+        expectedItemVersion,
         input,
         groundTruth,
         requestContext: toItemRequestContext(requestContext),
@@ -1133,10 +1146,10 @@ export const SUBMIT_EXPERIMENT_RESULT_ROUTE = createRoute({
   responseType: 'json',
   pathParamSchema: datasetAndExperimentIdPathParams,
   bodySchema: submitExperimentResultBodySchema,
-  responseSchema: experimentResultResponseSchema,
+  responseSchema: submitExperimentResultResponseSchema,
   summary: 'Submit an external experiment result',
   description:
-    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row.',
+    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row. Scores that could not be saved are listed in scoreFailures; the result row is saved regardless.',
   tags: ['Datasets'],
   requiresAuth: true,
   handler: async ({ mastra, datasetId, experimentId, ...params }) => {

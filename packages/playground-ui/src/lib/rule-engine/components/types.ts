@@ -13,6 +13,7 @@ export type FieldOption = {
   label: string;
   /** The JSON Schema type of the field */
   type: string;
+  enum?: unknown[];
   /** Whether this field has nested properties */
   hasChildren: boolean;
   /** Child properties if type is object */
@@ -111,6 +112,7 @@ export type RuleValueInputProps = {
   operator: ConditionOperator;
   /** The field type from JSON Schema (string, number, boolean, etc.) */
   fieldType?: string;
+  options?: unknown[];
   /** Optional placeholder */
   placeholder?: string;
   /** Optional class name */

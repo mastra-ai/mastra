@@ -14,7 +14,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
+import { FGADeniedError } from '@mastra/core/auth/ee';
+import type { IFGAProvider } from '@mastra/core/auth/ee';
 import { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { LibSQLStore } from '../../storage';
@@ -44,7 +47,7 @@ describe('approving a run whose previous resume process died', () => {
     env = storage = mastra = undefined;
   });
 
-  async function killMidResume(engine: Engine, crashAt: CrashAt) {
+  async function killMidResume(engine: Engine, crashAt: CrashAt, options: { fga?: IFGAProvider } = {}) {
     env = await createXprocEnv({ workers: true });
     const logPath = path.join(env.dir, 'tool.log');
     const previous = process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS;
@@ -75,6 +78,7 @@ describe('approving a run whose previous resume process died', () => {
       pubsub: env.pubsub(),
       logger: false,
       recovery: { durableAgents: 'off' },
+      ...(options.fga ? { server: { fga: options.fga } } : {}),
     });
     await bootWorkers(mastra, true);
 
@@ -93,8 +97,9 @@ describe('approving a run whose previous resume process died', () => {
             .split('\n')
             .map(line => line.split(' ')[0])
         : [];
-    const approve = async () => {
-      const stream = await runner.approveToolCall({ runId, toolCallId });
+    const approve = async (userId?: string) => {
+      const requestContext = userId ? new RequestContext([['user', { id: userId }]]) : undefined;
+      const stream = await runner.approveToolCall({ runId, toolCallId, requestContext });
       const finishes: string[] = [];
       for await (const chunk of stream.fullStream as AsyncIterable<any>) {
         if (chunk.type === 'finish') finishes.push(chunk.payload?.stepResult?.reason);
@@ -125,6 +130,57 @@ describe('approving a run whose previous resume process died', () => {
       expect(toolLog()).toEqual(
         crashAt === 'mid-tool' ? ['start', 'start', 'commit'] : ['start', 'commit', 'start', 'commit'],
       );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  /** Lets everyone run the agent except the user `intruder`. */
+  const denyIntruder = (): IFGAProvider => ({
+    check: async user => (user as { id?: string })?.id !== 'intruder',
+    require: async (user, params) => {
+      if ((user as { id?: string })?.id === 'intruder') {
+        throw new FGADeniedError(user, params.resource, params.permission);
+      }
+    },
+    filterAccessible: async (_user, resources) => resources,
+  });
+
+  // Technical: a cold resume took over the dead claim, which runs recovery, before it checked
+  // `agents:execute`. Recovery can execute the run's remaining steps, so a caller without
+  // permission could make the run continue, or fail it. (COR-1644)
+  it.each(['durable', 'evented'] as const)(
+    '%s: a user without permission to run the agent cannot touch the abandoned run',
+    async engine => {
+      const { loopStatus, toolLog, approve, waitForLeaseToLapse } = await killMidResume(engine, 'mid-tool', {
+        fga: denyIntruder(),
+      });
+      await waitForLeaseToLapse();
+
+      await expect(approve('intruder')).rejects.toThrow(/FGA authorization denied/);
+
+      expect(toolLog()).toEqual(['start']);
+      expect(await loopStatus()).toBe('running');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // Known bug, not fixed here: recovery replays the dead resume without any user (user keys are
+  // never persisted), so with FGA configured the tool's `tools:execute` check fails with
+  // "authenticated user is required" and the run fails, even when an allowed user takes it over.
+  it.fails.each(['durable', 'evented'] as const)(
+    '%s: a user allowed to run the agent can take over the abandoned run when FGA is configured',
+    async engine => {
+      const { toolLog, approve, waitForLeaseToLapse } = await killMidResume(engine, 'mid-tool', {
+        fga: denyIntruder(),
+      });
+      await waitForLeaseToLapse();
+
+      if (engine === 'durable') {
+        expect(await approve('owner')).toEqual(['stop']);
+      } else {
+        await expect(approve('owner')).rejects.toMatchObject({ id: 'AGENT_RESUME_RUN_FINISHED' });
+      }
+      expect(toolLog().filter(entry => entry === 'commit')).toHaveLength(1);
     },
     TEST_TIMEOUT_MS,
   );

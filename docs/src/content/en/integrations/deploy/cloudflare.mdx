@@ -140,7 +140,7 @@ export function createMastra() {
     id: 'assistant',
     name: 'Assistant',
     instructions: 'You are a helpful assistant.',
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: '__ROUTER_OPENAI_MODEL__',
     memory: new Memory({
       options: { generateTitle: true },
     }),
@@ -313,7 +313,7 @@ const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: { generateTitle: true },
   }),

@@ -8,6 +8,19 @@ import { Knowledge } from '../index';
 const memory = knowledgeMemoryScopes();
 const host = { author: 'host' };
 
+it('does not count or rename retired scope declarations', async () => {
+  const knowledge = new Knowledge({
+    storage: new InMemoryStore(),
+    scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+  });
+  const { page } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+  const storage = await knowledge.getStorage();
+  await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2 });
+  expect(await storage.listScopeDeclarations()).toEqual([]);
+  expect(await storage.renameScopeDeclaration({ from: 'docs:$orgId', to: 'docs:$tenantId', check: () => {} })).toBe(0);
+  expect((await storage.getPage({ id: page.scopeId, read: 'all' }))?.declaration).toBe('docs:$orgId');
+});
+
 const OLD: KnowledgeScopeDeclarations = {
   ...memory,
   'team:$org:$team': {

@@ -16,7 +16,7 @@ export const REFERENCE_OUTPUT = 'src/content/en/reference/connect/providers.mdx'
 export const INTEGRATIONS_DIR = 'src/content/en/integrations';
 export const PARTIALS_DIR = 'src/components/connect/generated';
 
-const MODEL = '__GATEWAY_OPENAI_MODEL_LUNA__';
+const MODEL = '__ROUTER_OPENAI_MODEL_LUNA__';
 const TOOLS_REFERENCE = '/reference/connect/tools';
 const PROVIDER_TOOLSETS_REFERENCE = '/reference/connect/providers';
 

@@ -11,7 +11,12 @@ export const modelPickerStyles = {
    * scrolls. Taller than a plain menu (`--spacing-dropdown`), since the list has its own cap. Where even the header
    * doesn't fit, the popup scrolls as a whole (`menuPopupClass`'s overflow).
    */
-  popup: cn(menuPopupClass, 'flex max-h-(--available-height) w-80 flex-col p-0'),
+  popup: cn(menuPopupClass, '@container/model-picker flex max-h-(--available-height) w-96 flex-col p-0'),
+  /** Under a form field, as wide as the field: wide enough, each row shows the model's id too. */
+  fieldPopup: cn(
+    menuPopupClass,
+    '@container/model-picker flex max-h-(--available-height) w-(--anchor-width) min-w-96 flex-col p-0',
+  ),
   /** Groups lose their own inset (the list has it) and read as sentence-case labels, like a Combobox's. */
   command: cn(
     'rounded-none bg-transparent',
@@ -24,7 +29,6 @@ export const modelPickerStyles = {
    */
   popoverCommand: 'contents',
   header: 'shrink-0 border-b border-border',
-  /** Its own divider sets the search apart from the filters and notice under it. */
   searchWrapper: cn(menuSearchClasses.container, 'gap-0'),
   searchInput: cn(menuSearchClasses.input, 'rounded-none py-0'),
   /** The list scrolls in a ScrollArea, like a Combobox's: its edges fade as rows pass under them. */

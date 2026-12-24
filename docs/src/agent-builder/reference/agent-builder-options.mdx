@@ -25,7 +25,7 @@ new MastraEditor({
         memory: { observationalMemory: true },
         models: {
           allowed: [
-            { provider: 'openai', modelId: '__AI_SDK_OPENAI_MODEL_BASE__' },
+            { provider: 'openai', modelId: '__AI_SDK_OPENAI_MODEL__' },
             { provider: 'anthropic', modelId: '__AI_SDK_ANTHROPIC_MODEL_SONNET__' },
           ],
         },
@@ -120,7 +120,7 @@ new MastraEditor({
             name: 'agent.browser',
             type: 'boolean',
             description:
-              'Show the browser tab. Resolves to true only when a valid browser provider is registered on `MastraEditor.browsers`; otherwise it is downgraded to false and a warning is logged.',
+              'Show the browser tab. Resolves to true only when a valid browser provider is registered on `MastraEditor.browsers`; otherwise it is downgraded to false. A warning is logged only when `agent.browser` is explicitly set to true.',
             isOptional: true,
             defaultValue: 'true (conditional)',
           },

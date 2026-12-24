@@ -143,19 +143,19 @@ export function asBindParameters(binds: Record<string, unknown>): BindParameters
   return binds as BindParameters;
 }
 
-export function jsonBind(value: unknown): oracledb.BindParameter {
+export function jsonBind(value: unknown, replacer?: (key: string, value: any) => unknown): oracledb.BindParameter {
   // Bind JSON as text and let the SERVER encode the OSON image. Images encoded
   // client-side by the node-oracledb thin driver (DB_TYPE_JSON) carry header
   // flags (HASH_ID_UINT8 | TINY_NODES_STAT) that Oracle's own JDBC parser does
   // not implement, so DBeaver/DataGrip/SQL Developer fail to render the rows
   // with UnsupportedOperationException in OsonHeader. The column type stays
   // native JSON; only the text->OSON encoding moves server-side.
-  return { type: oracledb.DB_TYPE_VARCHAR, val: jsonBindText(value ?? null) };
+  return { type: oracledb.DB_TYPE_VARCHAR, val: jsonBindText(value ?? null, replacer) };
 }
 
-export function jsonBindText(value: unknown): string | null {
+export function jsonBindText(value: unknown, replacer?: (key: string, value: any) => unknown): string | null {
   if (value === undefined || value === null) return null;
-  return sanitizeJsonString(safeJsonStringify(value));
+  return sanitizeJsonString(safeJsonStringify(value, replacer));
 }
 
 export function nullableJsonBind(value: unknown): oracledb.BindParameter | null {
@@ -174,7 +174,7 @@ export function safeJsonValue(value: unknown): unknown {
   return JSON.parse(sanitizeJsonString(safeJsonStringify(value))) as unknown;
 }
 
-export function safeJsonStringify(value: unknown): string {
+export function safeJsonStringify(value: unknown, replacer?: (key: string, value: any) => unknown): string {
   const ancestors = new Set<object>();
 
   const sanitize = (candidate: unknown): unknown => {
@@ -219,7 +219,7 @@ export function safeJsonStringify(value: unknown): string {
     }
   };
 
-  return JSON.stringify(sanitize(value)) ?? 'null';
+  return JSON.stringify(sanitize(value), replacer) ?? 'null';
 }
 
 export function sanitizeJsonString(jsonString: string): string {

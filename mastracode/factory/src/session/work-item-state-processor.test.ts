@@ -11,8 +11,13 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../boards/index.js';
+import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import { ProjectBoardCache } from '../boards/project-boards.js';
+import { reportedReviewWorkBoard } from '../boards/test-utils.js';
 import { workSeedWithSelfReview } from '../boards/work-migrations.js';
+import { REVIEW_CHANGE_REQUEST_TOOL } from '../boards/work.js';
+import { REVIEW_EXIT_OUTCOMES } from '../review-verdict.js';
+import { recordPhaseOutcome } from '../rules/outcome-writer.js';
 import { createFactoryOutcomeTools } from '../rules/tools.js';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../storage/test-utils.js';
 import { FactoryWorkItemStateProcessor } from './work-item-state-processor.js';
@@ -410,7 +415,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       if (backend === 'libsql') onTestFinished(() => storage.close());
       const { workItems, projects } = await createFactoryStorageForTests(storage);
       const project = await projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Acme' } });
-      const { item } = await workItems.prepareRunStart({
+      const { item, binding } = await workItems.prepareRunStart({
         orgId: 'org-1',
         userId: 'user-1',
         factoryProjectId: project.id,
@@ -436,7 +441,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       const processor = new FactoryWorkItemStateProcessor({ storage: workItems, boards: createBoardRegistry() });
       const context = requestContext(project.id);
       const signal = await processor.computeStateSignal(stateArgs(context));
-      return { item, contents: signal!.contents, cacheKey: signal!.cacheKey, processor, workItems, context };
+      return { item, binding, contents: signal!.contents, cacheKey: signal!.cacheKey, processor, workItems, context };
     }
 
     const pullRequest23029: ExternalWorkItemSource = {
@@ -605,7 +610,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       const tools = await createFactoryOutcomeTools({
         requestContext: card.context,
         storage: card.workItems,
-        boards: createBoardRegistry(),
+        // A review phase that ends with factory_report_outcome; Work's own Review ends with its review.
+        boards: new Map([['work', reportedReviewWorkBoard]]),
       });
       const reportTool = tools.factory_report_outcome as unknown as {
         execute: (input: unknown, context: unknown) => Promise<unknown>;
@@ -679,6 +685,55 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       expect(reRequested?.contents).toContain('This is a new review pass.');
       expect(reRequested?.contents).toContain('read the newest comments and reviews on the change request');
       expect(await after([], reRequested?.cacheKey)).toBeUndefined();
+    });
+
+    it('tells the reviewer its pass is complete once the review it published ended the phase', async () => {
+      const card = await githubCard({ pullRequestHeadSha: NEW });
+      // Work's Review ends with the review it publishes: Factory records the outcome from that call.
+      const work = createBoardRegistry().get('work')!;
+      const approve = phaseOutcomes(work, 'pr-review').find(outcome => outcome.key === REVIEW_EXIT_OUTCOMES.approve)!;
+      await recordPhaseOutcome({
+        storage: card.workItems,
+        binding: card.binding,
+        item: (await card.workItems.get({ orgId: 'org-1', id: card.item.id }))!,
+        board: work,
+        stage: 'pr-review',
+        outcome: approve,
+        reason: 'Looks good.',
+        headSha: NEW,
+        exit: { tool: REVIEW_CHANGE_REQUEST_TOOL, toolCallId: 'review-1' },
+      });
+
+      const resend = (steps: unknown[]) =>
+        card.processor.computeStateSignal(
+          stateArgs(card.context, {
+            steps,
+            lastSnapshot: { metadata: { state: { cacheKey: card.cacheKey } } },
+            contextWindow: { hasSnapshot: true },
+          }),
+        );
+      const call = { type: 'tool-call', toolCallId: 'review-1', toolName: REVIEW_CHANGE_REQUEST_TOOL };
+      const result = {
+        type: 'tool-result',
+        toolCallId: 'review-1',
+        toolName: REVIEW_CHANGE_REQUEST_TOOL,
+        output: { type: 'json', value: { factoryExit: 'outcome', outcome: 'approve', reason: 'Looks good.' } },
+      };
+      const sameRun = await resend([{ content: [call, result], toolCalls: [call], toolResults: [result] }]);
+      expect(sameRun?.contents).toContain(`Your outcome for this review pass is reported: "Approved" on \`${NEW}\`.`);
+      expect(sameRun?.contents).not.toContain('new review pass');
+      // A step can arrive without its tool results; the call alone still marks the pass complete.
+      expect((await resend([{ content: [call], toolCalls: [call], toolResults: [] }]))?.contents).toContain(
+        'Your outcome for this review pass is reported',
+      );
+
+      // Another call of the review tool, such as a comment with no verdict, reported nothing.
+      const comment = { ...call, toolCallId: 'comment-1' };
+      expect((await resend([{ content: [comment], toolCalls: [comment], toolResults: [] }]))?.contents).toContain(
+        'This is a new review pass.',
+      );
+      // A later run is a new pass on the same head.
+      expect((await resend([]))?.contents).toContain('This is a new review pass.');
     });
 
     it('keeps malformed head metadata out of the review guidance', async () => {

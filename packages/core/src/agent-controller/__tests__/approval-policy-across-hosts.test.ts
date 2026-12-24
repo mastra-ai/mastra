@@ -380,6 +380,298 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('adopts a later Auto-approve off from another host after switching onto its thread with an unsaved on', async () => {
+    const env = setup(engine);
+    try {
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onB.thread.requireId();
+      // A changes Auto-approve before it has a thread, so the change has never been saved.
+      const onA = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      await onA.state.set({ yolo: false });
+      await onA.state.set({ yolo: true });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.thread.switch({ threadId });
+
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      // A's next save doesn't bring back its older on as newest.
+      await onA.state.set({ smartEditing: false });
+      const restarted = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a later Auto-approve off from another host that landed while this host created a thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A's new thread waits to be saved; meanwhile B turns Auto-approve on, A picks it up, then B turns it off.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return write(input);
+      });
+      let created: Promise<unknown> | undefined;
+      try {
+        created = onA.thread.create();
+        await writing;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        await onB.state.set({ yolo: true });
+        await onA.thread.refreshSessionPreferences();
+        expect(onA.state.get().yolo).toBe(true);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        await onB.state.set({ yolo: false });
+      } finally {
+        release();
+        await created;
+        slow.mockRestore();
+      }
+
+      // Creating the thread didn't save the on A picked up as newer than B's off.
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a newer stored value it already saw when an older one arrives late after a failed save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      const memory = (await env.storage.getStore('memory'))!;
+      // A turns Auto-approve off, but the save fails.
+      const failing = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: false }).catch(() => undefined);
+      } finally {
+        failing.mockRestore();
+      }
+      expect(onA.state.get().yolo).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: true });
+
+      const list = memory.listThreads.bind(memory);
+      let read!: () => void;
+      const hasRead = new Promise<void>(resolve => (read = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A's first refresh reads B's on, then waits before applying it; a second refresh sees B's later off.
+      const slow = vi.spyOn(memory, 'listThreads').mockImplementationOnce(async input => {
+        const result = await list(input);
+        read();
+        await released;
+        return result;
+      });
+      let late: Promise<void> | undefined;
+      try {
+        late = onA.thread.refreshSessionPreferences();
+        await hasRead;
+        await new Promise(resolve => setTimeout(resolve, 5));
+        await onB.state.set({ yolo: false });
+        await onA.thread.refreshSessionPreferences();
+      } finally {
+        release();
+        await late;
+        slow.mockRestore();
+      }
+
+      expect(onA.state.get().yolo).toBe(false);
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps the latest failed attempt time when retries of a failed change fail out of order', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const first = onA.thread.requireId();
+      const second = (await onA.thread.create()).id;
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId: first });
+      const memory = (await env.storage.getStore('memory'))!;
+      // A turns Auto-approve off, but the save fails.
+      const failing = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: false }).catch(() => undefined);
+      } finally {
+        failing.mockRestore();
+      }
+
+      const base = Date.now() + 60_000;
+      let now = base;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // Two retries of A's off fail; the one stamped first fails last.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementation(async input => {
+        if (input.thread.id === first) {
+          entered();
+          await released;
+        }
+        throw new Error('storage down');
+      });
+      let early: Promise<void> | undefined;
+      try {
+        early = onA.thread.saveSessionPreferences({ threadId: first }).catch(() => undefined);
+        await writing;
+        now = base + 10;
+        await onA.thread.saveSessionPreferences({ threadId: second }).catch(() => undefined);
+      } finally {
+        release();
+        await early;
+        slow.mockRestore();
+      }
+      // B turns Auto-approve on at a time between A's two attempts, so the later attempt still wins.
+      try {
+        now = base + 5;
+        await onB.state.set({ yolo: true });
+      } finally {
+        clock.mockRestore();
+      }
+
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.state.get().yolo).toBe(false);
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves a thinking level changed while creating its first thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      // An unsaved preference makes creation look up the session's newest save first.
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const list = memory.listThreads.bind(memory);
+      let entered!: () => void;
+      const looking = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // Creation first restores the session's saved preferences, then looks up the newest save.
+      const slow = vi
+        .spyOn(memory, 'listThreads')
+        .mockImplementationOnce(list)
+        .mockImplementationOnce(async input => {
+          entered();
+          await released;
+          return list(input);
+        });
+      let created: Promise<{ id: string }> | undefined;
+      try {
+        created = onA.thread.create();
+        await looking;
+        await onA.state.set({ thinkingLevel: 'high' } as Partial<State>);
+      } finally {
+        release();
+        await created;
+        slow.mockRestore();
+      }
+
+      const thread = await created!;
+      const metadata = (await memory.getThreadById({ threadId: thread.id }))?.metadata;
+      expect(metadata?.thinkingLevel).toBe('high');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('adopts a value saved elsewhere after clearing its own preferences', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      // An unset value can't be saved, so it doesn't hold off a value saved elsewhere.
+      await onA.state.set({ yolo: undefined, smartEditing: undefined });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: false });
+
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.state.get().yolo).toBe(false);
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves Auto-approve off set from unset before its first thread as newer than an earlier on', async () => {
+    const env = setup(engine);
+    try {
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.state.set({ yolo: false });
+      await onB.state.set({ yolo: true });
+      const onA = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      // With no thread yet, A clears Auto-approve and then turns it off, after B turned it on.
+      await onA.state.set({ yolo: undefined });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.state.set({ yolo: false });
+      const created = await onA.thread.create();
+
+      // A tie would leave the restored value to thread order; A's off must be strictly newer.
+      const memory = (await env.storage.getStore('memory'))!;
+      const yoloAt = async (threadId: string) => {
+        const metadata = (await memory.getThreadById({ threadId }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(k => k.startsWith('sessionPreferences_'))!;
+        return metadata[key] as { yolo: unknown; savedAts: Record<string, number> };
+      };
+      const saved = await yoloAt(created.id);
+      expect(saved.yolo).toBe(false);
+      expect(saved.savedAts.yolo).toBeGreaterThan((await yoloAt(onB.thread.getId()!)).savedAts.yolo!);
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('saves preferences on a branch thread', async () => {
     const env = setup(engine);
     try {
@@ -416,6 +708,422 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       }
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off when a host with a clock behind turns it off on another thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      expect(onB.thread.requireId()).not.toBe(onA.thread.requireId());
+      // A's clock runs ahead and B's behind, so without ordering across threads B's later save looks older.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      try {
+        await onA.state.set({ yolo: false });
+        await onA.state.set({ yolo: true });
+        clock.mockReturnValue(1);
+        await onB.state.set({ yolo: false });
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await env.callTool(onB)).toBe('asked');
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps its own Auto-approve off when its save failed and another thread has it on', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onA.state.set({ yolo: true });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ smartEditing: false });
+      await onB.state.set({ yolo: true });
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: false }).catch(() => undefined);
+      } finally {
+        write.mockRestore();
+      }
+
+      // The unsaved change stays on this host until a save of it succeeds.
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a value saved during a refresh that already picked an older one', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const read = memory.getThreadById.bind(memory);
+      let reading!: () => void;
+      const paused = new Promise<void>(resolve => (reading = resolve));
+      let resume!: () => void;
+      const resumed = new Promise<void>(resolve => (resume = resolve));
+      // The refresh has picked B's Auto-approve on and waits on the run thread's row.
+      const slow = vi.spyOn(memory, 'getThreadById').mockImplementationOnce(async input => {
+        reading();
+        await resumed;
+        return read(input);
+      });
+      try {
+        const refresh = onA.thread.refreshSessionPreferences();
+        await paused;
+        // Meanwhile A saves its Auto-approve off directly, as thread creation's catch-up save does.
+        const save = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        resume();
+        await Promise.all([refresh, save]);
+      } finally {
+        slow.mockRestore();
+      }
+
+      expect(onA.state.get().yolo).toBe(false);
+      expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps its own Auto-approve off while saving it, even when another value is stored', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A's catch-up save of Auto-approve off is in flight while a turn-start refresh reads B's on.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return write(input);
+      });
+      let catchUp: Promise<void> | undefined;
+      try {
+        catchUp = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        await writing;
+        await onA.thread.refreshSessionPreferences();
+        expect(onA.state.get().yolo).toBe(false);
+        // A tool call while the write is still blocked asks. (A full turn would wait on this thread's
+        // blocked metadata queue, so check the decision the turn's approval check makes.)
+        expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
+        release();
+        await catchUp;
+      } finally {
+        release();
+        await catchUp?.catch(() => undefined);
+        slow.mockRestore();
+      }
+
+      // A's save landed after B's, so it is the newest and the next turn takes it.
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves the later Auto-approve change when a direct save overlaps it', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const list = memory.listThreads.bind(memory);
+      let entered!: () => void;
+      const looking = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // The direct save's lookup of the session's threads finishes only after the later change is saved,
+      // as when thread creation's catch-up save races a setting change.
+      const lookup = vi.spyOn(memory, 'listThreads').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return list(input);
+      });
+      let direct: Promise<void> | undefined;
+      try {
+        direct = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        await looking;
+        await onA.state.set({ yolo: true });
+        release();
+        await direct;
+      } finally {
+        release();
+        await direct?.catch(() => undefined);
+        lookup.mockRestore();
+      }
+
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(true);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves a later change on the next thread when an earlier save of the setting landed first', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // An earlier write holds A's thread, so a direct save holding Auto-approve on builds its write
+      // only after A turns it off. That direct save lands; the save of A turning it off fails.
+      const slow = vi
+        .spyOn(memory, 'saveThread')
+        .mockImplementationOnce(async input => {
+          entered();
+          await released;
+          return write(input);
+        })
+        .mockImplementationOnce(write)
+        .mockRejectedValueOnce(new Error('storage down'));
+      // A save captures its values right before it queues its write here, so this marks the capture.
+      const setSettingsOn = onA.thread.setSettingsOn.bind(onA.thread);
+      let directQueued!: () => void;
+      const directCaptured = new Promise<void>(resolve => (directQueued = resolve));
+      let turnOffQueued!: () => void;
+      const turnOffCaptured = new Promise<void>(resolve => (turnOffQueued = resolve));
+      const pending: Promise<unknown>[] = [];
+      try {
+        pending.push(onA.thread.saveSessionPreferences({ threadId }));
+        await writing;
+        const queue = vi
+          .spyOn(onA.thread, 'setSettingsOn')
+          .mockImplementationOnce(args => {
+            const run = setSettingsOn(args);
+            directQueued();
+            return run;
+          })
+          .mockImplementationOnce(args => {
+            const run = setSettingsOn(args);
+            turnOffQueued();
+            return run;
+          });
+        pending.push(onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] }));
+        await directCaptured;
+        pending.push(onA.state.set({ yolo: false }).catch(() => undefined));
+        await turnOffCaptured;
+        queue.mockRestore();
+        release();
+        await Promise.all(pending);
+      } finally {
+        release();
+        await Promise.allSettled(pending);
+        slow.mockRestore();
+      }
+      expect(onA.state.get().yolo).toBe(false);
+
+      // The off change is still unsaved, so the next thread saves it as newest.
+      const created = await onA.thread.create();
+      const yoloSavedAt = async (id: string) => {
+        const metadata = (await memory.getThreadById({ threadId: id }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(name => name.startsWith('sessionPreferences_'))!;
+        return (metadata[key] as { savedAts: Record<string, number> }).savedAts.yolo!;
+      };
+      expect(await yoloSavedAt(created.id)).toBeGreaterThan(await yoloSavedAt(threadId));
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a later change unsaved when an older save completes after a newer one cleared the setting', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const first = onA.thread.requireId();
+      await onA.state.set({ yolo: true });
+      const second = (await onA.thread.create()).id;
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      let blocked = false;
+      let secondWrites = 0;
+      // A's save to its first thread waits; on its second thread one save lands, then the next fails.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementation(async input => {
+        if (input.thread.id === first && !blocked) {
+          blocked = true;
+          entered();
+          await released;
+        }
+        if (input.thread.id === second && secondWrites++ === 1) throw new Error('storage down');
+        return write(input);
+      });
+      let older: Promise<void> | undefined;
+      try {
+        older = onA.thread.saveSessionPreferences({ threadId: first, changedKeys: ['yolo'] });
+        await writing;
+        await onA.thread.saveSessionPreferences({ threadId: second, changedKeys: ['yolo'] });
+        await onA.state.set({ yolo: false }).catch(() => undefined);
+        release();
+        await older;
+      } finally {
+        release();
+        await older?.catch(() => undefined);
+        slow.mockRestore();
+      }
+      expect(onA.state.get().yolo).toBe(false);
+
+      // The failed off change is still unsaved, so the next thread saves it as newest.
+      const created = await onA.thread.create();
+      const yoloSavedAt = async (id: string) => {
+        const metadata = (await memory.getThreadById({ threadId: id }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(name => name.startsWith('sessionPreferences_'))!;
+        return (metadata[key] as { savedAts: Record<string, number> }).savedAts.yolo!;
+      };
+      expect(await yoloSavedAt(created.id)).toBeGreaterThan(
+        Math.max(await yoloSavedAt(first), await yoloSavedAt(second)),
+      );
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('adopts a later Auto-approve off from another host after its own on failed to save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: true });
+      } finally {
+        write.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: true });
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      // The failed on is no longer A's to save, so A's next save keeps Auto-approve off.
+      await onA.state.set({ smartEditing: false });
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('adopts a later Auto-approve off from another host after reading its thread failed during its own save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const read = vi.spyOn(memory, 'getThreadById').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: true });
+      } finally {
+        read.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: true });
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('lets a later Auto-approve on from another host win over its failed off, even when it retries the save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      const memory = (await env.storage.getStore('memory'))!;
+      const failed = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await expect(onA.state.set({ yolo: false })).rejects.toThrow('could not be saved');
+      } finally {
+        failed.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: false });
+      await onB.state.set({ yolo: true });
+
+      const read = memory.getThreadById.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A retries its failed off; while that write waits to read the thread, before building its
+      // snapshot, a refresh adopts B's later on.
+      const slow = vi.spyOn(memory, 'getThreadById').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return read(input);
+      });
+      let retry: Promise<void> | undefined;
+      try {
+        retry = onA.thread.saveSessionPreferences({ threadId });
+        await writing;
+        await onA.thread.refreshSessionPreferences();
+        expect(onA.state.get().yolo).toBe(true);
+        release();
+        await retry;
+      } finally {
+        release();
+        await retry?.catch(() => undefined);
+        slow.mockRestore();
+      }
+      // The retry didn't save the failed off as newest, so a restart agrees with the live session.
+      expect(await env.callTool(onA)).toBe('ran');
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(true);
     } finally {
       await env.stop();
     }
@@ -494,6 +1202,45 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host stops allowing the tool, even when a local save protects a preference mid-refresh', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      await onA.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.state.set({ smartEditing: false });
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
+
+      // A local save of Smart editing starts after A's refresh picked B's values, before they apply.
+      const state = onA.state as unknown as {
+        adoptSaved: (updates: () => Promise<object>, ...rest: unknown[]) => Promise<boolean>;
+      };
+      const adopt = state.adoptSaved.bind(state);
+      const spy = vi.spyOn(state, 'adoptSaved').mockImplementationOnce((updates, ...rest) =>
+        adopt(
+          async () => {
+            const picked = await updates();
+            onA.thread.markPreferencesUnsaved(['smartEditing']);
+            return picked;
+          },
+          ...rest,
+        ),
+      );
+      try {
+        await onA.thread.refreshSessionPreferences();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(onA.permissions.getRules().tools.lookup).toBe('ask');
+      expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
     } finally {
       await env.stop();
     }

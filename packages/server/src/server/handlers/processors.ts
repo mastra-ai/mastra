@@ -473,6 +473,7 @@ export const EXECUTE_PROCESSOR_ROUTE = createRoute({
         messages: messageList.get.all.db(),
         messageList,
         state: {},
+        durableState: {},
       };
 
       try {

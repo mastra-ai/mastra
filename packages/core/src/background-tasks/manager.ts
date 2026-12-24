@@ -1,6 +1,6 @@
-import type { Mastra } from '..';
 import type { PubSub } from '../events/pubsub';
 import type { Event, EventCallback } from '../events/types';
+import type { Mastra } from '../index';
 import type {
   BackgroundTask,
   BackgroundTaskManagerConfig,
@@ -16,6 +16,7 @@ import type {
   BackgroundTaskEvent,
   UpdateBackgroundTaskOptions,
 } from './types';
+import { BackgroundTaskWaitAbortedError } from './wait-aborted-error';
 import {
   BACKGROUND_TASK_WORKFLOW_ID,
   RUN_ATTEMPT_STEP_PATH,
@@ -908,7 +909,7 @@ export class BackgroundTaskManager {
 
   /**
    * Returns a promise that resolves when the next task from the given set
-   * reaches a terminal state.
+   * reaches a terminal state, or a state `settlesOn` accepts.
    */
   async waitForNextTask(
     taskIds: string[],
@@ -917,13 +918,15 @@ export class BackgroundTaskManager {
       onProgress?: (elapsedMs: number) => void;
       progressIntervalMs?: number;
       abortSignal?: AbortSignal;
+      settlesOn?: (task: BackgroundTask) => boolean;
     },
   ): Promise<BackgroundTask> {
     const storage = await this.getStorage();
+    const settled = (task: BackgroundTask) => isTerminalStatus(task.status) || options?.settlesOn?.(task) === true;
 
     for (const id of taskIds) {
       const task = await storage.getTask(id);
-      if (task && isTerminalStatus(task.status)) {
+      if (task && settled(task)) {
         return task;
       }
     }
@@ -942,7 +945,7 @@ export class BackgroundTaskManager {
       };
       const handleAbort = () => {
         cleanup();
-        reject(options?.abortSignal?.reason ?? new Error('Background task wait aborted'));
+        reject(options?.abortSignal?.reason ?? new BackgroundTaskWaitAbortedError());
       };
 
       if (options?.abortSignal?.aborted) {
@@ -967,7 +970,7 @@ export class BackgroundTaskManager {
       pollInterval = setInterval(async () => {
         for (const id of taskIds) {
           const task = await storage.getTask(id);
-          if (task && isTerminalStatus(task.status)) {
+          if (task && settled(task)) {
             cleanup();
             resolve(task);
             return;
@@ -1008,6 +1011,8 @@ export class BackgroundTaskManager {
     abortSignal?: AbortSignal;
     includeExisting?: boolean;
     allResources?: boolean;
+    /** Called once the live subscription is in place (or failed). Events published before this are not delivered. */
+    onSubscribed?: () => void;
   }): ReadableStream<Record<string, unknown>> {
     const manager = this;
     const pubsub = this.pubsub;
@@ -1020,6 +1025,7 @@ export class BackgroundTaskManager {
       taskId,
       includeExisting = true,
       allResources = false,
+      onSubscribed,
     } = options ?? {};
     const matchesResource = (taskResourceId: string | null | undefined) => {
       if (resourceId !== undefined) return taskResourceId === resourceId;
@@ -1048,6 +1054,11 @@ export class BackgroundTaskManager {
 
     return new ReadableStream({
       async start(controller) {
+        // Tasks whose state a live event replaced while the snapshot read was
+        // pending; their snapshot row may be older, so it must not follow.
+        // Progress output does not replace state, so it is not recorded.
+        const liveTaskIds = new Set<string>();
+        let snapshotPending = includeExisting;
         // 1. Subscribe to live events first (so we don't miss anything between snapshot and subscribe)
         const handler = async (event: Event) => {
           const status = EVENT_STATUS_MAP[event.type];
@@ -1059,6 +1070,7 @@ export class BackgroundTaskManager {
           if (threadId && data.threadId !== threadId) return;
           if (!matchesResource(data.resourceId)) return;
           if (taskId && data.taskId !== taskId) return;
+          if (snapshotPending && event.type !== 'task.output') liveTaskIds.add(data.taskId);
 
           const payload: Record<string, unknown> = {
             taskId: data.taskId,
@@ -1108,7 +1120,14 @@ export class BackgroundTaskManager {
           }
         };
 
-        await pubsub.subscribe(TOPIC_RESULT, handler);
+        // Live events only: tasks that already exist come from the `includeExisting` snapshot. A
+        // retaining transport (Redis Streams) would otherwise replay an earlier run's completion
+        // into this stream and trigger an extra continuation turn.
+        try {
+          await pubsub.subscribe(TOPIC_RESULT, handler, { startFrom: 'latest' });
+        } finally {
+          onSubscribed?.();
+        }
 
         const close = () => {
           void pubsub.unsubscribe(TOPIC_RESULT, handler);
@@ -1126,56 +1145,58 @@ export class BackgroundTaskManager {
 
         // 2. Emit snapshot of existing in-flight tasks (running + suspended).
         if (!includeExisting) return;
+        const snapshotChunk = (task: BackgroundTask) => {
+          const base = {
+            taskId: task.id,
+            toolName: task.toolName,
+            toolCallId: task.toolCallId,
+            agentId: task.agentId,
+            runId: task.runId,
+            args: task.args,
+          };
+          return task.status === 'suspended'
+            ? {
+                type: 'background-task-suspended',
+                payload: { ...base, suspendPayload: task.suspendPayload, suspendedAt: task.suspendedAt },
+              }
+            : { type: 'background-task-running', payload: { ...base, startedAt: task.startedAt } };
+        };
         try {
           const storage = await manager.getStorage();
-          if (taskId) {
-            const task = await storage.getTask(taskId);
-            if (task && task.status === 'running' && matchesResource(task.resourceId)) {
-              controller.enqueue({
-                type: 'background-task-running',
-                payload: {
-                  taskId: task.id,
-                  toolName: task.toolName,
-                  toolCallId: task.toolCallId,
-                  agentId: task.agentId,
-                  runId: task.runId,
-                  startedAt: task.startedAt,
-                  args: task.args,
-                },
-              });
-            }
-          } else {
-            const { tasks: existing } = await storage.listTasks({
-              agentId,
-              runId,
-              threadId,
-              resourceId,
-              status: ['running'],
-            });
+          const existing = taskId
+            ? [await storage.getTask(taskId)].filter(
+                (task): task is BackgroundTask =>
+                  !!task &&
+                  (task.status === 'running' || task.status === 'suspended') &&
+                  (!agentId || task.agentId === agentId) &&
+                  (!runId || task.runId === runId) &&
+                  (!threadId || task.threadId === threadId),
+              )
+            : (
+                await storage.listTasks({
+                  agentId,
+                  runId,
+                  threadId,
+                  resourceId,
+                  status: ['running', 'suspended'],
+                })
+              ).tasks;
 
-            for (const task of existing) {
-              if (abortSignal?.aborted) break;
-              if (!matchesResource(task.resourceId)) continue;
-              try {
-                controller.enqueue({
-                  type: 'background-task-running',
-                  payload: {
-                    taskId: task.id,
-                    toolName: task.toolName,
-                    toolCallId: task.toolCallId,
-                    agentId: task.agentId,
-                    runId: task.runId,
-                    startedAt: task.startedAt,
-                    args: task.args,
-                  },
-                });
-              } catch {
-                break;
-              }
+          for (const task of existing) {
+            if (abortSignal?.aborted) break;
+            if (!matchesResource(task.resourceId)) continue;
+            if (liveTaskIds.has(task.id)) continue;
+            try {
+              controller.enqueue(snapshotChunk(task));
+            } catch {
+              break;
             }
           }
         } catch {
           // Storage not available — continue with live events only
+        } finally {
+          snapshotPending = false;
+          liveTaskIds.clear();
         }
       },
     });
@@ -1592,13 +1613,29 @@ export class BackgroundTaskManager {
     // heartbeat may renew its lease between the read above and this write.
     const pinnedHere = task.status === 'pending' && task.ownerId === this.workerId;
 
-    // A broker redelivery only counts against the retry budget when a previous
-    // delivery actually started execution (the task was marked `running`, e.g.
-    // the worker crashed mid-run). A dispatch declined cleanly during shutdown
-    // leaves the task `pending`, so the worker that picks up the redelivery
-    // still gets the full retry budget.
-    // Never lower the stored count: crash recovery may already have spent retries this message's delivery count doesn't know about.
-    const retryCount = task.status === 'running' ? Math.max(task.retryCount, deliveryAttempt - 1) : task.retryCount;
+    // Count retries from the task row, not the message's delivery count:
+    // deliveries refused above on a live lease raise that count without
+    // running anything. As in stale recovery (`#reclaimLapsedRunning`), taking
+    // over a running task whose owner is still set means its worker died
+    // mid-run, which spends a retry; a clean shutdown clears the owner to hand
+    // the task back, which costs nothing. A pending task's earlier delivery
+    // was declined before it started, so it keeps its count too.
+    const handedBack = !task.ownerId && task.maxRetries > 0;
+    const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
+    const retryCount = takesOverCrashedRun ? task.retryCount + 1 : task.retryCount;
+    if (takesOverCrashedRun && retryCount > task.maxRetries) {
+      // The task's worker died mid-run and it has no retries left. Fail it, as
+      // stale recovery does for a lapsed `running` row (`#reclaimLapsedRunning`),
+      // instead of running it again because the broker handed its dispatch to
+      // another worker. Without this, a task that kills its worker is re-run
+      // on every takeover.
+      await this.#failTerminated(storage, taskId, {
+        expectedStatus: 'running',
+        expectedOwnerId: task.ownerId ?? null,
+        expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+      });
+      return true;
+    }
     // Claim execution ownership with an expiring lease. The compare-and-set on
     // the previously observed owner/lease fences concurrent dispatchers: when
     // two workers race for the same pending task, only the first claim wins and
@@ -2379,14 +2416,21 @@ export class BackgroundTaskManager {
 
   /**
    * Called when a lease renewal loses its compare-and-set. Renewal normally
-   * fails because the task left `running` (it completed, failed or suspended),
-   * which needs no action. Two cases still have a local executor to stop:
+   * fails because this worker's own run finished (it completed, failed or
+   * suspended), which needs no action. Three cases still have a local executor
+   * to stop:
    * - The task was *cancelled*, possibly by another process whose `task.cancel`
    *   event never reached this one. The local run is aborted the same way a
    *   local `cancel()` aborts it, so it settles as cancelled.
    * - The task is *still running under a different owner*: another worker has
    *   taken it over. Its fenced terminal writes would be rejected anyway;
    *   aborting just stops the wasted run.
+   * - The task *ended while this run was still going*: another worker failed
+   *   it after this owner's lease lapsed (a takeover or stale recovery with no
+   *   retries left), or completed it after taking it over. The run's result
+   *   can no longer be saved, so it is stopped. This worker's own runs drop
+   *   their controller before writing a terminal status, so a live controller
+   *   here means the task was ended elsewhere.
    */
   async #abortSupersededRun(taskId: string): Promise<void> {
     try {
@@ -2400,8 +2444,10 @@ export class BackgroundTaskManager {
         this.deregisterTaskContext(taskId);
         return;
       }
-      if (current?.status !== 'running') return;
-      if (current.ownerId === this.workerId || !current.ownerId) return;
+      const endedElsewhere =
+        current?.status === 'failed' || current?.status === 'completed' || current?.status === 'timed_out';
+      const runningElsewhere = current?.status === 'running' && !!current.ownerId && current.ownerId !== this.workerId;
+      if (!endedElsewhere && !runningElsewhere) return;
       const controller = this.activeAbortControllers.get(taskId);
       if (!controller) return;
       controller.abort(new Error(TASK_OWNERSHIP_LOST_MESSAGE));

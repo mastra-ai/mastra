@@ -3,7 +3,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { loose } from '../../routes/route.js';
 import type { RouteAuth } from '../../routes/route.js';
 import type { StateSigner } from '../../state-signing.js';
-import type { ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
+import type { ChannelAccountLinkKey, ChannelIdentityStorage } from '../../storage/domains/channel-identity/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 
 /**
@@ -66,13 +66,55 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
 }
 
 /**
+ * The Slack message a Connect card turned away, carried through the connect
+ * flow so it can run once the sender is connected. Unsigned on purpose: the
+ * replay only runs when the message's author is the Slack account that just
+ * connected (see `replayTurnedAwayMention`), so a forged reference can at
+ * most re-run the connecting user's own message.
+ */
+export interface SlackReplayRef {
+  threadId: string;
+  messageId: string;
+}
+
+const MAX_REPLAY_REF_LENGTH = 200;
+
+function readReplayRef(threadId: string | undefined, messageId: string | undefined): SlackReplayRef | null {
+  if (!threadId || !messageId) return null;
+  if (threadId.length > MAX_REPLAY_REF_LENGTH || messageId.length > MAX_REPLAY_REF_LENGTH) return null;
+  return { threadId, messageId };
+}
+
+function replayQuery(ref: SlackReplayRef): string {
+  return new URLSearchParams({ thread: ref.threadId, message: ref.messageId }).toString();
+}
+
+function parseReplayState(value: string | undefined): SlackReplayRef | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<SlackReplayRef>;
+    return typeof parsed.threadId === 'string' && typeof parsed.messageId === 'string'
+      ? readReplayRef(parsed.threadId, parsed.messageId)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Link from a Connect card to the connect flow, naming the message to run afterwards. */
+export function slackConnectUrl(publicUrl: string, replay?: SlackReplayRef): string {
+  return `${publicUrl}/connect/slack${replay ? `?${replayQuery(replay)}` : ''}`;
+}
+
+/**
  * Slack account-linking routes.
  *
  * A link is only ever written by the OIDC flow below, where Slack itself
  * asserts the `(team, user)` pair in the id_token — so the web user has to
  * actually control the Slack account they bind. `/connect/slack` is just the
- * Slack-side entry point: it carries no identity and writes nothing, it only
- * sends the visitor to Connections, where the flow starts.
+ * Slack-side entry point: it carries no identity and writes nothing. It sends
+ * the visitor to Connections, or, when a Connect card names the message it
+ * turned away, straight into the flow so that message runs once they connect.
  */
 export function createSlackConnectRoutes(deps: {
   auth: RouteAuth;
@@ -86,8 +128,14 @@ export function createSlackConnectRoutes(deps: {
    * default-factory PATCH route rejects and connect sets no default.
    */
   projects?: FactoryProjectsStorage;
+  /**
+   * Called once a Slack identity is linked from a Connect card, after its
+   * default factory is set, to run the message that card turned away. Not
+   * awaited: the redirect back to the web app doesn't wait for the run.
+   */
+  onAccountLinked?: (key: ChannelAccountLinkKey, replay: SlackReplayRef) => Promise<void>;
 }): ApiRoute[] {
-  const { auth, accountLinks, tenantStateSigner, oidc, projects } = deps;
+  const { auth, accountLinks, tenantStateSigner, oidc, projects, onAccountLinked } = deps;
   const oidcEnabled = Boolean(oidc && tenantStateSigner);
   const uiOrigin = oidc?.uiOrigin?.replace(/\/$/, '') ?? '';
 
@@ -115,7 +163,14 @@ export function createSlackConnectRoutes(deps: {
       // No auth: nothing here reads a tenant or writes a link. The SPA route
       // this lands on requires a session and bounces through login itself.
       requiresAuth: false,
-      handler: async c => c.redirect(`${uiOrigin}/settings/connections`),
+      handler: async c => {
+        // A Connect card names the message it turned away; send the visitor
+        // straight into the OIDC flow so that message can run once they are
+        // connected. Anything else lands on Connections.
+        const replay = readReplayRef(c.req.query('thread'), c.req.query('message'));
+        if (oidcEnabled && replay) return c.redirect(`/connect/slack/oidc/start?${replayQuery(replay)}`);
+        return c.redirect(`${uiOrigin}/settings/connections`);
+      },
     }),
     // Web-initiated connect: "Sign in with Slack" (OIDC). The only route that
     // writes a link, because it is the only one that proves the signed-in web
@@ -128,9 +183,14 @@ export function createSlackConnectRoutes(deps: {
         if (!oidcEnabled) return c.redirect(`${uiOrigin}/?slack=error`);
 
         const factoryProjectId = c.req.query('factoryId')?.trim() || undefined;
-        const startPath = factoryProjectId
-          ? `/connect/slack/oidc/start?factoryId=${encodeURIComponent(factoryProjectId)}`
-          : '/connect/slack/oidc/start';
+        const replay = readReplayRef(c.req.query('thread'), c.req.query('message'));
+        const startQuery = [
+          factoryProjectId ? `factoryId=${encodeURIComponent(factoryProjectId)}` : '',
+          replay ? replayQuery(replay) : '',
+        ]
+          .filter(Boolean)
+          .join('&');
+        const startPath = `/connect/slack/oidc/start${startQuery ? `?${startQuery}` : ''}`;
 
         await auth.ensureUser(loose(c));
         const tenant = auth.tenant(loose(c));
@@ -146,7 +206,10 @@ export function createSlackConnectRoutes(deps: {
           client_id: oidc!.clientId,
           // Personal accounts have no org; the signer requires a string, so an
           // empty org round-trips and is mapped back to undefined on save.
-          state: tenantStateSigner!.sign(tenant.orgId ?? '', tenant.userId, { factoryProjectId }),
+          state: tenantStateSigner!.sign(tenant.orgId ?? '', tenant.userId, {
+            factoryProjectId,
+            replay: replay ? JSON.stringify(replay) : undefined,
+          }),
           redirect_uri: `${oidc!.redirectBaseUrl.replace(/\/$/, '')}${OIDC_CALLBACK_PATH}`,
         });
         return c.redirect(`${SLACK_AUTHORIZE_URL}?${params.toString()}`);
@@ -245,6 +308,13 @@ export function createSlackConnectRoutes(deps: {
           } catch {
             // Leave the default unset; the user can still pick one in settings.
           }
+        }
+
+        const replay = parseReplayState(tenant.replay);
+        if (onAccountLinked && replay) {
+          void onAccountLinked({ platform: 'slack', externalTeamId: teamId, externalUserId: slackUserId }, replay).catch(
+            error => console.warn('[slack] Could not pick up the message sent before connecting:', error),
+          );
         }
 
         const successPath = tenant.factoryProjectId

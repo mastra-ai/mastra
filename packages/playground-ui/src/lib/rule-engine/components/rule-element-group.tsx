@@ -52,6 +52,7 @@ export function RuleElementGroup({
           />
           <ElementRuleRow
             itemSchema={itemSchema}
+            itemOptions={items?.enum}
             // Items of unknown type, or objects without properties, are compared as strings so the condition can be edited.
             itemType={itemType === undefined || itemType === 'object' ? 'string' : itemType}
             rule={condition}
@@ -78,18 +79,21 @@ export function RuleElementGroup({
 
 function ElementRuleRow({
   itemSchema,
+  itemOptions,
   itemType,
   rule,
   onChange,
   onRemove,
 }: {
   itemSchema: JsonSchema | undefined;
+  itemOptions: unknown[] | undefined;
   itemType: string | undefined;
   rule: Rule;
   onChange: (rule: Rule) => void;
   onRemove: () => void;
 }) {
-  const fieldType = itemSchema ? getFieldOptionAtPath(itemSchema, rule.field)?.type : itemType;
+  const field = itemSchema ? getFieldOptionAtPath(itemSchema, rule.field) : undefined;
+  const fieldType = itemSchema ? field?.type : itemType;
   const isPrimitive = fieldType !== undefined && PRIMITIVE_TYPES.has(fieldType);
   const isArray = fieldType === 'array';
   const showValueInput =
@@ -134,6 +138,7 @@ function ElementRuleRow({
                 onChange={value => onChange({ ...rule, value })}
                 operator={rule.operator}
                 fieldType={fieldType}
+                options={itemSchema ? field?.enum : itemOptions}
               />
             )}
           </>

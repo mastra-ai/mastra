@@ -2,6 +2,7 @@
   "attachment": [
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash:1017",
+    "deepseek-v4.1-flash:1214",
     "gemma4:31b",
     "glm-5.3-flash",
     "glm-5.4",
@@ -17,7 +18,8 @@
     "minimax-m3.1-flash",
     "mistral-large-3:675b",
     "mistral-large-4",
-    "muse-spark-open"
+    "muse-spark-open",
+    "nemotron-3.5-super"
   ],
   "temperature": [
     "beam",
@@ -25,6 +27,7 @@
     "deepseek-v4-pro:0813",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash:1017",
+    "deepseek-v4.1-flash:1214",
     "gemma4:31b",
     "glm-5.2",
     "glm-5.3",
@@ -45,21 +48,25 @@
     "muse-spark-open",
     "nemotron-3-nano:30b",
     "nemotron-3-super",
-    "nemotron-3-ultra"
+    "nemotron-3-ultra",
+    "nemotron-3.5-super"
   ],
   "reasoning": {
-    "nemotron-3-super": [
+    "nemotron-3-nano:30b": [
       {
         "type": "toggle"
       }
     ],
-    "mistral-large-4": [
+    "hy4": [
       {
         "type": "effort",
         "values": ["none", "high"]
       }
     ],
-    "glm-5.4": [
+    "deepseek-v4.1-flash:1214": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -70,18 +77,46 @@
         "type": "toggle"
       }
     ],
-    "mimo-v2.6-pro": [
+    "beam": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "glm-5.2": [
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "gpt-oss:20b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "deepseek-v4-pro:0813": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "ergo": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "kimi-k3.1-pro": [
@@ -93,20 +128,10 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "minimax-m3.1-flash": [
+    "gpt-oss:120b": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "mimo-v2.6-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "kimi-k2.7-code": [
-      {
-        "type": "toggle"
+        "values": ["low", "medium", "high"]
       }
     ],
     "glm-5.3-flash": [
@@ -115,12 +140,65 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "nemotron-3-nano:30b": [
+    "minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "glm-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "inkling-2-small": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "muse-spark-open": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "mimo-v2.6-flash": [
       {
         "type": "toggle"
       }
     ],
-    "gemma4:31b": [
+    "glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "kimi-k2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nemotron-3.5-super": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["medium"]
+      }
+    ],
+    "kimi-k2.7-code": [
       {
         "type": "toggle"
       }
@@ -134,45 +212,6 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "ergo": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "deepseek-v4-pro:0813": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "gpt-oss:120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "beam": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "deepseek-v4.1-flash": [
       {
         "type": "toggle"
@@ -182,28 +221,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-pro": [
-      {
-        "type": "toggle"
-      },
+    "mistral-large-4": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "gpt-oss:20b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "high"]
       }
     ],
     "deepseek-v4.1-flash:1017": [
@@ -215,27 +236,28 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "inkling-2-small": [
+    "mimo-v2.6-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "gemma4:31b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k3": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k2.6": [
+    "nemotron-3-super": [
       {
         "type": "toggle"
-      }
-    ],
-    "muse-spark-open": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
       }
     ]
   }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { DashboardScope, OnDashboardDrilldown } from '../lib/definition';
+import type { DashboardScope, OnDashboardDrilldown, OnDashboardRangeSelect } from '../lib/definition';
 import type { DashboardEnvironment } from '../lib/gate';
 import { preparedGate } from '../lib/plan-widget';
 import type { ReadyPreparedWidget } from '../lib/plan-widget';
@@ -25,6 +25,13 @@ export type StatelessWidgetProps = {
   sessionExpired?: ReactNode;
   scope: DashboardScope;
   onDrilldown?: OnDashboardDrilldown;
+  /**
+   * Lets the user drag across two or more buckets of a chart over time (timeseries, scores) to pick
+   * that time span, e.g. to narrow the page's range to it, as the Traces histogram does. Called on
+   * release with the span from the first bucket's start to the last one's end, inside the page's
+   * window. A click on one bucket stays a drilldown. No drag without it; KPIs and tables ignore it.
+   */
+  onRangeSelect?: OnDashboardRangeSelect;
   expand?: DashboardExpand;
   dragHandle?: MetricsCardDragHandleProps;
   /**

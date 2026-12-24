@@ -8,8 +8,8 @@ import {
   SourceIcon,
   PullRequestStatusIcon,
   outboundArrowClass,
-} from '..';
-import type { SessionChangeRequest } from '..';
+} from '../index';
+import type { SessionChangeRequest } from '../index';
 import { Button } from '@/ds/components/Button';
 
 import { Txt } from '@/ds/components/Txt';

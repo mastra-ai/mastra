@@ -1,7 +1,8 @@
 import {
   generateOpenAPIDocument,
   convertCustomRoutesToOpenAPIPaths,
-  SERVER_ROUTES,
+  getServerRoutes,
+  shareRepeatedSchemas,
 } from '@mastra/server/server-adapter';
 import type { MastraServer } from './index';
 
@@ -91,7 +92,7 @@ export function getMastraOpenAPIDoc(
   }
 
   // Generate complete OpenAPI spec from Mastra's route definitions
-  const openApiSpec = generateOpenAPIDocument(SERVER_ROUTES, {
+  const openApiSpec = generateOpenAPIDocument(getServerRoutes((server as any).mastra), {
     title: options?.title || 'Mastra API',
     version: options?.version || '1.0.0',
     description: options?.description || 'Mastra Server API',
@@ -108,22 +109,23 @@ export function getMastraOpenAPIDoc(
     openApiSpec.paths = { ...openApiSpec.paths, ...customPaths };
   }
 
-  let paths = openApiSpec.paths || {};
-
   // Apply prefix transformation if configured
   const prefix = (server as any).prefix;
   if (prefix && prefix !== '/') {
-    const prefixedPaths: Record<string, any> = {};
-    for (const [path, pathItem] of Object.entries(paths)) {
+    const prefixedPaths: Record<string, any> = Object.create(null);
+    for (const [path, pathItem] of Object.entries(openApiSpec.paths ?? {})) {
       // Combine prefix with path, ensuring no double slashes
       const prefixedPath = `${prefix}${path}`.replace(/\/+/g, '/');
       prefixedPaths[prefixedPath] = pathItem;
     }
-    paths = prefixedPaths;
+    openApiSpec.paths = prefixedPaths;
   }
 
+  // Last, so refs that name a final path are recognized.
+  shareRepeatedSchemas(openApiSpec);
+
   const result = {
-    paths,
+    paths: openApiSpec.paths ?? {},
     components: openApiSpec.components,
     info: openApiSpec.info,
   };

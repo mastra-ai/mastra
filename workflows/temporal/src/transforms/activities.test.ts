@@ -285,4 +285,32 @@ describe('activity transform', () => {
       /executeTemporalStep\(args, \{[\s\S]*\.\.\.withRequestContext\(params, args\),[\s\S]*mastra[\s\S]*\}\)/,
     );
   });
+
+  it('builds an entry that re-exports its Mastra instance under another name', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'temporal-activities-aliased-reexport-'));
+    await writeFile(
+      path.join(directory, 'app.mjs'),
+      `
+        import { createStep, createWorkflow } from '@mastra/core/workflows';
+        const fetchWeather = createStep({ id: 'fetch-weather', execute: async () => ({ ok: true }) });
+        const weatherWorkflow = createWorkflow({ id: 'weather-workflow' }).then(fetchWeather).commit();
+        export const app = { workflows: { weatherWorkflow } };
+      `,
+    );
+    const entryPath = path.join(directory, 'index.mjs');
+    await writeFile(
+      entryPath,
+      `
+        import { createStep } from '@mastra/core/workflows';
+        export { app as mastra } from './app.mjs';
+        export const sendReport = createStep({ id: 'send-report', execute: async () => ({ ok: true }) });
+      `,
+    );
+
+    const { outputPath } = await buildTemporalActivitiesModule(entryPath, directory, 'activities.mjs');
+    const output = stripInlineSourceMap(await readFile(outputPath, 'utf-8'));
+
+    expect(output).toContain('sendReport');
+    expect(output).not.toContain('__getTemporalMastra');
+  });
 });

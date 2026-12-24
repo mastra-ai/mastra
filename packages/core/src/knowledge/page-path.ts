@@ -1,6 +1,16 @@
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeReadScope } from '../storage/domains/knowledge/pages';
+
+/**
+ * Why a new page key can't be used: a `|` in it would read as the start of a label in a `[[ref]]`
+ * path. Pages saved with one before keep it. A page name may hold `|`; a link escapes it as `\|`.
+ * Undefined when the key can be used.
+ */
+export function knowledgePageKeySeparatorProblem(key: string): string | undefined {
+  if (!key.includes('|')) return undefined;
+  return `Knowledge page key "${key}" must not contain "|"; a [[link]] reads the text after "|" as its label.`;
+}
 
 /**
  * A reversible page key for a source ID: `/`, `#`, `%`, `:` and `~` become `~` and two hex digits,
@@ -17,16 +27,20 @@ export function knowledgeImportKey(sourceId: string): string {
  * link to, or more levels than a page may sit below its scope. Null when it can. Shared by the
  * importer sink and the `knowledge_page` tool, so both refuse the same paths.
  */
-export function knowledgePagePathProblem(path: string[], targetDepth: number): string | null {
+export function knowledgePagePathProblem(
+  path: string[],
+  targetDepth: number,
+  limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
+): string | null {
   if (path.length === 0) return 'path must have at least one segment';
   if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
   if (path.some(segment => segment.includes('\n'))) return 'path segments must not contain a newline';
   // The encoded key, which can be three times the segment.
-  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
-    return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
+  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH)) {
+    return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_SEGMENT_LENGTH} characters`;
   }
-  if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
-    return `path would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below the scope`;
+  if (targetDepth + path.length > limit) {
+    return `path would sit more than ${limit} levels below the scope`;
   }
   return null;
 }

@@ -7,7 +7,10 @@ import { SpanType } from '../../../observability/types/tracing';
 import type { AnySpan, WorkspaceActionAttributes } from '../../../observability/types/tracing';
 import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
+import { SandboxError } from '../../sandbox/errors';
+import { LocalSandbox } from '../../sandbox/local-sandbox';
 import { Workspace } from '../../workspace';
+import { executeCommandTool } from '../execute-command';
 import { indexContentTool } from '../index-content';
 import { searchTool } from '../search';
 import { createWorkspaceTools } from '../tools';
@@ -433,5 +436,75 @@ describe('workspace tool tracing integration', () => {
     expect(childSpans).toHaveLength(1);
     expect(childSpans[0]!.errored).toBe(true);
     expect(childSpans[0]!.errorAttributes?.success).toBe(false);
+  });
+});
+
+describe('execute_command span', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-tracing-exec-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('records why a command that hit its limit stopped', async () => {
+    const workspace = new Workspace({ sandbox: new LocalSandbox({ workingDirectory: tempDir, isolation: 'none' }) });
+    const { mockParentSpan, childSpans } = createMockSpan();
+
+    await executeCommandTool.execute!({ command: 'sleep 5', timeout: 1, cwd: null }, {
+      workspace,
+      tracing: { currentSpan: mockParentSpan },
+    } as any);
+
+    expect(childSpans[0]!.endOutput).toMatchObject({
+      exitCode: 124,
+      killed: true,
+      timedOut: true,
+      reason: 'timed_out',
+    });
+    expect(childSpans[0]!.errored).toBe(false);
+  });
+
+  it('records a command that exited non-zero without a failure reason', async () => {
+    const workspace = new Workspace({ sandbox: new LocalSandbox({ workingDirectory: tempDir, isolation: 'none' }) });
+    const { mockParentSpan, childSpans } = createMockSpan();
+
+    await executeCommandTool.execute!({ command: 'exit 3', timeout: 10, cwd: null }, {
+      workspace,
+      tracing: { currentSpan: mockParentSpan },
+    } as any);
+
+    expect(childSpans[0]!.endOutput).toMatchObject({ exitCode: 3 });
+    expect(childSpans[0]!.endOutput).not.toHaveProperty('reason');
+  });
+
+  it('marks the span as errored with the error and reason when the sandbox fails', async () => {
+    const workspace = new Workspace({
+      sandbox: {
+        id: 'test-sandbox',
+        name: 'test-sandbox',
+        provider: 'test',
+        status: 'running' as const,
+        executeCommand: async () => {
+          throw new SandboxError('the sandbox did not answer', 'SANDBOX_UNRESPONSIVE');
+        },
+      },
+    });
+    const { mockParentSpan, childSpans } = createMockSpan();
+    const childSpanCalls = (mockParentSpan.createChildSpan as any).mock;
+
+    await executeCommandTool.execute!({ command: 'echo ok', timeout: null, cwd: null }, {
+      workspace,
+      tracing: { currentSpan: mockParentSpan },
+    } as any);
+
+    const child = childSpanCalls.results[0].value;
+    expect(child.update).toHaveBeenCalledWith({ output: { exitCode: -1, reason: 'sandbox_unresponsive' } });
+    expect(childSpans[0]!.errored).toBe(true);
+    expect((childSpans[0]!.errorObj as Error).message).toBe('the sandbox did not answer');
+    expect(childSpans[0]!.errorAttributes).toMatchObject({ success: false });
   });
 });

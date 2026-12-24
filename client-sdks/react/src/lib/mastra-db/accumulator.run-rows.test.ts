@@ -66,6 +66,28 @@ const states = (row: MastraDBMessage | undefined) =>
     .map(part => (part as { state?: string }).state);
 
 describe('live rows match stored rows', () => {
+  it.each([
+    ['pending', [pending('u2', 'Also this')]],
+    ['delivered', [pending('u2', 'Also this'), userMessage('u2', 'Also this')]],
+  ])('keeps a failure on its run when a mid-step message is %s (#34053)', (_state, message) => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...text('t1', 'Before. '),
+      ...message,
+      c('error', { payload: { error: 'timed out' } }),
+    ]);
+    expect(rows.map(row => row.role)).toEqual(['assistant', 'assistant', 'user']);
+    expect(rows[0]!.id).toBe('a1');
+    expect(rows[1]!.content.metadata?.status).toBe('error');
+    expect(rows[2]!.id).toBe('u2');
+  });
+
+  it('adds a failure at the end when its run has no reply yet', () => {
+    const rows = run([pending('u2', 'Hello'), c('error', { payload: { error: 'timed out' } })]);
+    expect(rows.map(row => row.role)).toEqual(['user', 'assistant']);
+  });
+
   it('keeps the rest of a step on the open reply after a mid-step user message', () => {
     const rows = run([
       start('a1'),
@@ -248,5 +270,67 @@ describe('live rows match stored rows', () => {
     ]);
     expect(shape(rows)).toEqual(['assistant:a1', 'signal:s1']);
     expect(partTypes(rows[0])).toEqual(expect.arrayContaining(['data-spec']));
+  });
+});
+
+describe('model call retries', () => {
+  const contents = (rows: MastraDBMessage[]) =>
+    rows.map(row =>
+      row.content.parts.flatMap(part =>
+        part.type === 'text' ? [part.text] : part.type === 'step-start' ? [] : [part.type],
+      ),
+    );
+  const toolCall = (toolCallId: string) => c('tool-call', { payload: { toolCallId, toolName: 'lookup', args: {} } });
+
+  it('drops the text of a failed attempt when its retry starts', () => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...text('t1', 'Apple\nBanana\nOr'),
+      stepStart('a1'),
+      ...text('t2', 'Apple\nBanana\nOrange'),
+    ]);
+    expect(contents(rows)).toEqual([['Apple\nBanana\nOrange']]);
+  });
+
+  it('drops the reasoning streamed before the failed text', () => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...reasoning('r1', 'Hmm'),
+      ...text('t1', 'App'),
+      stepStart('a1'),
+      ...reasoning('r2', 'Hmm'),
+      ...text('t2', 'Apple'),
+    ]);
+    expect(contents(rows)).toEqual([['reasoning', 'Apple']]);
+  });
+
+  it('keeps finished steps, even when the provider reuses the text id', () => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...text('t1', 'First.'),
+      stepFinish(),
+      stepStart('a1'),
+      ...text('t1', 'Sec'),
+      stepStart('a1'),
+      ...text('t1', 'Second.'),
+    ]);
+    expect(contents(rows)).toEqual([['First.', 'Second.']]);
+  });
+
+  it('keeps text before a tool call whose step never finished', () => {
+    const rows = run([
+      start('a1'),
+      stepStart('a1'),
+      ...text('t1', 'Let me check.'),
+      toolCall('call-1'),
+      stepStart('a1'),
+      ...text('t2', 'Don'),
+      stepStart('a1'),
+      ...text('t3', 'Done.'),
+    ]);
+    expect(contents(rows)).toEqual([['Let me check.', 'tool-invocation', 'Done.']]);
   });
 });

@@ -40,7 +40,7 @@ export const microsoftPowerpointAgent = new Agent({
   name: 'Microsoft PowerPoint agent',
   instructions:
     'You help people find, create, copy, and move presentations, read and update their content, and share them in Microsoft PowerPoint.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['microsoft-powerpoint'] }),
 })
 ```

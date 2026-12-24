@@ -27,9 +27,8 @@ import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { timeout } from 'hono/timeout';
-import { describeRoute } from 'hono-openapi';
-import type { DescribeRouteOptions } from 'hono-openapi';
 import { escapeStudioHtmlValue, injectStudioHtmlConfig, normalizeStudioBase } from '../build/utils';
+import { describeRoute } from './describe-route';
 import { agentLearningProxyHandler } from './handlers/agent-learning';
 import {
   closeRefreshStreams,
@@ -373,8 +372,8 @@ export async function createHonoServer(
   const a2aTaskStore = new InMemoryTaskStore();
   const routes = server?.apiRoutes;
 
-  // Pre-process routes: bake hono-openapi describeRoute into route middleware
-  // so the adapter handles it as normal middleware without needing to know about hono-openapi
+  // Pre-process routes: bake describeRoute (OpenAPI metadata) into route middleware
+  // so the adapter handles it as normal middleware
   const processedRoutes: ApiRoute[] | undefined = routes?.map(route => {
     if (isSchemaApiRoute(route)) {
       return route;
@@ -388,10 +387,7 @@ export async function createHonoServer(
         : [];
       return {
         ...route,
-        middleware: [
-          describeRoute(route.openapi as unknown as DescribeRouteOptions) as unknown as ApiRouteMiddleware,
-          ...existingMiddleware,
-        ],
+        middleware: [describeRoute(route.openapi) as unknown as ApiRouteMiddleware, ...existingMiddleware],
       };
     }
     return route;
@@ -450,14 +446,15 @@ export async function createHonoServer(
     for (const m of serverMiddleware) {
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      app.use(m.path, skipIfFrameworkPublic(m.handler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      app.use(m.path, m.runOnPublicRoutes ? m.handler : skipIfFrameworkPublic(m.handler));
     }
   }
 
   // Browser stream WebSocket setup - MUST be before CORS middleware
   // to avoid "can't modify immutable headers" error on WebSocket upgrade
-  // This is async because it dynamically imports @hono/node-ws to avoid
+  // This is async because it dynamically imports ws to avoid
   // bundling ws into user code. Returns null if ws is not available.
   //
   // Only an explicitly configured origin is enforced on the WebSocket upgrade;
@@ -509,7 +506,7 @@ export async function createHonoServer(
         });
 
   // Fallback session probe when browser streaming isn't available
-  // (ws / @hono/node-ws not installed, disabled by deployer, or serverless environment).
+  // (ws not installed, disabled by deployer, or serverless environment).
   // Lets the client decide not to open a WS instead of failing the upgrade.
   if (!browserStreamSetup) {
     app.get(`${apiPrefix}/agents/:agentId/browser/session`, c =>
@@ -587,6 +584,7 @@ export async function createHonoServer(
         return {
           path: '*',
           handler: middleware,
+          runOnPublicRoutes: false,
         };
       }
 
@@ -596,8 +594,10 @@ export async function createHonoServer(
     for (const middleware of middlewares) {
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      app.use(middleware.path, skipIfFrameworkPublic(middleware.handler as unknown as HonoMiddlewareHandler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      const handler = middleware.handler as unknown as HonoMiddlewareHandler;
+      app.use(middleware.path, middleware.runOnPublicRoutes ? handler : skipIfFrameworkPublic(handler));
     }
   }
 
@@ -912,7 +912,7 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
   );
 
   // Enable WebSocket support for browser streaming (if available)
-  // MUST be called after serve() returns per @hono/node-ws requirements
+  // MUST be called after serve() returns so the upgrade listener attaches to the running server
   injectWebSocket?.(server);
 
   // Backwards compatibility for projects running a newer deployer/CLI with an older @mastra/core.

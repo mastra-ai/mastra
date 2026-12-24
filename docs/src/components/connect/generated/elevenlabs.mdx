@@ -21,7 +21,7 @@ export const elevenlabsAgent = new Agent({
   name: 'ElevenLabs agent',
   instructions:
     'You help people convert text to speech, transcribe audio and video, clone voices, compose music, manage conversational AI agents, voices and voice settings, and pronunciation dictionaries, and read and delete history items, dubbing projects, conversations, and knowledge-base documents in ElevenLabs.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['elevenlabs'] }),
 })
 ```

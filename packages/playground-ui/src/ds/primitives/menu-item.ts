@@ -90,7 +90,7 @@ export const menuLabelClass =
 
 export const menuLabelInsetClass = menuItemInsetClass;
 
-export const menuSeparatorClass = 'mx-2 my-1 h-px bg-separator';
+export const menuSeparatorClass = 'mx-2 my-1 h-px bg-separator last:hidden';
 
 export const menuShortcutClass = 'ml-auto pl-4 text-caption tracking-normal text-muted-foreground tabular-nums';
 

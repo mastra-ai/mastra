@@ -82,6 +82,9 @@ function appendClickhouseMessageMetadataFilter(
   return nextQuery;
 }
 
+// Each window binds 4 parameters, and ClickHouse accepts 1,000 per request by default.
+const INCLUDE_WINDOWS_PER_QUERY = 100;
+
 export class MemoryStorageClickhouse extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   protected client: ClickHouseClient;
@@ -280,9 +283,9 @@ export class MemoryStorageClickhouse extends MemoryStorage {
       // Step 1: Get paginated messages from the thread(s) first (without excluding included ones)
       // Build thread condition for single or multiple threads
       const threadCondition =
-        threadIds.length === 1
-          ? `thread_id = {threadId0:String}`
-          : `thread_id IN (${threadIds.map((_, i) => `{threadId${i}:String}`).join(', ')})`;
+        threadIds.length === 1 ? `thread_id = {threadId0:String}` : `thread_id IN {threadIds:Array(String)}`;
+      // One array parameter: ClickHouse caps the number of parameters in a request.
+      const threadParams = threadIds.length === 1 ? { threadId0: threadIds[0] } : { threadIds };
 
       let dataQuery = `
         SELECT 
@@ -296,10 +299,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
         FROM ${TABLE_MESSAGES}
         WHERE ${threadCondition}
       `;
-      const dataParams: any = {};
-      threadIds.forEach((tid, i) => {
-        dataParams[`threadId${i}`] = tid;
-      });
+      const dataParams: any = { ...threadParams };
 
       if (resourceId) {
         dataQuery += ` AND resourceId = {resourceId:String}`;
@@ -376,10 +376,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
 
       // Get total count
       let countQuery = `SELECT count() as total FROM ${TABLE_MESSAGES} WHERE ${threadCondition}`;
-      const countParams: any = {};
-      threadIds.forEach((tid, i) => {
-        countParams[`threadId${i}`] = tid;
-      });
+      const countParams: any = { ...threadParams };
 
       if (resourceId) {
         countQuery += ` AND resourceId = {resourceId:String}`;
@@ -541,89 +538,59 @@ export class MemoryStorageClickhouse extends MemoryStorage {
     );
     const resourceCondition = resourceId ? ` AND "resourceId" = {var_resource:String}` : '';
 
-    // Phase 2: Build cursor-based subqueries using materialized constants from Phase 1.
-    // Uses createdAt range + LIMIT instead of ROW_NUMBER() windowing to avoid full thread scans.
-    const unionQueries: string[] = [];
-    const params: Record<string, any> = {};
-    let paramIdx = 1;
-
-    for (const inc of include) {
-      const { id, withPreviousMessages = 0, withNextMessages = 0 } = inc;
+    // Phase 2: Build cursor-based subqueries for the messages around each target.
+    // Uses a (createdAt, id) cursor + LIMIT instead of ROW_NUMBER() windowing to avoid full thread scans.
+    // The id breaks ties between messages saved in the same millisecond.
+    const windows = include.flatMap(({ id, withPreviousMessages = 0, withNextMessages = 0 }) => {
       const target = targetMap.get(id);
-      if (!target) continue;
+      if (!target) return [];
+      return [
+        { id, target, limit: withPreviousMessages, op: '<', direction: 'DESC' },
+        { id, target, limit: withNextMessages, op: '>', direction: 'ASC' },
+      ].filter(window => window.limit > 0);
+    });
 
-      // Fetch the target message itself plus previous messages.
-      const threadParam = `var_thread_${paramIdx}`;
-      const createdAtParam = `var_createdAt_${paramIdx}`;
-      const limitParam = `var_limit_${paramIdx}`;
-      unionQueries.push(`
+    const included = new Map<string, MastraDBMessage>(scopedTargetDocs.map(msg => [msg.id, msg]));
+
+    for (let start = 0; start < windows.length; start += INCLUDE_WINDOWS_PER_QUERY) {
+      const params: Record<string, any> = resourceId ? { var_resource: resourceId } : {};
+      const unionQueries = windows
+        .slice(start, start + INCLUDE_WINDOWS_PER_QUERY)
+        .map(({ id, target, limit, op, direction }, i) => {
+          params[`var_thread_${i}`] = target.threadId;
+          params[`var_createdAt_${i}`] = target.createdAt;
+          params[`var_id_${i}`] = id;
+          params[`var_limit_${i}`] = limit;
+          const createdAt = `parseDateTime64BestEffort({var_createdAt_${i}:String}, 3)`;
+          return `
         SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId"
         FROM "${TABLE_MESSAGES}"
-        WHERE thread_id = {${threadParam}:String}
-          AND createdAt <= parseDateTime64BestEffort({${createdAtParam}:String}, 3)${resourceCondition}
-        ORDER BY createdAt DESC, id DESC
-        LIMIT {${limitParam}:Int64}
-      `);
-      params[threadParam] = target.threadId;
-      params[createdAtParam] = target.createdAt;
-      params[limitParam] = withPreviousMessages + 1;
-      paramIdx++;
+        WHERE thread_id = {var_thread_${i}:String}
+          AND (createdAt ${op} ${createdAt} OR (createdAt = ${createdAt} AND id ${op} {var_id_${i}:String}))${resourceCondition}
+        ORDER BY createdAt ${direction}, id ${direction}
+        LIMIT {var_limit_${i}:Int64}
+      `;
+        });
 
-      // Fetch messages after the target (only if requested)
-      if (withNextMessages > 0) {
-        const threadParam2 = `var_thread_${paramIdx}`;
-        const createdAtParam2 = `var_createdAt_${paramIdx}`;
-        const limitParam2 = `var_limit_${paramIdx}`;
-        unionQueries.push(`
-          SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId"
-          FROM "${TABLE_MESSAGES}"
-          WHERE thread_id = {${threadParam2}:String}
-            AND createdAt > parseDateTime64BestEffort({${createdAtParam2}:String}, 3)${resourceCondition}
-          ORDER BY createdAt ASC, id ASC
-          LIMIT {${limitParam2}:Int64}
-        `);
-        params[threadParam2] = target.threadId;
-        params[createdAtParam2] = target.createdAt;
-        params[limitParam2] = withNextMessages;
-        paramIdx++;
+      const result = await this.client.query({
+        // ClickHouse applies ORDER BY/LIMIT to individual UNION ALL members.
+        query: unionQueries.join(' UNION ALL '),
+        query_params: params,
+        clickhouse_settings: {
+          date_time_input_format: 'best_effort',
+          date_time_output_format: 'iso',
+          use_client_time_zone: 1,
+          output_format_json_quote_64bit_integers: 0,
+        },
+      });
+
+      const rows = await result.json();
+      for (const row of transformRows<MastraDBMessage>(rows.data)) {
+        if (!included.has(row.id)) included.set(row.id, row);
       }
     }
 
-    if (unionQueries.length === 0) return [];
-
-    if (resourceId) {
-      params.var_resource = resourceId;
-    }
-
-    // ClickHouse applies ORDER BY/LIMIT to individual UNION ALL members,
-    // so wrap in a subquery to sort the combined result.
-    let finalQuery: string;
-    if (unionQueries.length === 1) {
-      finalQuery = unionQueries[0]!;
-    } else {
-      finalQuery = `SELECT * FROM (${unionQueries.join(' UNION ALL ')}) ORDER BY "createdAt" ASC, id ASC`;
-    }
-
-    const includeResult = await this.client.query({
-      query: finalQuery,
-      query_params: params,
-      clickhouse_settings: {
-        date_time_input_format: 'best_effort',
-        date_time_output_format: 'iso',
-        use_client_time_zone: 1,
-        output_format_json_quote_64bit_integers: 0,
-      },
-    });
-
-    const includeRows = await includeResult.json();
-
-    // Deduplicate results (messages may appear in multiple context windows)
-    const seen = new Set<string>();
-    return transformRows<MastraDBMessage>(includeRows.data).filter(row => {
-      if (seen.has(row.id)) return false;
-      seen.add(row.id);
-      return true;
-    });
+    return [...included.values()];
   }
 
   async saveMessages(args: { messages: MastraDBMessage[] }): Promise<{ messages: MastraDBMessage[] }> {
@@ -1191,11 +1158,16 @@ export class MemoryStorageClickhouse extends MemoryStorage {
 
     try {
       const messageIds = messages.map(m => m.id);
+      const updatesById = new Map<string, (typeof messages)[number]>();
+      for (const message of messages) {
+        if (!updatesById.has(message.id)) updatesById.set(message.id, message);
+      }
 
-      // Get existing messages
+      // Get existing messages. One Array(String) parameter: one parameter per ID
+      // exceeds ClickHouse's HTTP form field limit on large batches.
       const existingResult = await this.client.query({
-        query: `SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId" FROM ${TABLE_MESSAGES} WHERE id IN (${messageIds.map((_, i) => `{id_${i}:String}`).join(',')})`,
-        query_params: messageIds.reduce((acc, m, i) => ({ ...acc, [`id_${i}`]: m }), {}),
+        query: `SELECT id, content, role, type, "createdAt", thread_id AS "threadId", "resourceId" FROM ${TABLE_MESSAGES} WHERE id IN {messageIds:Array(String)}`,
+        query_params: { messageIds },
         clickhouse_settings: {
           date_time_input_format: 'best_effort',
           date_time_output_format: 'iso',
@@ -1230,7 +1202,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
       const writtenContent = new Map<string, string>();
 
       for (const existingMessage of parsedExistingMessages) {
-        const updatePayload = messages.find(m => m.id === existingMessage.id);
+        const updatePayload = updatesById.get(existingMessage.id);
         if (!updatePayload) continue;
 
         const { id, ...fieldsToUpdate } = updatePayload;
@@ -1335,7 +1307,7 @@ export class MemoryStorageClickhouse extends MemoryStorage {
       }
 
       for (const existingMessage of parsedExistingMessages) {
-        const updatePayload = messages.find(m => m.id === existingMessage.id);
+        const updatePayload = updatesById.get(existingMessage.id);
         if (!updatePayload) continue;
 
         const { id, ...fieldsToUpdate } = updatePayload;

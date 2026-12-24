@@ -5,7 +5,7 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 
-import type { User } from '../..';
+import type { User } from '../../index';
 
 /**
  * Enterprise user type with additional metadata.

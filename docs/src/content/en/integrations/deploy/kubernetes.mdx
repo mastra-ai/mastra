@@ -79,20 +79,18 @@ The `cache` is what makes resumable streams work across pods. A reconnecting cli
 
 A plain [`Agent`](/docs/agents/overview) keeps its stream and approval state in one pod's memory, so those don't survive a request landing on another pod. A [durable agent](/docs/harness/durable-agents) runs the agentic loop inside a workflow and persists its state, so any pod can observe or resume the same run.
 
-Wrap the agent with `createDurableAgent()`:
+Set `durable.executionEngine` on the agent:
 
 ```typescript title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
-import { createDurableAgent } from '@mastra/core/agent/durable'
 
-const agent = new Agent({
+export const durableAssistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
+  durable: { executionEngine: 'default' },
 })
-
-export const durableAssistant = createDurableAgent({ agent })
 ```
 
 Register the durable agent with the `Mastra` instance above. Its run state now lives in Postgres and its events flow through Redis, so the run is reachable from every pod.

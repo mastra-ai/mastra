@@ -85,7 +85,7 @@ export function SettingsPanel() {
             resourceId={resourceId}
           />
         ),
-        tools: <ConnectToolsSection />,
+        tools: <ConnectToolsSection factoryId={factoryId} />,
         skills: factoryId && <FactorySkillsSection factoryId={factoryId} />,
         debug: <DebugSection />,
         behavior: (

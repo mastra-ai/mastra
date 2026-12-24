@@ -41,6 +41,10 @@ export function stripAnsi(text: string): string {
  *
  * `{ error: string }` results (e.g. substituted by a blocking `beforeToolCall`
  * hook) are tagged as `{ type: 'error-text', value }` so the model sees the reason.
+ *
+ * Any other value (e.g. a structured object returned by a blocking hook) returns
+ * `undefined`, so the raw result goes through the default JSON tool-result mapping
+ * instead of reaching the prompt as an untyped output.
  */
 export function sandboxToModelOutput(output: unknown): unknown {
   if (typeof output === 'string') {
@@ -52,7 +56,7 @@ export function sandboxToModelOutput(output: unknown): unknown {
   if (typeof output === 'object' && output !== null && typeof (output as { error?: unknown }).error === 'string') {
     return { type: 'error-text', value: (output as { error: string }).error };
   }
-  return output;
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------

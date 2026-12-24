@@ -144,7 +144,8 @@ function closeServer(server: net.Server): Promise<void> {
 /**
  * Max number of times a local subscriber callback may be redelivered after a
  * nack. MUST be >= the consumer-side retry budget
- * (`WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS`) — otherwise the transport
+ * (`WorkflowEventProcessor.DEFAULT_MAX_DELIVERY_ATTEMPTS`, which applies
+ * because this transport reports no `maxDeliveryAttempts`) — otherwise the transport
  * gives up before the consumer can exhaust its budget and surface the terminal
  * failure, which would leave the run silently hung.
  *

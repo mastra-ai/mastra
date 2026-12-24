@@ -7,7 +7,7 @@ description: "Browse Crusoe model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/crusoe.svg" alt="Crusoe logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Crusoe
 
-Access 17 Crusoe models through Mastra's model router. Authentication is handled automatically using the `CRUSOE_API_KEY` environment variable.
+Access 18 Crusoe models through Mastra's model router. Authentication is handled automatically using the `CRUSOE_API_KEY` environment variable.
 
 Learn more in the [Crusoe documentation](https://docs.crusoe.ai/serverless-inference/overview/index.html).
 
@@ -53,6 +53,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.29,
+    "outputCost": 1.2
+  },
+  {
+    "model": "crusoe/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
     "maxOutput": 384000,
     "inputCost": 0.29,
     "outputCost": 1.2

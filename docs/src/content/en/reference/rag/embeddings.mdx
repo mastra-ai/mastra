@@ -26,7 +26,7 @@ import { openai } from '@ai-sdk/openai'
 import { embedV4 } from '@mastra/core/vector'
 
 const { embedding } = await embedV4({
-  model: openai.embedding('text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   value: 'Your text to embed',
 })
 ```
@@ -52,48 +52,48 @@ const result = await embed({
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'EmbeddingModel',
-    description: "The embedding model to use (e.g. openai.embedding('text-embedding-3-small'))",
-  },
-  {
-    name: 'value',
-    type: 'string | Record<string, any>',
-    description: 'The text content or object to embed',
-  },
-  {
-    name: 'maxRetries',
-    type: 'number',
-    description: 'Maximum number of retries per embedding call. Set to 0 to disable retries.',
-    isOptional: true,
-    defaultValue: '2',
-  },
-  {
-    name: 'abortSignal',
-    type: 'AbortSignal',
-    description: 'Optional abort signal to cancel the request',
-    isOptional: true,
-  },
-  {
-    name: 'headers',
-    type: 'Record<string, string>',
-    description: 'Additional HTTP headers for the request (only for HTTP-based providers)',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'model',
+      type: 'EmbeddingModel',
+      description: "The embedding model to use (e.g. openai.embedding('text-embedding-3-small'))",
+    },
+    {
+      name: 'value',
+      type: 'string | Record<string, any>',
+      description: 'The text content or object to embed',
+    },
+    {
+      name: 'maxRetries',
+      type: 'number',
+      description: 'Maximum number of retries per embedding call. Set to 0 to disable retries.',
+      isOptional: true,
+      defaultValue: '2',
+    },
+    {
+      name: 'abortSignal',
+      type: 'AbortSignal',
+      description: 'Optional abort signal to cancel the request',
+      isOptional: true,
+    },
+    {
+      name: 'headers',
+      type: 'Record<string, string>',
+      description: 'Additional HTTP headers for the request (only for HTTP-based providers)',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Return value
 
 <PropertiesTable
   content={[
-  {
-    name: 'embedding',
-    type: 'number[]',
-    description: 'The embedding vector for the input',
-  },
-]}
+    {
+      name: 'embedding',
+      type: 'number[]',
+      description: 'The embedding vector for the input',
+    },
+  ]}
 />
 
 ## Multiple embeddings
@@ -115,48 +115,48 @@ const result = await embedMany({
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'EmbeddingModel',
-    description: "The embedding model to use (e.g. openai.embedding('text-embedding-3-small'))",
-  },
-  {
-    name: 'values',
-    type: 'string[] | Record<string, any>[]',
-    description: 'Array of text content or objects to embed',
-  },
-  {
-    name: 'maxRetries',
-    type: 'number',
-    description: 'Maximum number of retries per embedding call. Set to 0 to disable retries.',
-    isOptional: true,
-    defaultValue: '2',
-  },
-  {
-    name: 'abortSignal',
-    type: 'AbortSignal',
-    description: 'Optional abort signal to cancel the request',
-    isOptional: true,
-  },
-  {
-    name: 'headers',
-    type: 'Record<string, string>',
-    description: 'Additional HTTP headers for the request (only for HTTP-based providers)',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'model',
+      type: 'EmbeddingModel',
+      description: "The embedding model to use (e.g. openai.embedding('text-embedding-3-small'))",
+    },
+    {
+      name: 'values',
+      type: 'string[] | Record<string, any>[]',
+      description: 'Array of text content or objects to embed',
+    },
+    {
+      name: 'maxRetries',
+      type: 'number',
+      description: 'Maximum number of retries per embedding call. Set to 0 to disable retries.',
+      isOptional: true,
+      defaultValue: '2',
+    },
+    {
+      name: 'abortSignal',
+      type: 'AbortSignal',
+      description: 'Optional abort signal to cancel the request',
+      isOptional: true,
+    },
+    {
+      name: 'headers',
+      type: 'Record<string, string>',
+      description: 'Additional HTTP headers for the request (only for HTTP-based providers)',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Return value
 
 <PropertiesTable
   content={[
-  {
-    name: 'embeddings',
-    type: 'number[][]',
-    description: 'Array of embedding vectors corresponding to the input values',
-  },
-]}
+    {
+      name: 'embeddings',
+      type: 'number[][]',
+      description: 'Array of embedding vectors corresponding to the input values',
+    },
+  ]}
 />
 
 ## Example usage

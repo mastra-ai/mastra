@@ -1,21 +1,33 @@
 import {
+  INDEX_MANIFEST,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchTermWeights,
   knowledgeSearchWords,
+  matchesKnowledgeProperties,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  createKnowledgeInputErrorClass,
   knowledgePageKeyProblem,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
+  checkPageRecordPlacement,
+  checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
-import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
+import {
+  createKnowledgeUlid,
+  KnowledgeConflictError,
+  KnowledgeNotFoundError,
+  KnowledgeUnsupportedCapabilityError,
+} from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
   CreateKnowledgePageInput,
@@ -51,6 +63,7 @@ import type { ClientSession, Collection, Document, Filter } from 'mongodb';
 
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 
+const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
 const DEFAULT_LIST_LIMIT = 50;
@@ -138,8 +151,32 @@ function recomputeActiveKey(parentId: string): Document {
   };
 }
 
+function matchesPageRecord(row: Row, properties: NonNullable<SearchKnowledgePagesInput['properties']>) {
+  return matchesKnowledgeProperties(
+    row.pageRecord == null ? undefined : JSON.parse(String(row.pageRecord)).properties,
+    properties,
+  );
+}
+
+// pageRecord is serialized JSON, not a BSON document. Stream visible rows until the filtered limit.
+async function matchingRows(
+  rows: AsyncIterable<Row> & { toArray(): Promise<Row[]> },
+  properties: SearchKnowledgePagesInput['properties'],
+  limit: number,
+) {
+  if (properties === undefined) return rows.toArray();
+  const found: Row[] = [];
+  for await (const row of rows) {
+    if (!matchesPageRecord(row, properties)) continue;
+    found.push(row);
+    if (found.length === limit) break;
+  }
+  return found;
+}
+
 function toPage(row: Row): KnowledgePage {
   return {
+    ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
     id: String(row.id),
     scopeId: String(row.scopeId),
     parentId: row.parentId == null ? null : String(row.parentId),
@@ -159,6 +196,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(row.updatedAt),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt) }),
   };
 }
 
@@ -257,6 +295,33 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     }
   }
 
+  async #definitions(): Promise<Collection<Document>> {
+    return (await this.#connector.getCollection(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) as Collection<Document>;
+  }
+
+  /** Definitions are only added, never changed. */
+  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<void> {
+    const { name, fingerprint } = input;
+    try {
+      await (
+        await this.#definitions()
+      ).updateOne(
+        { name, fingerprint },
+        // As JSON: MongoDB gives property names with "." or "$" a meaning of their own.
+        { $setOnInsert: { name, fingerprint, definition: JSON.stringify(input.definition), savedAt: new Date() } },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+    }
+  }
+
+  async getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    const { name, fingerprint } = input;
+    const row = await (await this.#definitions()).findOne({ name, fingerprint });
+    return row ? JSON.parse(String(row.definition)) : null;
+  }
+
   async init(): Promise<void> {
     // Knowledge before schema 4 was experimental and is not migrated: drop its collections, documents
     // included. Mongo has no DDL lock, so processes starting together may act on each other's
@@ -265,7 +330,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     // without a version. A stale drop of the reused activity collection only loses activity written in
     // that window. Pages, notes and pins are never dropped.
     const stateName = MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state;
-    for (const name of legacyKnowledgeTablesToDrop(await this.#snapshot())) {
+    const before = await this.#snapshot();
+    for (const name of legacyKnowledgeTablesToDrop(before)) {
       if (name === stateName) {
         await (await this.#c('state')).deleteMany({ schemaVersion: { $ne: KNOWLEDGE_PAGES_SCHEMA_VERSION } });
       } else {
@@ -281,6 +347,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
+    await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),
@@ -541,6 +608,30 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     checkTemplates(input.pages ?? []);
 
     return this.#tx(async session => {
+      if (input.expectedParentId !== undefined && !session) {
+        throw new KnowledgeUnsupportedCapabilityError(
+          'atomic scope placement',
+          `Placing scope "${input.address}" needs a transaction because its parent must be checked. ` +
+            'Run MongoDB as a replica set or another transaction-capable deployment.',
+        );
+      }
+      // Every transactional placement of this address takes one lock record. A checked placement and
+      // a plain late link to the same scope must not interleave: a null-parent check could pass
+      // while a link commits, and the checked placement's templates would land under the old parent.
+      // A second transaction writing the record conflicts and retries.
+      const lockId = `scope-lock:${input.address}`;
+      let locks: Collection<{ _id: string; n: number }> | null = null;
+      if (session) {
+        const state = await this.#c('state');
+        locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
+        await locks.updateOne({ _id: lockId }, { $inc: { n: 1 } }, { upsert: true, session });
+      }
+      // The lock document is deleted inside the same transaction, so it serializes this placement
+      // without leaving a record behind; a rolled-back transaction rolls back the record too.
+      const release = async (result: MaterializeKnowledgeScopeResult) => {
+        if (locks) await locks.deleteOne({ _id: lockId }, { session });
+        return result;
+      };
       const now = new Date();
       let scope = await this.#scopeByAddress(input.address, session);
       let created = false;
@@ -577,6 +668,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return release({
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        });
+      }
+
       for (const child of input.children ?? []) {
         if (await this.#scopeByAddress(child.address, session)) continue;
         await this.#insertScope(session, {
@@ -592,7 +691,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
       await this.#materializeTemplates(session, scope, input.pages ?? [], input.provenance, now);
 
-      return { scope, created, ...(parentConflict ? { parentConflict } : {}) };
+      return release({ scope, created, ...(parentConflict ? { parentConflict } : {}) });
     });
   }
 
@@ -606,7 +705,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const pages = await this.#c('pages');
     for (const template of templates) {
       const problem = knowledgePageKeyProblem(template.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       const existing = await pages.findOne(
         { parentId: parent.id, key: template.key, ...live },
         { ...noProjection, session },
@@ -694,7 +793,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('pages')
     )
       .aggregate([
-        { $match: { isScope: true, declaration: { $type: 'string' } } },
+        { $match: { isScope: true, deletedAt: null, declaration: { $type: 'string' } } },
         { $group: { _id: '$declaration', scopes: { $sum: 1 } } },
       ])
       .toArray();
@@ -714,6 +813,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         .find(
           {
             isScope: true,
+            deletedAt: null,
             $or: [{ declaration: input.from }, { declaration: { $regex: `^${escapeRegex(`${input.from}/`)}` } }],
           },
           { projection: { _id: 0, id: 1, address: 1, declaration: 1 }, session },
@@ -873,9 +973,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope;
     scopeId?: string;
     namePrefix?: string;
+    properties?: SearchKnowledgePagesInput['properties'];
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput> {
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const filter: Filter<Document> = { ...notScope, ...live };
@@ -887,13 +990,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const [name, id] = decodeCursor(input.cursor);
       filter.$or = [{ name: { $gt: name } }, { name, id: { $gt: id } }];
     }
-    const rows = await (
-      await this.#c('pages')
-    )
-      .find(filter, noProjection)
-      .sort({ name: 1, id: 1 })
-      .limit(limit + 1)
-      .toArray();
+    const rows = await matchingRows(
+      (await this.#c('pages'))
+        .find(filter, noProjection)
+        .sort({ name: 1, id: 1 })
+        .limit(input.properties ? 0 : limit + 1),
+      input.properties,
+      limit + 1,
+    );
     return this.#pageOutput(rows, limit, page => [page.name, page.id]);
   }
 
@@ -902,7 +1006,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
     }
     return this.#tx(async session => {
       const parent = await this.#requireLivePage(input.parentId, session);
@@ -913,7 +1017,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         name: input.name,
         description: input.description,
         body: input.body,
+        record: input.record,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
@@ -929,12 +1035,15 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       name: string;
       description?: string;
       body?: string;
+      record?: CreateKnowledgePageInput['record'];
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
   ): Promise<KnowledgePage> {
     const core = await loadPagesCore();
+    checkPageRecordPlacement(input.record, input.parent);
     const id = input.id ?? createKnowledgeUlid();
     const scopeId = input.parent.isScope ? input.parent.id : input.parent.scopeId;
     const depth = input.parent.isScope ? 1 : (await this.#depthOf(input.parent.id, session)) + 1;
@@ -949,7 +1058,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       name: input.name,
       canonicalName: core.canonicalKnowledgeName(input.name),
       ...(input.description === undefined ? {} : { description: input.description }),
+      ...(input.record && { pageRecord: JSON.stringify(input.record) }),
       ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
       depth,
       version: 1,
       createdBy: input.provenance,
@@ -988,6 +1099,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      const parentId = page.parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? await this.#requireLivePage(parentId, session) : undefined,
+        page,
+      );
       const now = new Date();
       const set: Document = { updatedAt: now, updatedBy: input.provenance };
       const unset: Document = {};
@@ -999,7 +1116,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         if (input.description === '') unset.description = '';
         else set.description = input.description;
       }
+      if (input.record) set.pageRecord = JSON.stringify(input.record);
       if (input.body !== undefined) set.body = input.body;
+      if (input.occurredAt === null) unset.occurredAt = '';
+      else if (input.occurredAt !== undefined) set.occurredAt = input.occurredAt;
       const updated = await (
         await this.#c('pages')
       ).findOneAndUpdate(
@@ -1043,12 +1163,24 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
+      if (page.isScope)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          `Knowledge scope page ${input.id} can't be moved`,
+        );
       if (input.parentId === input.id)
-        throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MOVE_CYCLE',
+          `Knowledge page ${input.id} can't move under itself or its own subtree`,
+        );
       const tree = await this.#subtree(input.id, session, input.parentId);
-      if (tree.found) throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
+      if (tree.found)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MOVE_CYCLE',
+          `Knowledge page ${input.id} can't move under itself or its own subtree`,
+        );
       const parent = await this.#requireLivePage(input.parentId, session);
+      checkPageRecordPlacement(input.record, parent, page);
       if (tree.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES)
         throw new core.KnowledgeMoveTooLargeError(input.id, tree.live + 1);
       const newScopeId = parent.isScope ? parent.id : parent.scopeId;
@@ -1102,14 +1234,22 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     return this.#tx(async session => {
       if (input.sourceId === input.targetId)
-        throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MERGE_CYCLE',
+          `Knowledge page ${input.sourceId} can't merge into itself or its own subtree`,
+        );
       const source = await this.#requireLivePage(input.sourceId, session);
       const target = await this.#requireLivePage(input.targetId, session);
+      checkPageRecordMerge(source, target);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
-      if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
+      if (source.isScope || target.isScope)
+        throw new KnowledgeToolInputError('KNOWLEDGE_SCOPE_PAGE_FIXED', "Knowledge scope pages can't be merged");
       const tree = await this.#subtree(source.id, session, target.id);
       if (tree.found) {
-        throw new Error(`Knowledge page ${source.id} can't merge into itself or its own subtree`);
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MERGE_CYCLE',
+          `Knowledge page ${source.id} can't merge into itself or its own subtree`,
+        );
       }
       if (tree.live > core.MAX_KNOWLEDGE_MOVE_PAGES) throw new core.KnowledgeMoveTooLargeError(source.id, tree.live);
       // Source's children become target's children, one level below the target.
@@ -1235,7 +1375,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
+      if (page.isScope)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          `Knowledge scope page ${input.id} can't be deleted`,
+        );
       const pages = await this.#c('pages');
       if (await pages.findOne({ parentId: input.id, ...live }, { projection: { id: 1 }, session })) {
         throw new core.KnowledgePageHasChildrenError(input.id);
@@ -1578,13 +1722,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       .toArray();
     const found = new Set(rows.map(row => String(row.id)));
     const missing = ids.find(id => !found.has(id));
-    if (missing) throw new Error(`Knowledge note stamp ${missing} is not a scope page`);
+    if (missing)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_NOTE_STAMP_INVALID',
+        `Knowledge note stamp ${missing} is not a scope page`,
+      );
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {
     const bounds = await this.#bounds();
     bounds.assertKnowledgeNoteTextWithinBound(input.text);
-    if (input.stampScopeIds.length === 0) throw new Error('A Knowledge note needs at least one stamp scope');
+    if (input.stampScopeIds.length === 0)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_NOTE_STAMP_REQUIRED',
+        'A Knowledge note needs at least one stamp scope',
+      );
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.pageId, session);
       const stampIds = [...new Set(input.stampScopeIds)];
@@ -1648,7 +1800,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     stampScopeIds: string[];
     provenance: KnowledgeProvenance;
   }): Promise<KnowledgeNote> {
-    if (input.stampScopeIds.length === 0) throw new Error('A Knowledge note needs at least one stamp scope');
+    if (input.stampScopeIds.length === 0)
+      throw new KnowledgeToolInputError(
+        'KNOWLEDGE_NOTE_STAMP_REQUIRED',
+        'A Knowledge note needs at least one stamp scope',
+      );
     return this.#tx(async session => {
       const note = await this.#requireNote(input.id, session);
       if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
@@ -1720,6 +1876,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         provenance: input.provenance,
         at: now,
       });
+      if (session) {
+        const key = 'restore:' + crypto.randomUUID();
+        const collection = await this.#connector.getCollection(INDEX_MANIFEST);
+        await collection.db
+          .collection<{ _id: string; key: string; value: string; version: string }>(collection.collectionName)
+          .insertOne(
+            {
+              _id: `knowledgerestores/${key}`,
+              key,
+              value: JSON.stringify({ id: input.id, version: updated!.version }),
+              version: crypto.randomUUID(),
+            },
+            { session },
+          );
+      }
       return toNote(updated!);
     });
   }
@@ -1729,8 +1900,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    if (input.properties !== undefined)
+      (await import('@mastra/core/storage')).checkKnowledgeSearchProperties(input.properties);
+    if (input.scopeIds?.length === 0) return [];
     const words = knowledgeSearchWords(input.query);
-    if (!words.length) return [];
+    if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
     const ids = await this.#readable(input.read);
     const scopes = input.scopeIds?.length ? input.scopeIds : undefined;
@@ -1747,6 +1921,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const pages = await this.#c('pages');
     const notes = await this.#c('notes');
     const searchablePages = { ...live, ...notScope, ...inScope('scopeId') };
+    if (!words.length) {
+      const rows = await matchingRows(
+        pages.find(searchablePages, noProjection).sort({ name: 1, id: 1 }),
+        input.properties,
+        limit,
+      );
+      return rows.map(row => ({ type: 'page', page: toPage(row) }));
+    }
     const searchableNotes = {
       ...live,
       ...this.#visibleNotes(ids),
@@ -1759,34 +1941,58 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           from: MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages,
           localField: 'pageId',
           foreignField: 'id',
-          pipeline: [{ $match: live }, { $project: { _id: 1 } }],
+          pipeline: [{ $match: { ...live, ...inScope('scopeId') } }, { $project: { _id: 1, pageRecord: 1 } }],
           as: 'livePage',
         },
       },
       { $match: { livePage: { $ne: [] } } },
+      ...(input.properties ? [{ $set: { pageRecord: { $first: '$livePage.pageRecord' } } }] : []),
       { $project: { livePage: 0 } },
     ];
 
     // How many searchable documents (pages and notes) there are, and how many contain each word.
-    const count = (hasWord: (word: string) => Document) => ({
-      $group: {
-        _id: null,
-        total: { $sum: 1 },
-        ...Object.fromEntries(words.map((word, i) => [`df${i}`, { $sum: { $cond: [hasWord(word), 1, 0] } }])),
-      },
-    });
-    const [pageStats] = await pages.aggregate([{ $match: searchablePages }, count(pageHas)]).toArray();
-    const [noteStats] = await notes
-      .aggregate([{ $match: searchableNotes }, ...liveParent, count(word => has('text', word))])
-      .toArray();
+    const count = async (collection: Collection, pipeline: Document[], hasWord: (word: string) => Document) => {
+      const matches = words.map(word => ({ $cond: [hasWord(word), 1, 0] }));
+      if (input.properties === undefined) {
+        const [stats] = await collection
+          .aggregate([
+            ...pipeline,
+            {
+              $group: {
+                _id: null,
+                total: { $sum: 1 },
+                ...Object.fromEntries(matches.map((match, i) => [`df${i}`, { $sum: match }])),
+              },
+            },
+          ])
+          .toArray();
+        return stats;
+      }
+      // Keep Mongo's word matching, but only transfer the serialized record and per-word counts.
+      const stats: { total: number; [key: string]: number } = { total: 0 };
+      const rows = collection.aggregate<{ pageRecord?: string; matches: number[] }>([
+        ...pipeline,
+        { $project: { _id: 0, pageRecord: 1, matches } },
+      ]);
+      for await (const row of rows) {
+        if (!matchesPageRecord(row, input.properties)) continue;
+        stats.total++;
+        for (const [i, match] of row.matches.entries()) {
+          stats[`df${i}`] = (stats[`df${i}`] ?? 0) + match;
+        }
+      }
+      return stats;
+    };
+    const pageStats = await count(pages, [{ $match: searchablePages }], pageHas);
+    const noteStats = await count(notes, [{ $match: searchableNotes }, ...liveParent], word => has('text', word));
     const stat = (row: Document | undefined, key: string) => Number(row?.[key] ?? 0);
     const weights = knowledgeSearchTermWeights(
       words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
       stat(pageStats, 'total') + stat(noteStats, 'total'),
     );
 
-    const rows = await pages
-      .aggregate([
+    const rows = await matchingRows(
+      pages.aggregate([
         {
           $match: {
             ...searchablePages,
@@ -1817,12 +2023,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           },
         },
         { $sort: { searchTier: 1, searchScore: -1, searchMatched: -1, searchPoints: -1, updatedAt: -1, id: 1 } },
-        { $limit: limit },
+        ...(input.properties ? [] : [{ $limit: limit }]),
         { $project: { _id: 0 } },
-      ])
-      .toArray();
-    const noteRows = await notes
-      .aggregate([
+      ]),
+      input.properties,
+      limit,
+    );
+    const noteRows = await matchingRows(
+      notes.aggregate([
         { $match: { ...searchableNotes, $or: words.map(word => ({ text: matcher(word) })) } },
         ...liveParent,
         {
@@ -1832,10 +2040,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
           },
         },
         { $sort: { searchScore: -1, searchMatched: -1, updatedAt: -1, id: 1 } },
-        { $limit: limit },
+        ...(input.properties ? [] : [{ $limit: limit }]),
         { $project: { _id: 0 } },
-      ])
-      .toArray();
+      ]),
+      input.properties,
+      limit,
+    );
     const notePages = new Map(
       (
         await pages
@@ -1867,7 +2077,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     for (const row of noteRows) {
       const { searchScore, searchMatched, ...noteRow } = row;
       const page = notePages.get(String(noteRow.pageId));
-      if (!page) continue;
+      if (!page || !matchesKnowledgeProperties(page.properties, input.properties)) continue;
       const note = toNote(noteRow);
       ranked.push({
         tier: 1,
@@ -1890,7 +2100,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
     // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
-    if (input.order === 'asc' || input.after !== undefined) {
+    if (input.order === 'asc' || input.after !== undefined || input.folderId !== undefined) {
       throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
     }
     const core = await loadPagesCore();
@@ -1966,10 +2176,16 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
+    const hasDefinitions = await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS);
     await this.#tx(async session => {
+      const state = await this.#c('state');
+      await state.db
+        .collection<{ _id: string; n: number }>(state.collectionName)
+        .deleteMany({ _id: /^scope-lock:/ }, { session });
       for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }
+      if (hasDefinitions) await (await this.#definitions()).deleteMany({}, { session });
     });
   }
 

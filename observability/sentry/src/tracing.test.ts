@@ -947,6 +947,23 @@ describe('SentryExporter', () => {
       // Verify span is removed from map
       expect((exporter as any).spanMap.has('cleanup-span')).toBe(false);
     });
+
+    it('should end a span at its end time when the end of the span is dropped', async () => {
+      const span = createMockSpan({
+        id: 'filtered-end-span',
+        name: 'test',
+        type: SpanType.GENERIC,
+        isRoot: true,
+        attributes: {},
+      });
+      await exporter.exportTracingEvent({ type: TracingEventType.SPAN_STARTED, exportedSpan: span });
+
+      const endTime = new Date('2024-01-15T10:00:01.000Z');
+      await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId: span.traceId, spanId: span.id, endTime });
+
+      expect(mockSpan.end).toHaveBeenCalledWith(endTime.getTime());
+      expect((exporter as any).spanMap.has('filtered-end-span')).toBe(false);
+    });
   });
 
   describe('Token Usage Reporting', () => {

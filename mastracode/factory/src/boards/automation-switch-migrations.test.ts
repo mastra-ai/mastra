@@ -4,7 +4,7 @@ import type { FactoryStorageOps } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
+import type { StoredBoardInput, StoredBoardRecord, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   createFactoryStorageForTests,
   createIsolatedFactoryPostgresForTests,
@@ -27,6 +27,33 @@ const WORKING = WORK.phases.filter(phase => phase.kind === 'working').map(phase 
 /** Work as a project's first load stores it (one not created through the create route): with Triage. */
 const FIRST_LOAD_WORK = workSeedWithTriage();
 const FIRST_LOAD_WORKING = FIRST_LOAD_WORK.phases.filter(phase => phase.kind === 'working').map(phase => phase.key);
+
+/**
+ * `board` after `work-review-tools-v1` and `work-review-exit-v1`: its Review grants the review tools
+ * and ends with the review it publishes.
+ */
+function withReviewTools(board: StoredBoardRecord): StoredBoardRecord {
+  return {
+    ...board,
+    // One write grants the review tools, one ends Review with the review it publishes.
+    revision: board.revision + 2,
+    updatedBy: 'factory',
+    updatedAt: expect.any(Date),
+    phases: board.phases.map(phase =>
+      phase.key === 'pr-review'
+        ? {
+            ...phase,
+            tools: ['source_control_review_change_request', 'source_control_request_reviewers'],
+            exitTool: { id: 'source_control_review_change_request' },
+            outcomes: [
+              ...(phase.outcomes ?? []),
+              { key: 'author-changes', label: 'Changes requested from the author', to: 'pr-review' },
+            ],
+          }
+        : phase,
+    ),
+  };
+}
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
   "the retired project automation switches carried into a project's boards on %s",
@@ -180,7 +207,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
         const boards = await load();
 
-        expect(await work()).toEqual(before);
+        expect(await work()).toEqual(withReviewTools(before!));
         expect(boards.get('work')!.phases).toHaveProperty('review');
       });
 
@@ -191,7 +218,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
         await load();
 
-        expect(await work()).toEqual(before);
+        expect(await work()).toEqual(withReviewTools(before!));
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeps its self-review phase "review"'));
         // It ran: a later load, after the cards moved on, leaves the board to the person.
         warn.mockClear();

@@ -1,6 +1,6 @@
 import type { InstalledBoardInfo, IntakeTestResponse } from '@mastra/client-js';
 
-import { IntakeTestPanel } from '..';
+import { IntakeTestPanel } from '../index';
 import { TestResult } from './test-result';
 
 export interface TestPanelProps {

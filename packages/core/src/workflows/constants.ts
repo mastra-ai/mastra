@@ -1,3 +1,23 @@
+import type { WorkflowRunStatus } from './types';
+
+export const TERMINAL_WORKFLOW_RUN_STATUSES: ReadonlySet<WorkflowRunStatus> = new Set<WorkflowRunStatus>([
+  'success',
+  'failed',
+  'canceled',
+  'tripwire',
+  'bailed',
+]);
+
+/** The statuses `cancel()` may replace: every one that is not terminal. */
+export const CANCELABLE_WORKFLOW_RUN_STATUSES: WorkflowRunStatus[] = [
+  'running',
+  'waiting',
+  'suspended',
+  'pending',
+  'paused',
+  'skipped',
+];
+
 // Symbol used to inject pubsub into step context without exposing it in the public API.
 // Steps can access pubsub via context[PUBSUB_SYMBOL] for internal event publishing.
 export const PUBSUB_SYMBOL = Symbol('pubsub');

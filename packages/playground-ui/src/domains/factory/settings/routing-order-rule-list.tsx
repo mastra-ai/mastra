@@ -1,8 +1,8 @@
 import type { InstalledBoardInfo } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import { OrderRuleList as SharedOrderRuleList } from '..';
-import type { RuleLine } from '..';
+import { OrderRuleList as SharedOrderRuleList } from '../index';
+import type { RuleLine } from '../index';
 import { ARRIVAL_EVENTS } from './arrival-events';
 import { LaneIcon } from './lane-icon';
 import { RoutingOrderRuleRow } from './routing-order-rule-row';

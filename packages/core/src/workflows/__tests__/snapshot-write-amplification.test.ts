@@ -139,8 +139,17 @@ interface WriteStats {
    * re-serialized per write.
    */
   maxDuplicatesPerWrite: number;
-  /** Most step records (`accumulatedSteps` entries) sent in a single write. */
+  /**
+   * Most step records (`accumulatedSteps` entries) sent in a single write. For v2 this counts what
+   * a write adds (its steps and state patch), not a whole state it rewrites: see `stateRewrites`.
+   */
   maxStepRecordsPerWrite: number;
+  /**
+   * v2 writes that send the whole state instead of a patch: the first one, and each time the
+   * patches since the last one would outgrow the state (see `RunJournal`). Where these land
+   * depends on byte sizes, so they are counted here rather than in `maxStepRecordsPerWrite`.
+   */
+  stateRewrites: number;
   /** State diffs made by v2 writes, their total time and the slowest one. */
   diffCalls: number;
   diffMs: number;
@@ -226,6 +235,7 @@ async function measureRun(
     runningPeakBytes: 0,
     maxDuplicatesPerWrite: 0,
     maxStepRecordsPerWrite: 0,
+    stateRewrites: 0,
     diffCalls: 0,
     diffMs: 0,
     maxDiffMs: 0,
@@ -234,7 +244,13 @@ async function measureRun(
   // A marker unique to the first tool result, so it exists for every run length
   // and its copy count is directly comparable across them.
   const marker = `result 1: ${filler}`;
-  const record = (write: { serialized: string; status?: string; stepRecords: number; v2: boolean }) => {
+  const record = (write: {
+    serialized: string;
+    status?: string;
+    stepRecords: number;
+    v2: boolean;
+    stateRewrite?: boolean;
+  }) => {
     const bytes = write.serialized.length;
     stats.writes += 1;
     if (write.v2) stats.v2Writes += 1;
@@ -242,6 +258,7 @@ async function measureRun(
     stats.peakBytes = Math.max(stats.peakBytes, bytes);
     stats.maxDuplicatesPerWrite = Math.max(stats.maxDuplicatesPerWrite, write.serialized.split(marker).length - 1);
     stats.maxStepRecordsPerWrite = Math.max(stats.maxStepRecordsPerWrite, write.stepRecords);
+    if (write.stateRewrite) stats.stateRewrites += 1;
     if (write.status === 'running') {
       stats.runningWrites += 1;
       stats.runningPeakBytes = Math.max(stats.runningPeakBytes, bytes);
@@ -275,9 +292,9 @@ async function measureRun(
         patch: args.statePatch,
       }),
       status: args.header?.status,
-      stepRecords:
-        countStepRecords({ steps: args.steps, state: args.state }) + countPatchedStepRecords(args.statePatch),
+      stepRecords: countStepRecords({ steps: args.steps }) + countPatchedStepRecords(args.statePatch),
       v2: true,
+      stateRewrite: args.state !== undefined,
     }));
   }
   wrap('updateWorkflowRunHeader', args => ({
@@ -339,7 +356,7 @@ function logStats(label: string, stats: WriteStats) {
   console.log(
     `[write-amplification] ${label} writes=${stats.writes} (v2=${stats.v2Writes}) total=${(stats.totalBytes / 1048576).toFixed(2)}MB ` +
       `largest=${kB(stats.peakBytes)} runningPeak=${kB(stats.runningPeakBytes)} dup=${stats.maxDuplicatesPerWrite} ` +
-      `stepRecords=${stats.maxStepRecordsPerWrite} diffs=${stats.diffCalls} diffMs=${stats.diffMs.toFixed(1)} ` +
+      `stepRecords=${stats.maxStepRecordsPerWrite} stateRewrites=${stats.stateRewrites} diffs=${stats.diffCalls} diffMs=${stats.diffMs.toFixed(1)} ` +
       `(max ${stats.maxDiffMs.toFixed(2)}) wall=${stats.wallMs.toFixed(0)}ms`,
   );
 }
@@ -408,8 +425,10 @@ describe('durable snapshot write amplification (issue #20747)', () => {
       // v2 writes less in total than v1 for every run length.
       v2.forEach((stats, i) => expect(stats.totalBytes).toBeLessThan(v1[i]!.totalBytes));
 
-      // A v2 write sends the step records it adds, not all of them so far.
+      // A v2 write sends the step records it adds, not all of them so far. It rewrites the whole
+      // state only now and then: a run four times as long at most doubles the rewrites.
       expect(v2[2]!.maxStepRecordsPerWrite).toBeLessThanOrEqual(v2[0]!.maxStepRecordsPerWrite);
+      expect(v2[2]!.stateRewrites).toBeLessThanOrEqual(2 * v2[0]!.stateRewrites);
       expect(v1[2]!.maxStepRecordsPerWrite).toBeGreaterThan(v1[0]!.maxStepRecordsPerWrite);
     },
     240000,

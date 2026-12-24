@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import type { RuleField } from '..';
+import type { RuleField } from '../index';
 
 /**
  * The rule fields with a half-filled condition row on the open phase panel. Those rows live in the panel's editors,

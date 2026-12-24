@@ -1,8 +1,8 @@
 import type { InstalledBoardInfo, IntakeDryRunBody, IntakeTestBody, IntakeTestResponse } from '@mastra/client-js';
 
 import { intakeTestBody } from '@mastra/react/hooks/factory';
-import type { RuleRetestInfo } from '..';
-import { boardName, phaseName } from '..';
+import type { RuleRetestInfo } from '../index';
+import { boardName, phaseName } from '../index';
 
 type DraftBoards = NonNullable<IntakeDryRunBody['boards']>;
 

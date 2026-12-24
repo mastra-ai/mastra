@@ -186,6 +186,24 @@ export abstract class DatasetsStorage extends StorageDomain {
   /** Subclasses implement actual storage add logic with SCD-2 versioning */
   protected abstract _doAddItem(args: AddDatasetItemInput): Promise<DatasetItem>;
 
+  /** Opt in only if the adapter checks the current row inside the write transaction. */
+  protected supportsItemVersionCheck(): boolean | Promise<boolean> {
+    return false;
+  }
+
+  protected assertItemVersion(args: UpdateDatasetItemInput, currentVersion: number): void {
+    const { expectedItemVersion, datasetId, id: itemId } = args;
+    if (expectedItemVersion === undefined || expectedItemVersion === currentVersion) return;
+
+    throw new MastraError({
+      id: 'DATASET_ITEM_VERSION_CONFLICT',
+      domain: ErrorDomain.STORAGE,
+      category: ErrorCategory.USER,
+      details: { datasetId, itemId, expectedItemVersion, currentVersion },
+      text: `Dataset item ${itemId} changed from version ${expectedItemVersion} to ${currentVersion}. Review the latest version before saving.`,
+    });
+  }
+
   /**
    * Update an item in a dataset. Validates changed fields against dataset schemas.
    * Subclasses implement _doUpdateItem which handles SCD-2 versioning internally.
@@ -207,7 +225,16 @@ export abstract class DatasetsStorage extends StorageDomain {
       });
     }
 
-    const { id: _id, datasetId: _datasetId, filters: _filters, ...payload } = args;
+    const { id: _id, datasetId: _datasetId, filters: _filters, expectedItemVersion, ...payload } = args;
+    if (expectedItemVersion !== undefined && !(await this.supportsItemVersionCheck())) {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'This storage adapter cannot check the item version atomically.',
+      });
+    }
+
     validateDatasetItemPayloadSerialization(payload, 'item');
 
     // Validate new values against schemas if enabled

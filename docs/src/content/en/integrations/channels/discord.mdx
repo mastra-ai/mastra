@@ -86,7 +86,7 @@ export const discordAgent = new Agent({
   id: 'discord-agent',
   name: 'Discord Agent',
   instructions: 'Answer questions and help with tasks in Discord.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       discord: createDiscordAdapter(),

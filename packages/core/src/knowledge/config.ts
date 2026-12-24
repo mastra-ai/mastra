@@ -20,8 +20,8 @@ export interface KnowledgeConfig {
   scopes: KnowledgeScopeDeclarations;
   /**
    * Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most
-   * 50 schemas). A sequence names the one its items follow with `itemSchema`; importers export theirs
-   * as plain values to spread in here. Checked when Knowledge is constructed.
+   * 50 schemas). A sequence names the one its items follow with `itemSchema`. Importers declare their
+   * own, kept as `<importer id>/<name>`, so they need no entry here. Checked when Knowledge is constructed.
    */
   propertySchemas?: Record<string, KnowledgePropertySchema>;
   storage?: MastraCompositeStore;
@@ -51,7 +51,7 @@ export interface KnowledgeConfig {
   tools?: boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } };
   /**
    * Pinned pages delivered to an attached agent every turn, plus the `knowledge_pin` tool. Needs
-   * Memory. Off by default. `maxPins` defaults to 20, `maxTokens` (estimated, whole set) to 500.
+   * Memory. Off by default. `maxPins` defaults to 20, `maxTokens` (estimated, whole set) to the store budget or 500.
    */
   pinnedContext?: boolean | { maxPins?: number; maxTokens?: number };
   /** Usage instructions added whenever Knowledge attaches tools. */

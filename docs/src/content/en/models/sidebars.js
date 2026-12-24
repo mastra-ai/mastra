@@ -1226,6 +1226,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/respan',
+          label: 'Respan',
+        },
+        {
+          type: 'doc',
           id: 'providers/routing-run',
           label: 'routing.run',
         },

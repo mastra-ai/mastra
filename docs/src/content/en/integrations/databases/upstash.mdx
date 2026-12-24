@@ -66,7 +66,7 @@ export const upstashAgent = new Agent({
   name: 'Upstash Agent',
   instructions:
     'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new UpstashStore({
       id: 'upstash-agent-storage',
@@ -157,19 +157,19 @@ The script prints `Storage works`. If it throws, check `UPSTASH_REDIS_REST_URL` 
 
 <PropertiesTable
   content={[
-  {
-    name: 'url',
-    type: 'string',
-    description: 'Upstash Redis URL',
-    isOptional: false,
-  },
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Upstash Redis authentication token',
-    isOptional: false,
-  },
-]}
+    {
+      name: 'url',
+      type: 'string',
+      description: 'Upstash Redis URL',
+      isOptional: false,
+    },
+    {
+      name: 'token',
+      type: 'string',
+      description: 'Upstash Redis authentication token',
+      isOptional: false,
+    },
+  ]}
 />
 
 ## Additional notes

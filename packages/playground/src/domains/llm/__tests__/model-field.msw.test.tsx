@@ -30,10 +30,15 @@ function renderField(props: { value: ModelFieldValue; defaultModel?: ModelFieldV
 
 const trigger = () => screen.findByRole('button', { name: /^Model:/ });
 
-async function pick(modelId: string) {
+/** Opens the field, switches to the provider under the list, and picks the model by the id it's saved as. */
+async function pick(provider: string, modelId: string) {
   fireEvent.click(await trigger());
+  fireEvent.click(await screen.findByRole('button', { name: /^Provider/ }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(provider) }));
   fireEvent.change(await screen.findByPlaceholderText('Search models'), { target: { value: modelId } });
-  const option = (await screen.findAllByRole('option')).find(candidate => candidate.getAttribute('title') === modelId);
+  const option = (await screen.findAllByRole('option')).find(candidate =>
+    candidate.getAttribute('title')?.endsWith(`/${modelId}`),
+  );
   if (!option) throw new Error(`No ${modelId} option`);
   fireEvent.click(option);
 }
@@ -46,7 +51,7 @@ describe('ModelField', () => {
     });
     await waitFor(async () => expect((await trigger()).hasAttribute('disabled')).toBe(false));
 
-    await pick('custom-large');
+    await pick('Custom', 'custom-large');
 
     expect(changes).toEqual([{ provider: 'custom', model: 'custom-large' }]);
   });

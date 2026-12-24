@@ -45,6 +45,41 @@ export const CONTROLLER_ENTRY_FOR_RUN = Symbol.for('mastra.agentController.entry
 type ControllerEntryForRun = (entry: object, run: ControllerRunBinding) => object;
 
 /**
+ * On a controller entry: returns the controller's run hooks. A mode agent that shares its id with
+ * one already registered isn't attached to the controller's Mastra, so its runs find the hooks here.
+ */
+export const CONTROLLER_RUN_HOOKS = Symbol.for('mastra.agentController.runHooks');
+
+/**
+ * On a controller entry: builds the stream options of a turn that core starts on the entry's
+ * thread by itself, such as the one a finished background task wakes.
+ */
+export const CONTROLLER_WAKE_OPTIONS = Symbol.for('mastra.agentController.wakeOptions');
+
+type ControllerWakeOptions = (requestContext: RequestContext) => Promise<Record<string, unknown>>;
+
+/**
+ * The controller's stream options for a turn `target.agentId` is woken for with a copy of an
+ * earlier run's context. Undefined unless that run was the controller's own run of the same agent
+ * on the same thread: a subagent's context carries the controller entry too.
+ */
+export async function controllerWakeOptions(
+  requestContext: RequestContext,
+  target: { agentId: string; threadId: string; resourceId: string },
+): Promise<Record<string, unknown> | undefined> {
+  const binding = controllerRunBindingSchema.safeParse(requestContext.getRaw(CONTROLLER_RUN_BINDING_KEY)).data;
+  if (
+    binding?.agentId !== target.agentId ||
+    binding.threadId !== target.threadId ||
+    binding.resourceId !== target.resourceId
+  ) {
+    return undefined;
+  }
+  const entry = requestContext.get('controller') as { [CONTROLLER_WAKE_OPTIONS]?: ControllerWakeOptions } | undefined;
+  return entry?.[CONTROLLER_WAKE_OPTIONS]?.(requestContext);
+}
+
+/**
  * Makes the binding in `requestContext` belong to the run that is starting, and returns the
  * controller entry that run reads through.
  *

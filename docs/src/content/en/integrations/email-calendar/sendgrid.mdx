@@ -40,7 +40,7 @@ export const sendgridAgent = new Agent({
   name: 'SendGrid agent',
   instructions:
     'You help people send email, and manage marketing contacts, lists, segments, custom fields, dynamic templates, sender identities, and suppressions in SendGrid.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['sendgrid'] }),
 })
 ```

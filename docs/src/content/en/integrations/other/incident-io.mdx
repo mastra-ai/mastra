@@ -40,7 +40,7 @@ export const incidentIoAgent = new Agent({
   name: 'incident.io agent',
   instructions:
     'You help people create and update incidents, manage follow-ups and actions, and read alerts, schedules, and catalog entries in incident.io.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['incident-io'] }),
 })
 ```

@@ -109,6 +109,27 @@ describe('MastraAuthWorkos', () => {
       });
     });
 
+    it('should forward WorkOS client options', () => {
+      new MastraAuthWorkos({
+        apiKey: mockApiKey,
+        clientId: mockClientId,
+        clientOptions: {
+          timeout: 5_000,
+          maxRetries: 0,
+          apiHostname: 'api.example.com',
+        },
+        redirectUri: mockRedirectUri,
+        session: { cookiePassword: mockCookiePassword },
+      });
+
+      expect(mockWorkOSConstructor).toHaveBeenCalledWith(mockApiKey, {
+        timeout: 5_000,
+        maxRetries: 0,
+        apiHostname: 'api.example.com',
+        clientId: mockClientId,
+      });
+    });
+
     it('should initialize with environment variables', () => {
       process.env.WORKOS_API_KEY = mockApiKey;
       process.env.WORKOS_CLIENT_ID = mockClientId;
@@ -607,6 +628,32 @@ describe('MastraAuthWorkos', () => {
 
       const result = await auth.authorizeUser(null as any);
       expect(result).toBe(false);
+    });
+  });
+
+  describe('getUser', () => {
+    // A queued message's turn looks its sender up by ID, and FGA denies a user without memberships. (#32782)
+    it('returns the memberships FGA checks need, for a user who is not signed in', async () => {
+      mockGetUser.mockResolvedValueOnce({ id: 'user123', email: 'test@example.com' });
+      const memberships = [{ id: 'om-1', organizationId: 'org-1', role: { slug: 'admin' } }];
+      mockListOrganizationMemberships.mockResolvedValueOnce({
+        data: memberships,
+        autoPagination: vi.fn().mockResolvedValue(memberships),
+      });
+      const auth = new MastraAuthWorkos({
+        apiKey: mockApiKey,
+        clientId: mockClientId,
+        redirectUri: mockRedirectUri,
+        session: { cookiePassword: mockCookiePassword },
+        fetchMemberships: true,
+      });
+
+      expect(await auth.getUser('user123')).toMatchObject({
+        id: 'user123',
+        workosId: 'user123',
+        organizationId: 'org-1',
+        memberships: [{ id: 'om-1', organizationId: 'org-1' }],
+      });
     });
   });
 

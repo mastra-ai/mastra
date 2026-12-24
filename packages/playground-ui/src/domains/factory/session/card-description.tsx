@@ -58,20 +58,13 @@ export interface CardDescriptionProps {
   own?: string | null;
   /** Drawn between the two bodies, e.g. `CardDescriptionError` when the upstream body couldn't be read. */
   note?: ReactNode;
-  /** Names where `own` was written, shown when both bodies are present. */
-  ownLabel?: string;
 }
 
 /**
  * A card's description, clamped with a "Show more" toggle; the upstream body first, the card's own under it.
  * The host draws `SourceDescriptionLoading` instead while it reads the upstream body.
  */
-export function CardDescription({
-  source: sourceText,
-  own: ownText,
-  note,
-  ownLabel = 'Added in Factory',
-}: CardDescriptionProps) {
+export function CardDescription({ source: sourceText, own: ownText, note }: CardDescriptionProps) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
 
@@ -96,7 +89,7 @@ export function CardDescription({
             <div className="flex flex-col gap-1">
               {source ? (
                 <Txt as="h3" variant="meta" tone="muted" className="m-0">
-                  {ownLabel}
+                  Added in Factory
                 </Txt>
               ) : null}
               <DescriptionMarkdown titleLevel={source ? 'h3' : 'h2'}>{own}</DescriptionMarkdown>

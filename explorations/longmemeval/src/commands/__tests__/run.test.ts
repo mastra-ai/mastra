@@ -22,20 +22,14 @@ vi.mock('../../embeddings/cached-openai-provider', () => ({
 // Gemini is the Observer/Reflector during prepare. Record one observation for every thread the
 // Observer is shown, echoing back the (obscured) thread ids it was given.
 vi.mock('@ai-sdk/google', async () => {
-  const { MockLanguageModelV2 } = await import('../../test-utils/mock-model');
-  const model = new MockLanguageModelV2({
+  const { MockLanguageModelV3, createMockTextResult } = await import('../../test-utils/mock-model');
+  const model = new MockLanguageModelV3({
     doGenerate: async ({ prompt }) => {
       const promptText = JSON.stringify(prompt);
       observerPrompts.push(promptText);
       const threadIds = [...new Set([...promptText.matchAll(/<thread id=\\"([^"\\]+)\\">/g)].map(m => m[1]))];
       const threads = threadIds.map(id => `<thread id="${id}">\n* 🔴 (09:00) ${OBSERVATION}\n</thread>`);
-      return {
-        rawCall: { rawPrompt: null, rawSettings: {} },
-        finishReason: 'stop',
-        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-        content: [{ type: 'text', text: `<observations>\n${threads.join('\n')}\n</observations>` }],
-        warnings: [],
-      };
+      return createMockTextResult(`<observations>\n${threads.join('\n')}\n</observations>`);
     },
   });
   return { google: () => model };
@@ -45,17 +39,11 @@ vi.mock('@ai-sdk/google', async () => {
 // agent was sent so tests can check that prepared memory reaches the prompt.
 vi.mock('@mastra/core/agent', async importOriginal => {
   const original = await importOriginal<typeof import('@mastra/core/agent')>();
-  const { MockLanguageModelV2 } = await import('../../test-utils/mock-model');
-  const model = new MockLanguageModelV2({
+  const { MockLanguageModelV3, createMockTextResult } = await import('../../test-utils/mock-model');
+  const model = new MockLanguageModelV3({
     doGenerate: async ({ prompt }) => {
       agentPrompts.push(JSON.stringify(prompt));
-      return {
-        rawCall: { rawPrompt: null, rawSettings: {} },
-        finishReason: 'stop',
-        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
-        content: [{ type: 'text', text: 'Blue' }],
-        warnings: [],
-      };
+      return createMockTextResult('Blue');
     },
   });
   class Agent extends original.Agent {

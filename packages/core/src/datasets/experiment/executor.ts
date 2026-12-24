@@ -257,13 +257,15 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
 }
 
 /**
- * Give the item's messages new ids. An item saved from a chat carries the chat's message ids, and
- * memory saves by id, so replaying them would move the messages out of the chat's thread.
+ * Replay the item's messages as new ones. An item saved from a chat carries the chat's message ids,
+ * thread and resource: memory saves by id, so the old ids would move the messages out of the chat,
+ * and the agent refuses messages of another thread or resource.
  */
-function withNewMessageIds(input: unknown): unknown {
-  if (Array.isArray(input)) return input.map(withNewMessageIds);
+function asNewMessages(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(asNewMessages);
   if (typeof input !== 'object' || input === null || !('id' in input)) return input;
-  return { ...input, id: globalThis.crypto.randomUUID() };
+  const { threadId: _threadId, resourceId: _resourceId, ...message } = input as Record<string, unknown>;
+  return { ...message, id: globalThis.crypto.randomUUID() };
 }
 
 /**
@@ -290,7 +292,7 @@ async function executeAgent(
 
   // Both generate() and generateLegacy() return different types (FullOutput vs GenerateTextResult)
   // but share the fields we extract. Cast input to MessageListInput at the boundary.
-  const input = withNewMessageIds(item.input) as MessageListInput;
+  const input = asNewMessages(item.input) as MessageListInput;
 
   // Memory-enabled experiment runs need a thread even when the caller provides no
   // memory identifiers. Use the caller's resource when present; otherwise isolate

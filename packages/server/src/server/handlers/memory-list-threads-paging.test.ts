@@ -3,6 +3,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { MockMemory } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { MemoryStorage } from '@mastra/core/storage';
+import { Memory } from '@mastra/memory';
 import { describe, expect, it, vi } from 'vitest';
 import { LIST_THREADS_ROUTE } from './memory';
 import { createTestServerContext } from './test-utils';
@@ -296,5 +297,131 @@ describe.each([
     expect(result.total).toBe(250);
     expect(new Set(result.threads.map((thread: { id: string }) => thread.id)).size).toBe(250);
     expect(listThreads.mock.calls.some(([args]) => args?.perPage === false)).toBe(true);
+  });
+});
+
+// Branch ancestry authorization reads storage for every listed branch. Ordinary threads have no
+// ancestors, so listing them must not read each thread's lineage back from storage.
+describe('list threads branch authorization reads (Memory)', () => {
+  const resourceId = 'resource';
+
+  async function setupMemory({ count = 5, fga = false }: { count?: number; fga?: boolean } = {}) {
+    const storage = new InMemoryStore();
+    const memory = new Memory({ storage });
+    for (let index = 0; index < count; index++) {
+      await memory.saveThread({
+        thread: {
+          id: `thread-${index}`,
+          resourceId,
+          title: `thread-${index}`,
+          metadata: {},
+          createdAt: new Date(createdAt.getTime() + index * 10),
+          updatedAt: new Date(createdAt.getTime() + index * 10),
+        },
+      });
+    }
+    const agent = new Agent({ id: 'test-agent', name: 'test-agent', instructions: 'test', model: {} as any, memory });
+    const mastra = new Mastra({ logger: false, storage, agents: { 'test-agent': agent } });
+    const ctx = createTestServerContext({ mastra });
+    if (fga) {
+      const filterAccessible = vi.fn(async (_user: unknown, threads: unknown[]) => threads);
+      vi.spyOn(mastra, 'getServer').mockReturnValue({ fga: { filterAccessible, require: vi.fn() } } as any);
+      ctx.requestContext.set('user', { id: 'user-1' });
+    }
+    const memoryStore = (await storage.getStore('memory')) as MemoryStorage;
+    const getThreadById = vi.spyOn(memoryStore, 'getThreadById');
+    const list = (perPage: number | false = false) =>
+      LIST_THREADS_ROUTE.handler({
+        ...ctx,
+        agentId: 'test-agent',
+        resourceId,
+        page: 0,
+        perPage,
+        orderBy: { field: 'createdAt', direction: 'ASC' },
+      } as any) as Promise<any>;
+    return { memory, memoryStore, getThreadById, list };
+  }
+
+  async function addBranch(memory: Memory, threadId: string) {
+    await memory.saveMessages({
+      messages: ['m1', 'm2'].map((id, index) => ({
+        id: `${threadId}-${id}`,
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        threadId,
+        resourceId,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, index + 1)),
+        content: { format: 2, parts: [{ type: 'text', text: id }] },
+      })) as any,
+    });
+    const { thread } = await memory.branchThread({ threadId, branchPointMessageId: `${threadId}-m2` });
+    return thread;
+  }
+
+  it.each([{ fga: false }, { fga: true }])(
+    'lists ordinary threads without reading them back (fga: $fga)',
+    async ({ fga }) => {
+      const { getThreadById, list } = await setupMemory({ count: 20, fga });
+
+      const result = await list(5);
+
+      expect(result.threads.map((thread: { id: string }) => thread.id)).toEqual([
+        'thread-0',
+        'thread-1',
+        'thread-2',
+        'thread-3',
+        'thread-4',
+      ]);
+      expect(result.total).toBe(20);
+      expect(getThreadById).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ fga: false }, { fga: true }])(
+    'still validates the lineage of a listed branch (fga: $fga)',
+    async ({ fga }) => {
+      const { memory, getThreadById, list } = await setupMemory({ fga });
+      const branch = await addBranch(memory, 'thread-0');
+      getThreadById.mockClear();
+
+      const result = await list();
+
+      expect(result.threads.map((thread: { id: string }) => thread.id)).toContain(branch.id);
+      expect(result.threads).toHaveLength(6);
+      for (const thread of result.threads) {
+        expect(Object.keys(thread.metadata ?? {}).some(key => key.startsWith('__mastra_thread_branch'))).toBe(false);
+      }
+      const readIds = new Set(getThreadById.mock.calls.map(([args]) => args.threadId));
+      expect(readIds.has(branch.id)).toBe(true);
+      expect(readIds.has('thread-0')).toBe(true);
+      for (let index = 1; index < 5; index++) {
+        expect(readIds.has(`thread-${index}`)).toBe(false);
+      }
+    },
+  );
+
+  it('hides a branch whose ancestor has gone', async () => {
+    const { memory, memoryStore, list } = await setupMemory();
+    const branch = await addBranch(memory, 'thread-0');
+    await memoryStore.deleteThread({ threadId: 'thread-0' });
+
+    const result = await list();
+
+    expect(result.threads.map((thread: { id: string }) => thread.id)).not.toContain(branch.id);
+    expect(result.threads.map((thread: { id: string }) => thread.id)).toEqual([
+      'thread-1',
+      'thread-2',
+      'thread-3',
+      'thread-4',
+    ]);
+  });
+
+  it('checks every row when the memory cannot report branch state', async () => {
+    const { memory, getThreadById, list } = await setupMemory();
+    Object.defineProperty(memory, '__mastraListThreadsWithBranchState', { configurable: true, value: undefined });
+
+    const result = await list();
+
+    expect(result.threads).toHaveLength(5);
+    expect(getThreadById).toHaveBeenCalled();
   });
 });

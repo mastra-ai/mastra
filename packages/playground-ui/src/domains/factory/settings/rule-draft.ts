@@ -17,8 +17,8 @@ import {
   boardName,
   phaseName,
   reorderWithin,
-} from '..';
-import type { RuleEvent } from '..';
+} from '../index';
+import type { RuleEvent } from '../index';
 
 type DraftRoute = NonNullable<IntakeDryRunBody['boards']>[number]['routes'][number];
 

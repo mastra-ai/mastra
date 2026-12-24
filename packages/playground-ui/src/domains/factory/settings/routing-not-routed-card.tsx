@@ -13,8 +13,8 @@ import {
   SettingsIntegrationIcon,
   isIntakeProvider,
   useBoardSettingsHost,
-} from '..';
-import type { IntakeProvider } from '..';
+} from '../index';
+import type { IntakeProvider } from '../index';
 import { toast } from '@/ds/components/Toaster';
 import { usePendingAction } from '@/hooks/use-pending-action';
 

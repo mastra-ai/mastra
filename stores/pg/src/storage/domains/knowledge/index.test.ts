@@ -1,14 +1,22 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeImporterReadbackTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
+  checkKnowledgeManifestUpgrade,
+  checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -18,8 +26,8 @@ import {
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
-import type { MastraCompositeStore } from '@mastra/core/storage';
 import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import type { KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,7 +36,7 @@ import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -39,6 +47,61 @@ afterAll(async () => {
 });
 
 describe('KnowledgePG storage isolation', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    const schemaName = `knowledge_records_${process.pid}`;
+    const create = () => new KnowledgePG({ pool, schemaName });
+    const columns = async () =>
+      (
+        await pool.query(
+          `SELECT table_name,column_name,data_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('pageRecord','noteRecord') ORDER BY table_name`,
+          [schemaName],
+        )
+      ).rows;
+    try {
+      await pool.query(`CREATE SCHEMA "${schemaName}"`);
+      await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+      const exported = await columns();
+      await checkKnowledgeRecordUpgrade(
+        create,
+        async () => {
+          expect(await columns()).toEqual([
+            {
+              table_name: 'mastra_knowledge_notes',
+              column_name: 'noteRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+            {
+              table_name: 'mastra_knowledge_pages',
+              column_name: 'pageRecord',
+              data_type: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+          ]);
+          expect(await columns()).toEqual(exported);
+        },
+        async () => {
+          await pool.query(
+            `ALTER TABLE "${schemaName}".mastra_knowledge_pages DROP COLUMN "pageRecord"; ALTER TABLE "${schemaName}".mastra_knowledge_notes DROP COLUMN "noteRecord"`,
+          );
+        },
+      );
+      for (const [table, column] of [
+        ['pages', 'pageRecord'],
+        ['notes', 'noteRecord'],
+      ]) {
+        expect(
+          (await pool.query(`SELECT 1 FROM "${schemaName}".mastra_knowledge_${table} WHERE "${column}" IS NOT NULL`))
+            .rows,
+        ).toEqual([]);
+      }
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
     const schemaName = 'knowledge_clear_atomic_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
@@ -84,7 +147,8 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -144,11 +208,49 @@ describe('KnowledgePG storage isolation', () => {
         [...KnowledgePG.getExportDDL(schemaName), ...KnowledgePG.getImportersExportDDL(schemaName)].join('\n'),
       );
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `ALTER TABLE "${schemaName}".mastra_knowledge_access_state DROP COLUMN "linkLimits";
+         DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       await hostWritesWithoutSequenceTables(
         new PostgresStore({ id: 'pre-sequence-host', pool, schemaName, disableInit: true }),
       );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('enables extended limits and link migration from exported DDL alone', async () => {
+    const schemaName = `knowledge_limits_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'limits-export', pool, schemaName, disableInit: true });
+      const knowledge = await store.getStore('knowledge');
+      expect.soft(knowledge!.knowledgeLimits).toEqual({ pageDepth: 100, linkRefLength: 8192 });
+      await expect(
+        KnowledgePG.migrateKnowledgeLinkIndexes({ pool, schemaName }, { activate: true }),
+      ).resolves.toBeUndefined();
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('exports schema definitions both with all tables and on their own', async () => {
+    const schemaName = `knowledge_definitions_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      expect(ddl).toContain('mastra_knowledge_schema_definitions');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
+      await knowledge.saveSchemaDefinition!(saved);
+      await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+      for (let run = 0; run < 2; run++)
+        await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
+      await knowledge.saveSchemaDefinition!(saved);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -287,9 +389,81 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+it('keeps pages if clearing definitions fails', async () => {
+  const schemaName = `definitions_clear_${process.pid}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+    await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
+  () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
+);
+it('propagates the database error if definition storage cannot be created', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
+    await expect(store.init()).rejects.toThrow(/already exists/i);
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
+it('commits the other writes when a caller catches a failed definition save', async () => {
+  const schemaName = `definitions_failure_${randomUUID().slice(0, 8)}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    await pool.query(
+      `ALTER TABLE "${schemaName}".mastra_knowledge_schema_definitions ADD CONSTRAINT refuse_bad CHECK ("name" <> 'bad')`,
+    );
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const create = (tx: KnowledgeStorage, name: string) =>
+      tx.createPage({ parentId: scope.id, name, provenance: { author: 'host' } });
+    const pages = await store.transaction(async tx => {
+      const before = await create(tx, 'before');
+      await expect(tx.saveSchemaDefinition!({ name: 'bad', fingerprint: 'f1', definition: {} })).rejects.toThrow(
+        /refuse_bad/,
+      );
+      await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} });
+      return [before, await create(tx, 'after')];
+    });
+    for (const page of pages) expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
+    expect(await store.getSchemaDefinition({ name: 'good', fingerprint: 'f1' })).toEqual({});
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  }
+});
+createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeKeepApartTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeItemTypeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
@@ -494,6 +668,9 @@ createKnowledgeImportersStorageTests(async () => {
     },
     unprovisioned: {
       store: new KnowledgePG({ pool, schemaName: IMPORTERS_UNPROVISIONED_SCHEMA }),
+      dropRefusals: async () => {
+        await pool.query(`DROP TABLE "${IMPORTERS_UNPROVISIONED_SCHEMA}".mastra_knowledge_importer_refusals`);
+      },
       importerTablesExist: async () =>
         Number(
           (
@@ -502,7 +679,7 @@ createKnowledgeImportersStorageTests(async () => {
               [IMPORTERS_UNPROVISIONED_SCHEMA],
             )
           ).rows[0].n,
-        ) === 8,
+        ) === 9,
     },
     concurrentTransactions: true,
     cleanup: async () => {
@@ -561,6 +738,7 @@ const importerHostFixture = async () => {
 };
 createKnowledgeImporterHostTests(importerHostFixture);
 createKnowledgeHostedImporterHostTests(importerHostFixture);
+createKnowledgeImporterReadbackTests(importerHostFixture);
 
 createKnowledgeImporterExportDDLTests(async () => {
   const schemaName = `knowledge_importer_export_${process.pid}`;
@@ -750,3 +928,12 @@ async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
     warn.mockRestore();
   }
 }
+
+it('adds the manifest to existing schema 4 without resetting pages', async () => {
+  expect(KnowledgePG.getExportDDL('knowledge_contract_test').join(' ')).toContain(
+    '"knowledge_contract_test"."mastra_knowledge_index_manifest"',
+  );
+  await checkKnowledgeManifestUpgrade(new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }), () =>
+    pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_index_manifest'),
+  );
+});

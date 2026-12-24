@@ -275,7 +275,7 @@ export interface FactoryRulePhaseContext {
   role?: string;
   /** Phases the card may move to from here. */
   nextPhases: readonly string[];
-  /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants; absent when it grants none. */
+  /** The session tools, by id, the phase grants; absent when it grants none. */
   tools?: readonly string[];
 }
 
@@ -912,6 +912,8 @@ export interface FactoryNotifyDecision extends FactoryCommitDecisionBase {
 export interface FactoryDismissStaleReviewsDecision extends FactoryCommitDecisionBase {
   type: 'dismissStaleReviews';
   installationId: number;
+  /** The org whose rule decided it, so the installation is reached through that org's GitHub mode. */
+  orgId?: string;
   repository: string;
   pullRequestNumber: number;
   approvingReviewId: string;

@@ -18,8 +18,8 @@ import type {
   KnowledgeImporterOp,
   KnowledgeImporterPageOp,
 } from '@mastra/core/knowledge';
-import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
-import type { MastraCompositeStore } from '@mastra/core/storage';
+import { KnowledgeUnsupportedCapabilityError, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
+import type { KnowledgeImporterRefusalRecord, KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 export interface KnowledgeImporterHostFixture {
@@ -41,9 +41,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     await fixture.cleanup();
   });
 
-  function setup(bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }]) {
+  function setup(
+    bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
+    propertySchemas?: KnowledgeConfig['propertySchemas'],
+  ) {
     let ops: KnowledgeImporterPageOp[] = [];
-    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+    class Notes extends KnowledgeImporter({
+      id: 'notes',
+      label: 'Notes',
+      ...(propertySchemas ? { propertySchemas } : {}),
+    }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
         for (const op of ops) {
           if (op.op === 'upsert') await ctx.items.upsert(op.item);
@@ -1879,6 +1886,10 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
               description: child.description,
               body: norm(child.body),
               version: child.version,
+              schema: child.schema,
+              type: child.type,
+              properties: child.properties,
+              schemaBinding: child.schemaBinding,
               notes: notes.notes.map(note => note.text),
               node: node && {
                 sourceId: node.sourceId,
@@ -1897,6 +1908,300 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         );
       };
       return walk(root!.id);
+    }
+
+    /** Runs `work` as on a store with no set-based read of who wrote a page. */
+    async function perPageHistory<T>(knowledge: Knowledge, work: () => Promise<T>): Promise<T> {
+      const proto = Object.getPrototypeOf(await knowledge.getStorage()) as object;
+      const own = Object.getOwnPropertyDescriptor(proto, 'getPagesWrittenOnlyBy');
+      if (!own) return work();
+      Object.defineProperty(proto, 'getPagesWrittenOnlyBy', { ...own, value: undefined });
+      try {
+        return await work();
+      } finally {
+        Object.defineProperty(proto, 'getPagesWrittenOnlyBy', own);
+      }
+    }
+
+    for (const mode of ['batched', 'batched with a history read per page', 'op by op'] as const) {
+      describe(`an item left out and included again, saved ${mode}`, () => {
+        const LONG = 'A sentence of the source text. '.repeat(120).trim();
+        const start = async (ops: KnowledgeImporterPageOp[]) => {
+          const fixture = setup([
+            { id: 'b1', target: 'docs:acme#notion' },
+            { id: 'b2', target: 'docs:acme#notion' },
+          ]);
+          // The first flush makes the folder op by op; later ones can save batched.
+          await fixture.run([upsert({ sourceId: 'other' })]);
+          const run = (next: KnowledgeImporterPageOp[], id?: string) =>
+            mode === 'batched'
+              ? fixture.run(next, id)
+              : (mode === 'op by op' ? perOp : perPageHistory)(fixture.knowledge, () => fixture.run(next, id));
+          await run(ops);
+          const storage = await fixture.knowledge.getStorage();
+          /** Stops tracking the items without touching their pages, as an importer does for a source left out. */
+          const leaveOut = async (sourceIds: string[], id = 'b1') => {
+            for (const sourceId of sourceIds) await storage.importers!.deleteNode(id, sourceId);
+          };
+          const notes = async (path: string) => {
+            const page = await fixture.page(path);
+            return (await storage.listNotes({ pageId: page!.id, read: 'all' })).notes.map(note => note.text);
+          };
+          const edit = (body: string, author = 'user:ana') =>
+            fixture.knowledge.upsertPage({ scope: 'docs:acme', path: 'notion/p1', name: 'P1', body, author });
+          return { ...fixture, storage, run, leaveOut, notes, edit };
+        };
+
+        for (const [length, old] of [
+          ['short', 'old text'],
+          ['long', LONG],
+        ] as const) {
+          it(`takes back its own ${length} pages, so a later update and removal work on them`, async () => {
+            const { run, page, leaveOut, notes } = await start([
+              upsert({ sourceId: 'p1', body: old }),
+              upsert({ sourceId: 'c1', parent: 'p1', body: old }),
+            ]);
+            const before = await page('notion/p1');
+            await leaveOut(['p1', 'c1']);
+            const included = await run([
+              upsert({ sourceId: 'p1', body: 'new text' }),
+              upsert({ sourceId: 'c1', parent: 'p1', body: 'new text' }),
+              upsert({ sourceId: 'other', body: 'other changed' }),
+            ]);
+            expect(included).toMatchObject({ outcome: 'succeeded', counts: { created: 0, updated: 3, refused: 0 } });
+            expect(await page('notion/p1')).toMatchObject({ id: before!.id, body: 'new text' });
+            expect(await page('notion/p1/c1')).toMatchObject({ body: 'new text' });
+            expect([...(await notes('notion/p1')), ...(await notes('notion/p1/c1'))]).toEqual([]);
+
+            await run([upsert({ sourceId: 'c1', parent: 'p1', body: 'newer text' })]);
+            expect(await page('notion/p1/c1')).toMatchObject({ body: 'newer text' });
+            expect(
+              await run([
+                { op: 'remove', sourceId: 'p1' },
+                { op: 'remove', sourceId: 'c1' },
+              ]),
+            ).toMatchObject({ counts: { removed: 2, stubbed: 0 } });
+            expect(await page('notion/p1')).toBeNull();
+          });
+        }
+
+        for (const [who, author] of [
+          ['a person', 'user:ana'],
+          ['a curator', 'curator:tidy'],
+        ] as const) {
+          it(`keeps what ${who} wrote while it was left out, and gives it back on removal`, async () => {
+            const { run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+            await leaveOut(['p1']);
+            await edit('their text', author);
+            await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+            await run([{ op: 'remove', sourceId: 'p1' }]);
+            expect(await page('notion/p1')).toMatchObject({ body: 'their text' });
+          });
+
+          it(`refuses only the item when what ${who} wrote is too long to keep`, async () => {
+            const { storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+            await leaveOut(['p1']);
+            await edit(LONG, author);
+            const before = await page('notion/p1');
+            for (const body of ['other changed', 'other changed again']) {
+              expect(
+                await run([upsert({ sourceId: 'p1', body: 'new text' }), upsert({ sourceId: 'other', body })]),
+              ).toMatchObject({
+                outcome: 'succeeded',
+                refused: [{ sourceId: 'p1', reason: 'occupied' }],
+                counts: { updated: 1, refused: 1 },
+              });
+              expect(await page('notion/other')).toMatchObject({ body });
+            }
+            expect(await page('notion/p1')).toEqual(before);
+            expect(await notes('notion/p1')).toEqual([]);
+            // The saved record says which field to change.
+            expect((await storage.importers!.listRefusals!('b1', {})).items).toMatchObject([
+              { sourceId: 'p1', reason: 'occupied', field: 'body' },
+            ]);
+
+            await edit('short now', author);
+            expect(await run([upsert({ sourceId: 'p1', body: 'new text' })])).toMatchObject({
+              counts: { updated: 1, refused: 0 },
+            });
+          });
+        }
+
+        it('keeps what a person wrote before it was left out, though the importer renamed the page since', async () => {
+          const { run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+          await edit('their text');
+          await run([{ op: 'declare', item: { sourceId: 'p1', title: 'Renamed' } }]);
+          expect(await page('notion/p1')).toMatchObject({ name: 'Renamed', body: 'their text' });
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+        });
+
+        it("keeps a person's text that its own page holds in a note, and gives it back on removal", async () => {
+          const { knowledge, run, page, leaveOut, notes } = await start([
+            upsert({ sourceId: 'p1', path: ['old', 'p1'] }),
+            upsert({ sourceId: 'kid', path: ['folder', 'kid'] }),
+          ]);
+          await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'notion/folder',
+            name: 'Folder',
+            body: 'their text',
+            author: 'user:ana',
+          });
+          await run([upsert({ sourceId: 'p1', path: ['folder'] })]);
+          expect(await notes('notion/folder')).toEqual([expect.stringContaining('their text')]);
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', path: ['folder'], body: 'new text' })]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'new text' });
+          expect(await notes('notion/folder')).toEqual([expect.stringContaining('their text')]);
+          await run([{ op: 'remove', sourceId: 'kid' }]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'their text' });
+        });
+
+        for (const [length, imported] of [
+          ['short', 'imported text'],
+          ['long', LONG],
+        ] as const) {
+          it(`keeps the note holding a person's text when their page had ${length} imported text`, async () => {
+            const { run, page, leaveOut, notes, edit } = await start([]);
+            await edit('their text');
+            await run([upsert({ sourceId: 'p1', body: imported })]);
+            await leaveOut(['p1']);
+            expect(
+              await run([upsert({ sourceId: 'p1', body: 'new text' }), upsert({ sourceId: 'other', body: 'changed' })]),
+            ).toMatchObject({ outcome: 'succeeded', counts: { updated: 2, refused: 0 } });
+            expect(await page('notion/p1')).toMatchObject({ body: 'new text' });
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+
+            // A later edit is newer than the note, so it is what the next takeover keeps.
+            await leaveOut(['p1']);
+            await edit('their newer text');
+            await run([upsert({ sourceId: 'p1', body: 'newest text' })]);
+            expect(await notes('notion/p1')).toEqual([expect.stringContaining('their newer text')]);
+            await run([{ op: 'remove', sourceId: 'p1' }]);
+            expect(await page('notion/p1')).toMatchObject({ body: 'their newer text' });
+          });
+        }
+
+        it("keeps a person's text it gave back to the page, after someone deletes the note", async () => {
+          const { knowledge, storage, run, page, leaveOut, notes } = await start([
+            upsert({ sourceId: 'p1', path: ['old', 'p1'] }),
+            upsert({ sourceId: 'kid', path: ['folder', 'kid'] }),
+          ]);
+          const author = 'user:ana';
+          await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'notion/folder',
+            name: 'Folder',
+            body: 'their text',
+            author,
+          });
+          await run([upsert({ sourceId: 'p1', path: ['folder'] })]);
+          await run([{ op: 'remove', sourceId: 'kid' }]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          const back = (await page('notion/folder'))!;
+          expect(back.body).toBe('their text');
+          const kept = (await storage.listNotes({ pageId: back.id, read: 'all' })).notes;
+          expect(kept).toHaveLength(1);
+          await storage.removeNote({ id: kept[0]!.id, deletedBy: author, provenance: { author } });
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', path: ['folder'], body: 'new text' })]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'new text' });
+          expect(await notes('notion/folder')).toEqual([expect.stringContaining('their text')]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/folder')).toMatchObject({ body: 'their text' });
+        });
+
+        it('takes back its own long page after someone deletes another note on it', async () => {
+          const { storage, run, page, leaveOut, notes } = await start([
+            upsert({ sourceId: 'p1', body: 'imported words '.repeat(400) }),
+          ]);
+          const own = (await page('notion/p1'))!;
+          const provenance = { author: 'user:ana' };
+          const note = await storage.addNote({
+            pageId: own.id,
+            text: 'a remark',
+            mentions: [],
+            stampScopeIds: [own.scopeId],
+            provenance,
+          });
+          await storage.removeNote({ id: note.id, deletedBy: provenance.author, provenance });
+          await leaveOut(['p1']);
+          expect(await run([upsert({ sourceId: 'p1', body: 'new text' })])).toMatchObject({
+            counts: { updated: 1, refused: 0 },
+          });
+          expect(await page('notion/p1')).toMatchObject({ id: own.id, body: 'new text' });
+          expect(await notes('notion/p1')).toEqual([]);
+        });
+
+        it("keeps the page's text when its history is missing", async () => {
+          const { knowledge, storage, run, page, leaveOut, notes, edit } = await start([upsert({ sourceId: 'p1' })]);
+          await edit('their text');
+          await run([{ op: 'declare', item: { sourceId: 'p1', title: 'Renamed' } }]);
+          await leaveOut(['p1']);
+          const history = vi
+            .spyOn(Object.getPrototypeOf(storage) as typeof storage, 'listPageActivity')
+            .mockResolvedValue({ events: [] });
+          try {
+            await perPageHistory(knowledge, () => run([upsert({ sourceId: 'p1', body: 'new text' })]));
+          } finally {
+            history.mockRestore();
+          }
+          expect(await page('notion/p1')).toMatchObject({ body: 'new text' });
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('their text')]);
+        });
+
+        it('takes back its own page after others moved it, merged into it or restored it', async () => {
+          const { knowledge, storage, run, page, leaveOut, notes } = await start([upsert({ sourceId: 'p1' })]);
+          await leaveOut(['p1']);
+          const at = { scope: 'docs:acme', author: 'user:ana' };
+          await knowledge.upsertPage({ ...at, path: 'away', name: 'Away', body: '' });
+          await knowledge.movePage({ ...at, path: 'notion/p1', parent: 'away' });
+          await knowledge.movePage({ ...at, path: 'away/p1', parent: 'notion' });
+          await knowledge.upsertPage({ ...at, path: 'draft', name: 'Draft', body: 'their draft' });
+          const source = (await page('draft'))!;
+          const own = (await page('notion/p1'))!;
+          await storage.mergePages({
+            sourceId: source.id,
+            targetId: own.id,
+            sourceVersion: source.version,
+            provenance: { author: 'user:ana' },
+          });
+          if (storage.restoreDeletedPage) {
+            const live = (await page('notion/p1'))!;
+            const deleted = await storage.deletePage({
+              id: live.id,
+              expectedVersion: live.version,
+              deletedBy: 'user:ana',
+            });
+            await storage.restoreDeletedPage({
+              id: deleted.id,
+              expectedVersion: deleted.version,
+              provenance: { author: 'user:ana' },
+              validate: async () => {},
+            });
+          }
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await page('notion/p1')).toMatchObject({ id: own.id, body: 'new text' });
+          expect(await notes('notion/p1')).toEqual([]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/p1')).toBeNull();
+        });
+
+        it("keeps another importer's text", async () => {
+          const { run, page, leaveOut, notes } = await start([upsert({ sourceId: 'p1' })]);
+          await leaveOut(['p1']);
+          await run([upsert({ sourceId: 'p1', body: 'from b2' })], 'b2');
+          await leaveOut(['p1'], 'b2');
+          await run([upsert({ sourceId: 'p1', body: 'new text' })]);
+          expect(await notes('notion/p1')).toEqual([expect.stringContaining('from b2')]);
+          await run([{ op: 'remove', sourceId: 'p1' }]);
+          expect(await page('notion/p1')).toMatchObject({ body: 'from b2' });
+        });
+      });
     }
 
     it('leaves the same pages, nodes and notes as saving op by op, in one batched page write per flush', async () => {
@@ -2045,6 +2350,220 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect(b1Single).toBe(0);
       expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
       expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+    });
+
+    describe('pages with a type or properties', () => {
+      const tickets: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+        revision: '1',
+        strict: true,
+        types: {
+          issue: {
+            propertiesSchema: {
+              type: 'object',
+              properties: { count: { type: 'number' } },
+              required: ['count'],
+            },
+          },
+        },
+      };
+      const issue = (count: unknown) => ({ schema: 'tickets', type: 'issue', properties: { count } });
+
+      async function typedSetup() {
+        const context = setup(
+          [
+            { id: 'b1', target: 'docs:acme#notion' },
+            { id: 'b2', target: 'docs:acme#other' },
+          ],
+          { tickets },
+        );
+        const storage = await context.knowledge.getStorage();
+        const proto = Object.getPrototypeOf(storage) as Proto;
+        const batches = !!proto.applyPageWrites && !!(Object.getPrototypeOf(storage.importers!) as Proto).writeNodes;
+        const singles = ['createPage', 'updatePage', 'movePage', 'deletePage'].map(name =>
+          vi.spyOn(proto as Record<string, () => Promise<void>>, name),
+        );
+        const single = () => singles.reduce((n, spy) => n + spy.mock.calls.length, 0);
+        // The in-memory store's batch calls its own single writes, so there the batch is what is counted.
+        const batched = proto.applyPageWrites
+          ? vi.spyOn(proto as { applyPageWrites: (input: PageWrites) => Promise<void> }, 'applyPageWrites')
+          : null;
+        const restore = () => {
+          for (const spy of singles) spy.mockRestore();
+          batched?.mockRestore();
+        };
+        return { ...context, storage, proto, batches, batched, single, restore };
+      }
+
+      it('are saved in one batched write with plain pages, leaving what saving op by op leaves', async () => {
+        const { knowledge, run, storage, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+        const both = async (ops: KnowledgeImporterPageOp[]) => {
+          const calls = pageWriteCalls(batched!).length;
+          const one = await run(ops, 'b1');
+          const writes = pageWriteCalls(batched!).length - calls;
+          const two = await perOp(knowledge, () => run(ops, 'b2'));
+          expect(one).toMatchObject({ outcome: 'succeeded' });
+          expect(two).toMatchObject({ outcome: 'succeeded' });
+          expect('counts' in one && one.counts).toEqual('counts' in two && two.counts);
+          expect('refused' in one && one.refused).toEqual('refused' in two && two.refused);
+          expect(writes).toBeGreaterThan(0);
+          return 'counts' in one ? one.counts : null;
+        };
+        const refs = async (folder: string) => {
+          const [scope] = await storage.getScopesByAddress(['docs:acme']);
+          const all = await storage.listPageActivity({ read: 'all', limit: 100 });
+          const own = new Set<string>();
+          const root = await storage.getPageByPath({ scopeId: scope!.id, path: [folder], read: 'all' });
+          const visit = async (id: string): Promise<void> => {
+            own.add(id);
+            for (const child of (await storage.listChildPages({ parentId: id, read: 'all', limit: 100 })).pages)
+              await visit(child.id);
+          };
+          await visit(root!.id);
+          return all.events.filter(event => event.pageId && own.has(event.pageId)).map(event => event.action);
+        };
+        try {
+          await both([upsert({ sourceId: 'folder' })]);
+          expect(
+            await both([
+              upsert({ sourceId: 'child', parent: 'typed', ...issue(1), links: [{ sourceId: 'plain' }] }),
+              upsert({ sourceId: 'typed', ...issue(1), links: [{ sourceId: 'child', rel: 'see' }] }),
+              upsert({ sourceId: 'plain', links: [{ sourceId: 'typed' }] }),
+              upsert({ sourceId: 'loose', properties: { any: [1, null] } }),
+              upsert({ sourceId: 'bad', ...issue('many') }),
+              upsert({ sourceId: 'unknown', schema: 'nothing', type: 'issue', properties: {} }),
+              upsert({ sourceId: 'again', ...issue(1) }),
+              upsert({ sourceId: 'gone', ...issue(1) }),
+              upsert({ sourceId: 'kept', parent: 'gone', ...issue(1) }),
+              upsert({ sourceId: 'leaf', ...issue(1) }),
+            ]),
+          ).toMatchObject({ created: 8, refused: 2 });
+          expect(
+            await both([
+              // New properties, new name, new place, all three.
+              upsert({ sourceId: 'child', parent: 'folder', title: 'Renamed', ...issue(2) }),
+              // A plain item updates a page that is already typed: its facts stay.
+              upsert({ sourceId: 'typed', body: 'plain edit' }),
+              { op: 'declare', item: { sourceId: 'again', title: 'Declared' } },
+              // A plain page takes properties; a typed one can't change type, or drop below its schema.
+              upsert({ sourceId: 'plain', properties: { now: true } }),
+              upsert({ sourceId: 'loose', type: 'issue' }),
+              upsert({ sourceId: 'leaf', ...issue('many') }),
+              // Its child stays, so this typed page is kept with a stub body.
+              { op: 'remove', sourceId: 'gone' },
+            ]),
+          ).toMatchObject({ refused: 2, stubbed: 1 });
+          await both([
+            upsert({ sourceId: 'child', parent: 'folder', title: 'Renamed', ...issue(2) }),
+            { op: 'remove', sourceId: 'leaf' },
+          ]);
+        } finally {
+          restore();
+        }
+        expect(warn.mock.calls.filter(([message]) => /instead of batched|structured/.test(String(message)))).toEqual(
+          [],
+        );
+        const left = await tree(knowledge, 'notion');
+        expect(left).toEqual(await tree(knowledge, 'other'));
+        expect(await refs('notion')).toEqual(await refs('other'));
+        const typed = JSON.stringify(left);
+        expect(typed).toContain('plain edit');
+        const page = async (path: string[]) => {
+          const [scope] = await storage.getScopesByAddress(['docs:acme']);
+          return storage.getPageByPath({ scopeId: scope!.id, path: ['notion', ...path], read: 'all' });
+        };
+        expect(await page(['typed'])).toMatchObject({
+          body: 'plain edit',
+          schema: 'notes/tickets',
+          type: 'issue',
+          properties: { count: 1 },
+        });
+        expect(await page(['folder', 'child'])).toMatchObject({ name: 'Renamed', properties: { count: 2 } });
+        expect(await page(['plain'])).toMatchObject({ properties: { now: true } });
+        expect(await page(['bad'])).toBeNull();
+      });
+
+      it('are saved in one batched write when more than 99 of them share a name', async () => {
+        const { knowledge, run, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+        const named = (from: number, to: number) =>
+          Array.from({ length: to - from }, (_, i) =>
+            upsert({ sourceId: `u${from + i}`, title: 'Untitled', ...issue(from + i) }),
+          );
+        try {
+          for (const ops of [[upsert({ sourceId: 'root' })], named(0, 60), named(60, 120), named(120, 130)]) {
+            const calls = pageWriteCalls(batched!).length;
+            expect(await run(ops, 'b1')).toMatchObject({ outcome: 'succeeded', counts: { created: ops.length } });
+            if (ops.length > 1) expect(pageWriteCalls(batched!).length - calls).toBe(1);
+          }
+        } finally {
+          restore();
+        }
+        expect(warn.mock.calls.filter(([message]) => String(message).includes('instead of batched'))).toEqual([]);
+      });
+
+      it('are saved in a batch under a collection that requires strict pages, which still refuses others', async () => {
+        const { knowledge, run, storage, batches, batched, restore } = await typedSetup();
+        if (!batches) return restore();
+        for (const folder of ['notion', 'other']) {
+          await knowledge.upsertPage({ scope: 'docs:acme', path: folder, name: folder, requireStrictPages: true });
+        }
+        const ops = [
+          upsert({ sourceId: 'a', ...issue(1) }),
+          upsert({ sourceId: 'b', ...issue(2) }),
+          upsert({ sourceId: 'plain' }),
+        ];
+        try {
+          for (const next of [ops, [upsert({ sourceId: 'a', title: 'New name', ...issue(3) }), ops[2]!]]) {
+            const calls = pageWriteCalls(batched!).length;
+            const one = await run(next, 'b1');
+            const writes = pageWriteCalls(batched!).length - calls;
+            const two = await perOp(knowledge, () => run(next, 'b2'));
+            expect(one).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+            expect('counts' in one && one.counts).toEqual('counts' in two && two.counts);
+            expect('refused' in one && one.refused).toEqual('refused' in two && two.refused);
+            expect(writes).toBe(1);
+          }
+        } finally {
+          restore();
+        }
+        expect(await tree(knowledge, 'notion')).toEqual(await tree(knowledge, 'other'));
+        const [scope] = await storage.getScopesByAddress(['docs:acme']);
+        expect(await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'a'], read: 'all' })).toMatchObject({
+          name: 'New name',
+          properties: { count: 3 },
+        });
+      });
+
+      it('keep every property on a store that does not report batched page records', async () => {
+        const { knowledge, run, page, storage, proto, batched, single, restore } = await typedSetup();
+        const { supportsBatchedPageRecords: _, ...older } = storage.getCapabilities();
+        const capabilities = vi
+          .spyOn(proto as unknown as KnowledgeStorage, 'getCapabilities')
+          .mockReturnValue(older as ReturnType<KnowledgeStorage['getCapabilities']>);
+        try {
+          await run([upsert({ sourceId: 'root' })], 'b1');
+          const [calls, writes] = [single(), batched ? pageWriteCalls(batched).length : 0];
+          expect(await run([upsert({ sourceId: 'a', ...issue(1) }), upsert({ sourceId: 'b' })], 'b1')).toMatchObject({
+            outcome: 'succeeded',
+            counts: { created: 2, refused: 0 },
+          });
+          expect(single() - calls).toBeGreaterThanOrEqual(2);
+          if (batched) expect(pageWriteCalls(batched).length).toBe(writes);
+          // A plain item for a page that is already typed never reaches the store's batch either.
+          expect(await run([upsert({ sourceId: 'a', body: 'plain edit' })], 'b1')).toMatchObject({
+            outcome: 'succeeded',
+            counts: { updated: 1, refused: 0 },
+          });
+        } finally {
+          capabilities.mockRestore();
+          restore();
+        }
+        expect(await page('notion/a')).toMatchObject({ body: 'plain edit', type: 'issue', properties: { count: 1 } });
+        void knowledge;
+      });
     });
 
     it("places a new child where saving op by op does after its parent's last child moved away", async () => {
@@ -2247,16 +2766,17 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       ]);
       const storage = await knowledge.getStorage();
       // A chain down to the depth limit, and z, whose page a person then deletes.
-      const chain = Array.from({ length: 9 }, (_, i) =>
-        upsert({ sourceId: `a${i + 1}`, ...(i ? { parent: `a${i}` } : {}) }),
+      const chain = Array.from(
+        { length: (storage.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH) - 1 },
+        (_, i) => upsert({ sourceId: `a${i + 1}`, ...(i ? { parent: `a${i}` } : {}) }),
       );
       const outcomes = [];
       for (const bindingId of ['b1', 'b2']) {
         expect(await run([...chain, upsert({ sourceId: 'z' })], bindingId)).toMatchObject({ outcome: 'succeeded' });
         const z = await page(`${bindingId === 'b1' ? 'notion' : 'other'}/${knowledgeImportKey('z')}`);
         await storage.deletePage({ id: z!.id, expectedVersion: z!.version, deletedBy: 'person' });
-        // z comes back under a9: forgetting its node lands, then the page is refused as too deep.
-        const ops = [upsert({ sourceId: 'z', parent: 'a9' }), upsert({ sourceId: 'w' })];
+        // z comes back under the deepest page: forgetting its node lands, then the page is refused as too deep.
+        const ops = [upsert({ sourceId: 'z', parent: `a${chain.length}` }), upsert({ sourceId: 'w' })];
         const outcome =
           bindingId === 'b1' ? await run(ops, bindingId) : await perOp(knowledge, () => run(ops, bindingId));
         outcomes.push(outcome);
@@ -3205,9 +3725,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
 
   describe('sequence pages', () => {
     type Op = KnowledgeImporterOp;
-    function sequenceSetup(propertySchemas?: KnowledgeConfig['propertySchemas']) {
+    function sequenceSetup(
+      propertySchemas?: KnowledgeConfig['propertySchemas'],
+      importerSchemas?: KnowledgeConfig['propertySchemas'],
+    ) {
       let ops: Op[] = [];
-      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      class Feed extends KnowledgeImporter({
+        id: 'feed',
+        label: 'Feed',
+        ...(importerSchemas ? { propertySchemas: importerSchemas } : {}),
+      }) {
         async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
           for (const op of ops) {
             if (op.op === 'upsert') await ctx.items.upsert(op.item);
@@ -3454,6 +3981,76 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(items.map(i => [i.externalId, !!i.deletedAt])).toEqual([['m1', true]]);
       });
 
+      it('keeps a refused declaration across a path refusal and a plain page update', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        const before = await knowledge.importers!.refusals('b1');
+        expect(before.items).toMatchObject([{ sourceId: 'general', field: 'sequence' }]);
+        const item = { sourceId: 'general', title: 'General', body: 'edited' };
+        const storage = await knowledge.getStorage();
+        const path = Array.from(
+          { length: storage.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH },
+          (_, i) => `p${i}`,
+        );
+        const retry = await run([{ op: 'upsert', item: { ...item, path } }]);
+        expect(retry).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+        expect(await run([{ op: 'upsert', item }])).toMatchObject({
+          outcome: 'succeeded',
+          counts: { refused: 0, updated: 1 },
+        });
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          {
+            sourceId: 'general',
+            field: 'sequence',
+            firstRefusedAt: before.items[0]!.firstRefusedAt,
+            runId: retry.runId,
+          },
+        ]);
+      });
+
+      it('isolates refusal timestamps from callers', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        const [row] = (await knowledge.importers!.refusals('b1')).items;
+        const original = structuredClone(row!);
+        row!.firstRefusedAt.setTime(0);
+        row!.refusedAt.setTime(1);
+        expect((await knowledge.importers!.refusals('b1')).items).toEqual([original]);
+      });
+
+      it('clears a refused declaration when the source removes the page', async () => {
+        const { knowledge, run } = sequenceSetup();
+        await run([channel({ itemSchema: 'gone' })]);
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          { sourceId: 'general', field: 'sequence' },
+        ]);
+        expect(await run([{ op: 'remove', sourceId: 'general' }])).toMatchObject({
+          outcome: 'succeeded',
+          counts: { removed: 1 },
+        });
+        expect((await knowledge.importers!.refusals('b1')).items).toEqual([]);
+      });
+
+      it('keeps a repeated declaration refusal when the page and its corrected item land together', async () => {
+        const { knowledge, run } = sequenceSetup({ slack });
+        await run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
+        const invalid = channel({ orderBy: 'timeline', itemSchema: 'gone' });
+        await run([invalid, deploy('m1', {})]);
+        const before = await knowledge.importers!.refusals('b1');
+        expect(before.items).toMatchObject([{ field: 'sequence' }, { externalId: 'm1' }]);
+        const retry = await run([invalid, deploy('m1', { env: 'prod' })]);
+        expect(retry).toMatchObject({ outcome: 'succeeded', counts: { refused: 1, items: { created: 1 } } });
+        expect((await knowledge.importers!.refusals('b1')).items).toMatchObject([
+          {
+            sourceId: 'general',
+            externalId: null,
+            field: 'sequence',
+            runId: retry.runId,
+            firstRefusedAt: before.items[0]!.firstRefusedAt,
+          },
+        ]);
+      });
+
       it('keeps the earlier schema when a later declaration names an unknown one', async () => {
         const { run, sequencePage } = sequenceSetup({ slack });
         await run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
@@ -3466,6 +4063,278 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           ],
         });
         expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'slack' });
+      });
+    });
+
+    describe('with property schemas the importer declares', () => {
+      const slack: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+        types: {
+          deploy: {
+            label: 'Deploy',
+            propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
+          },
+        },
+      };
+      const deploy = (externalId: string, properties: Record<string, unknown>) =>
+        message(externalId, { type: 'deploy', properties });
+
+      it('stores the schema as <importer id>/<name> and checks items against it, with no config schema', async () => {
+        const { run, sequencePage } = sequenceSetup(undefined, { slack });
+        const receipt = await run([
+          channel({ orderBy: 'timeline', itemSchema: 'slack' }),
+          deploy('m1', { env: 'prod' }),
+          deploy('m2', {}),
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 1, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'm2', reason: 'invalid' }],
+        });
+        const { sequence, items } = await sequencePage('feed/general');
+        expect(sequence).toMatchObject({ orderBy: 'timeline', itemSchema: 'feed/slack' });
+        expect(items.map(i => i.externalId)).toEqual(['m1']);
+      });
+
+      it("keeps a config schema of the same name apart from the importer's own", async () => {
+        const loose: NonNullable<KnowledgeConfig['propertySchemas']>[string] = { description: 'free-form' };
+        const { knowledge, run, sequencePage } = sequenceSetup({ slack: loose }, { slack });
+        const receipt = await run([channel({ orderBy: 'timeline', itemSchema: 'slack' }), deploy('m1', {})]);
+        expect(receipt).toMatchObject({ refused: [{ sourceId: 'general', externalId: 'm1', reason: 'invalid' }] });
+        expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'feed/slack' });
+        expect(await knowledge.itemSchema('slack')).toMatchObject({ resolved: loose, schemaMissing: false });
+      });
+
+      it('saves the schema to the store, so a Knowledge without the importer resolves it', async () => {
+        const { run } = sequenceSetup(undefined, { slack });
+        await run([channel({ orderBy: 'timeline', itemSchema: 'slack' }), deploy('m1', { env: 'prod' })]);
+        const fresh = new Knowledge({ scopes: { 'docs:$orgId': {} }, storage: fixture.storage });
+        expect(await fresh.itemSchema('feed/slack')).toMatchObject({ resolved: slack, schemaMissing: false });
+        expect(await (await fresh.getStorage()).getSchemas()).toEqual({ 'feed/slack': slack });
+      });
+
+      it('saves a safe change and refuses the run on one stored items may no longer meet', async () => {
+        await sequenceSetup(undefined, { slack }).run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
+        const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
+        const { knowledge } = sequenceSetup(undefined, { slack: widened });
+        await knowledge.importers!.run('b1');
+        const storage = await knowledge.getStorage();
+        expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
+
+        const retyped: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+          types: {
+            ...widened.types,
+            deploy: { label: 'Deploy', propertiesSchema: { type: 'object', properties: { env: { type: 'number' } } } },
+          },
+        };
+        await expect(sequenceSetup(undefined, { slack: retyped }).run([])).rejects.toThrow(
+          /propertySchemas\.feed\/slack\.types\.deploy/,
+        );
+        expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
+      });
+
+      describe.each([
+        ['without a revision', {}],
+        ['with a strict revision', { strict: true, revision: 'r1' }],
+      ] as const)('an optional field added to an existing type, %s', (_, flags) => {
+        type Schema = NonNullable<KnowledgeConfig['propertySchemas']>[string];
+        const schemaWith = (added: Record<string, { type: 'string' | 'number' }>): Schema => ({
+          ...flags,
+          types: {
+            deploy: {
+              label: 'Deploy',
+              propertiesSchema: {
+                type: 'object',
+                properties: { env: { type: 'string' }, ...added },
+                required: ['env'],
+              },
+            },
+          },
+        });
+        const before = schemaWith({});
+        const after = schemaWith({ region: { type: 'string' } });
+        const page = (properties: Record<string, unknown>, body = 'Release notes'): Op => ({
+          op: 'upsert',
+          item: { sourceId: 'release', title: 'Release', body, schema: 'feed/slack', type: 'deploy', properties },
+        });
+        const start = channel({ orderBy: 'timeline', itemSchema: 'slack' });
+        const storedDeploy = async (knowledge: Knowledge) => {
+          const saved = (await (await knowledge.getStorage()).getSchemas())['feed/slack'] as Schema;
+          return saved.types!.deploy!.propertiesSchema;
+        };
+
+        it('saves the field on the next run, and keeps earlier items and pages', async () => {
+          await sequenceSetup(undefined, { slack: before }).run([
+            start,
+            deploy('m1', { env: 'prod' }),
+            page({ env: 'prod' }),
+          ]);
+          const { knowledge, run, sequencePage } = sequenceSetup(undefined, { slack: after });
+          const receipt = await run([start, deploy('m2', { env: 'prod', region: 'eu' })]);
+          expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { items: { created: 1, refused: 0 } } });
+          expect((await sequencePage('feed/general')).items.map(i => i.properties)).toEqual([
+            { env: 'prod' },
+            { env: 'prod', region: 'eu' },
+          ]);
+
+          const release = (await sequencePage('feed/release')).page!;
+          expect(release).toMatchObject({ properties: { env: 'prod' } });
+          const edited = await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'feed/release',
+            name: 'Release',
+            body: 'Edited by hand',
+            expected: { id: release.id, version: release.version },
+            author: 'ana',
+          });
+          expect(edited.page).toMatchObject({ body: 'Edited by hand', properties: { env: 'prod' } });
+          const sent = await run([page({ env: 'prod', region: 'eu' }, 'New notes')]);
+          expect(sent).toMatchObject({ outcome: 'succeeded', refused: [] });
+          expect((await sequencePage('feed/release')).page).toMatchObject({
+            properties: { env: 'prod', region: 'eu' },
+          });
+        });
+
+        it('keeps the field when an older version of the importer runs again', async () => {
+          await sequenceSetup(undefined, { slack: before }).run([start, deploy('m1', { env: 'prod' })]);
+          await sequenceSetup(undefined, { slack: after }).run([start, deploy('m2', { env: 'prod', region: 'eu' })]);
+          const older = sequenceSetup(undefined, { slack: before });
+          expect(await older.run([start, deploy('m3', { env: 'prod' })])).toMatchObject({
+            outcome: 'succeeded',
+            refused: [],
+          });
+          expect(await storedDeploy(older.knowledge)).toEqual(after.types!.deploy!.propertiesSchema);
+          const newer = sequenceSetup(undefined, { slack: after });
+          expect(await newer.run([start, deploy('m4', { env: 'prod', region: 'us' })])).toMatchObject({
+            outcome: 'succeeded',
+            refused: [],
+          });
+          expect((await newer.sequencePage('feed/general')).items).toHaveLength(4);
+        });
+
+        it('keeps both fields when two versions save different ones at once', async () => {
+          const { knowledge, run } = sequenceSetup(undefined, { slack: before });
+          await run([]);
+          const storage = await knowledge.getStorage();
+          await Promise.all(
+            [after, schemaWith({ attempt: { type: 'number' } })].map(slack =>
+              storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack } }),
+            ),
+          );
+          expect((await storedDeploy(knowledge))!.properties).toEqual({
+            env: { type: 'string' },
+            region: { type: 'string' },
+            attempt: { type: 'number' },
+          });
+        });
+      });
+
+      it('refuses only the item whose undeclared value does not fit a field added later', async () => {
+        const withRegion: typeof slack = {
+          types: {
+            deploy: {
+              label: 'Deploy',
+              propertiesSchema: {
+                type: 'object',
+                properties: { env: { type: 'string' }, region: { type: 'string' } },
+                required: ['env'],
+              },
+            },
+          },
+        };
+        const start = channel({ orderBy: 'timeline', itemSchema: 'slack' });
+        await sequenceSetup(undefined, { slack }).run([start, deploy('m1', { env: 'prod', region: 7 })]);
+        const { knowledge, run, sequencePage } = sequenceSetup(undefined, { slack: withRegion });
+        const receipt = await run([
+          start,
+          deploy('m1', { env: 'staging', region: 7 }),
+          deploy('m2', { env: 'prod', region: 'eu' }),
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 1, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'm1', reason: 'invalid' }],
+        });
+        const importers = (await knowledge.getStorage()).importers!;
+        expect((await importers.listRefusals!('b1')).items).toMatchObject([
+          { externalId: 'm1', field: 'properties.region' },
+        ]);
+        expect((await sequencePage('feed/general')).items[0]).toMatchObject({ properties: { env: 'prod', region: 7 } });
+        expect(await run([deploy('m1', { env: 'staging', region: 'eu' })])).toMatchObject({ refused: [] });
+        expect((await sequencePage('feed/general')).items[0]).toMatchObject({
+          properties: { env: 'staging', region: 'eu' },
+        });
+      });
+
+      it('keeps omitted stored types when an older importer registers again', async () => {
+        const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
+        const { knowledge, run } = sequenceSetup(undefined, { slack: widened });
+        await run([]);
+        await sequenceSetup(undefined, { slack }).run([]);
+        const storage = await knowledge.getStorage();
+        expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
+        expect(await storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack } })).toEqual({
+          saved: [],
+        });
+      });
+
+      it('keeps all stored types when the older declaration omits the types map', async () => {
+        const { knowledge, run } = sequenceSetup(undefined, { slack });
+        await run([]);
+        await sequenceSetup(undefined, { slack: {} }).run([]);
+        expect((await (await knowledge.getStorage()).getSchemas())['feed/slack']).toEqual(slack);
+      });
+
+      it('refuses a declaration whose kept stored types would pass the type limit, saving nothing', async () => {
+        const types = (names: string[]) => Object.fromEntries(names.map(name => [name, { label: name }]));
+        const storedNames = Array.from({ length: 49 }, (_, index) => `type${index}`);
+        const full = { ...slack, types: { ...slack.types, ...types(storedNames) } };
+        const { knowledge, run } = sequenceSetup(undefined, { slack: full });
+        await run([]);
+        const replaced = { ...slack, types: { ...slack.types, ...types([...storedNames.slice(1), 'replacement']) } };
+        await expect(sequenceSetup(undefined, { slack: replaced }).run([])).rejects.toThrow(
+          /propertySchemas\.feed\/slack\.types/,
+        );
+        const storage = await knowledge.getStorage();
+        expect((await storage.getSchemas())['feed/slack']).toEqual(full);
+        await expect(
+          storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: replaced } }),
+        ).rejects.toThrow(/propertySchemas\.feed\/slack\.types/);
+        expect((await storage.getSchemas())['feed/slack']).toEqual(full);
+      });
+
+      it('refuses incompatible declared types even when another stored type is omitted', async () => {
+        const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
+        const { knowledge, run } = sequenceSetup(undefined, { slack: widened });
+        await run([]);
+        const incompatible: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+          types: { deploy: { propertiesSchema: { type: 'object', properties: { env: { type: 'number' } } } } },
+        };
+        await expect(sequenceSetup(undefined, { slack: incompatible }).run([])).rejects.toThrow(
+          /propertySchemas\.feed\/slack\.types\.deploy/,
+        );
+        expect((await (await knowledge.getStorage()).getSchemas())['feed/slack']).toEqual(widened);
+      });
+
+      it('does not write a compatible identical re-declaration', async () => {
+        const { knowledge, run } = sequenceSetup(undefined, { slack });
+        await run([]);
+        const storage = await knowledge.getStorage();
+        expect(await storage.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack } })).toEqual({
+          saved: [],
+        });
+        await sequenceSetup(undefined, { slack }).run([]);
+        expect((await storage.getSchemas())['feed/slack']).toEqual(slack);
+      });
+
+      it('refuses an importer-qualified name in Knowledge config: only importers save those', () => {
+        expect(
+          () =>
+            new Knowledge({
+              scopes: { 'docs:$orgId': {} },
+              storage: fixture.storage,
+              propertySchemas: { 'feed/slack': slack },
+            }),
+        ).toThrow(/propertySchemas\.feed\/slack/);
       });
     });
 
@@ -3637,6 +4506,247 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     }))) {
       it(c.name, c.run);
     }
+  });
+
+  describe('refusal list', () => {
+    const slack: import('@mastra/core/storage').KnowledgePropertySchema = {
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
+        },
+      },
+    };
+    const refusalSetup = (withReplay = true) => {
+      /** Items the source still holds badly; the rest it now sends with `env`. */
+      const broken = new Set<string>();
+      let ids: string[] = [];
+      const write = async (ctx: KnowledgeImporterContext<Record<string, never>, never>, externalId: string) =>
+        ctx.items.sequenceItem('general', {
+          externalId,
+          occurredAt: '2026-11-29T10:00:00.000Z',
+          body: `secret body ${externalId}`,
+          type: 'deploy',
+          properties: broken.has(externalId) ? {} : { env: 'prod' },
+        });
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { slack } }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert({
+            sourceId: 'general',
+            title: 'General',
+            body: '',
+            sequence: { orderBy: 'timeline', itemSchema: 'slack' },
+          });
+          for (const id of ids) await write(ctx, id);
+          await ctx.state.set('seen', String(ids.length));
+          await ctx.state.set('cursor', `after-${ids.length}`);
+        }
+      }
+      class ReplayFeed extends Feed {
+        replayed: { sourceId: string; externalId?: string }[][] = [];
+        async replay(
+          ctx: KnowledgeImporterContext<Record<string, never>, never>,
+          records: { sourceId: string; externalId?: string }[],
+        ) {
+          this.replayed.push(records);
+          await expect(ctx.state.set('cursor', 'moved by replay')).rejects.toThrow(/replay/);
+          for (const record of records) await write(ctx, record.externalId!);
+          await expect(ctx.state.set('seen', 'moved by replay')).rejects.toThrow(/replay/);
+          ctx.reportBacklog();
+        }
+      }
+      const importer = withReplay
+        ? new ReplayFeed({ id: 'b1', target: 'docs:acme#feed' })
+        : new Feed({ id: 'b1', target: 'docs:acme#feed' });
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [importer],
+      });
+      const importers = knowledge.importers!;
+      const all = async (options: Record<string, unknown> = {}) => {
+        const items: KnowledgeImporterRefusalRecord[] = [];
+        let after: string | undefined;
+        do {
+          const page = await importers.refusals('b1', { ...options, limit: 40, ...(after ? { after } : {}) });
+          expect(page.items.length).toBeLessThanOrEqual(40);
+          items.push(...page.items);
+          after = page.next ?? undefined;
+        } while (after);
+        return items;
+      };
+      return {
+        knowledge,
+        replayed: importer instanceof ReplayFeed ? importer.replayed : [],
+        importers,
+        broken,
+        all,
+        setIds: (next: string[]) => (ids = next),
+      };
+    };
+    const names = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `m${String(from + i).padStart(3, '0')}`);
+
+    it('keeps every refused record of a run past the receipt sample, without item content, a page at a time', async () => {
+      const { importers, broken, all, setIds } = refusalSetup();
+      const bad = names(150);
+      for (const id of bad) broken.add(id);
+      setIds([...bad, ...names(5, 900)]);
+      const receipt = await importers.run('b1');
+      expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { items: { created: 5, refused: 150 } } });
+      if (!('outcome' in receipt)) throw new Error('Expected a completed run');
+      expect(receipt.refused).toHaveLength(100);
+
+      const listed = await all();
+      expect(listed.map(r => r.externalId).sort()).toEqual(bad);
+      for (const row of listed) {
+        expect(row).toEqual({
+          bindingId: 'b1',
+          importer: 'feed',
+          runId: receipt.runId,
+          sourceId: 'general',
+          externalId: row.externalId,
+          reason: 'invalid',
+          field: 'properties.env',
+          firstRefusedAt: expect.any(Date),
+          refusedAt: expect.any(Date),
+        });
+        expect(JSON.stringify(row)).not.toContain('secret body');
+      }
+      expect(await all({ runId: 'another-run' })).toEqual([]);
+      expect(await all({ reason: 'invalid', runId: receipt.runId })).toHaveLength(150);
+    });
+
+    it('replays selected refusals without moving the cursor, clearing the ones that land', async () => {
+      const { knowledge, replayed, importers, broken, all, setIds } = refusalSetup();
+      const bad = names(150);
+      for (const id of bad) broken.add(id);
+      setIds(bad);
+      const first = await importers.run('b1');
+      expect(first).toMatchObject({ counts: { items: { refused: 150 } } });
+      const before = await all();
+      const firstSeen = new Map(before.map(r => [r.externalId, r.firstRefusedAt.getTime()]));
+
+      // The source fixed 60 of the records; replay 80, of which 20 are still broken.
+      for (const id of bad.slice(0, 60)) broken.delete(id);
+      const selected = before.slice(0, 80).map(r => ({ sourceId: r.sourceId, externalId: r.externalId! }));
+      const replay = await importers.run('b1', { replay: selected });
+      expect(replay).toMatchObject({
+        outcome: 'succeeded',
+        backlog: false,
+        chain: false,
+        counts: { items: { created: 60, refused: 20 } },
+      });
+      expect(replayed).toEqual([selected]);
+
+      const after = await all();
+      expect(after.map(r => r.externalId).sort()).toEqual(bad.slice(60));
+      for (const row of after.filter(r => bad.slice(60, 80).includes(r.externalId ?? ''))) {
+        expect(row.runId).toBe(replay.runId);
+        expect(row.firstRefusedAt.getTime()).toBe(firstSeen.get(row.externalId));
+      }
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.getState('b1')).toMatchObject({ cursor: 'after-150', seen: '150' });
+    });
+
+    it('clears a refusal when a normal run lands the record', async () => {
+      const { importers, broken, all, setIds } = refusalSetup();
+      broken.add('m001');
+      setIds(['m001', 'm002']);
+      await importers.run('b1');
+      expect((await all()).map(r => r.externalId)).toEqual(['m001']);
+      broken.clear();
+      await importers.run('b1');
+      expect(await all()).toEqual([]);
+    });
+
+    it('refuses a malformed replay selection before a run starts', async () => {
+      const { knowledge, importers } = refusalSetup();
+      for (const replay of [
+        [],
+        [{ sourceId: '' }],
+        [{ sourceId: 'general', externalId: '' }],
+        Array.from({ length: 501 }, (_, i) => ({ sourceId: 'general', externalId: `m${i}` })),
+      ])
+        await expect(importers.run('b1', { replay })).rejects.toThrow(/replay/);
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.listRuns('b1')).toHaveLength(0);
+    });
+
+    it('keeps a refused declaration through a plain page update until replay applies the declaration', async () => {
+      const page = { sourceId: 'general', title: 'General', body: '' };
+      let plain = false;
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert(plain ? { ...page, body: 'updated' } : { ...page, sequence: { itemSchema: 'nope' } });
+        }
+        async replay(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert({ ...page, sequence: {} });
+        }
+      }
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      const importers = knowledge.importers!;
+      await importers.run('b1');
+      const original = await importers.refusals('b1');
+      expect(original.items).toMatchObject([{ sourceId: 'general', externalId: null }]);
+      plain = true;
+      expect(await importers.run('b1')).toMatchObject({ counts: { updated: 1 } });
+      const listed = await importers.refusals('b1');
+      expect(listed.items).toEqual(original.items);
+      expect(await importers.run('b1', { replay: listed.items })).toMatchObject({ outcome: 'succeeded', refused: [] });
+      expect((await importers.refusals('b1')).items).toEqual([]);
+    });
+
+    it('lists a refused sequence declaration once, ahead of its refused items, across page boundaries', async () => {
+      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          // The page lands; its sequence declaration names a schema nobody has.
+          await ctx.items.upsert({ sourceId: 'general', title: 'General', body: '', sequence: { itemSchema: 'nope' } });
+          for (const id of names(3)) await ctx.items.sequenceItem('general', { externalId: id, body: id });
+        }
+      }
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: fixture.storage,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      const importers = knowledge.importers!;
+      await importers.run('b1');
+      const keys: string[] = [];
+      let after: string | undefined;
+      do {
+        const page = await importers.refusals('b1', { limit: 2, ...(after ? { after } : {}) });
+        keys.push(...page.items.map(r => `${r.sourceId}/${r.externalId ?? ''}:${r.field ?? ''}`));
+        after = page.next ?? undefined;
+      } while (after);
+      expect(keys).toEqual(['general/:sequence', 'general/m000:', 'general/m001:', 'general/m002:']);
+    });
+
+    it("drops a binding's refusals when the binding is retired, and keeps other bindings' rows", async () => {
+      const { knowledge, importers, broken, all, setIds } = refusalSetup();
+      broken.add('m001');
+      setIds(['m001']);
+      await importers.run('b1');
+      expect(await all()).toHaveLength(1);
+      const storage = await knowledge.getStorage();
+      await storage.importers!.retireBinding('b1');
+      expect((await storage.importers!.listRefusals!('b1', {})).items).toEqual([]);
+    });
+
+    it('refuses a replay for an importer without a replay method, before a run starts', async () => {
+      const { knowledge, importers, broken, setIds } = refusalSetup(false);
+      broken.add('m001');
+      setIds(['m001']);
+      await importers.run('b1');
+      await expect(importers.run('b1', { replay: [{ sourceId: 'general', externalId: 'm001' }] })).rejects.toThrow(
+        /replay/,
+      );
+      const storage = await knowledge.getStorage();
+      expect(await storage.importers!.listRuns('b1')).toHaveLength(1);
+    });
   });
 }
 

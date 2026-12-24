@@ -53,7 +53,7 @@ export function Message({
           <div
             data-slot="message-content"
             className={cn(
-              'max-w-full min-w-0 text-body break-words',
+              'max-w-full min-w-0 text-body-sm break-words',
               isUser && cn(messageSurfaceStyle, 'px-4 py-2'),
               // The user bubble sizes to its content and is already capped, so a code block may
               // report its longest line; contained, it reports no width and collapses to the prose.

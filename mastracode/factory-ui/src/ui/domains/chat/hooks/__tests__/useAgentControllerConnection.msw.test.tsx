@@ -411,6 +411,93 @@ describe('useAgentControllerConnection', () => {
     expect(reconnectRefetchInterval(false, 10)).toBe(false);
   });
 
+  it('given state requests succeed while the stream stays down, then polling still backs off (#33151)', () => {
+    expect(reconnectRefetchInterval(false, 0, false, 0)).toBe(1000);
+    expect(reconnectRefetchInterval(false, 0, false, 1)).toBe(2000);
+    expect(reconnectRefetchInterval(false, 0, true, 3)).toBe(8000);
+    expect(reconnectRefetchInterval(false, 0, false, 50)).toBe(30_000);
+    expect(reconnectRefetchInterval(true, 0, false, 50)).toBe(false);
+  });
+
+  it('given the stream keeps failing while state requests succeed, then polls and stream retries back off, and a reconnect resets the backoff (#33151)', async () => {
+    const stateCalls: number[] = [];
+    const streamCalls: number[] = [];
+    let streamUp = false;
+    let dropStream: (() => void) | undefined;
+    const start = Date.now();
+
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agent-controller/${controllerId}/sessions`, () =>
+        HttpResponse.json({ controllerId, resourceId, threadId: 'created-thread' }),
+      ),
+      http.get(sessionUrl, () => {
+        stateCalls.push(Date.now() - start);
+        return HttpResponse.json({
+          controllerId,
+          resourceId,
+          modeId: 'build',
+          modelId: 'openai/gpt-4o-mini',
+          threadId: 'state-thread',
+          settings: { yolo: false, thinkingLevel: 'medium', notifications: 'bell', smartEditing: true },
+        });
+      }),
+      http.get(`${sessionUrl}/stream`, () => {
+        streamCalls.push(Date.now() - start);
+        if (!streamUp) return new HttpResponse(null, { status: 503 });
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              dropStream = () => controller.error(new Error('stream dropped'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }),
+    );
+
+    const { result } = renderHookWithProviders(() => useAgentControllerConnection({ ...hookArgs, onEvent: vi.fn() }));
+
+    // With a one-second loop this window would see ~7 state polls; backoff (1s, 2s, 4s) allows at most 4.
+    await new Promise(resolve => setTimeout(resolve, 6500));
+    expect(stateCalls.length).toBeLessThanOrEqual(4);
+    expect(streamCalls.length).toBeLessThanOrEqual(5);
+
+    streamUp = true;
+    await waitFor(() => expect(result.current.status).toBe('ready'), { timeout: 12_000 });
+
+    // Wait for the state refetch the reconnect triggers, and for its response to land, before dropping the stream.
+    const connectedAt = streamCalls[streamCalls.length - 1];
+    let refetchSettled = false;
+    server.use(
+      http.get(sessionUrl, () => {
+        stateCalls.push(Date.now() - start);
+        queueMicrotask(() => setTimeout(() => (refetchSettled = true), 0));
+        return HttpResponse.json({
+          controllerId,
+          resourceId,
+          modeId: 'build',
+          modelId: 'openai/gpt-4o-mini',
+          threadId: 'state-thread',
+          settings: { yolo: false, thinkingLevel: 'medium', notifications: 'bell', smartEditing: true },
+        });
+      }),
+    );
+    if (!stateCalls.some(t => t >= connectedAt)) {
+      await waitFor(() => expect(refetchSettled).toBe(true), { timeout: 5000 });
+    }
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+
+    streamUp = false;
+    const dropAt = Date.now() - start;
+    act(() => dropStream?.());
+    // A fresh disconnect starts again at one second instead of the backed-off 30s interval.
+    await waitFor(() => expect(stateCalls.filter(t => t >= dropAt).length).toBeGreaterThanOrEqual(2), {
+      timeout: 6000,
+    });
+    const after = stateCalls.filter(t => t >= dropAt);
+    expect(after[1] - after[0]).toBeLessThan(5000);
+  }, 30_000);
+
   it('given synced state exists before the stream connects, then status remains connecting', () => {
     expect(
       deriveConnectionStatus({

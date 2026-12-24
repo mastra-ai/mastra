@@ -12,6 +12,7 @@ import { MarkdownRenderer } from './markdown-renderer';
 // them the same plain way and only the markdown itself can differ.
 const PLAIN: Components = {
   pre: ({ node: _node, ...props }) => <pre {...props} />,
+  code: ({ node: _node, ...props }) => <code {...props} />,
   a: ({ node: _node, ...props }) => <a {...props} />,
 };
 

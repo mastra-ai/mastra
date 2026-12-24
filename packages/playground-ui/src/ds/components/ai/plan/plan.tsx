@@ -29,12 +29,10 @@ const usePlanContext = () => {
   return context;
 };
 
-export interface PlanProps extends ComponentProps<'div'> {
-  collapsedHeight?: number;
-}
+export type PlanProps = ComponentProps<'div'>;
 
-export function Plan({ children, collapsedHeight = DEFAULT_COLLAPSED_HEIGHT, className, ...props }: PlanProps) {
-  const box = useCollapsibleBox({ collapsedHeight });
+export function Plan({ children, className, ...props }: PlanProps) {
+  const box = useCollapsibleBox({ collapsedHeight: DEFAULT_COLLAPSED_HEIGHT });
   const scroller = useOptionalMessageScroller();
   // Every way of expanding the plan (its button, its fade) comes through here. In a chat
   // that follows its end, keep the plan's start in view instead of riding its growth down.
@@ -214,27 +212,10 @@ export function PlanContent({ children, ...props }: PlanContentProps) {
 
   return (
     <CollapsibleBox data-slot="plan-content" state={state} {...props}>
-      <div className="[&_code]:bg-muted [&_h1]:text-title [&_h2]:text-heading [&_h3]:text-subheading [&_p]:text-body">
+      <div className="[&_code]:bg-muted">
         <MarkdownRenderer>{children}</MarkdownRenderer>
       </div>
     </CollapsibleBox>
-  );
-}
-
-export interface PlanFileProps extends Omit<ComponentProps<'div'>, 'children'> {
-  children: string;
-}
-
-export function PlanFile({ children, className, ...props }: PlanFileProps) {
-  return (
-    <div data-slot="plan-file" className={className} {...props}>
-      <Txt as="p" variant="meta" tone="muted" className="mb-2">
-        Plan file
-      </Txt>
-      <Txt as="p" variant="caption" tone="ink" font="mono" className="break-all">
-        {children}
-      </Txt>
-    </div>
   );
 }
 

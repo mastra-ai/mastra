@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import type { PullRequestSubscription } from '..';
+import type { PullRequestSubscription } from '../index';
 import {
   CardOverview as SharedCardOverview,
   OverviewSkeleton as SharedOverviewSkeleton,
@@ -12,7 +12,7 @@ import {
   relatedWorkItemIndex,
   genericExternalWorkItemUrl,
   SectionLoadError,
-} from '..';
+} from '../index';
 
 import { CardPanelMovesGraph } from './card-moves-graph';
 import { useCardPanelHost } from './card-panel-host';

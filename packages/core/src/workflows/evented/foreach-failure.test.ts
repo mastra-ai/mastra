@@ -4,7 +4,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import type { WorkflowOptions } from '../types';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // Issue #26390: a failed .foreach() iteration must fail the run on the evented engine.
 describe('evented foreach with a failing iteration', () => {

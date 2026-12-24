@@ -42,6 +42,13 @@ const FAILURE_METADATA = {
     autoRetry: false,
     label: 'Add an organization model key to run this automatically',
   },
+  // Nobody chose a model and no provider is connected in the run's credential scope. Trying again
+  // cannot add either, so the dispatcher stops at once; a person retries after changing the settings.
+  run_model_missing: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'No model is set for this run',
+  },
   // The provider account is out of allowance, so replaying the whole run only burns attempts: the
   // request reaches the provider the same way every time. Stop after one attempt and let a person
   // retry once the limit resets or after they shrink the request.
@@ -49,6 +56,18 @@ const FAILURE_METADATA = {
     canRetry: true,
     autoRetry: false,
     label: 'Provider rate limit or quota reached',
+  },
+  // The provider sign-in is missing or no longer works; a retry fails the same way until someone signs in.
+  run_sign_in_required: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Model provider sign-in required',
+  },
+  // A processor (a guardrail, a spending limit) stopped the run on purpose, so a person decides whether to run it again.
+  run_stopped_by_processor: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Run stopped by a processor',
   },
   run_failed: { canRetry: true, label: 'Agent run ended in error' },
   unknown: { canRetry: true, label: 'Factory automation failed' },
@@ -83,6 +102,11 @@ export class FactoryRuleRejectedError extends Error {
 
 export function factoryDispatchFailureCode(error: unknown): FactoryDispatchFailureCode {
   return error instanceof FactoryDispatchError ? error.code : 'unknown';
+}
+
+/** Whether `code` is a dispatch failure's code (a board rule's refusal code is not). */
+export function isFactoryDispatchFailureCode(code: string): code is StoredFactoryDispatchFailureCode {
+  return Object.hasOwn(FAILURE_METADATA, code);
 }
 
 export function factoryDispatchFailureMetadata(

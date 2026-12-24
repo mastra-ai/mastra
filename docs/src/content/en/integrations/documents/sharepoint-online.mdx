@@ -40,7 +40,7 @@ export const sharepointOnlineAgent = new Agent({
   name: 'SharePoint Online agent',
   instructions:
     'You help people search sites and files, manage lists, list items, and site pages, and share drive items in SharePoint Online.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['sharepoint-online'] }),
 })
 ```

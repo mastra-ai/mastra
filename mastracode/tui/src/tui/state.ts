@@ -6,7 +6,7 @@
  */
 import { Container, ProcessTerminal } from '@earendil-works/pi-tui';
 import type { CombinedAutocompleteProvider, Component, Terminal, Text, TUI } from '@earendil-works/pi-tui';
-import type { KnowledgeInspector } from '@mastra/code-sdk';
+import type { KnowledgeInspector, MastraCodeAgentController } from '@mastra/code-sdk';
 import type { BackgroundCompletionEvents } from '@mastra/code-sdk/agents/background-completion-events';
 import type { MastraCodeAnalytics } from '@mastra/code-sdk/analytics';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
@@ -129,6 +129,7 @@ export interface FactoryRuntimeOptions {
 export type MastraTUIOptions = MastraTUIBaseOptions & (LocalRuntimeOptions | FactoryRuntimeOptions);
 
 export interface MastraTUIBaseOptions {
+  workspaceTrust?: MastraCodeAgentController['workspaceTrust'];
   /** Hook manager for session lifecycle hooks */
   hookManager?: HookManager;
 
@@ -208,7 +209,7 @@ export interface MastraTUIBaseOptions {
   /** Why `knowledgeInspector` is absent, as reported by startup. */
   knowledgeInspectorUnavailableReason?: string;
 
-  /** Process-local scheduler behind /schedules. */
+  /** Scheduler behind /schedules; schedules persist across restarts. */
   threadScheduler?: ThreadScheduler;
 
   /** Optional terminal injection for in-process tests. Defaults to ProcessTerminal. */
@@ -234,6 +235,7 @@ export interface TUIState {
   /** Factory connection; set only when connected to a Factory. */
   factory?: FactoryRuntimeInfo;
   options: MastraTUIOptions;
+  workspaceTrust?: MastraTUIOptions['workspaceTrust'];
   hookManager?: HookManager;
   analytics?: MastraCodeAnalytics;
   authStorage?: AuthStorage;
@@ -472,6 +474,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     dialogMouseEnabled: mouseDialogs,
     inputMouseModeEnabled: mouseInput,
   });
+  let pendingNewThread = false;
   result = {
     // Core dependencies
     controller: options.controller,
@@ -479,6 +482,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     local: options.runtime === 'factory' ? undefined : { controller: options.controller, session: options.session },
     factory: options.runtime === 'factory' ? options.factory : undefined,
     options,
+    workspaceTrust: options.workspaceTrust,
     hookManager: options.hookManager,
     analytics: options.analytics,
     authStorage: options.authStorage,
@@ -521,7 +525,14 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     previewLines: 2,
 
     // Thread / conversation
-    pendingNewThread: false,
+    get pendingNewThread() {
+      return pendingNewThread;
+    },
+    set pendingNewThread(value: boolean) {
+      pendingNewThread = value;
+      const scheduler = options.threadScheduler;
+      if (scheduler && 'setPending' in scheduler) scheduler.setPending(value);
+    },
     currentThreadTitle: undefined,
     activeGithubPrSubscriptions: [],
     threadPreviewCache: new Map(),

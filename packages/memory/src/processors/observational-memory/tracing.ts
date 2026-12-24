@@ -40,6 +40,20 @@ const PHASE_CONFIG: Record<
   },
 };
 
+/** Runs `work` and adds its duration to `phasesMs[phase]`, so repeats of a phase add up. */
+export async function timePhase<T>(
+  phasesMs: Record<string, number>,
+  phase: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    return await work();
+  } finally {
+    phasesMs[phase] = (phasesMs[phase] ?? 0) + Date.now() - startedAt;
+  }
+}
+
 export async function withOmTracingSpan<T>({
   phase,
   model,

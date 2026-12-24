@@ -42,6 +42,14 @@ export type FactoryRunEndedBinding = Pick<
    * the card's session, a resumed run nobody watches) is followed by no second run.
    */
   runsAgain?: boolean;
+  /**
+   * Set by a host that runs the phase's agent itself (`executePhaseKickoff`) when its run ended:
+   * the attempt the binding's kickoff was on. With no outcome, the engine decides whether the
+   * phase runs again, and opens the kickoff again itself for one more run that asks the agent for
+   * the phase's outcome (`ping` on the kickoff). An end of an attempt a later one took over from,
+   * or of a seat given up, changes nothing.
+   */
+  startAgain?: { attempt: number };
 };
 
 /** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
@@ -68,13 +76,43 @@ export interface FactoryRunFailure {
   code: FactoryDispatchFailureCode | FactoryRuleRejectionCode;
   /** Which attempt of the decision failed, counting from 1. */
   attempt: number;
-  /** True when no attempt follows this one. */
+  /**
+   * True when no attempt can follow this one, whatever the engine decides: a board rule refused
+   * the run's move, say. Otherwise an engine that answers with a verdict decides.
+   */
   terminal: boolean;
-  /** The decision that ran the phase; with `attempt`, it names this failure. */
+  /** The decision or kickoff that ran the phase; with `attempt`, it names this failure. */
   decisionId: string;
-  /** The decision's `idempotencyKey`: a failure of another run than the card's current one is not its. */
+  /**
+   * The run's key (its decision's `idempotencyKey`, or its kickoff's key): a failure of another
+   * run than the card's current one is not its.
+   */
   runKey: string;
+  /**
+   * For a caller that holds no queue row for the run (a host reporting how its run ended): the
+   * session binding whose phase kickoff started the run. The engine names the run by that kickoff,
+   * whatever `decisionId` and `runKey` say, and starts the kickoff again itself, as attempt
+   * `attempt + 1`, when it answers with a retry.
+   */
+  startAgain?: { bindingId: string };
 }
+
+/** Where a card's run stands, for counting the runs a host started; see `FactoryBoardEngine.boardRuns`. */
+export interface FactoryBoardRun {
+  state: FactoryCardRunState['state'];
+  /** The run the card's phase is on: the key of the decision or kickoff that started it. */
+  runKey?: string;
+  /** The attempt the run is on, once one failed. */
+  attempts?: number;
+  /** When a failed run's next attempt is due, while it waits for it. */
+  retryAt?: Date;
+}
+
+/**
+ * Whether a failed phase run runs again: at `retryAt`, as its next attempt (resuming the run's
+ * session), or not, leaving the card for a person.
+ */
+export type FactoryRunRetry = { retryAt: Date } | { retry: false };
 
 /**
  * Decides how a card moves across its board. Every stage change from outside the engine (a
@@ -118,10 +156,13 @@ export interface FactoryBoardEngine {
   runPaused?(binding: FactoryRunEndedBinding, reason: 'approval'): Promise<void>;
   /**
    * Tells the engine that an attempt at running a card's phase failed, for an engine that keeps
-   * what a card is doing. The dispatcher tells it once it recorded the failure, `terminal` when
-   * it won't try again. It can be told more than once for one attempt.
+   * what a card is doing, and asks whether the phase runs again. The dispatcher asks before it
+   * settles the run's queue row and settles it by the answer: a retry at `retryAt`, or none. An
+   * engine that answers nothing (for a failure of a run that isn't the card's, say) leaves that to
+   * the dispatcher's own policy. It can be told more than once for one attempt, and answers each
+   * time as it did the first.
    */
-  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<void>;
+  runFailed?(seat: FactoryCardSeat, failure: FactoryRunFailure): Promise<FactoryRunRetry | undefined | void>;
   /**
    * Tells the engine that a person stopped the run of a session bound to a card, for an engine
    * that keeps what a card is doing. The card stays in its phase until someone starts it again.
@@ -129,6 +170,11 @@ export interface FactoryBoardEngine {
    * `by` is the person who stopped it, for the card's audit trail.
    */
   runStopped?(stop: FactoryCardStop, by?: FactoryStoppedBy): Promise<void>;
+  /**
+   * Tells the engine that a person retried the card's failed phase run (`runKey`), for an engine
+   * that decides whether failed runs run again. The retried run gets the attempts a first run gets.
+   */
+  runRetried?(retry: FactoryCardStop): Promise<void>;
   /**
    * Looks at the cards whose automation is past its deadline at `now`, for an engine that keeps
    * deadlines; Factory calls it about once a minute in every process. Moves it makes go through
@@ -153,6 +199,12 @@ export interface FactoryBoardEngine {
    */
   describe?(card: Pick<FactoryTransitionRequest, 'workItemId'>): Promise<FactoryCardRunState | undefined>;
   /**
+   * Where the runs of cards `workItemIds` stand as the engine last recorded them, for a host counting
+   * the phase runs it started: each card's state, the run it names and, while a failed run waits to
+   * run again, when it does. Cards the engine has no record of are left out.
+   */
+  boardRuns?(workItemIds: readonly string[]): Promise<ReadonlyMap<string, FactoryBoardRun>>;
+  /**
    * Asks to move a card without waiting for the move, for an engine whose moves can take a while.
    * The engine checks what it can tell right away (the card, its revision, the move's edge). A
    * move that passes is answered with an input id and settles later; one that doesn't is
@@ -176,7 +228,18 @@ export interface FactoryBoardEngineContext {
   transitionService: Pick<FactoryTransitionService, 'transition'>;
   /** Reads the card a run ended on, with the outcome its session reported. */
   workItems: Pick<WorkItemsStorage, 'get'> &
-    Partial<Pick<WorkItemsStorage, 'getTransitionResultByIngress' | 'listActiveRunBindings' | 'listDeferredDecisions'>>;
+    Partial<
+      Pick<
+        WorkItemsStorage,
+        | 'getDeferredDecision'
+        | 'getTransitionResultByIngress'
+        | 'listActiveRunBindings'
+        | 'listDeferredDecisions'
+        | 'listPendingStarts'
+        | 'listRunBindings'
+        | 'reopenPendingStart'
+      >
+    >;
   /** The boards cards are filed on, built in and stored. */
   boards: BoardRegistry | ProjectBoardSource;
   /** The runs on a card's sessions, for an engine that stops them when a person moves the card. */
@@ -195,6 +258,11 @@ export interface FactoryBoardEngineContext {
    * another era may miss what an engine that keeps none did to its card meanwhile.
    */
   era?: () => string | undefined;
+  /**
+   * Tells whoever starts queued runs (Factory's decision dispatcher) that the engine queued one,
+   * for an engine that starts a phase kickoff again itself, so it doesn't wait for its next poll.
+   */
+  startsQueued?: () => void;
 }
 
 type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
@@ -219,9 +287,13 @@ export interface FactoryCardRuns {
 export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => FactoryBoardEngine;
 
 /**
- * Today's engine: a move request commits synchronously through the transition service, and the
- * follow-up work it queues is run by the decision dispatcher. A run's end moves the card by the
- * outcome its session reported, as one more move request.
+ * The engine boards ran on before `createWorkflowBoardEngine` became the default: a move request
+ * commits synchronously through the transition service, and the follow-up work it queues is run
+ * by the decision dispatcher. A run's end moves the card by the outcome its session reported, as
+ * one more move request. It keeps no record of what a card is doing.
+ *
+ * @deprecated Use the default workflow board engine (`createWorkflowBoardEngine`); wrap it to observe
+ * moves. The dispatcher board engine will be removed in a future release.
  */
 export class DispatcherBoardEngine implements FactoryBoardEngine {
   readonly #transitionService: Pick<FactoryTransitionService, 'transition'>;
@@ -248,4 +320,20 @@ export class DispatcherBoardEngine implements FactoryBoardEngine {
   }
 }
 
-export const createDispatcherBoardEngine: FactoryBoardEngineFactory = context => new DispatcherBoardEngine(context);
+let warnedDeprecated = false;
+
+/**
+ * Builds a `DispatcherBoardEngine`. Logs a deprecation warning the first time a process calls it.
+ *
+ * @deprecated Use the default workflow board engine (`createWorkflowBoardEngine`); wrap it to observe
+ * moves. The dispatcher board engine will be removed in a future release.
+ */
+export const createDispatcherBoardEngine: FactoryBoardEngineFactory = context => {
+  if (!warnedDeprecated) {
+    warnedDeprecated = true;
+    console.warn(
+      '[Mastra Factory] The dispatcher board engine is deprecated and will be removed in a future release; drop the boardEngine option to use the workflow board engine.',
+    );
+  }
+  return new DispatcherBoardEngine(context);
+};

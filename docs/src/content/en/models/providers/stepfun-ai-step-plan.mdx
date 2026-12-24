@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "stepfun-ai-step-plan/step-3.5-flash"
+  model: "stepfun-ai-step-plan/deepseek-v4.1-flash"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "stepfun-ai-step-plan/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": null,
+    "outputCost": null
+  },
   {
     "model": "stepfun-ai-step-plan/step-3.5-flash",
     "imageInput": false,
@@ -92,18 +104,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": null,
     "outputCost": null
-  },
-  {
-    "model": "stepfun-ai-step-plan/step-5-preview",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
   }
 ]}
 />
@@ -123,7 +123,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.stepfun.ai/step_plan/v1",
-    id: "stepfun-ai-step-plan/step-3.5-flash",
+    id: "stepfun-ai-step-plan/deepseek-v4.1-flash",
     apiKey: process.env.STEPFUN_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -144,8 +144,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "stepfun-ai-step-plan/step-5-preview"
-      : "stepfun-ai-step-plan/step-3.5-flash";
+      ? "stepfun-ai-step-plan/step-5"
+      : "stepfun-ai-step-plan/deepseek-v4.1-flash";
   }
 });
 ```

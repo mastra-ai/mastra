@@ -2,9 +2,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsList } from '..';
-import type { ExperimentsListSelection } from '..';
 import { experiments, namelessExperiment } from '../../__tests__/fixtures/experiments';
+import { ExperimentsList } from '../index';
+import type { ExperimentsListSelection } from '../index';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { TestLinkProvider } from '@/test/link-provider';
 

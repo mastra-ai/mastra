@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SpannerStore } from '.';
+import { SpannerStore } from './index';
 
 // Runs without ENABLE_TESTS and without an emulator. Constructing a store must
 // not make the Spanner client look up Application Default Credentials: in CI

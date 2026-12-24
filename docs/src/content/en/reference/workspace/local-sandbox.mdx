@@ -31,7 +31,7 @@ const workspace = new Workspace({
 
 const agent = new Agent({
   id: 'dev-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace,
 })
 
@@ -47,63 +47,64 @@ const response = await agent.generate('Run npm install')
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this sandbox instance',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Directory for command execution. Defaults to .sandbox/ in process.cwd() for isolation from seatbelt profiles.',
-    isOptional: true,
-    defaultValue: 'process.cwd()/.sandbox/',
-  },
-  {
-    name: 'env',
-    type: 'NodeJS.ProcessEnv',
-    description: 'Environment variables to set. PATH is included by default unless overridden.',
-    isOptional: true,
-  },
-  {
-    name: 'outputEncoding',
-    type: 'string',
-    description:
-      "Encoding used to decode command stdout and stderr. Accepts any WHATWG encoding label, such as `'gbk'` for native Windows commands on a Chinese (code page 936) system.",
-    isOptional: true,
-    defaultValue: "'utf-8'",
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Default timeout for operations in milliseconds',
-    isOptional: true,
-    defaultValue: '30000',
-  },
-  {
-    name: 'isolation',
-    type: "'none' | 'seatbelt' | 'bwrap'",
-    description: "Native OS sandboxing backend. 'seatbelt' for macOS, 'bwrap' for Linux.",
-    isOptional: true,
-    defaultValue: "'none'",
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)',
-    description:
-      'Custom instructions that override the default instructions returned by getInstructions(). Pass a string to fully replace them, or a function to extend them with access to the current requestContext for per-request customization.',
-    isOptional: true,
-  },
-  {
-    name: 'nativeSandbox',
-    type: 'NativeSandboxConfig',
-    description: 'Configuration for native sandboxing (see NativeSandboxConfig below).',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this sandbox instance',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Directory for command execution. Defaults to .sandbox/ in process.cwd() for isolation from seatbelt profiles.',
+      isOptional: true,
+      defaultValue: 'process.cwd()/.sandbox/',
+    },
+    {
+      name: 'env',
+      type: 'NodeJS.ProcessEnv',
+      description: 'Environment variables to set. PATH is included by default unless overridden.',
+      isOptional: true,
+    },
+    {
+      name: 'outputEncoding',
+      type: 'string',
+      description:
+        "Encoding used to decode command stdout and stderr. Accepts any WHATWG encoding label, such as `'gbk'` for native Windows commands on a Chinese (code page 936) system.",
+      isOptional: true,
+      defaultValue: "'utf-8'",
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description:
+        'Default timeout for `executeCommand` in milliseconds. Use `0` to disable. Does not apply to `processes.spawn`.',
+      isOptional: true,
+      defaultValue: '30000',
+    },
+    {
+      name: 'isolation',
+      type: "'none' | 'seatbelt' | 'bwrap'",
+      description: "Native OS sandboxing backend. 'seatbelt' for macOS, 'bwrap' for Linux.",
+      isOptional: true,
+      defaultValue: "'none'",
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string)',
+      description:
+        'Custom instructions that override the default instructions returned by getInstructions(). Pass a string to fully replace them, or a function to extend them with access to the current requestContext for per-request customization.',
+      isOptional: true,
+    },
+    {
+      name: 'nativeSandbox',
+      type: 'NativeSandboxConfig',
+      description: 'Configuration for native sandboxing (see NativeSandboxConfig below).',
+      isOptional: true,
+    },
+  ]}
 />
 
 `start()` reports `{ outcome: 'created' }` when the working directory didn't exist yet and `{ outcome: 'connected' }` when it reattaches to an existing directory. See [`start()`](/reference/workspace/sandbox#start) for the shared contract.
@@ -114,93 +115,93 @@ Configuration options for native OS sandboxing (used with `isolation: 'seatbelt'
 
 <PropertiesTable
   content={[
-  {
-    name: 'allowNetwork',
-    type: 'boolean',
-    description: 'Allow network access from sandboxed commands.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'readOnlyPaths',
-    type: 'string[]',
-    description: 'Additional paths to allow read-only access (system paths are always readable).',
-    isOptional: true,
-  },
-  {
-    name: 'readWritePaths',
-    type: 'string[]',
-    description: 'Additional paths to allow read-write access beyond the workspace directory.',
-    isOptional: true,
-  },
-  {
-    name: 'denyWritePaths',
-    type: 'string[]',
-    description:
-      "Paths that commands can read but never write, even when nested inside the workspace or a `readWritePaths` entry. Mounted filesystems with `readOnly: true` are added automatically. In a generated policy, a deny always wins: if the same directory is mounted both read-only and read-write, commands can't write to it through either mount. A custom `seatbeltProfilePath` file you wrote and non-empty `bwrapArgs` replace the generated policy, so neither applies `denyWritePaths` or read-only mount denials. A custom policy must deny those writes itself.",
-    isOptional: true,
-  },
-  {
-    name: 'seatbeltProfilePath',
-    type: 'string',
-    description:
-      "Path to a custom seatbelt profile file (macOS only). If you wrote the file, it's used exactly as written: Mastra doesn't add mounted paths to it, so the profile must already allow every path you mount. If the file doesn't exist, a default profile is generated and written to this path, and that generated profile allows mounted paths. Mastra marks the profiles it generates, so a later run regenerates them instead of reading them back as your own. To edit a generated profile and keep your edits, delete its marker comment: the file then counts as yours, and mounted paths are no longer added to it.",
-    isOptional: true,
-  },
-  {
-    name: 'bwrapArgs',
-    type: 'string[]',
-    description:
-      'Custom arguments to pass to bwrap (Linux only). When set, these replace the generated isolation arguments instead of extending them.',
-    isOptional: true,
-  },
-  {
-    name: 'allowSystemBinaries',
-    type: 'boolean',
-    description: 'Allow read access to standard system binary paths (/bin, /usr/bin, etc.).',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-]}
+    {
+      name: 'allowNetwork',
+      type: 'boolean',
+      description: 'Allow network access from sandboxed commands.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'readOnlyPaths',
+      type: 'string[]',
+      description: 'Additional paths to allow read-only access (system paths are always readable).',
+      isOptional: true,
+    },
+    {
+      name: 'readWritePaths',
+      type: 'string[]',
+      description: 'Additional paths to allow read-write access beyond the workspace directory.',
+      isOptional: true,
+    },
+    {
+      name: 'denyWritePaths',
+      type: 'string[]',
+      description:
+        "Paths that commands can read but never write, even when nested inside the workspace or a `readWritePaths` entry. Mounted filesystems with `readOnly: true` are added automatically. In a generated policy, a deny always wins: if the same directory is mounted both read-only and read-write, commands can't write to it through either mount. A custom `seatbeltProfilePath` file you wrote and non-empty `bwrapArgs` replace the generated policy, so neither applies `denyWritePaths` or read-only mount denials. A custom policy must deny those writes itself.",
+      isOptional: true,
+    },
+    {
+      name: 'seatbeltProfilePath',
+      type: 'string',
+      description:
+        "Path to a custom seatbelt profile file (macOS only). If you wrote the file, it's used exactly as written: Mastra doesn't add mounted paths to it, so the profile must already allow every path you mount. If the file doesn't exist, a default profile is generated and written to this path, and that generated profile allows mounted paths. Mastra marks the profiles it generates, so a later run regenerates them instead of reading them back as your own. To edit a generated profile and keep your edits, delete its marker comment: the file then counts as yours, and mounted paths are no longer added to it.",
+      isOptional: true,
+    },
+    {
+      name: 'bwrapArgs',
+      type: 'string[]',
+      description:
+        'Custom arguments to pass to bwrap (Linux only). When set, these replace the generated isolation arguments instead of extending them.',
+      isOptional: true,
+    },
+    {
+      name: 'allowSystemBinaries',
+      type: 'boolean',
+      description: 'Allow read access to standard system binary paths (/bin, /usr/bin, etc.).',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Sandbox instance identifier',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('LocalSandbox')",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('local')",
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description:
-      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description: 'The configured working directory',
-  },
-  {
-    name: 'processes',
-    type: 'LocalProcessManager',
-    description:
-      'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Sandbox instance identifier',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('LocalSandbox')",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('local')",
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description:
+        "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description: 'The configured working directory',
+    },
+    {
+      name: 'processes',
+      type: 'LocalProcessManager',
+      description:
+        'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
+    },
+  ]}
 />
 
 ## Path resolution

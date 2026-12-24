@@ -188,4 +188,20 @@ export class ThreadStatePG extends ThreadStateStorage {
       );
     }
   }
+
+  async deleteAllStates({ threadId }: { threadId: string }): Promise<void> {
+    try {
+      await this.#db.client.none(`DELETE FROM ${this.#table} WHERE "threadId" = $1`, [threadId]);
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('PG', 'THREAD_STATE_DELETE_ALL', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId },
+        },
+        error,
+      );
+    }
+  }
 }

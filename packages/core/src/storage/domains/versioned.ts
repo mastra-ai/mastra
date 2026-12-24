@@ -197,6 +197,27 @@ export abstract class VersionedStorageDomain<
     return results.filter((version): version is TVersion => version !== null);
   }
 
+  /**
+   * Fetches the latest version of each entity in a single call, keyed by entity id.
+   * The default implementation issues one `getLatestVersion()` per entity; adapters backed by a
+   * database should override this with a single batched query (e.g. `DISTINCT ON` in Postgres).
+   * Entities with no version are omitted from the result.
+   */
+  async getLatestVersions(entityIds: string[]): Promise<Map<string, TVersion>> {
+    const latestVersions = new Map<string, TVersion>();
+    const uniqueIds = [...new Set(entityIds)];
+
+    const versions = await Promise.all(uniqueIds.map(id => this.getLatestVersion(id)));
+    for (let i = 0; i < uniqueIds.length; i++) {
+      const version = versions[i];
+      if (version) {
+        latestVersions.set(uniqueIds[i]!, version);
+      }
+    }
+
+    return latestVersions;
+  }
+
   // ==========================================================================
   // Concrete resolution methods
   // ==========================================================================
@@ -237,20 +258,24 @@ export abstract class VersionedStorageDomain<
    * Lists entities with version resolution.
    * When `status` is `'draft'`, each entity is resolved with its latest version.
    * When `status` is `'published'` (default), each entity is resolved with its active version.
+   * An input may also set `resolveLatest: true` to resolve every listed entity with its latest
+   * version whatever its status, which leaves `status` to filter the rows alone.
    */
   async listResolved(args?: TListInput): Promise<TListResolvedOutput> {
     const result = await this.list(args);
 
-    const status = (args as Record<string, unknown> | undefined)?.status as
-      | 'draft'
-      | 'published'
-      | 'archived'
-      | undefined;
+    const options = args as Record<string, unknown> | undefined;
+    const status = options?.status as 'draft' | 'published' | 'archived' | undefined;
     const entities = (result as Record<string, unknown>)[this.listKey] as TEntity[];
 
     let resolved: TResolved[];
-    if (status === 'draft') {
-      resolved = await Promise.all(entities.map(entity => this.resolveEntity(entity, { status })));
+    if (status === 'draft' || options?.resolveLatest === true) {
+      // Latest-version resolution: one read of every entity's latest version.
+      const latestVersions = await this.getLatestVersions(entities.map(entity => entity.id));
+      resolved = entities.map(entity => {
+        const version = latestVersions.get(entity.id);
+        return version ? this.mergeVersion(entity, version) : (entity as unknown as TResolved);
+      });
     } else {
       // Published/archived: batch-fetch all active versions in one call, then fall back
       // to the latest version only for entities whose active version is missing.

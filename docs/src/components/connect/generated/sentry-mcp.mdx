@@ -21,7 +21,7 @@ export const sentryMcpAgent = new Agent({
   name: 'Sentry agent',
   instructions:
     'You help people search issues and events, read stack traces and traces, and manage issues, projects, and teams in Sentry.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['sentry-mcp'] }),
 })
 ```

@@ -40,20 +40,20 @@ Wrap the response after it has been encoded. `handleChatStream()` returns a stre
 
 <PropertiesTable
   content={[
-  {
-    name: 'response',
-    type: 'Response',
-    description: 'The server-sent events response to wrap. Status, status text, and headers are preserved.',
-    isOptional: false,
-  },
-  {
-    name: 'heartbeatMs',
-    type: 'number',
-    description:
-      'Interval in milliseconds between heartbeats. Omit it or pass a value of `0` or less to disable heartbeats.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'response',
+      type: 'Response',
+      description: 'The server-sent events response to wrap. Status, status text, and headers are preserved.',
+      isOptional: false,
+    },
+    {
+      name: 'heartbeatMs',
+      type: 'number',
+      description:
+        'Interval in milliseconds between heartbeats. Omit it or pass a value of `0` or less to disable heartbeats.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Returns

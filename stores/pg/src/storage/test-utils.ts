@@ -9,7 +9,7 @@ import type { PostgresStoreConfig } from '../shared/config';
 import type { TxClient } from './client';
 import { PgDB } from './db';
 import { MemoryPG } from './domains/memory';
-import { exportSchemas, PostgresStore } from '.';
+import { exportSchemas, PostgresStore } from './index';
 
 export const TEST_CONFIG: PostgresStoreConfig = {
   id: 'test-postgres-store',
@@ -266,6 +266,39 @@ export function pgTests() {
         );
         expect(rows).toHaveLength(1);
         expect(rows[0]!.name).toBe('updated');
+      });
+
+      it('applies the updates of one span in input order when a batch updates it more than once', async () => {
+        const traceId = `update-trace-${Date.now()}`;
+        const startedAt = new Date('2024-01-01T00:00:00.000Z');
+        await dbOps.batchInsert({
+          tableName: TABLE_SPANS,
+          records: [
+            { traceId, spanId: 'a', name: 'created', spanType: 'agent_run', isEvent: false, startedAt },
+            { traceId, spanId: 'b', name: 'created', spanType: 'agent_run', isEvent: false, startedAt },
+          ],
+        });
+
+        const applied = await dbOps.batchUpdateWhereNull({
+          tableName: TABLE_SPANS,
+          nullColumns: ['endedAt'],
+          updates: [
+            { keys: { traceId, spanId: 'a' }, data: { name: 'running', attributes: { step: 1 } } },
+            { keys: { traceId, spanId: 'b' }, data: { name: 'running' } },
+            { keys: { traceId, spanId: 'a' }, data: { name: 'ended', endedAt: new Date('2024-01-01T00:00:05.000Z') } },
+            { keys: { traceId, spanId: 'a' }, data: { name: 'late' } },
+          ],
+        });
+
+        expect(applied).toEqual([true, true, true, false]);
+        const rows = await store.db.manyOrNone<{ spanId: string; name: string; attributes: unknown }>(
+          'SELECT "spanId", "name", "attributes" FROM mastra_ai_spans WHERE "traceId" = $1 ORDER BY "spanId"',
+          [traceId],
+        );
+        expect(rows).toEqual([
+          { spanId: 'a', name: 'ended', attributes: { step: 1 } },
+          { spanId: 'b', name: 'running', attributes: null },
+        ]);
       });
     });
 

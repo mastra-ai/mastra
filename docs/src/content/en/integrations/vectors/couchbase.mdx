@@ -107,7 +107,7 @@ export const memoryAgent = new Agent({
   id: 'memory-agent',
   name: 'Memory Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     vector: new CouchbaseVector({
       id: 'couchbase-vector',
@@ -118,7 +118,7 @@ export const memoryAgent = new Agent({
       scopeName: process.env.COUCHBASE_SCOPE!,
       collectionName: process.env.COUCHBASE_COLLECTION!,
     }),
-    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
     },
@@ -175,42 +175,42 @@ The script prints `Vector store works` followed by the matching result. If it th
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'connectionString',
-    type: 'string',
-    description: 'Couchbase connection string',
-  },
-  {
-    name: 'username',
-    type: 'string',
-    description: 'Couchbase username',
-  },
-  {
-    name: 'password',
-    type: 'string',
-    description: 'Couchbase password',
-  },
-  {
-    name: 'bucketName',
-    type: 'string',
-    description: 'Name of the Couchbase bucket to use',
-  },
-  {
-    name: 'scopeName',
-    type: 'string',
-    description: 'Name of the Couchbase scope to use',
-  },
-  {
-    name: 'collectionName',
-    type: 'string',
-    description: 'Name of the Couchbase collection to use',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this vector store instance',
+    },
+    {
+      name: 'connectionString',
+      type: 'string',
+      description: 'Couchbase connection string',
+    },
+    {
+      name: 'username',
+      type: 'string',
+      description: 'Couchbase username',
+    },
+    {
+      name: 'password',
+      type: 'string',
+      description: 'Couchbase password',
+    },
+    {
+      name: 'bucketName',
+      type: 'string',
+      description: 'Name of the Couchbase bucket to use',
+    },
+    {
+      name: 'scopeName',
+      type: 'string',
+      description: 'Name of the Couchbase scope to use',
+    },
+    {
+      name: 'collectionName',
+      type: 'string',
+      description: 'Name of the Couchbase collection to use',
+    },
+  ]}
 />
 
 ## Methods
@@ -227,24 +227,24 @@ Index creation is asynchronous. After calling `createIndex`, allow time (typical
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to create',
-  },
-  {
-    name: 'dimension',
-    type: 'number',
-    description: 'Vector dimension (must match your embedding model)',
-  },
-  {
-    name: 'metric',
-    type: "'cosine' | 'euclidean' | 'dotproduct'",
-    isOptional: true,
-    defaultValue: 'dotproduct',
-    description: 'Distance metric for similarity search',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to create',
+    },
+    {
+      name: 'dimension',
+      type: 'number',
+      description: 'Vector dimension (must match your embedding model)',
+    },
+    {
+      name: 'metric',
+      type: "'cosine' | 'euclidean' | 'dotproduct'",
+      isOptional: true,
+      defaultValue: 'dotproduct',
+      description: 'Distance metric for similarity search',
+    },
+  ]}
 />
 
 ### `upsert()`
@@ -259,29 +259,29 @@ You can upsert data before or after creating the index. The `upsert` method does
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to insert into',
-  },
-  {
-    name: 'vectors',
-    type: 'number[][]',
-    description: 'Array of embedding vectors',
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, any>[]',
-    isOptional: true,
-    description: 'Metadata for each vector',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    isOptional: true,
-    description: 'Optional vector IDs (auto-generated if not provided)',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to insert into',
+    },
+    {
+      name: 'vectors',
+      type: 'number[][]',
+      description: 'Array of embedding vectors',
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, any>[]',
+      isOptional: true,
+      description: 'Metadata for each vector',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      isOptional: true,
+      description: 'Optional vector IDs (auto-generated if not provided)',
+    },
+  ]}
 />
 
 ### `query()`
@@ -296,38 +296,38 @@ The `filter` and `includeVector` parameters aren't currently supported. A `filte
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to search in',
-  },
-  {
-    name: 'queryVector',
-    type: 'number[]',
-    description: 'Query vector to find similar vectors for',
-  },
-  {
-    name: 'topK',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '10',
-    description: 'Number of results to return',
-  },
-  {
-    name: 'filter',
-    type: 'Record<string, any>',
-    isOptional: true,
-    description:
-      'Not supported. Filters passed here are ignored, and a warning is logged the first time one is passed.',
-  },
-  {
-    name: 'includeVector',
-    type: 'boolean',
-    isOptional: true,
-    defaultValue: 'false',
-    description: 'Not supported. Setting this to `true` throws an error.',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to search in',
+    },
+    {
+      name: 'queryVector',
+      type: 'number[]',
+      description: 'Query vector to find similar vectors for',
+    },
+    {
+      name: 'topK',
+      type: 'number',
+      isOptional: true,
+      defaultValue: '10',
+      description: 'Number of results to return',
+    },
+    {
+      name: 'filter',
+      type: 'Record<string, any>',
+      isOptional: true,
+      description:
+        'Not supported. Filters passed here are ignored, and a warning is logged the first time one is passed.',
+    },
+    {
+      name: 'includeVector',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'false',
+      description: 'Not supported. Setting this to `true` throws an error.',
+    },
+  ]}
 />
 
 ### `describeIndex()`
@@ -336,12 +336,12 @@ Returns information about the index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to describe',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to describe',
+    },
+  ]}
 />
 
 Returns:
@@ -360,12 +360,12 @@ Deletes the Search index. Documents stored in the collection aren't deleted.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index to delete',
+    },
+  ]}
 />
 
 ### `listIndexes()`
@@ -380,22 +380,22 @@ Updates a specific vector entry by its ID with new vector data and/or metadata. 
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector entry to update',
-  },
-  {
-    name: 'update',
-    type: '{ vector?: number[]; metadata?: Record<string, any>; }',
-    description: 'Object containing the vector and/or metadata to update',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector entry to update',
+    },
+    {
+      name: 'update',
+      type: '{ vector?: number[]; metadata?: Record<string, any>; }',
+      description: 'Object containing the vector and/or metadata to update',
+    },
+  ]}
 />
 
 ### `deleteVector()`
@@ -404,17 +404,17 @@ Deletes a single vector by its ID from the index.
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vector',
-  },
-  {
-    name: 'id',
-    type: 'string',
-    description: 'ID of the vector to delete',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vector',
+    },
+    {
+      name: 'id',
+      type: 'string',
+      description: 'ID of the vector to delete',
+    },
+  ]}
 />
 
 ### `deleteVectors()`
@@ -427,23 +427,23 @@ await store.deleteVectors({ indexName: 'my_index', ids: ['vec_1', 'vec_2'] })
 
 <PropertiesTable
   content={[
-  {
-    name: 'indexName',
-    type: 'string',
-    description: 'Name of the index containing the vectors to delete',
-  },
-  {
-    name: 'ids',
-    type: 'string[]',
-    description: 'IDs of the vectors to delete (required for Couchbase)',
-  },
-  {
-    name: 'filter',
-    type: 'VectorFilter',
-    isOptional: true,
-    description: 'Not supported for Couchbase. Passing a filter throws an error',
-  },
-]}
+    {
+      name: 'indexName',
+      type: 'string',
+      description: 'Name of the index containing the vectors to delete',
+    },
+    {
+      name: 'ids',
+      type: 'string[]',
+      description: 'IDs of the vectors to delete (required for Couchbase)',
+    },
+    {
+      name: 'filter',
+      type: 'VectorFilter',
+      isOptional: true,
+      description: 'Not supported for Couchbase. Passing a filter throws an error',
+    },
+  ]}
 />
 
 ### `disconnect()`

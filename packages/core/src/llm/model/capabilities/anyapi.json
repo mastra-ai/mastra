@@ -71,7 +71,7 @@
     "xai/grok-4.3"
   ],
   "reasoning": {
-    "anthropic/claude-haiku-4-5": [
+    "anthropic/claude-sonnet-4-5": [
       {
         "type": "toggle"
       },
@@ -83,29 +83,6 @@
         "type": "budget_tokens",
         "min": 1024,
         "max": 63999
-      }
-    ],
-    "anthropic/claude-opus-4-7": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "anthropic/claude-opus-4-6": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": 1024,
-        "max": 127999
       }
     ],
     "anthropic/claude-sonnet-4-6": [
@@ -122,7 +99,7 @@
         "max": 63999
       }
     ],
-    "anthropic/claude-sonnet-4-5": [
+    "anthropic/claude-haiku-4-5": [
       {
         "type": "toggle"
       },
@@ -136,31 +113,24 @@
         "max": 63999
       }
     ],
-    "openai/gpt-5": [
+    "anthropic/claude-opus-4-6": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "openai/gpt-5-mini": [
+      },
       {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "type": "budget_tokens",
+        "min": 1024,
+        "max": 127999
       }
     ],
-    "openai/o3-mini": [
+    "anthropic/claude-opus-4-7": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "openai/o3": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "openai/gpt-5.4": [
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -179,6 +149,36 @@
       }
     ],
     "openai/o4-mini": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/o3-mini": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/gpt-5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/gpt-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/gpt-5-mini": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/o3": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]

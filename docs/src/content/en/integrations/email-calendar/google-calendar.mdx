@@ -40,7 +40,7 @@ export const googleCalendarAgent = new Agent({
   name: 'Google Calendar agent',
   instructions:
     'You help people find, create, and update events, check availability, and manage calendars in Google Calendar.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['google-calendar'] }),
 })
 ```

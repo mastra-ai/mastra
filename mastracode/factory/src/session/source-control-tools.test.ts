@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { workItemBranch } from '@internal/factory-contract';
+import { FACTORY_SESSION_TOOLS, workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -15,7 +15,11 @@ import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { phaseToolRefusal, recordChangeRequestAuthor } from './self-review-gate.js';
-import { createSourceControlTools, resolveReviewedChangeRequest } from './source-control-tools.js';
+import {
+  createSourceControlTools,
+  OWN_CHANGE_REQUEST_WARNING,
+  resolveReviewedChangeRequest,
+} from './source-control-tools.js';
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
   const requestContext = new RequestContext();
@@ -140,7 +144,12 @@ async function fixture(integrationId = 'gitlab') {
   }));
   const resolveReviewThread = vi.fn(async () => undefined);
   const listReviews = vi.fn(async () => ({ reviews: [], nextCursor: null }));
-  const getPullRequest = vi.fn(async () => ({ id: '17', headSha: 'cd1e5903851234567890abcdef1234567890abcd' }));
+  const getPullRequest = vi.fn(async () => ({
+    id: '17',
+    author: 'maintainer',
+    headSha: 'cd1e5903851234567890abcdef1234567890abcd',
+  }));
+  const isFactoryAuthor = vi.fn(async ({ login }: { login: string }) => login === 'factory-app[bot]');
   const createReview = vi.fn(async () => ({ id: 'review-1' }));
   const closePullRequest = vi.fn(async () => ({ id: '17', state: 'closed' }));
   const versionControl = {
@@ -148,6 +157,7 @@ async function fixture(integrationId = 'gitlab') {
     getRepositoryTarget,
     getRepositoryAccess,
     getPullRequest,
+    isFactoryAuthor,
     createReview,
     createPullRequest,
     createReviewComment,
@@ -165,6 +175,7 @@ async function fixture(integrationId = 'gitlab') {
     resolveReviewThread,
     listReviews,
     getPullRequest,
+    isFactoryAuthor,
     createReview,
     getRepositoryTarget,
     getRepositoryAccess,
@@ -221,7 +232,7 @@ describe('createSourceControlTools', () => {
         audit: setup.audit,
         workItems: seed.workItems,
       });
-      expect(linkedLogins).toHaveBeenCalledWith([creator]);
+      expect(linkedLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: [creator] });
       expect(tools.source_control_create_change_request!.description.includes('--assignee ada')).toBe(
         creator !== 'unlinked',
       );
@@ -262,7 +273,7 @@ describe('createSourceControlTools', () => {
         });
       }
       const setup = await fixture('github');
-      const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
+      const getPullRequestAssigneeLogins = vi.fn(async ({ userIds: ids }: { orgId: string; userIds: string[] }) =>
         ids.flatMap(id => (id === 'user_01LENNART' ? ['LekoArts'] : id === 'user_01ADA' ? ['ada'] : [])),
       );
       const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
@@ -277,7 +288,7 @@ describe('createSourceControlTools', () => {
 
     it('credits and assigns the person who last moved the card', async () => {
       const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART', 'agent:binding-1']);
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: ['user_01LENNART'] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -324,7 +335,10 @@ describe('createSourceControlTools', () => {
       const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
         creator: 'user_01ADA',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART', 'user_01ADA']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userIds: ['user_01LENNART', 'user_01ADA'],
+      });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts,ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -355,7 +369,7 @@ describe('createSourceControlTools', () => {
         creator: 'user_01ADA',
         sessionUserId: 'user-1',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01ADA']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: ['user_01ADA'] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -495,7 +509,7 @@ describe('createSourceControlTools', () => {
         ],
         audit: setup.audit,
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith([senderId]);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith({ orgId: 'org-1', userIds: [senderId] });
       expect(tools.source_control_create_change_request!.description).toContain('--assignee grace');
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(
@@ -525,8 +539,22 @@ describe('createSourceControlTools', () => {
         },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
-      return { setup, run, asked };
+      const handOff = () =>
+        (tools.source_control_hand_off_change_request!.execute as any)({
+          title: 'Ship it',
+          summary: 'Done.',
+          headSha: 'a'.repeat(40),
+        });
+      return { setup, run, handOff, asked, tools };
     };
+
+    it('asks about the hand-off itself when the hand-off opens the change request', async () => {
+      const { setup, handOff, asked } = await granted('Make does not grant it.');
+      setup.versionControl.listPullRequests = vi.fn(async () => ({ pullRequests: [], nextCursor: null })) as never;
+      await expect(handOff()).rejects.toThrow('Make does not grant it.');
+      expect(asked).toEqual([expect.objectContaining({ tool: 'source_control_hand_off_change_request' })]);
+      expect(setup.createPullRequest).not.toHaveBeenCalled();
+    });
 
     it("refuses to open a change request from a phase that doesn't grant it", async () => {
       const { setup, run, asked } = await granted('Building does not grant source_control_create_change_request.');
@@ -839,6 +867,18 @@ describe('createSourceControlTools', () => {
     const review = await build('gitlab', mrBranch);
     expect(review).toHaveProperty('source_control_refresh_change_request_checkout');
     expect(review).toHaveProperty('source_control_push_branch');
+  });
+
+  it('offers exactly the source control tools the tool catalog lists', async () => {
+    const setup = await fixture('gitlab');
+    setup.storage.sessionsRows[0]!.branch = 'factory/gitlab-mr-17-abc123';
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
+    expect(Object.keys(tools).sort()).toEqual([...listed].sort());
   });
 
   it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {
@@ -1266,15 +1306,40 @@ describe('createSourceControlTools', () => {
       }
     });
 
+    // A review phase that ends with this tool reads the published verdict as its outcome.
     it.each([
-      ['approve', 'Verdict: approve\n\nLGTM.'],
-      ['request-changes', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Verdict: request changes\n\nFix it.'],
-      ['comment', 'Looks fine overall, one question inline.'],
-    ])('publishes a consistent %s review', async (event, body) => {
+      ['approve', 'Verdict: approve\n\nLGTM.', { factoryExit: 'outcome', outcome: 'approve' }],
+      ['request-changes', 'Verdict: request changes\n\nFix it.', { factoryExit: 'outcome', outcome: 'author-changes' }],
+      ['comment', 'Verdict: request changes\n\nFix it.', { factoryExit: 'outcome', outcome: 'author-changes' }],
+      ['comment', 'Looks fine overall, one question inline.', { factoryExit: 'refused' }],
+    ])('publishes a consistent %s review', async (event, body, exit) => {
       const { setup, run } = await submit({ event, body });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1', ...exit });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ event, body }));
+    });
+
+    it("sends requested changes to Factory's builder only on a change request Factory opened", async () => {
+      const setup = await fixture();
+      setup.getPullRequest.mockResolvedValue({ id: '17', author: 'factory-app[bot]', headSha: head } as never);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+      });
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: 'Verdict: request changes\n\nFix it.',
+          reason: 'The retry loop never stops.',
+        }),
+      ).resolves.toMatchObject({
+        factoryExit: 'outcome',
+        outcome: 'request-changes',
+        reason: 'The retry loop never stops.',
+        headSha: head,
+      });
+      expect(setup.isFactoryAuthor).toHaveBeenCalledWith(expect.objectContaining({ login: 'factory-app[bot]' }));
     });
 
     it('rejects a body whose reviewed head is not the current head', async () => {
@@ -1302,14 +1367,149 @@ describe('createSourceControlTools', () => {
         commitId: head,
         body: `Verdict: approve\nReviewed head: ${head.toUpperCase()}\n`,
       });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledOnce();
     });
 
     it('pins the review to the checked head when commitId is omitted', async () => {
       const { setup, run } = await submit({ event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` });
-      await expect(run).resolves.toEqual({ id: 'review-1' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
+
+    it('posts no verdict whose commitId is not the current head', async () => {
+      const { setup, run } = await submit({
+        event: 'request-changes',
+        commitId: 'b'.repeat(40),
+        body: 'Verdict: request changes\nFix it.\n',
+      });
+      await expect(run).rejects.toThrow(/current change-request head is cd1e5903/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('pins a verdict that names no head to the head it read, and reports that head', async () => {
+      const { setup, run } = await submit({ event: 'request-changes', body: 'Verdict: request changes\nFix it.\n' });
+      await expect(run).resolves.toMatchObject({ headSha: head });
+      expect(setup.getPullRequest).toHaveBeenCalledOnce();
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
+  });
+
+  describe('a verdict that ends a bound Review', () => {
+    const head = 'cd1e5903851234567890abcdef1234567890abcd';
+    const hooks = {
+      phaseToolRefusal: async () => undefined,
+      recordRepository: async () => undefined,
+      recordChangeRequestAuthor: async () => undefined,
+      reviewedChangeRequestId: async () => '17',
+    };
+
+    async function review(
+      input: Record<string, unknown>,
+      prepare?: (setup: Awaited<ReturnType<typeof fixture>>) => void,
+    ) {
+      const setup = await fixture('github');
+      prepare?.(setup);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'github', storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        workItem: hooks,
+      });
+      const run = (tools.source_control_review_change_request!.execute as any)(input);
+      return { setup, run };
+    }
+
+    const ownPullRequest = Object.assign(new Error('Unprocessable Entity: "Can not approve your own pull request"'), {
+      status: 422,
+    });
+
+    it('posts nothing on a change request other than the bound one', async () => {
+      const { setup, run } = await review({ changeRequestId: 18, event: 'approve', body: 'Verdict: approve\n' });
+      await expect(run).rejects.toThrow(/bound to change request 17.*Nothing was posted/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('still lets a plain comment land on another change request', async () => {
+      const { setup, run } = await review({ changeRequestId: 18, event: 'comment', body: 'One question inline.' });
+      await expect(run).resolves.toMatchObject({ id: 'review-1', factoryExit: 'refused' });
+      expect(setup.createReview).toHaveBeenCalledOnce();
+    });
+
+    it('posts an approval GitHub refuses from the author as a comment that says why, and still approves', async () => {
+      const { setup, run } = await review(
+        {
+          changeRequestId: 17,
+          event: 'approve',
+          body: `## Verdict: approve\nReviewed head: ${head}\n\nLooks good.`,
+        },
+        setup => setup.createReview.mockRejectedValueOnce(ownPullRequest),
+      );
+      await expect(run).resolves.toMatchObject({
+        id: 'review-1',
+        publishedAs: 'comment',
+        factoryExit: 'outcome',
+        outcome: 'approve',
+        headSha: head,
+      });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          event: 'comment',
+          commitId: head,
+          body: `## Verdict: approve\nReviewed head: ${head}\n${OWN_CHANGE_REQUEST_WARNING}\n\nLooks good.`,
+        }),
+      );
+    });
+
+    it("sends requested changes GitHub refuses from the author to Factory's builder as a comment", async () => {
+      const { setup, run } = await review(
+        {
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: `## Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+        },
+        setup => {
+          setup.getPullRequest.mockResolvedValue({ id: '17', author: 'factory-app[bot]', headSha: head } as any);
+          setup.createReview.mockRejectedValueOnce(ownPullRequest);
+        },
+      );
+      await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'request-changes' });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ event: 'comment', body: expect.stringContaining(OWN_CHANGE_REQUEST_WARNING) }),
+      );
+    });
+
+    it('names the verdict in the fallback comment when the approval body does not', async () => {
+      const { setup, run } = await review({ changeRequestId: 17, event: 'approve', body: 'Looks good.' }, setup =>
+        setup.createReview.mockRejectedValueOnce(ownPullRequest),
+      );
+      await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'approve' });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body: `## Verdict: approve\n${OWN_CHANGE_REQUEST_WARNING}\nLooks good.` }),
+      );
+    });
+
+    it('names the verdict in the fallback comment when the body leads with one it does not recognize', async () => {
+      const { setup, run } = await review(
+        { changeRequestId: 17, event: 'request-changes', body: 'Verdict: needs work\nFix it.' },
+        setup => setup.createReview.mockRejectedValueOnce(ownPullRequest),
+      );
+      await expect(run).resolves.toMatchObject({ publishedAs: 'comment', outcome: 'author-changes' });
+      expect(setup.createReview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          body: `## Verdict: request changes\n${OWN_CHANGE_REQUEST_WARNING}\nVerdict: needs work\nFix it.`,
+        }),
+      );
+    });
+
+    it('does not re-post a verdict GitHub refuses for any other reason', async () => {
+      const { setup, run } = await review(
+        { changeRequestId: 17, event: 'approve', body: 'Verdict: approve\n' },
+        setup =>
+          setup.createReview.mockRejectedValueOnce(Object.assign(new Error('Validation Failed'), { status: 422 })),
+      );
+      await expect(run).rejects.toThrow('Validation Failed');
+      expect(setup.createReview).toHaveBeenCalledOnce();
     });
   });
 
@@ -1344,7 +1544,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
       // Head validation still reads the repository's own connection; only the
       // final review carries the reviewer credential.
@@ -1362,7 +1562,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1371,7 +1571,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1380,7 +1580,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
 
@@ -1390,7 +1590,7 @@ describe('createSourceControlTools', () => {
 
       await expect(
         (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(reviewConnection).not.toHaveBeenCalled();
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
     });
@@ -1432,7 +1632,7 @@ describe('createSourceControlTools', () => {
           event: 'request-changes',
           body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
         }),
-      ).resolves.toEqual({ id: 'review-1' });
+      ).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
       );
@@ -1545,6 +1745,157 @@ describe('createSourceControlTools', () => {
 
 // Each test spawns dozens of Git processes, which can exceed the default 5s
 // timeout while the rest of the suite saturates the CPU.
+describe('source_control_hand_off_change_request', () => {
+  const HEAD = 'a'.repeat(40);
+  const openPr = (
+    id: string,
+    headBranch = 'factory/issue-1',
+    headRepositoryExternalId: string | null = 'project-1',
+  ) => ({
+    id,
+    url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
+    state: 'open' as const,
+    merged: false,
+    headBranch,
+    headSha: HEAD,
+    ...(headRepositoryExternalId ? { headRepositoryExternalId } : {}),
+  });
+
+  async function handOff(listed: ReturnType<typeof openPr>[] = []) {
+    const setup = await fixture();
+    // The provider opens it at the head the build pushed.
+    setup.createPullRequest.mockImplementation(async () => openPr('17') as any);
+    const listPullRequests = vi.fn(async () => ({ pullRequests: listed, nextCursor: null }));
+    const createComment = vi.fn(async (input: { pullRequestId: string }) => ({
+      id: 'note-1',
+      url: `https://gitlab.com/acme/repo/-/merge_requests/${input.pullRequestId}#note_1`,
+    }));
+    // The change request the create call opened is open from the session branch.
+    const getPullRequest = vi.fn(async ({ pullRequestId }: { pullRequestId: string }) => openPr(pullRequestId));
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [
+        {
+          id: 'gitlab',
+          storage: setup.storage,
+          versionControl: { ...setup.versionControl, listPullRequests, createComment, getPullRequest },
+        },
+      ],
+      audit: setup.audit,
+    });
+    const call = (input: Record<string, unknown>) =>
+      (tools.source_control_hand_off_change_request!.execute as any)({
+        title: 'Ship it',
+        summary: 'Fixed the null check the review found; unit tests pass.',
+        headSha: HEAD,
+        ...input,
+      });
+    return { ...setup, createComment, listPullRequests, getPullRequest, call };
+  }
+
+  it('opens the change request when none is open from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments what changed on the change request it opened before, instead of opening another', async () => {
+    const { call, createPullRequest, createComment } = await handOff();
+    await call({});
+
+    await expect(call({})).resolves.toMatchObject({
+      handedOff: 'commented',
+      changeRequestId: '17',
+      commentUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17#note_1',
+    });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestId: '17',
+        body: `Updated at ${HEAD}.\n\nFixed the null check the review found; unit tests pass.`,
+      }),
+    );
+  });
+
+  it('finds an open change request from the session branch another session opened', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else'), openPr('21')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '21' }));
+  });
+
+  it('records the change request it found, so the session links it from then on', async () => {
+    const { call, storage, listPullRequests } = await handOff([openPr('21')]);
+
+    await call({});
+    const rows = await storage.sessionRepositories.listBySession({ sessionId: 'session-1' });
+    expect(rows).toEqual([expect.objectContaining({ projectRepositoryId: 'repo-link-1', changeRequestId: '21' })]);
+    await call({});
+    expect(listPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('checks the head of the change request it found as it is now, not as the list showed it', async () => {
+    const { call, getPullRequest, createComment } = await handOff([openPr('21')]);
+    const moved = 'b'.repeat(40);
+    getPullRequest.mockResolvedValue({ ...openPr('21'), headSha: moved });
+
+    await expect(call({})).rejects.toThrow(`The change request is at ${moved}, not ${HEAD}.`);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments nothing when the change request is not at the head the build pushed', async () => {
+    const { call, createComment } = await handOff([openPr('21')]);
+
+    await expect(call({ headSha: 'f'.repeat(40) })).rejects.toThrow(
+      `The change request is at ${HEAD}, not ${'f'.repeat(40)}. Push your work, then hand it off again.`,
+    );
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens its own change request when the open one from that branch name comes from a fork', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21', 'factory/issue-1', 'fork-1')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('counts a change request listed on two pages once', async () => {
+    const { call, listPullRequests, createComment } = await handOff();
+    listPullRequests
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: '2' as never })
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: null });
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createComment).toHaveBeenCalledOnce();
+  });
+
+  it('opens its own change request when the provider names no source repository for a same-branch one', async () => {
+    const { call, createComment } = await handOff([openPr('21', 'factory/issue-1', null)]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens or comments nothing when two open change requests come from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21'), openPr('22')]);
+
+    await expect(call({})).rejects.toThrow('2 open change requests come from factory/issue-1');
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('needs the pushed head, so a hand-off always names the commit it hands over', async () => {
+    const { call, createPullRequest } = await handOff();
+
+    await expect(call({ headSha: undefined })).resolves.toMatchObject({ error: true });
+    expect(createPullRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%s)', { timeout: 10_000 }, provider => {
   const roots: string[] = [];
   const templates = new Map<string, { root: string; base: string }>();

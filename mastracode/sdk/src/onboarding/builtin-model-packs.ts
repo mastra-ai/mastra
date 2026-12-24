@@ -1,12 +1,13 @@
 const anthropicBuild = 'anthropic/claude-fable-5-2';
 const anthropicFast = 'anthropic/claude-haiku-5-5';
-const openaiBuild = 'openai/gpt-6.1-sol';
+const openaiBuild = 'openai/gpt-6.3-astra';
+const openaiPlan = 'openai/gpt-6.1-sol';
 const openaiFast = 'openai/gpt-6-luna';
 
 /** Built-in defaults by canonical model provider, in tenant fallback order. */
 export const BUILTIN_MODEL_PACKS = {
   anthropic: { build: anthropicBuild, plan: anthropicBuild, fast: anthropicFast, om: anthropicFast },
-  openai: { build: openaiBuild, plan: openaiBuild, fast: openaiFast, om: openaiFast },
+  openai: { build: openaiBuild, plan: openaiPlan, fast: openaiFast, om: openaiFast },
   'github-copilot': {
     // The adapter supports Chat Completions, not Anthropic-shaped Copilot endpoints.
     build: 'github-copilot/gpt-4.1',

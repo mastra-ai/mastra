@@ -45,7 +45,7 @@ export const robinhoodMcpAgent = new Agent({
   id: 'robinhood-mcp-agent',
   name: 'Robinhood agent',
   instructions: 'You help people read account and market data and place trades in Robinhood.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['robinhood-mcp'], requireApproval: true }),
 })
 ```

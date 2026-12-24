@@ -40,7 +40,7 @@ export const microsoftWordAgent = new Agent({
   name: 'Microsoft Word agent',
   instructions:
     'You help people find, create, copy, and move Word documents, read and update their content, and share them in Microsoft Word.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['microsoft-word'] }),
 })
 ```

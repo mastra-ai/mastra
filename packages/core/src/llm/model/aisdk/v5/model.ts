@@ -1,5 +1,14 @@
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
-import { prepareJsonSchemaForOpenAIStrictMode } from '@mastra/schema-compat';
+import {
+  isOpenAIStrictRootMap,
+  OpenAISchemaCompatLayer,
+  OpenAISchemaLimitError,
+  prepareJsonSchemaForOpenAIStrictMode,
+} from '@mastra/schema-compat';
+import type { JSONSchema7 } from 'json-schema';
+import { backgroundOverrideJsonSchema } from '../../../../background-tasks/schema-injection';
+import { withToolInputIssue } from '../../../../tools/tool-input-issue';
+import type { ToolInputIssue } from '../../../../tools/tool-input-issue';
 import { hasFreeFormObject } from '../../free-form-object';
 import type { MastraLanguageModelV2 } from '../../shared.types';
 import { createStreamFromGenerateResult } from '../generate-to-stream';
@@ -7,6 +16,7 @@ import { createStreamFromGenerateResult } from '../generate-to-stream';
 type StreamResult = Awaited<ReturnType<LanguageModelV2['doStream']>>;
 
 const isAzureOpenAIModel = (provider: string) => provider === 'azure.chat' || provider === 'azure.responses';
+const isNativeOpenAIModel = (provider: string) => /^openai(\.|$)/.test(provider);
 
 /**
  * Prepares function tool schemas for strict mode when an AI SDK 5 `@ai-sdk/azure` request is strict.
@@ -18,6 +28,19 @@ const isAzureOpenAIModel = (provider: string) => provider === 'azure.chat' || pr
  * preparing would move into descriptions.
  */
 export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOptions): LanguageModelV2CallOptions {
+  return prepareStrictToolSchemas(options, () => true, prepareAzureSchema);
+}
+
+// Preparing a free-form object (`z.record()`) would leave it no allowed keys, so it is sent as before.
+const prepareAzureSchema = (schema: JSONSchema7) =>
+  hasFreeFormObject(schema) ? schema : prepareJsonSchemaForOpenAIStrictMode(schema);
+
+function prepareStrictToolSchemas(
+  options: LanguageModelV2CallOptions,
+  shouldPrepare: (toolName: string) => boolean,
+  prepare: (schema: JSONSchema7, toolName: string) => JSONSchema7,
+  rethrow: (error: unknown) => boolean = () => false,
+): LanguageModelV2CallOptions {
   if (!options.tools?.length || options.providerOptions?.openai?.strictJsonSchema !== true) {
     return options;
   }
@@ -25,13 +48,13 @@ export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOption
   return {
     ...options,
     tools: options.tools.map(tool => {
-      // Preparing a free-form object (`z.record()`) would leave it no allowed keys, so it is sent as before.
-      if (tool.type !== 'function' || hasFreeFormObject(tool.inputSchema)) {
+      if (tool.type !== 'function' || !shouldPrepare(tool.name)) {
         return tool;
       }
       try {
-        return { ...tool, inputSchema: prepareJsonSchemaForOpenAIStrictMode(tool.inputSchema) };
-      } catch {
+        return { ...tool, inputSchema: prepare(tool.inputSchema, tool.name) };
+      } catch (error) {
+        if (rethrow(error)) throw error;
         // Schemas strict mode cannot express (such as conflicting `allOf` branches) are sent as before.
         return tool;
       }
@@ -40,24 +63,34 @@ export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOption
 }
 
 /**
- * Strips per-tool `strict` from function tools (V2 providers don't support it)
- * and, when any tool had `strict: true`, injects `strictJsonSchema: true` into
- * the OpenAI provider options so the V2 OpenAI provider enables strict mode
- * globally for all tools.
+ * V2 OpenAI providers use one strict setting for all function tools and structured output.
+ * Mixed requests keep each prepared schema and local validation, but cannot enforce strict
+ * generation per tool. An explicit request-level setting still applies to every tool.
  */
-function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string): LanguageModelV2CallOptions {
+function applyStrictForV2(
+  options: LanguageModelV2CallOptions,
+  provider: string,
+  modelId: string,
+  mapReaders: MapReaders,
+): LanguageModelV2CallOptions {
   if (!options.tools?.length) {
     return options;
   }
 
   let hasStrictTool = false;
+  let hasNonStrictTool = false;
+  const nonStrictTools = new Set<string>();
   const sanitizedTools = options.tools.map((tool: Record<string, unknown>) => {
-    if (tool.type !== 'function' || !('strict' in tool)) {
+    if (tool.type !== 'function') {
       return tool;
     }
 
     if (tool.strict === true) {
       hasStrictTool = true;
+    } else {
+      hasNonStrictTool = true;
+      if (tool.strict === false && typeof tool.name === 'string') nonStrictTools.add(tool.name);
+      if (!('strict' in tool)) return tool;
     }
 
     const { strict: _strict, ...rest } = tool;
@@ -69,10 +102,7 @@ function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string)
     tools: sanitizedTools as typeof options.tools,
   };
 
-  // V2 OpenAI providers use a global `strictJsonSchema` option instead of per-tool strict.
-  // When any tool requested strict mode, propagate it to the provider option so the
-  // V2 OpenAI provider applies strict JSON schema validation to all tool parameters.
-  if (hasStrictTool) {
+  if (hasStrictTool && !hasNonStrictTool) {
     const existingOpenai = (options.providerOptions?.openai ?? {}) as Record<string, unknown>;
     // Only inject if the user hasn't already set strictJsonSchema explicitly
     if (existingOpenai.strictJsonSchema == null) {
@@ -89,7 +119,123 @@ function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string)
     }
   }
 
-  return isAzureOpenAIModel(provider) ? prepareAzureStrictToolSchemas(result) : result;
+  // A tool Mastra sent with `strict: false` keeps an open map (`z.record()`) as written. In a strict request OpenAI
+  // rejects it, so the strict layer encodes it as entries, as the tool would have been built for strict mode.
+  const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
+  const toStrict = (schema: JSONSchema7, name: string) => {
+    const background = splitBackgroundOverride(schema);
+    if (background) {
+      // Strict mode cannot express a map beside the `_background` field background tools get, so the map is sent
+      // as entries and `_background` beside it as its own field, and the call is read back into both.
+      const { schema: map, decode } = strictLayer.prepareToolSchema(background.map);
+      const control = strictLayer.processToJSONSchema({
+        type: 'object',
+        properties: { [BACKGROUND_FIELD]: structuredClone(background.override) },
+        additionalProperties: false,
+      }) as JSONSchema7;
+      mapReaders.set(name, { background: true, decode });
+      return {
+        ...map,
+        properties: { ...map.properties, ...control.properties },
+        required: [...(map.required ?? []), ...(control.required ?? [])],
+      };
+    }
+    if (!hasFreeFormObject(schema)) return strictLayer.processToJSONSchema(schema);
+    const { schema: strict, decode } = strictLayer.prepareToolSchema(schema);
+    mapReaders.set(name, { background: false, decode });
+    return strict;
+  };
+  if (isAzureOpenAIModel(provider)) {
+    return prepareStrictToolSchemas(
+      result,
+      () => true,
+      (schema, name) =>
+        nonStrictTools.has(name) && hasFreeFormObject(schema) ? toStrict(schema, name) : prepareAzureSchema(schema),
+    );
+  }
+  // Native OpenAI models also copy `strictJsonSchema` into every tool. A tool sent with `strict: false` keeps its
+  // optional fields, so when the caller explicitly requests strict structured output,
+  // it gets the OpenAI strict rewrite here: optional fields become required and nullable. Tools the schema
+  // compat layer already made strict are left alone.
+  if (!isNativeOpenAIModel(provider) || nonStrictTools.size === 0) {
+    return result;
+  }
+  return prepareStrictToolSchemas(
+    result,
+    name => nonStrictTools.has(name),
+    toStrict,
+    // OpenAI rejects a strict schema over its limits, so sending it unchanged would only fail at the API.
+    error => error instanceof OpenAISchemaLimitError,
+  );
+}
+
+type MapReaders = Map<
+  string,
+  { background: boolean; decode: ReturnType<OpenAISchemaCompatLayer['prepareToolSchema']>['decode'] }
+>;
+
+/** The field Mastra adds to background-eligible tools so the model can choose how a call runs. */
+const BACKGROUND_FIELD = '_background';
+const BACKGROUND_OVERRIDE_KEYS = Object.keys(backgroundOverrideJsonSchema.properties).sort().join();
+
+/**
+ * Splits a background tool's schema into its map and the `_background` field Mastra added. Only a root map whose one
+ * fixed key is that field, with the shape Mastra injects, is split; any other mix of fixed keys and a map is not.
+ */
+function splitBackgroundOverride(schema: JSONSchema7): { map: JSONSchema7; override: JSONSchema7 } | undefined {
+  const override = schema.properties?.[BACKGROUND_FIELD];
+  if (!override || typeof override !== 'object' || Object.keys(schema.properties!).length !== 1) return undefined;
+  if (
+    override.type !== 'object' ||
+    Object.keys(override.properties ?? {})
+      .sort()
+      .join() !== BACKGROUND_OVERRIDE_KEYS
+  ) {
+    return undefined;
+  }
+  const { properties: _properties, required, ...rest } = schema;
+  const map: JSONSchema7 = { ...rest };
+  const otherRequired = required?.filter(key => key !== BACKGROUND_FIELD);
+  if (otherRequired?.length) map.required = otherRequired;
+  return isOpenAIStrictRootMap(map) ? { map, override } : undefined;
+}
+
+/** Drops the nulls strict mode sends for left-out `_background` options; `null` or no options leaves it out. */
+function readBackgroundOverride(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const options = Object.fromEntries(Object.entries(value).filter(([, option]) => option !== null));
+  return Object.keys(options).length ? options : undefined;
+}
+
+function decodeMapPart<T>(part: T, mapReaders: MapReaders): T {
+  const call = part as {
+    type?: string;
+    toolName?: string;
+    input?: unknown;
+    providerMetadata?: Record<string, unknown>;
+  };
+  const tool = call.type === 'tool-call' ? mapReaders.get(call.toolName!) : undefined;
+  if (!tool || typeof call.input !== 'string') return part;
+  let input;
+  try {
+    input = JSON.parse(call.input);
+  } catch {
+    return part;
+  }
+  const override = tool.background ? readBackgroundOverride(input?.[BACKGROUND_FIELD]) : undefined;
+  if (tool.background && input && typeof input === 'object') delete input[BACKGROUND_FIELD];
+  const decoded = tool.decode(input);
+  const reject = (issue: ToolInputIssue) => ({
+    ...part,
+    providerMetadata: withToolInputIssue(call.providerMetadata, issue),
+  });
+  if (decoded.issue) return reject(decoded.issue);
+  if (tool.background && decoded.value && typeof decoded.value === 'object') {
+    if (Object.hasOwn(decoded.value, BACKGROUND_FIELD))
+      return reject({ type: 'reservedMapKey', key: BACKGROUND_FIELD });
+    if (override) Object.assign(decoded.value, { [BACKGROUND_FIELD]: override });
+  }
+  return { ...part, input: JSON.stringify(decoded.value) };
 }
 
 /**
@@ -143,7 +289,11 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doGenerate(options: LanguageModelV2CallOptions) {
-    const result = await this.#model.doGenerate(applyStrictForV2(options, this.provider));
+    const mapReaders: MapReaders = new Map();
+    const generated = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId, mapReaders));
+    const result = mapReaders.size
+      ? { ...generated, content: generated.content.map(part => decodeMapPart(part, mapReaders)) }
+      : generated;
 
     return {
       ...result,
@@ -154,7 +304,19 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doStream(options: LanguageModelV2CallOptions) {
-    return await this.#model.doStream(applyStrictForV2(options, this.provider));
+    const mapReaders: MapReaders = new Map();
+    const result = await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId, mapReaders));
+    if (!mapReaders.size) return result;
+    return {
+      ...result,
+      stream: result.stream.pipeThrough(
+        new TransformStream({
+          transform(part, controller) {
+            controller.enqueue(decodeMapPart(part, mapReaders));
+          },
+        }),
+      ),
+    };
   }
 
   /**

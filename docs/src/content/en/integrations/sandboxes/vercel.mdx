@@ -85,7 +85,7 @@ export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
 ```
@@ -280,195 +280,195 @@ The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `wo
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this sandbox instance.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'sandboxName',
-    type: 'string',
-    description:
-      'Optional name passed to the Vercel API. Auto-generated if omitted. A name is an identity: starting resumes an existing sandbox with that name without applying creation options, so an existing sandbox keeps the configuration and network policy it was created with.',
-    isOptional: true,
-  },
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Vercel API token. Falls back to the VERCEL_TOKEN environment variable. Omit to use the OIDC token.',
-    isOptional: true,
-  },
-  {
-    name: 'teamId',
-    type: 'string',
-    description: 'Vercel team ID. Falls back to the VERCEL_TEAM_ID environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'projectId',
-    type: 'string',
-    description: 'Vercel project ID. Falls back to the VERCEL_PROJECT_ID environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'runtime',
-    type: "'node24' | 'node22' | 'node26' | 'python3.13'",
-    description:
-      'Sandbox runtime. Ignored and rejected when `image` or `source` is set. The `node24` default applies only when the sandbox starts from a runtime.',
-    isOptional: true,
-    defaultValue: "'node24'",
-  },
-  {
-    name: 'image',
-    type: 'string',
-    description:
-      'Start from a Vercel Container Registry image (`my-repo`, `my-repo:v1`, or a fully-qualified `vcr.vercel.com/...` reference). Mutually exclusive with `runtime` and `source`. No runtime is sent with the request.',
-    isOptional: true,
-  },
-  {
-    name: 'source',
-    type: "{ type: 'snapshot'; snapshotId: string }",
-    description:
-      'Start from an existing filesystem snapshot. Only the snapshot source is supported; git and tarball sources are not exposed. Mutually exclusive with `runtime` and `image`. No runtime is sent with the request.',
-    isOptional: true,
-  },
-  {
-    name: 'region',
-    type: 'SandboxRegion',
-    description: 'Vercel region to create the sandbox in, for example `fra1`. Accepts any Vercel region.',
-    isOptional: true,
-    defaultValue: "'iad1' (Vercel API default)",
-  },
-  {
-    name: 'failoverRegions',
-    type: 'SandboxRegion[]',
-    description:
-      'Regions the sandbox can fail over to, in order. Must not include `region`. An empty array creates the sandbox with no failover regions.',
-    isOptional: true,
-  },
-  {
-    name: 'networkPolicy',
-    type: "'allow-all' | 'deny-all' | NetworkPolicy",
-    description:
-      "Outbound network policy applied at creation. Pass 'deny-all' to block all egress, 'allow-all' (the platform default) for full internet access, or an object with `allow` domain rules and `subnets` CIDR lists. A newly created sandbox is protected from its first command; an existing sandbox resumed by `sandboxName` keeps its current policy.",
-    isOptional: true,
-    defaultValue: "'allow-all'",
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Timeout in milliseconds before the sandbox auto-terminates.',
-    isOptional: true,
-    defaultValue: '300000 (5 minutes)',
-  },
-  {
-    name: 'resources',
-    type: '{ vcpus?: number }',
-    description: 'Resource allocation. Each vCPU comes with 2048 MB of memory.',
-    isOptional: true,
-  },
-  {
-    name: 'ports',
-    type: 'number[]',
-    description:
-      'Ports to expose from the sandbox (up to 15). Public HTTPS domains are available via getInfo().metadata.domains.',
-    isOptional: true,
-  },
-  {
-    name: 'mounts',
-    type: 'SandboxMounts',
-    description:
-      "Vercel Drives to mount inside the sandbox at creation. Keys are absolute paths inside the sandbox; values are a `Drive` instance, a `drive.snapshot()`, or an explicit `{ drive: string, mode }` where `drive` is the Drive's name.",
-    isOptional: true,
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Default environment variables inherited by all commands.',
-    isOptional: true,
-    defaultValue: '{}',
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: 'Record<string, unknown>',
-    description: 'Custom metadata surfaced via getInfo().',
-    isOptional: true,
-    defaultValue: '{}',
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((opts) => string)',
-    description:
-      'Override the default instructions returned by getInstructions(). Pass a string to replace them, or a function to extend the defaults.',
-    isOptional: true,
-  },
-  {
-    name: 'onStart',
-    type: 'SandboxStartHook',
-    description: 'Lifecycle hook called after the sandbox reaches `running` status.',
-    isOptional: true,
-  },
-  {
-    name: 'onStop',
-    type: 'SandboxLifecycleHook',
-    description: 'Lifecycle hook called before the sandbox stops.',
-    isOptional: true,
-  },
-  {
-    name: 'onDestroy',
-    type: 'SandboxLifecycleHook',
-    description: 'Lifecycle hook called before the sandbox is destroyed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this sandbox instance.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'sandboxName',
+      type: 'string',
+      description:
+        'Optional name passed to the Vercel API. Auto-generated if omitted. A name is an identity: starting resumes an existing sandbox with that name without applying creation options, so an existing sandbox keeps the configuration and network policy it was created with.',
+      isOptional: true,
+    },
+    {
+      name: 'token',
+      type: 'string',
+      description: 'Vercel API token. Falls back to the VERCEL_TOKEN environment variable. Omit to use the OIDC token.',
+      isOptional: true,
+    },
+    {
+      name: 'teamId',
+      type: 'string',
+      description: 'Vercel team ID. Falls back to the VERCEL_TEAM_ID environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'projectId',
+      type: 'string',
+      description: 'Vercel project ID. Falls back to the VERCEL_PROJECT_ID environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'runtime',
+      type: "'node24' | 'node22' | 'node26' | 'python3.13'",
+      description:
+        'Sandbox runtime. Ignored and rejected when `image` or `source` is set. The `node24` default applies only when the sandbox starts from a runtime.',
+      isOptional: true,
+      defaultValue: "'node24'",
+    },
+    {
+      name: 'image',
+      type: 'string',
+      description:
+        'Start from a Vercel Container Registry image (`my-repo`, `my-repo:v1`, or a fully-qualified `vcr.vercel.com/...` reference). Mutually exclusive with `runtime` and `source`. No runtime is sent with the request.',
+      isOptional: true,
+    },
+    {
+      name: 'source',
+      type: "{ type: 'snapshot'; snapshotId: string }",
+      description:
+        'Start from an existing filesystem snapshot. Only the snapshot source is supported; git and tarball sources are not exposed. Mutually exclusive with `runtime` and `image`. No runtime is sent with the request.',
+      isOptional: true,
+    },
+    {
+      name: 'region',
+      type: 'SandboxRegion',
+      description: 'Vercel region to create the sandbox in, for example `fra1`. Accepts any Vercel region.',
+      isOptional: true,
+      defaultValue: "'iad1' (Vercel API default)",
+    },
+    {
+      name: 'failoverRegions',
+      type: 'SandboxRegion[]',
+      description:
+        'Regions the sandbox can fail over to, in order. Must not include `region`. An empty array creates the sandbox with no failover regions.',
+      isOptional: true,
+    },
+    {
+      name: 'networkPolicy',
+      type: "'allow-all' | 'deny-all' | NetworkPolicy",
+      description:
+        "Outbound network policy applied at creation. Pass 'deny-all' to block all egress, 'allow-all' (the platform default) for full internet access, or an object with `allow` domain rules and `subnets` CIDR lists. A newly created sandbox is protected from its first command; an existing sandbox resumed by `sandboxName` keeps its current policy.",
+      isOptional: true,
+      defaultValue: "'allow-all'",
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Timeout in milliseconds before the sandbox auto-terminates.',
+      isOptional: true,
+      defaultValue: '300000 (5 minutes)',
+    },
+    {
+      name: 'resources',
+      type: '{ vcpus?: number }',
+      description: 'Resource allocation. Each vCPU comes with 2048 MB of memory.',
+      isOptional: true,
+    },
+    {
+      name: 'ports',
+      type: 'number[]',
+      description:
+        'Ports to expose from the sandbox (up to 15). Public HTTPS domains are available via getInfo().metadata.domains.',
+      isOptional: true,
+    },
+    {
+      name: 'mounts',
+      type: 'SandboxMounts',
+      description:
+        "Vercel Drives to mount inside the sandbox at creation. Keys are absolute paths inside the sandbox; values are a `Drive` instance, a `drive.snapshot()`, or an explicit `{ drive: string, mode }` where `drive` is the Drive's name.",
+      isOptional: true,
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Default environment variables inherited by all commands.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. Use an absolute path.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: 'Record<string, unknown>',
+      description: 'Custom metadata surfaced via getInfo().',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((opts) => string)',
+      description:
+        'Override the default instructions returned by getInstructions(). Pass a string to replace them, or a function to extend the defaults.',
+      isOptional: true,
+    },
+    {
+      name: 'onStart',
+      type: 'SandboxStartHook',
+      description: 'Lifecycle hook called after the sandbox reaches `running` status.',
+      isOptional: true,
+    },
+    {
+      name: 'onStop',
+      type: 'SandboxLifecycleHook',
+      description: 'Lifecycle hook called before the sandbox stops.',
+      isOptional: true,
+    },
+    {
+      name: 'onDestroy',
+      type: 'SandboxLifecycleHook',
+      description: 'Lifecycle hook called before the sandbox is destroyed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Sandbox instance identifier.',
-  },
-  {
-    name: 'name',
-    type: "'VercelSandbox'",
-    description: 'Human-readable name.',
-  },
-  {
-    name: 'provider',
-    type: "'vercel-sandbox'",
-    description: 'Provider type identifier.',
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description: "'pending' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
-  },
-  {
-    name: 'sandbox',
-    type: 'Sandbox',
-    description:
-      'The underlying @vercel/sandbox Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
-  },
-  {
-    name: 'processes',
-    type: 'VercelSandboxProcessManager',
-    description:
-      'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Sandbox instance identifier.',
+    },
+    {
+      name: 'name',
+      type: "'VercelSandbox'",
+      description: 'Human-readable name.',
+    },
+    {
+      name: 'provider',
+      type: "'vercel-sandbox'",
+      description: 'Provider type identifier.',
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description: "'pending' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+    },
+    {
+      name: 'sandbox',
+      type: 'Sandbox',
+      description:
+        'The underlying @vercel/sandbox Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
+    },
+    {
+      name: 'processes',
+      type: 'VercelSandboxProcessManager',
+      description:
+        'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
+    },
+  ]}
 />
 
 ### Background processes
@@ -508,12 +508,12 @@ await sandbox.extendTimeout(600_000)
 
 <PropertiesTable
   content={[
-  {
-    name: 'ms',
-    type: 'number',
-    description: 'Milliseconds to add to the running session deadline.',
-  },
-]}
+    {
+      name: 'ms',
+      type: 'number',
+      description: 'Milliseconds to add to the running session deadline.',
+    },
+  ]}
 />
 
 **Returns:** `Promise<void>`. It resolves once the running session deadline has moved by `ms`.
@@ -578,7 +578,7 @@ const agent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
 ```
@@ -604,120 +604,120 @@ const workspace = new Workspace({
 
 <PropertiesTable
   content={[
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Vercel API token. Falls back to `VERCEL_TOKEN` environment variable.',
-    isOptional: true,
-  },
-  {
-    name: 'teamId',
-    type: 'string',
-    description: 'Vercel team ID for team-scoped deployments.',
-    isOptional: true,
-  },
-  {
-    name: 'projectName',
-    type: 'string',
-    description: 'Existing Vercel project name. Auto-generated if omitted.',
-    isOptional: true,
-  },
-  {
-    name: 'regions',
-    type: 'string[]',
-    description: 'Deployment regions.',
-    isOptional: true,
-    defaultValue: "['iad1']",
-  },
-  {
-    name: 'maxDuration',
-    type: 'number',
-    description: 'Function maximum duration in seconds.',
-    isOptional: true,
-    defaultValue: '60',
-  },
-  {
-    name: 'memory',
-    type: 'number',
-    description: 'Function memory in MB.',
-    isOptional: true,
-    defaultValue: '1024',
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description:
-      'Environment variables baked into the deployed function source. These are embedded at deploy time, not set dynamically.',
-    isOptional: true,
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description:
-      'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. When omitted, commands fall back to `/tmp` and `sandbox.workingDirectory` stays undefined.',
-    isOptional: true,
-  },
-  {
-    name: 'commandTimeout',
-    type: 'number',
-    description: 'Per-invocation command timeout in milliseconds.',
-    isOptional: true,
-    defaultValue: '55000',
-  },
-  {
-    name: 'instructions',
-    type: 'string | ((opts) => string)',
-    description:
-      'Custom instructions that override the default instructions returned by `getInstructions()`. Pass a string to fully replace, or a function to extend the defaults.',
-    isOptional: true,
-  },
-  {
-    name: 'onStart',
-    type: 'SandboxStartHook',
-    description: 'Lifecycle hook called after the sandbox reaches `running` status.',
-    isOptional: true,
-  },
-  {
-    name: 'onStop',
-    type: 'SandboxLifecycleHook',
-    description: 'Lifecycle hook called before the sandbox stops.',
-    isOptional: true,
-  },
-  {
-    name: 'onDestroy',
-    type: 'SandboxLifecycleHook',
-    description: 'Lifecycle hook called before the sandbox is destroyed.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'token',
+      type: 'string',
+      description: 'Vercel API token. Falls back to `VERCEL_TOKEN` environment variable.',
+      isOptional: true,
+    },
+    {
+      name: 'teamId',
+      type: 'string',
+      description: 'Vercel team ID for team-scoped deployments.',
+      isOptional: true,
+    },
+    {
+      name: 'projectName',
+      type: 'string',
+      description: 'Existing Vercel project name. Auto-generated if omitted.',
+      isOptional: true,
+    },
+    {
+      name: 'regions',
+      type: 'string[]',
+      description: 'Deployment regions.',
+      isOptional: true,
+      defaultValue: "['iad1']",
+    },
+    {
+      name: 'maxDuration',
+      type: 'number',
+      description: 'Function maximum duration in seconds.',
+      isOptional: true,
+      defaultValue: '60',
+    },
+    {
+      name: 'memory',
+      type: 'number',
+      description: 'Function memory in MB.',
+      isOptional: true,
+      defaultValue: '1024',
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description:
+        'Environment variables baked into the deployed function source. These are embedded at deploy time, not set dynamically.',
+      isOptional: true,
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description:
+        'Default directory for command execution when no per-command `cwd` is given. A per-command `cwd` always wins. When omitted, commands fall back to `/tmp` and `sandbox.workingDirectory` stays undefined.',
+      isOptional: true,
+    },
+    {
+      name: 'commandTimeout',
+      type: 'number',
+      description: 'Per-invocation command timeout in milliseconds.',
+      isOptional: true,
+      defaultValue: '55000',
+    },
+    {
+      name: 'instructions',
+      type: 'string | ((opts) => string)',
+      description:
+        'Custom instructions that override the default instructions returned by `getInstructions()`. Pass a string to fully replace, or a function to extend the defaults.',
+      isOptional: true,
+    },
+    {
+      name: 'onStart',
+      type: 'SandboxStartHook',
+      description: 'Lifecycle hook called after the sandbox reaches `running` status.',
+      isOptional: true,
+    },
+    {
+      name: 'onStop',
+      type: 'SandboxLifecycleHook',
+      description: 'Lifecycle hook called before the sandbox stops.',
+      isOptional: true,
+    },
+    {
+      name: 'onDestroy',
+      type: 'SandboxLifecycleHook',
+      description: 'Lifecycle hook called before the sandbox is destroyed.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this sandbox instance.',
-  },
-  {
-    name: 'name',
-    type: "'VercelServerlessSandbox'",
-    description: 'Human-readable name.',
-  },
-  {
-    name: 'provider',
-    type: "'vercel-serverless'",
-    description: 'Provider type identifier.',
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description:
-      "Current lifecycle status: `'pending'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Unique identifier for this sandbox instance.',
+    },
+    {
+      name: 'name',
+      type: "'VercelServerlessSandbox'",
+      description: 'Human-readable name.',
+    },
+    {
+      name: 'provider',
+      type: "'vercel-serverless'",
+      description: 'Provider type identifier.',
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description:
+        "Current lifecycle status: `'pending'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
+    },
+  ]}
 />
 
 ### Limitations

@@ -584,6 +584,7 @@ async function openSessionSandboxAttachment(
   const sandbox = factorySandbox.create(
     {
       sessionId: session.id,
+      threadId: session.sessionId,
       ...(session.factoryProjectId ? { factoryId: session.factoryProjectId } : {}),
       ...(resolved ? { factoryName: resolved.factoryName } : {}),
       sandboxId,

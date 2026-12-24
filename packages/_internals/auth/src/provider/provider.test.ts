@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { MastraUser } from '..';
+import type { MastraUser } from '../index';
 import { CompositeAuth, MastraAuthProvider, normalizeMastraUser } from './index';
 
 class StubAuth<TUser = unknown> extends MastraAuthProvider<TUser> {

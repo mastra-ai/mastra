@@ -2,7 +2,7 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { Agent } from '@mastra/core/agent';
 import { describe, it, expect } from 'vitest';
 import type { RubricAnalysisResult } from './prompts';
-import { createRubricScorer } from '.';
+import { createRubricScorer } from './index';
 
 /** A judge model that returns a different analysis on each call (to model fix → re-grade). */
 function sequencedJudge(analyses: RubricAnalysisResult[]) {

@@ -10,7 +10,7 @@ import {
   includes,
   matches,
   similarity,
-} from '.';
+} from './index';
 
 const reply = 'Great news, your order is on its way!';
 
@@ -44,6 +44,41 @@ describe('code scorers on a workflow step', () => {
 
     expect(related.score).toBeGreaterThan(unrelated.score);
   });
+
+  it.each([
+    {
+      language: 'Japanese',
+      question: '緑茶の健康効果は何ですか？',
+      relatedReply: '緑茶には抗酸化物質などの健康効果があります。',
+      unrelatedReply: '昨日、株式市場が急落しました。',
+      expectedRelatedScore: 0.625,
+    },
+    {
+      language: 'Chinese',
+      question: '绿茶对健康有什么好处？',
+      relatedReply: '绿茶对健康有很多好处，比如抗氧化。',
+      unrelatedReply: '昨天股市大幅下跌。',
+      expectedRelatedScore: 5 / 6,
+    },
+  ])(
+    'scores a related $language workflow-step answer above an unrelated answer',
+    async ({ question, relatedReply, unrelatedReply, expectedRelatedScore }) => {
+      const scorer = createKeywordCoverageScorer();
+      const related = await scorer.run({
+        input: { question },
+        output: { reply: relatedReply },
+      } as any);
+      const unrelated = await scorer.run({
+        input: { question },
+        output: { reply: unrelatedReply },
+      } as any);
+
+      expect(related.score).toBe(expectedRelatedScore);
+      expect(unrelated.score).toBe(0);
+      expect(unrelated.analyzeStepResult?.matchedKeywordsLength).toBe(0);
+      expect(related.score).toBeGreaterThan(unrelated.score);
+    },
+  );
 
   it('scores a step whose input has an inputMessages field that is not a list of chat messages', async () => {
     const result = await createCompletenessScorer().run({

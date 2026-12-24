@@ -16,7 +16,7 @@ import type { ManagedProcess } from '../test-fixtures/harness';
 const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/channel-reply-split.entry.ts');
 const texts = ['reply 0', 'reply 1', 'reply 2'];
 
-type Message = { role: string; pid: number; streamed: boolean; text: string; deleted: boolean };
+type Message = { role: string; pid: number; streamed: boolean; text: string; deleted: boolean; edits: number };
 
 // COR-1720: in a Slack reply-mode run the model step and its `reply_in_thread`
 // tool steps can run on different processes, as during a deploy. Every
@@ -43,17 +43,24 @@ describe('Slack reply tool across processes', () => {
     return proc;
   };
 
-  /** Runs the agent from `api`. With `workers`, api hands the tool steps to them mid model step. */
+  /**
+   * Runs the agent from `api`. With `workers`, api hands the tool steps to them mid model step,
+   * or, with `apiRunsSteps: false`, leaves every step to them.
+   */
   async function run({
     workers = [] as Record<string, string>[],
     shared = {} as Record<string, string>,
-    // A worker started once the first one dies, to pick up its unsaved tool step.
+    // A worker started once the first one dies, to pick up its unsaved step.
     replace = false,
+    apiRunsSteps = true,
   } = {}) {
     storage = await makeStorageDir('mastra-reply-split-');
     env = { REDIS_URL, KEY_PREFIX: `reply-split-${randomUUID()}`, STORAGE_URL: storage.storageUrl, ...shared };
-    const handOff = workers.length > 0;
-    const host = spawn('api', 'api', { HANDOFF: handOff ? '1' : '0' });
+    const handOff = apiRunsSteps && workers.length > 0;
+    // Up before the run starts, to take its first step.
+    const early = apiRunsSteps ? [] : workers.map((extra, i) => spawn('worker', `worker-${i}`, extra));
+    for (const proc of early) await waitForLine(proc, 'worker-ready');
+    const host = spawn('api', 'api', { HANDOFF: handOff ? '1' : '0', API_RUNS_STEPS: apiRunsSteps ? '1' : '0' });
     const started = handOff
       ? await (async () => {
           // Started after api's model step opened, so they can't take it.
@@ -61,24 +68,25 @@ describe('Slack reply tool across processes', () => {
           const procs = workers.map((extra, i) => spawn('worker', `worker-${i}`, extra));
           for (const proc of procs) await waitForLine(proc, 'worker-ready');
           await redis.set(`${env.KEY_PREFIX}:go`, '1');
-          if (replace) {
-            await waitForLine(procs[0]!, 'crashing-after-post', 60_000);
-            procs.push(spawn('worker', 'replacement'));
-          }
           return procs;
         })()
-      : [];
+      : early;
+    if (replace) {
+      await waitForLine(started[0]!, 'crashing-after-post', 60_000);
+      started.push(spawn('worker', 'replacement'));
+    }
     await waitForLine(host, 'results:', 60_000);
 
     const key = `${env.KEY_PREFIX}:slack`;
-    const [list, bodies, deleted] = await Promise.all([
+    const [list, bodies, deleted, edits] = await Promise.all([
       redis.lRange(key, 0, -1),
       redis.hGetAll(`${key}:text`),
       redis.sMembers(`${key}:deleted`),
+      redis.hGetAll(`${key}:edits`),
     ]);
     const thread: Message[] = list.map(entry => {
       const { id, ...rest } = JSON.parse(entry);
-      return { ...rest, text: bodies[id], deleted: deleted.includes(id) };
+      return { ...rest, text: bodies[id], deleted: deleted.includes(id), edits: Number(edits[id] ?? 0) };
     });
     const modelPids = [...host.stdout.matchAll(/model-step:(.*)/g)].map(m => JSON.parse(m[1]!).pid);
     // tsx runs the fixture in a child process; each fixture reports its own pid.
@@ -101,21 +109,21 @@ describe('Slack reply tool across processes', () => {
 
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
     expect(sorted(thread)).toEqual(texts);
-    expect(thread.every(m => m.role === 'api' && m.streamed && !m.deleted)).toBe(true);
+    expect(thread.every(m => m.role === 'api' && m.streamed && !m.deleted && m.edits === 0)).toBe(true);
   });
 
+  // COR-1738: the process that runs the tool step can't reach the model step's streamed post, so it
+  // used to post each reply again. The model step now ends its post and saves its message id, and
+  // the tool step adopts it by id.
   for (const rep of [1, 2, 3]) {
-    it(`posts each reply once from the process that runs the tool step (rep ${rep})`, async () => {
-      const { thread, visible, modelPids, workerPids, results } = await run({ workers: [{}] });
+    it(`posts each reply once, from the process that streamed it, when another runs the tool step (rep ${rep})`, async () => {
+      const { thread, modelPids, workerPids, results } = await run({ workers: [{}] });
 
       expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
-      const workerPid = workerPids[0];
       expect(modelPids).toHaveLength(1);
-      expect(modelPids[0]).not.toBe(workerPid);
-      expect(sorted(visible)).toEqual(texts);
-      expect(visible.every(m => m.pid === workerPid)).toBe(true);
-      // The model step's previews are gone once the step ends.
-      expect(thread.filter(m => m.pid === modelPids[0]).every(m => m.deleted)).toBe(true);
+      expect(modelPids[0]).not.toBe(workerPids[0]);
+      expect(sorted(thread)).toEqual(texts);
+      expect(thread.every(m => m.pid === modelPids[0] && m.streamed && !m.deleted && m.edits === 0)).toBe(true);
     });
   }
 
@@ -132,29 +140,54 @@ describe('Slack reply tool across processes', () => {
   const linked = (messages: Message[]) => messages.filter(m => m.text.includes('https://example.test/session'));
 
   it('puts the session link of a new thread on one reply when the tool steps run on two other processes', async () => {
-    const { visible, results } = await run({ workers: [{}, {}], shared: { LINK: '1' } });
+    const { thread, visible, results } = await run({ workers: [{}, {}], shared: { LINK: '1' } });
 
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
-    expect(visible).toHaveLength(texts.length);
-    expect(linked(visible)).toHaveLength(1);
+    expect(thread).toEqual(visible);
+    expect(visible.every(m => m.role === 'api' && m.streamed)).toBe(true);
+    // The tool step on another process adds the link to the streamed message by id, editing only that one.
+    expect(linked(visible)).toEqual([expect.objectContaining({ edits: 1 })]);
+    expect(visible.map(m => m.edits).sort()).toEqual([0, 0, 1]);
   });
 
-  it('puts the session link of a new thread on one reply when parallel replies reach a cold process', async () => {
-    const { visible, workerPids, results } = await run({ workers: [{}], shared: { LINK: '1' } });
+  // The worker's request context is rebuilt from the run's snapshot, which must still mark the thread as new.
+  it('puts the session link of a new thread on one reply when a worker that did not start the run streams them', async () => {
+    const { visible, workerPids, results } = await run({
+      workers: [{}],
+      shared: { LINK: '1' },
+      apiRunsSteps: false,
+    });
 
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
-    expect(visible.every(m => m.pid === workerPids[0])).toBe(true);
+    expect(visible.every(m => m.pid === workerPids[0] && m.streamed)).toBe(true);
     expect(visible).toHaveLength(texts.length);
-    expect(linked(visible)).toHaveLength(1);
+    expect(linked(visible)).toEqual([expect.objectContaining({ edits: 1 })]);
+    expect(visible.map(m => m.edits).sort()).toEqual([0, 0, 1]);
   });
 
-  // One reply: a crash also kills the worker's other replies mid-send, and those
-  // are lost by design (claimed before posting), which isn't what this checks.
-  it('posts a reply once when its worker dies after posting, before the result is saved', async () => {
+  // A tool step can run again after its post went out: the claim recorded before posting makes the
+  // retry, on another worker, post nothing. Streaming is off, so the tool step posts the reply whole.
+  it('posts a reply once when the worker that posted it dies before the tool step is saved', async () => {
+    const { visible, workers, results } = await run({
+      workers: [{ CRASH_AFTER_POST: '1' }],
+      shared: { CALLS: '1', STREAMING: '0' },
+      replace: true,
+    });
+
+    expect(workers[0]!.stdout).toContain('crashing-after-post');
+    expect(results.map(r => r.result)).toEqual([{ posted: true }]);
+    expect(visible.map(m => ({ text: m.text, streamed: m.streamed }))).toEqual([{ text: 'reply 0', streamed: false }]);
+  });
+
+  // Known limit, accepted: the worker dies once Slack has the streamed post and before its message id
+  // is saved, so nothing can find that post again. The model step runs again on another worker and
+  // streams the reply a second time.
+  it.fails('posts a reply once when the worker that streamed it dies before its model step is saved', async () => {
     const { visible, workers, results } = await run({
       workers: [{ CRASH_AFTER_POST: '1' }],
       shared: { CALLS: '1' },
       replace: true,
+      apiRunsSteps: false,
     });
 
     expect(workers[0]!.stdout).toContain('crashing-after-post');

@@ -1090,6 +1090,11 @@ export class ExecutionFence implements RunFenceScope {
     return activeFenceByRunId.get(runId);
   }
 
+  /** The runs this process executes at this moment. */
+  static localRunIds(): ReadonlySet<string> {
+    return new Set(activeFenceByRunId.keys());
+  }
+
   /** The claim to carry on the run's RequestContext. */
   get claim(): DurableExecutionClaim {
     return {
@@ -1098,6 +1103,11 @@ export class ExecutionFence implements RunFenceScope {
       ...(this.generation !== undefined ? { generation: this.generation } : {}),
       ...(this.#memoryStore ? { memoryFenced: true } : {}),
     };
+  }
+
+  get runFence(): RunFence | undefined {
+    if (this.generation === undefined) return undefined;
+    return { runId: this.runId, generation: this.generation, ownerId: this.executionId };
   }
 
   isLost(): boolean {
@@ -1815,6 +1825,12 @@ type GuardHandle = { scope: RunScope; key: RunScopeKey<ExecutionOwnershipGuard> 
 export function getExecutionOwnershipGuard(params: object): ExecutionOwnershipGuard | undefined {
   const handle = (params as { [OWNERSHIP_GUARD]?: GuardHandle })[OWNERSHIP_GUARD];
   return handle?.scope.get(handle.key);
+}
+
+/** Tests only: gives step params the ownership guard a fenced step would carry. */
+export function __withExecutionOwnershipGuardForTests<T extends object>(params: T, guard: ExecutionOwnershipGuard): T {
+  const scope = { get: () => guard } as unknown as RunScope;
+  return Object.assign(params, { [OWNERSHIP_GUARD]: { scope, key: undefined } });
 }
 
 function createOwnershipGuard(

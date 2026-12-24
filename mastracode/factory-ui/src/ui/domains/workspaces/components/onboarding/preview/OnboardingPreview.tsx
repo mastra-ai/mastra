@@ -18,6 +18,8 @@ export interface OnboardingPreviewProps {
   local?: boolean;
   personalModel?: string;
   repository?: SourceControlRepository;
+  /** How many more selected repositories the shown one stands for. */
+  moreRepositories?: number;
   factoryName?: string;
   source?: BoardSource;
   model?: string;
@@ -49,8 +51,9 @@ function OnboardingScene({ active, children }: { active: boolean; children: Reac
 
 function OnboardingCodebasePreview({
   repository,
+  moreRepositories = 0,
   factoryName,
-}: Pick<OnboardingPreviewProps, 'repository' | 'factoryName'>) {
+}: Pick<OnboardingPreviewProps, 'repository' | 'moreRepositories' | 'factoryName'>) {
   return (
     <section aria-label="Codebase preview" className="relative h-full">
       <SketchLabel x={279} y={220} width={114}>
@@ -68,6 +71,11 @@ function OnboardingCodebasePreview({
             {repository?.defaultBranch ?? 'Selected branch'}
           </Txt>
         </div>
+        {moreRepositories > 0 && (
+          <Txt variant="meta" tone="muted" className="mt-1 block">
+            +{moreRepositories} more
+          </Txt>
+        )}
       </SketchLabel>
     </section>
   );
@@ -79,6 +87,7 @@ export function OnboardingPreview({
   local = false,
   personalModel,
   repository,
+  moreRepositories,
   factoryName,
   source = 'linear',
   model,
@@ -94,7 +103,11 @@ export function OnboardingPreview({
       <div className="onboarding-diagram relative mx-auto w-full max-w-150">
         <FactoryIllustration scene={scene} mode={mode} />
         <OnboardingScene active={step === 'vcs'}>
-          <OnboardingCodebasePreview repository={repository} factoryName={factoryName} />
+          <OnboardingCodebasePreview
+            repository={repository}
+            moreRepositories={moreRepositories}
+            factoryName={factoryName}
+          />
         </OnboardingScene>
         <OnboardingScene active={step === 'project-management'}>
           <OnboardingIntakePreview source={source} repository={repository} />

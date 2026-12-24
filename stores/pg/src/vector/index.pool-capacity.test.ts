@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 it('supports cold-cache vector operations with a single-connection pool', async () => {
   const connectionString = process.env.DB_URL || 'postgresql://postgres:postgres@localhost:5434/mastra';

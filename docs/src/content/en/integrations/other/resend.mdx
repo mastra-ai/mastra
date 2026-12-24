@@ -46,7 +46,7 @@ export const resendAgent = new Agent({
   name: 'Resend agent',
   instructions:
     'You help people send email and broadcasts, and manage contacts, segments, domains, templates, and webhooks in Resend.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['resend'] }),
 })
 ```

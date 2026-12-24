@@ -280,7 +280,7 @@ export const customWebhookFunction = inngest.createFunction(
 
 Update your Mastra configuration to import and include the custom functions. The highlighted lines show the additions:
 
-```ts title="src/mastra/index.ts" {5-8,23}
+```ts title="src/mastra/index.ts" {5,20}
 import { Mastra } from '@mastra/core'
 import { serve } from '@mastra/inngest'
 import { incrementWorkflow } from './workflows'

@@ -13,7 +13,7 @@ import type {
   SSOCallbackResult,
   SSOLoginConfig,
   User,
-} from '..';
+} from '../index';
 import type { AuthorizeUserFn, MastraAuthConfig, MastraAuthRequest } from '../types';
 import { getRequestHeader } from '../types';
 

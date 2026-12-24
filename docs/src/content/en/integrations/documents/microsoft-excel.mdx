@@ -46,7 +46,7 @@ export const microsoftExcelAgent = new Agent({
   name: 'Microsoft Excel agent',
   instructions:
     'You help people find and create workbooks, read and update ranges, and manage worksheets, tables, and charts in Microsoft Excel.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['microsoft-excel'] }),
 })
 ```

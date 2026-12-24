@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState } from 'react';
+import { expect, userEvent, within } from 'storybook/test';
 import { TaskList } from './task-list';
 import type { TaskListItem } from './task-list';
 
@@ -13,7 +14,15 @@ const meta: Meta<typeof TaskList> = {
       </div>
     ),
   ],
-  parameters: { layout: 'fullscreen' },
+  parameters: {
+    layout: 'fullscreen',
+    docs: {
+      description: {
+        component:
+          'What the agent plans to do and where it is, above the composer. Finished tasks are struck through, and the current one is worded as it happens.',
+      },
+    },
+  },
 };
 
 export default meta;
@@ -34,6 +43,16 @@ export const MixedProgress: Story = {
   },
 };
 
+/** Folded, it keeps only the current task. */
+export const Collapsed: Story = {
+  args: MixedProgress.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole('button', { name: 'Collapse tasks' }));
+    await expect(canvas.getByRole('button', { name: 'Show all tasks' })).toBeInTheDocument();
+  },
+};
+
 export const OneActiveTask: Story = {
   args: {
     tasks: [
@@ -47,10 +66,7 @@ export const OneActiveTask: Story = {
   },
 };
 
-export const Collapsed: Story = {
-  args: { ...MixedProgress.args, defaultOpen: false },
-};
-
+/** A long list scrolls to the current task instead of growing. */
 export const LongList: Story = {
   args: {
     tasks: [
@@ -84,22 +100,13 @@ export const LongList: Story = {
   },
 };
 
-export const Completed: Story = {
-  args: {
-    hideWhenComplete: false,
-    tasks: [
-      { id: 'tests', content: 'Run tests', status: 'completed', activeForm: 'Running tests' },
-      { id: 'build', content: 'Build package', status: 'completed', activeForm: 'Building package' },
-    ],
-  },
-};
-
 const statusAtStep = (index: number, step: number): TaskListItem['status'] => {
   if (index < step) return 'completed';
   if (index === step) return 'in_progress';
   return 'pending';
 };
 
+/** The current task moves on by itself every couple of seconds. */
 export const Live: Story = {
   render: function LiveStory() {
     const tasks = LongList.args?.tasks ?? [];

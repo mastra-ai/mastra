@@ -14,6 +14,7 @@ import {
   requestsByHour,
   requestsVsPreviousSeries,
 } from '../MetricsCard/metrics-story-data';
+import { Txt } from '../Txt';
 import { MetricsLineChart } from './metrics-line-chart';
 import type { MetricsLineChartSeries } from './metrics-line-chart';
 import { MetricsLineChartLegend } from './metrics-line-chart-legend';
@@ -301,3 +302,23 @@ export const Markers: Story = {
     </div>
   ),
 };
+
+function RangeSelectDemo() {
+  const [picked, setPicked] = useState<string>();
+  return (
+    <div className="grid w-[min(48rem,calc(100vw-3rem))] gap-3">
+      <MetricsLineChart
+        data={data}
+        series={series}
+        height={260}
+        onZoom={({ start, end }) => setPicked(`${String(data[start]?.time)} – ${String(data[end]?.time)}`)}
+      />
+      <Txt variant="body-sm" tone={picked ? 'ink' : 'faint'}>
+        {picked ? `Selected ${picked}` : 'Drag across two or more points, e.g. to zoom into that time span.'}
+      </Txt>
+    </div>
+  );
+}
+
+/** `onZoom`: drag across points to select them (crosshair cursor, shaded band); a click stays a click. */
+export const RangeSelect: Story = { render: () => <RangeSelectDemo /> };

@@ -211,11 +211,18 @@ export function PlatformReconnectButton({
   );
 }
 
-export function PlatformManageLink({ provider }: { provider: PlatformConnectProviderId }) {
+export function PlatformManageLink({
+  provider,
+  href = MASTRA_PLATFORM_URL,
+}: {
+  provider: PlatformConnectProviderId;
+  /** The platform page to open, such as the connection's page in the project. Defaults to the platform's home. */
+  href?: string;
+}) {
   return (
     <ConnectionManagementButton
       aria-label={`Manage ${PLATFORM_CONNECT_PROVIDERS[provider].displayName} connection`}
-      render={<a href={MASTRA_PLATFORM_URL} target="_blank" rel="noopener noreferrer" />}
+      render={<a href={href} target="_blank" rel="noopener noreferrer" />}
     >
       Manage
     </ConnectionManagementButton>

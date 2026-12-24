@@ -420,6 +420,7 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
       parkedSessionIds: ['parked-run'],
       cardStatuses: { [working.id]: 'working', [parked.id]: 'waiting' },
       sessionHeldCardIds: [working.id, parked.id].toSorted((a, b) => a.localeCompare(b)),
+      sessionStatuses: { 'parked-run': 'waiting', 'working-run': 'working' },
       cards: { working: 1, waiting: 1 },
     });
   });
@@ -465,6 +466,12 @@ describe('GET /web/factory/projects/:id/session-activity', () => {
     });
     expect(activity.cards).toEqual({ working: 1, waiting: 2 });
     expect(activity.sessionHeldCardIds).toEqual([proposed.id, twoSessions.id].toSorted((a, b) => a.localeCompare(b)));
+    // Each session keeps its own status: the card's coming-up session doesn't take the card's `working`.
+    expect(activity.sessionStatuses).toEqual({
+      'idle-run': 'waiting',
+      'lead-run': 'working',
+      'proposed-run': 'waiting',
+    });
   });
 
   it('answers a card whose setup never finished its own status once the run is over', async () => {
@@ -513,10 +520,12 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
         expect(rows).toContain(`"${id}"`);
         expect(sessions).toContain(`"${id}"`);
       }
-      expect(JSON.parse(activity ?? '')).toMatchObject({
+      const ownerActivity = JSON.parse(activity ?? '');
+      expect(ownerActivity).toMatchObject({
         runningSessionIds: ['their-card-run', 'their-draft'],
         parkedSessionIds: ['their-card-run'],
       });
+      expect(ownerActivity.sessionStatuses).toEqual({ 'their-card-run': 'waiting', 'their-draft': 'working' });
 
       for (const viewer of ['u1', 'u3']) {
         const [revealedRowsSeen, rowsSeen, activitySeen, sessionsSeen] = await responsesFor(app, viewer);
@@ -524,12 +533,15 @@ describe.each([{ authEnabled: true }, { authEnabled: false }])(
         for (const body of [revealedRowsSeen, rowsSeen, sessionsSeen]) {
           for (const id of privateIds) expect(body, viewer).not.toContain(id);
         }
-        expect(JSON.parse(activitySeen ?? ''), viewer).toMatchObject({
+        const seenActivity = JSON.parse(activitySeen ?? '');
+        expect(seenActivity, viewer).toMatchObject({
           runningSessionIds: ['their-card-run'],
           parkedSessionIds: ['their-card-run'],
           cardStatuses: {},
           sessionHeldCardIds: [],
         });
+        // A private session's own status reaches no one but its owner, though its card names it.
+        expect(seenActivity.sessionStatuses, viewer).toEqual({});
       }
     });
   },

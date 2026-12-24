@@ -46,7 +46,7 @@ export const figmaAgent = new Agent({
   name: 'Figma agent',
   instructions:
     'You help people read files, versions, components, and styles, render images, manage comments and dev resources, and read and update variables in Figma.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['figma'] }),
 })
 ```

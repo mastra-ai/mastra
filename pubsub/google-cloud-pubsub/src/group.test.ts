@@ -1,7 +1,7 @@
 import { PubSub as PubSubClient } from '@google-cloud/pubsub';
 import type { Event } from '@mastra/core/events';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { GoogleCloudPubSub } from '.';
+import { GoogleCloudPubSub } from './index';
 
 /**
  * These tests require the Google Cloud PubSub emulator running on localhost:8085.

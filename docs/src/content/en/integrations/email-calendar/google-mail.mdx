@@ -40,7 +40,7 @@ export const googleMailAgent = new Agent({
   name: 'Gmail agent',
   instructions:
     'You help people read, send, and draft email, manage labels, filters, and threads, and update mailbox settings in Gmail.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['google-mail'] }),
 })
 ```

@@ -1038,6 +1038,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
     });
 
+    it('should not depend on hono-openapi at runtime', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+      const packageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+
+      // The deployer tags routes with its own `describeRoute`, so the built server must neither import
+      // `hono-openapi` nor install it (it pins Hono 4 as a peer dependency).
+      expect(bundleFiles.length).toBeGreaterThan(0);
+      expect(output).not.toMatch(/from\s*['"]hono-openapi['"]|import\(\s*['"]hono-openapi['"]\s*\)/);
+      expect(packageJson.dependencies ?? {}).not.toHaveProperty('hono-openapi');
+    });
+
     it('should retain the custom-route request retention through production bundling (#31937)', async () => {
       const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
       const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });

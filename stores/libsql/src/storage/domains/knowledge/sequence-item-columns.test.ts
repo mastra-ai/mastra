@@ -6,7 +6,7 @@ import { createClient } from '@libsql/client';
 import type { KnowledgeSequencesStorage } from '@mastra/core/storage';
 import { afterAll, expect, it } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-sequence-item-columns-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -57,10 +57,13 @@ export interface SpanDataPanelHeaderProps {
   actions?: ReactNode;
 }
 
-/** The header row: what the span is on the left, its controls on the right. */
+/**
+ * The header row: what the span is on the left, its controls on the right. It reads as one block with the
+ * tab row under it, so it gives up its bottom padding and minimum height: the tab row's own padding is the gap.
+ */
 export function SpanDataPanelHeader({ identity, actions }: SpanDataPanelHeaderProps) {
   return (
-    <DataPanel.Header wrap={false}>
+    <DataPanel.Header wrap={false} divider="none" spacing="stacked">
       {identity}
       {actions && <DataPanel.HeaderActions>{actions}</DataPanel.HeaderActions>}
     </DataPanel.Header>

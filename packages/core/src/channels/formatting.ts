@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
 import { chatModule } from './chat-lazy';
 import type { PostableMessage } from './types';
 
@@ -151,23 +154,53 @@ export const CONTINUE_RUN_ACTION_ID = 'run_continue';
 /** What a click on a {@link CONTINUE_RUN_ACTION_ID} button says to the agent. */
 export const CONTINUE_RUN_MESSAGE = 'Continue.';
 
+/** The tool an approval card asks about, carried on its buttons so any instance can name it on a click. */
+const postedApprovalToolSchema = z.object({
+  toolName: z.string(),
+  argsSummary: z.string().optional(),
+  /** {@link delegatedCallKey} of the sub-agent's own tool call, when the approval came from one. */
+  call: z.string().optional(),
+});
+export type PostedApprovalTool = z.infer<typeof postedApprovalToolSchema>;
+
+/** Short stand-in for a sub-agent's tool call id: Discord rejects buttons over 100 characters. */
+export const delegatedCallKey = (delegatedToolCallId: string) =>
+  createHash('sha256').update(delegatedToolCallId).digest('hex').slice(0, 7);
+
+/** The tool an approval card's button carries, or undefined for a card posted without one. */
+export function postedApprovalTool(value: string | undefined): PostedApprovalTool | undefined {
+  if (!value) return undefined;
+  try {
+    return postedApprovalToolSchema.safeParse(JSON.parse(value)).data;
+  } catch {
+    // Not JSON, so not a value this formatter wrote.
+    return undefined;
+  }
+}
+
 /** Format a tool approval request message */
 export function formatToolApproval(
   toolName: string,
   argsSummary: string,
   toolCallId: string,
   useCards: boolean,
+  delegatedToolCallId?: string,
 ): PostableMessage {
   const header = formatToolHeader(toolName, argsSummary);
 
   if (useCards) {
+    // A click on a sub-agent's card reads the args from the thread's history, so its button leaves them out.
+    const posted: PostedApprovalTool = delegatedToolCallId
+      ? { toolName, call: delegatedCallKey(delegatedToolCallId) }
+      : { toolName, argsSummary };
+    const value = JSON.stringify(posted);
     return ui().Card({
       children: [
         ui().CardText(header),
         ui().CardText('Requires approval to run.'),
         ui().Actions([
-          ui().Button({ id: `tool_approve:${toolCallId}`, label: 'Approve', style: 'primary' }),
-          ui().Button({ id: `tool_deny:${toolCallId}`, label: 'Deny', style: 'danger' }),
+          ui().Button({ id: `tool_approve:${toolCallId}`, label: 'Approve', style: 'primary', value }),
+          ui().Button({ id: `tool_deny:${toolCallId}`, label: 'Deny', style: 'danger', value }),
         ]),
       ],
     });
@@ -192,6 +225,29 @@ export function formatToolApproved(
   }
 
   return `${header} ⋯\n✓ Approved${suffix}`;
+}
+
+/**
+ * Format an approved call's card once the call ends: the decision, then whether
+ * the call completed. A call approved and then blocked (its tool taken away, or
+ * failing) says so instead of staying "Approved".
+ */
+export function formatToolApprovalSettled(
+  toolName: string,
+  argsSummary: string,
+  completed: boolean,
+  byUser: string | undefined,
+  useCards: boolean,
+): PostableMessage {
+  const header = formatToolHeader(toolName, argsSummary);
+  const approved = `✓ Approved${byUser ? ` by ${byUser}` : ''}`;
+  const lines = completed ? [`${header} ✓`, approved] : [`${header} ✗`, approved, "✗ It didn't complete."];
+
+  if (useCards) {
+    return ui().Card({ children: lines.map(line => ui().CardText(line)) });
+  }
+
+  return lines.join('\n');
 }
 
 /** Format a "denied" status message */

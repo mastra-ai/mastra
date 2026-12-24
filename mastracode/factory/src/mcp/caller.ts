@@ -19,7 +19,13 @@ type UserManagement = Pick<WorkOS['userManagement'], 'getUser' | 'listOrganizati
  * from an org ends their MCP access at once rather than when the token expires,
  * and audit entries carry their name.
  */
-export function createWorkosMcpCallerResolver(userManagement: UserManagement): McpCallerResolver {
+export function createWorkosMcpCallerResolver(
+  userManagement: UserManagement,
+  options: {
+    /** `roles` with any the sign-in adds, such as ownership of the user's personal org, as signed-in requests get them. */
+    withOwnership?: (userId: string, orgId: string, roles: string[]) => Promise<string[]>;
+  } = {},
+): McpCallerResolver {
   return async ({ userId, orgId }) => {
     // Settle both so an outage in either is reported, whichever answers first.
     const [userResult, membershipsResult] = await Promise.allSettled([
@@ -34,9 +40,10 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
     const user = userResult.value;
     const membership = membershipsResult.value.data.find(membership => membership.organizationId === orgId);
     if (!membership) return null;
-    const roles = (membership.roles?.length ? membership.roles.map(role => role.slug) : [membership.role?.slug]).filter(
-      (slug): slug is string => typeof slug === 'string',
-    );
+    const memberRoles = (
+      membership.roles?.length ? membership.roles.map(role => role.slug) : [membership.role?.slug]
+    ).filter((slug): slug is string => typeof slug === 'string');
+    const roles = options.withOwnership ? await options.withOwnership(user.id, orgId, memberRoles) : memberRoles;
     const name = [user.firstName, user.lastName].filter(Boolean).join(' ');
     return {
       userId: user.id,

@@ -73,6 +73,15 @@ export interface CommandResult extends ExecutionResult {
 // Command Options
 // =============================================================================
 
+/** Identifies the agent tool call that runs a command. */
+export interface CommandInvocation {
+  toolCallId: string;
+  runId?: string;
+  agentId?: string;
+  threadId?: string;
+  resourceId?: string;
+}
+
 /**
  * Shared options for running commands in a sandbox.
  * Base type for both executeCommand and spawn.
@@ -102,6 +111,14 @@ export interface CommandOptions {
    * byte of output (for example, file contents encoded on stdout).
    */
   maxRetainedBytes?: number;
+  /**
+   * The agent tool call this command runs for. Set by the `execute_command` tool.
+   * Recovering a durable run repeats an interrupted tool call under the same
+   * `runId` and `toolCallId`, so a provider can use the pair to reuse the earlier
+   * command instead of starting it twice. A `toolCallId` is only unique within
+   * its run. Built-in providers ignore this option.
+   */
+  invocation?: CommandInvocation;
 }
 
 /** Options for executeCommand. */

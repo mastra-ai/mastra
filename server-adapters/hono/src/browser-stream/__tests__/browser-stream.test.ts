@@ -159,6 +159,22 @@ describe('hono browser-stream routes', () => {
       expect(toolset.closeThreadSession).not.toHaveBeenCalled();
     });
 
+    it('rejects a non-string threadId without closing any session', async () => {
+      const toolset = createMockToolset({ getScope: vi.fn().mockReturnValue('thread') });
+      toolsets.set('agent-1', toolset);
+
+      const response = await app.request('http://localhost/api/agents/agent-1/browser/close', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ threadId: 123 }),
+      });
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'threadId must be a string' });
+      expect(toolset.close).not.toHaveBeenCalled();
+      expect(toolset.closeThreadSession).not.toHaveBeenCalled();
+    });
+
     it('tolerates a missing or invalid request body', async () => {
       const toolset = createMockToolset({ getScope: vi.fn().mockReturnValue('shared') });
       toolsets.set('agent-1', toolset);

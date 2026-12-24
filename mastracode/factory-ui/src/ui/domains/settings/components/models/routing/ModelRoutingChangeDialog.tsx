@@ -67,6 +67,12 @@ export function ModelRoutingChangeDialog({
                   </li>
                 ))}
               </ul>
+              {MODEL_ROUTES[from].runs === 'factory' && MODEL_ROUTES[to].runs === 'personal' && (
+                <Txt as="p" variant="meta" className="text-destructive-foreground">
+                  Work items the Factory has already started will stop, because the Factory has no personal model. To
+                  continue them, switch back to Hybrid or Factory.
+                </Txt>
+              )}
               <Txt as="p" variant="meta" tone="muted">
                 New chats and work-item runs pick this up right away. Running threads keep the model they already
                 picked.

@@ -16,7 +16,7 @@ export interface KnowledgeImportersFixture {
    * A store on the same database in a fresh namespace whose importer tables were never created,
    * plus a way to ask whether they exist. Left out where tables don't need creating (in memory).
    */
-  unprovisioned?: { store: KnowledgeStorage; importerTablesExist(): Promise<boolean> };
+  unprovisioned?: { store: KnowledgeStorage; dropRefusals(): Promise<void>; importerTablesExist(): Promise<boolean> };
   /** Concurrent transactions run on separate connections, so row locks are observable. */
   concurrentTransactions: boolean;
   /**
@@ -392,6 +392,33 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         }
         expect(await importers.getRun(runId)).toMatchObject({ lastSeq: 1, status: 'succeeded' });
       });
+    });
+
+    it('rolls refusal changes back with the flush and isolates binding keys', async () => {
+      const key = { sourceId: 's', externalId: null };
+      const batch = {
+        bindingId: 'b1',
+        importer: 'notion',
+        runId,
+        refused: [{ ...key, reason: 'invalid' as const, field: 'path' }],
+        accepted: [key],
+      };
+      await expect(
+        fixture.store.transaction(async tx => {
+          await importersOf(tx).recordRefusals!(batch);
+          throw new Error('rollback');
+        }),
+      ).rejects.toThrow('rollback');
+      expect((await importers.listRefusals!('b1')).items).toEqual([]);
+      await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+      await importers.recordRefusals!(batch);
+      await importers.recordRefusals!({ ...batch, bindingId: 'b2' });
+      await importers.recordRefusals!({ ...batch, refused: [] });
+      expect((await importers.listRefusals!('b1')).items).toEqual([]);
+      await importers.retireBinding('b1');
+      expect((await importers.listRefusals!('b2')).items).toHaveLength(1);
+      await fixture.store.dangerouslyReset();
+      expect((await importers.listRefusals!('b2')).items).toEqual([]);
     });
 
     describe('reset', () => {
@@ -871,10 +898,16 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
           unprovisioned.registerBinding({ id: 'b1', importer: 'notion', target: 'org:acme#notion' }),
         ).rejects.toThrow();
         await expect(unprovisioned.setState('b1', { cursor: 'c' })).rejects.toThrow();
+        await expect(unprovisioned.listRefusals!('b1')).rejects.toThrow(/refusals|provision/i);
         await expect(unprovisioned.readWriterGuard()).rejects.toThrow();
         expect(await importerTablesExist()).toBe(false);
         await unprovisioned.init();
+        await fixture.unprovisioned!.dropRefusals();
+        await store.dangerouslyReset();
+        expect(await importerTablesExist()).toBe(false);
         await unprovisioned.init();
+        await store.dangerouslyReset();
+        expect((await unprovisioned.listRefusals!('b1')).items).toEqual([]);
         expect(await importerTablesExist()).toBe(true);
         expect(
           (await unprovisioned.registerBinding({ id: 'b1', importer: 'notion', target: 'org:acme#notion' })).status,

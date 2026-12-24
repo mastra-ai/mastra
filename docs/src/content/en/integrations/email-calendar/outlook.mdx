@@ -40,7 +40,7 @@ export const outlookAgent = new Agent({
   name: 'Microsoft Outlook agent',
   instructions:
     'You help people read, send, draft, and reply to email, manage mail folders, and create and update calendar events in Microsoft Outlook.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['outlook'] }),
 })
 ```

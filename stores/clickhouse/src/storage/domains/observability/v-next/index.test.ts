@@ -103,7 +103,7 @@ function rootKeys(rows: Record<string, unknown>[]): ClickHouseTraceRootKey[] {
     rootEndedAt: iso(row.rootEndedAt),
   }));
 }
-import { ObservabilityStorageClickhouseVNext } from '.';
+import { ObservabilityStorageClickhouseVNext } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

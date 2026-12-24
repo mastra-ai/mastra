@@ -12,6 +12,9 @@ export interface KnowledgeImportLink {
 
 /** Puts an item in the tree before its body is fetched (search skips it until the body lands). */
 export interface KnowledgeImportDeclaration {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   /** Stable ID at the source, never the title. */
   sourceId: string;
   kind?: string;
@@ -55,9 +58,10 @@ export interface KnowledgeImportSequenceDeclaration {
   /** `timeline` (by `occurredAt`, the default) or `position`. Fixed once the page is a sequence. */
   orderBy?: 'timeline' | 'position';
   /**
-   * The name of the property schema its items' properties meet, declared in Knowledge config
-   * `propertySchemas`. Left out, items are free-form. While config doesn't declare the name, the
-   * sequence reads as `schemaMissing` and its item writes are refused.
+   * The name of the property schema its items' properties meet: one the importer declares in its
+   * `propertySchemas` (stored as `<importer id>/<name>`), else one Knowledge config declares. Left
+   * out, items are free-form. While neither declares the name, the sequence reads as
+   * `schemaMissing` and its item writes are refused.
    */
   itemSchema?: string;
 }
@@ -85,6 +89,12 @@ export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   fingerprint?: string;
   /** Other refs (URLs, keys) that resolve links to this item. They never change placement. */
   aliases?: string[];
+  /**
+   * When what the item is about happened at the source (an ISO 8601 date-time), e.g. a thread's
+   * root message. Its page sits on a parent `timeline` sequence at this time instead of when the
+   * page was created. A declare keeps it; an upsert without it clears it.
+   */
+  occurredAt?: string;
 }
 
 /** A buffered importer call that writes a page, as sent in a flush. */
@@ -142,7 +152,10 @@ export type KnowledgeImporterState = Record<string, string>;
 
 /** Why the sink refused one op. The rest of the flush still commits. */
 export type KnowledgeImportRefusalReason =
-  /** Another page took the item's path at the same moment, or the page found there changed before it was locked. */
+  /**
+   * Another page took the item's path at the same moment, or the page found there changed before it was
+   * locked. With `field: 'body'`, someone else wrote the page found there and its body is too long to keep in a note.
+   */
   | 'occupied'
   /** The item's page or the pages on the way to it changed while the flush waited, or Knowledge refused the write (a move too large, for example). */
   | 'conflict'
@@ -157,6 +170,8 @@ export interface KnowledgeImportRefusal {
   /** Set for a sequence item: its `externalId`. */
   externalId?: string;
   reason: KnowledgeImportRefusalReason;
+  /** The item field Knowledge refused, when it knows which: a field name or `properties.<schema key>`. */
+  field?: string;
 }
 
 /** What a flush did to sequence items. `unchanged` takes replays, stale edits and items already deleted. */
@@ -257,6 +272,8 @@ export interface KnowledgeImporterFinishRequest {
   /** The last seq the runner had a receipt for; must equal the host's committed seq. */
   lastSeq: number;
   error?: KnowledgeImporterRunError;
+  /** The run re-read selected refused records: the host never chains another run from it. */
+  replay?: true;
 }
 
 /** What a host recorded when a run ended. Counts are summed from flush receipts, never sent by the runner. */

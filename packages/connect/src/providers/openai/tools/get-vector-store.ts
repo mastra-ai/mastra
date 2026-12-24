@@ -26,7 +26,7 @@ const ProviderVectorStoreSchema = z.object({
   created_at: z.number().optional(),
   last_active_at: z.number().optional(),
   expires_at: z.number().nullish(),
-  metadata: z.object({}).loose().nullish(),
+  metadata: z.object({}).passthrough().nullish(),
 });
 
 export const getVectorStoreOutputSchema = z.object({
@@ -38,7 +38,7 @@ export const getVectorStoreOutputSchema = z.object({
   created_at: z.number().optional(),
   last_active_at: z.number().optional(),
   expires_at: z.number().optional(),
-  metadata: z.object({}).loose().optional(),
+  metadata: z.object({}).passthrough().optional(),
 });
 
 export function getVectorStoreTool(proxy: PlatformProxy) {

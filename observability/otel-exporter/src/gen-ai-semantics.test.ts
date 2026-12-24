@@ -549,7 +549,7 @@ describe('getAttributes - one span per model call', () => {
   it('exports the inference span as the chat call with model, usage and messages', () => {
     const attrs = getAttributes(
       span(SpanType.MODEL_INFERENCE, {
-        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+        model: MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
         provider: 'openai',
         stepIndex: 1,
         finishReason: 'tool-calls',
@@ -560,7 +560,7 @@ describe('getAttributes - one span per model call', () => {
     );
     expect(attrs).toMatchObject({
       'gen_ai.operation.name': 'chat',
-      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL_BASE__,
+      'gen_ai.request.model': MODEL_TOKENS.__AI_SDK_OPENAI_MODEL__,
       'gen_ai.provider.name': 'openai',
       'gen_ai.usage.input_tokens': 61,
       'gen_ai.usage.output_tokens': 14,
@@ -674,6 +674,84 @@ describe('convertMastraMessagesToGenAIMessages', () => {
         parts: [
           { type: 'text', content: 'Let me check.' },
           { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps reasoning and provider-executed tool calls with their results', () => {
+    expect(
+      convert({
+        text: 'It is sunny.',
+        reasoningText: 'Search first.',
+        toolCalls: [
+          { toolCallId: 'ws-1', toolName: 'web_search', args: { query: 'Paris weather' }, providerExecuted: true },
+          { toolCallId: 'call-1', toolName: 'get_weather', args: { city: 'Paris' } },
+        ],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', content: 'Search first.' },
+          {
+            type: 'server_tool_call',
+            id: 'ws-1',
+            name: 'web_search',
+            server_tool_call: { type: 'web_search', arguments: JSON.stringify({ query: 'Paris weather' }) },
+          },
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'text', content: 'It is sunny.' },
+          { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
+        ],
+      },
+    ]);
+  });
+
+  it('marks a provider tool result that failed', () => {
+    const [message] = convert({
+      text: '',
+      toolCalls: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', args: { url: 'https://example.com' }, providerExecuted: true },
+      ],
+      toolResults: [
+        { toolCallId: 'wf-1', toolName: 'web_fetch', result: { errorCode: 'url_not_allowed' }, isError: true },
+      ],
+    });
+
+    expect(message.parts[1]).toEqual({
+      type: 'server_tool_call_response',
+      id: 'wf-1',
+      server_tool_call_response: {
+        type: 'web_fetch',
+        response: JSON.stringify({ errorCode: 'url_not_allowed' }),
+        is_error: true,
+      },
+    });
+  });
+
+  it('keeps a provider tool result that arrives in a later call than its tool call', () => {
+    expect(
+      convert({
+        text: 'Sunny.',
+        toolCalls: [],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'text', content: 'Sunny.' },
         ],
       },
     ]);

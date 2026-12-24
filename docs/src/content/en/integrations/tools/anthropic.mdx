@@ -40,7 +40,7 @@ export const anthropicAgent = new Agent({
   name: 'Anthropic agent',
   instructions:
     'You help people send messages, count tokens, run message batches, read models, and manage files in Anthropic.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['anthropic'] }),
 })
 ```

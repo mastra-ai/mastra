@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { CreatedAgentSignal } from '../agent/signals';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { AgentSignalIfIdleOptions, SendAgentSignalOptions, SendAgentSignalResult } from '../agent/types';
@@ -9,6 +10,7 @@ import { readNotificationRoutingRequirement } from './routing';
 import { createNotificationSignal, createNotificationSummarySignal, summarizeNotifications } from './signals';
 import type { NotificationsStorage } from './storage';
 import type { NotificationDeliveryDecision, NotificationDeliveryThreadState, NotificationRecord } from './types';
+import { requeueNotificationIfWakeFails } from './wake-outcome';
 
 type NotificationDispatchAgent = {
   id?: string;
@@ -167,16 +169,20 @@ async function recordDeliveryFailure({
   record,
   now,
   error,
+  releaseSummary = false,
 }: {
   storage: NotificationsStorage;
   record: NotificationRecord;
   now: Date;
   error: unknown;
+  /** Put back the `summaryAt` this dispatch cleared by claiming. Never set it for a claim another dispatch may hold. */
+  releaseSummary?: boolean;
 }) {
   await storage.updateNotification({
     id: record.id,
     threadId: record.threadId,
     ...resolveDeliveryFailureUpdate(record),
+    ...(releaseSummary ? { summaryAt: record.summaryAt } : {}),
     lastDeliveryAttemptAt: now,
     lastDeliveryError: errorMessage(error),
   });
@@ -191,13 +197,21 @@ async function deferBlockedDelivery({
   storage,
   records,
   now,
+  releaseSummary = false,
 }: {
   storage: NotificationsStorage;
   records: NotificationRecord[];
   now: Date;
+  /** Put back the `summaryAt` this dispatch cleared by claiming, so the next pass finds the records due. */
+  releaseSummary?: boolean;
 }) {
   for (const record of records) {
-    await storage.updateNotification({ id: record.id, threadId: record.threadId, lastDeliveryAttemptAt: now });
+    await storage.updateNotification({
+      id: record.id,
+      threadId: record.threadId,
+      ...(releaseSummary ? { summaryAt: record.summaryAt } : {}),
+      lastDeliveryAttemptAt: now,
+    });
   }
 }
 
@@ -215,7 +229,7 @@ async function sendNotificationRecord({
   batchThreadState?: NotificationDeliveryThreadState;
 }): Promise<{ record: NotificationRecord; signal: CreatedAgentSignal } | null> {
   const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
-  if (!current || current.status !== 'pending' || current.deliveredSignalId) return null;
+  if (!current || current.status !== 'pending') return null;
   if (!current.agentId) throw new Error(`Notification ${current.id} is missing agentId`);
   if (!current.resourceId) throw new Error(`Notification ${current.id} is missing resourceId`);
 
@@ -228,6 +242,10 @@ async function sendNotificationRecord({
     );
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
 
+  // A pending record that already has a signal ID was put back in the queue
+  // because the run it woke failed before the model read it. The signal ID is
+  // derived from its content, so an unchanged retry overwrites the saved copy
+  // and a same-key update that replaced the summary is sent as a new signal.
   const signal = createNotificationSignal({
     ...current,
     status: 'delivered',
@@ -266,18 +284,37 @@ async function sendNotificationRecord({
     deliveredSignalId: result.signal.id,
     lastDeliveryAttemptAt: now,
   });
+  requeueNotificationIfWakeFails({
+    mastra,
+    storage,
+    record: updated,
+    signalId: result.signal.id,
+    accepted,
+  });
   return { record: updated, signal: result.signal };
 }
+
+/**
+ * Derived from what a summary summarizes, so a summary that is still sent twice
+ * is written as one message.
+ */
+const summarySignalId = (records: NotificationRecord[]): string =>
+  createHash('sha256')
+    .update(JSON.stringify(records.map(record => [record.threadId, record.id, record.summaryAt?.getTime()]).sort()))
+    .digest('hex');
 
 async function sendNotificationSummary({
   mastra,
   storage,
   records,
+  claimed,
   now,
 }: {
   mastra: Mastra;
   storage: NotificationsStorage;
   records: NotificationRecord[];
+  /** Filled with the records this dispatch claims, so the caller can release them if sending fails. */
+  claimed: Set<NotificationRecord>;
   now: Date;
 }): Promise<{ records: NotificationRecord[]; signal: CreatedAgentSignal } | null> {
   const first = records[0];
@@ -294,6 +331,14 @@ async function sendNotificationSummary({
     now,
   });
   if (decision.hold) return null;
+  // Claim before sending, so of overlapping dispatches over one due set only one summarizes each
+  // record. Records another dispatch claimed are dropped in place, so the caller's failure handling
+  // leaves them alone.
+  for (const record of [...records]) {
+    if (await storage.claimNotificationSummary({ threadId: record.threadId, id: record.id, now })) claimed.add(record);
+    else records.splice(records.indexOf(record), 1);
+  }
+  if (records.length === 0) return null;
   // The all-low-priority batch persists without waking, so it never starts a
   // run. It still needs the policy's request context: resolving the agent's
   // memory to write the summary can depend on who the thread belongs to.
@@ -302,7 +347,7 @@ async function sendNotificationSummary({
     record => readNotificationRoutingRequirement(record.metadata)?.requireClaimedOwner === true,
   );
   const summary = summarizeNotifications(records);
-  const signal = createNotificationSummarySignal(summary);
+  const signal = createNotificationSummarySignal(summary, summarySignalId(records));
   const persistRequestContext = decision.streamOptions?.requestContext;
   const target: SendAgentSignalOptions = allLowPriority
     ? {
@@ -330,7 +375,11 @@ async function sendNotificationSummary({
   // propagate so the caller records the notifications as failed deliveries.
   const accepted = await result.accepted;
   if (accepted.action === 'blocked') {
-    await deferBlockedDelivery({ storage, records, now });
+    for (const record of records) {
+      await deferBlockedDelivery({ storage, records: [record], now, releaseSummary: true });
+      // Another dispatch may claim it from here on, so a later failure must not release it again.
+      claimed.delete(record);
+    }
     return null;
   }
   await result.persisted;
@@ -341,7 +390,6 @@ async function sendNotificationSummary({
       await storage.updateNotification({
         id: record.id,
         threadId: record.threadId,
-        summaryAt: null,
         summarySignalId: result.signal.id,
         lastDeliveryAttemptAt: now,
       }),
@@ -475,14 +523,15 @@ async function dispatchRecords({
 
     for (const item of items) {
       if (item.type === 'summary') {
+        const claimed = new Set<NotificationRecord>();
         try {
-          const result = await sendNotificationSummary({ mastra, storage, records: item.records, now });
+          const result = await sendNotificationSummary({ mastra, storage, records: item.records, claimed, now });
           if (!result) continue;
           delivered.push(...result.records);
           signals.push(result.signal);
         } catch (error) {
           for (const record of item.records) {
-            await recordDeliveryFailure({ storage, record, now, error });
+            await recordDeliveryFailure({ storage, record, now, error, releaseSummary: claimed.has(record) });
             failed.push({ record, error: errorMessage(error) });
           }
         }

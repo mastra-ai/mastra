@@ -162,7 +162,6 @@ export function PhaseModel({
               ? pickerValue(models, query)
               : undefined
           }
-          renderProviderIcon={renderPackProviderIcon}
           header={
             <ModelPackSection
               packs={packs}

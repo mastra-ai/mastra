@@ -51,7 +51,7 @@ A voice session has two moving parts: an API route on your Mastra server that ha
       id: 'support',
       name: 'Support',
       instructions: 'You are a friendly phone support agent. Keep replies short and conversational.',
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
     })
 
     export const mastra = new Mastra({
@@ -878,212 +878,212 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 <PropertiesTable
   content={[
-  {
-    name: 'mastra',
-    type: 'Mastra',
-    description: 'The Mastra instance whose agents handle voice sessions.',
-  },
-  {
-    name: 'agent',
-    type: 'string | (args) => string | Agent | Promise<string | Agent>',
-    description:
-      'Which Mastra agent answers each session: a fixed agent key or id, or a resolver called per session with the dispatch metadata and job context. Defaults to the agentId from the dispatch metadata.',
-    isOptional: true,
-  },
-  {
-    name: 'workflow',
-    type: 'string | Workflow | (args) => string | Promise<string>',
-    description:
-      "Generate each turn's reply with a Mastra workflow instead of an agent: a Workflow instance, a fixed workflow key or id, or a resolver that returns a workflow id per session. The workflow runs once to completion per turn (no suspend or resume). Mutually exclusive with agent; requires workflowInput.",
-    isOptional: true,
-  },
-  {
-    name: 'workflowInput',
-    type: '(args: VoiceTurnContext & { metadata }) => unknown | Promise<unknown>',
-    description:
-      'Maps a turn into the workflow inputData. Required when workflow is set. A stateless mapping that passes the full transcript each turn avoids carrying conversation state in the workflow.',
-    isOptional: true,
-  },
-  {
-    name: 'replyStep',
-    type: 'string',
-    description: 'Only stream text from this workflow step id. Defaults to every step that writes to its writer.',
-    isOptional: true,
-  },
-  {
-    name: 'resultText',
-    type: '(result: unknown) => string | undefined',
-    description:
-      'Fallback when the workflow streams no text via writer: derive the spoken reply from the final run result.',
-    isOptional: true,
-  },
-  {
-    name: 'generate',
-    type: 'VoiceReplyGenerator',
-    description:
-      'Lowest-level escape hatch: supply any reply generator directly (a custom workflow, remote bridge, and so on).',
-    isOptional: true,
-  },
-  {
-    name: 'stt',
-    type: 'STT | string',
-    description:
-      "Speech-to-text: a LiveKit plugin instance or an inference model string such as 'deepgram/nova-3'. For per-call selection, set the configuration.stt resolver — it takes precedence, with this option as the fallback.",
-    isOptional: true,
-  },
-  {
-    name: 'tts',
-    type: 'TTS | string',
-    description:
-      "Text-to-speech: a LiveKit plugin instance or an inference model string such as 'cartesia/sonic-3'. For per-call selection, set the configuration.tts resolver — it takes precedence, with this option as the fallback.",
-    isOptional: true,
-  },
-  {
-    name: 'vad',
-    type: "VAD | 'silero' | false",
-    description:
-      "Voice activity detection. 'silero' loads the Silero VAD from @livekit/agents-plugin-silero during prewarm. Pass an instance to bring your own, or false to disable.",
-    isOptional: true,
-    defaultValue: "'silero'",
-  },
-  {
-    name: 'turnDetection',
-    type: "'multilingual' | 'english' | TurnDetectionMode",
-    description:
-      "End-of-turn detection. 'multilingual' and 'english' load LiveKit's semantic turn detector from @livekit/agents-plugin-livekit. Other values such as 'vad', 'stt', or 'manual' pass through. To construct a TurnDetector instance per call, set the configuration.turnDetection resolver — it takes precedence, with this option as the fallback.",
-    isOptional: true,
-  },
-  {
-    name: 'turnHandling',
-    type: 'Partial<TurnHandlingOptions>',
-    description:
-      'Turn handling tuning: endpointing delays, interruption sensitivity, preemptive generation. The worker disables preemptiveGeneration unless set here — each preemptive attempt re-runs the Mastra agent and persists partial user and assistant messages unless memory.options.readOnly is set.',
-    isOptional: true,
-  },
-  {
-    name: 'sessionOptions',
-    type: 'Partial<AgentSessionOptions>',
-    description: 'Extra LiveKit AgentSession options merged over what this helper builds.',
-    isOptional: true,
-  },
-  {
-    name: 'memory',
-    type: 'false | ((args) => { thread, resource, options? } | false)',
-    description:
-      'Memory mapping. Defaults to { thread: metadata.threadId ?? room name, resource: metadata.resourceId ?? thread } when the resolved agent has memory configured. Pass false to disable, or a function to customize. `options` is forwarded to the agent as per-call memory config; `{ readOnly: true }` keeps speculative turns off the thread.',
-    isOptional: true,
-  },
-  {
-    name: 'toolFeedback',
-    type: '(toolCall) => string | undefined',
-    description:
-      'Called when the Mastra agent starts a tool call mid-reply. Return a short phrase to speak while the tool runs.',
-    isOptional: true,
-  },
-  {
-    name: 'onTurnComplete',
-    type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
-    description:
-      'Called once per turn after the reply finished streaming to text-to-speech. Runs off the audio path and is not awaited. The context carries the produced reply (text, toolCalls, interrupted, usage) and the resolved memory mapping.',
-    isOptional: true,
-  },
-  {
-    name: 'configuration',
-    type: 'LiveKitWorkerConfiguration',
-    description:
-      'Grouped conversation and compliance configuration: the opening greeting and AI disclosure, consent requirements, agent-initiated hang-up, and per-call STT/TTS/turn detection selection.',
-    isOptional: true,
-    properties: [
-      {
-        type: 'LiveKitWorkerConfiguration',
-        parameters: [
-          {
-            name: 'greeting',
-            type: 'GreetingConfiguration',
-            description:
-              'The opening greeting and AI disclosure: text (a fixed string or a per-call resolver for per-tenant greetings), allowInterruptions, awaitPlayout, persist, and periodic re-disclosure via repeatEvery and repeatText.',
-            isOptional: true,
-          },
-          {
-            name: 'consentPolicy',
-            type: 'ConsentConfiguration',
-            description:
-              "The call's consent policy, as named requirements (starting with summaryStorage). Declarative only — the worker blocks nothing by itself. Capture grants at runtime with createConsentTool and enforce them in your own code; the declared policy surfaces on onCallEnd for cross-checking.",
-            isOptional: true,
-          },
-          {
-            name: 'endCall',
-            type: 'EndCallConfiguration',
-            description:
-              "Agent-initiated hang-up: the worker watches each turn for the end-call tool (pair with createEndCallTool), waits for the agent's closing words to play out, then disconnects — running onCallEnd on the way out.",
-            isOptional: true,
-          },
-          {
-            name: 'stt',
-            type: '(context: VoiceCallContext) => STT | string | undefined',
-            description:
-              'Per-call speech-to-text: a resolver invoked once per call (post-connect) with { metadata, requestContext, roomName, ctx }, returning anything the top-level stt option accepts. Return undefined to fall back to the top-level stt. Cache plugin instances across calls — the resolver runs during call setup.',
-            isOptional: true,
-          },
-          {
-            name: 'tts',
-            type: '(context: VoiceCallContext) => TTS | string | undefined',
-            description:
-              'Per-call text-to-speech: a resolver invoked once per call (post-connect) with { metadata, requestContext, roomName, ctx }, returning anything the top-level tts option accepts — one voice or language per tenant. Return undefined to fall back to the top-level tts. Cache plugin instances across calls.',
-            isOptional: true,
-          },
-          {
-            name: 'turnDetection',
-            type: '(context: VoiceCallContext) => TurnDetectionMode | undefined',
-            description:
-              "Per-call end-of-turn detection: a resolver invoked once per call (post-connect, inside the LiveKit job) with { metadata, requestContext, roomName, ctx }, returning anything the top-level turnDetection option accepts. Use it to construct LiveKit TurnDetector instances, which need the job's inference executor. Return undefined to fall back to the top-level turnDetection.",
-            isOptional: true,
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: 'greeting',
-    type: 'string',
-    description: 'Static greeting spoken when the session starts. Deprecated: prefer configuration.greeting.text.',
-    isOptional: true,
-  },
-  {
-    name: 'persistGreeting',
-    type: 'boolean',
-    description:
-      'Save the spoken greeting to the memory thread as an assistant message, making the saved thread a faithful call transcript. Only applies when a greeting is set and memory is enabled. Deprecated: prefer configuration.greeting.persist.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'observability',
-    type: 'boolean',
-    description:
-      "Trace each call when the Mastra instance has observability configured. Opens a `voice call` span per session: every turn's agent run nests under it, LiveKit's STT, TTS, end-of-utterance, VAD, and LLM latency metrics become child spans, and the span closes with a per-model usage roll-up. Pass false to disable.",
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'inputOptions',
-    type: 'Partial<RoomInputOptions>',
-    description: 'LiveKit room input options passed to session.start().',
-    isOptional: true,
-  },
-  {
-    name: 'outputOptions',
-    type: 'Partial<RoomOutputOptions>',
-    description: 'LiveKit room output options passed to session.start().',
-    isOptional: true,
-  },
-  {
-    name: 'onSessionStart',
-    type: '(args: { session, ctx, agent, metadata }) => void | Promise<void>',
-    description: 'Called after the session starts. Attach event listeners or trigger replies here.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'mastra',
+      type: 'Mastra',
+      description: 'The Mastra instance whose agents handle voice sessions.',
+    },
+    {
+      name: 'agent',
+      type: 'string | (args) => string | Agent | Promise<string | Agent>',
+      description:
+        'Which Mastra agent answers each session: a fixed agent key or id, or a resolver called per session with the dispatch metadata and job context. Defaults to the agentId from the dispatch metadata.',
+      isOptional: true,
+    },
+    {
+      name: 'workflow',
+      type: 'string | Workflow | (args) => string | Promise<string>',
+      description:
+        "Generate each turn's reply with a Mastra workflow instead of an agent: a Workflow instance, a fixed workflow key or id, or a resolver that returns a workflow id per session. The workflow runs once to completion per turn (no suspend or resume). Mutually exclusive with agent; requires workflowInput.",
+      isOptional: true,
+    },
+    {
+      name: 'workflowInput',
+      type: '(args: VoiceTurnContext & { metadata }) => unknown | Promise<unknown>',
+      description:
+        'Maps a turn into the workflow inputData. Required when workflow is set. A stateless mapping that passes the full transcript each turn avoids carrying conversation state in the workflow.',
+      isOptional: true,
+    },
+    {
+      name: 'replyStep',
+      type: 'string',
+      description: 'Only stream text from this workflow step id. Defaults to every step that writes to its writer.',
+      isOptional: true,
+    },
+    {
+      name: 'resultText',
+      type: '(result: unknown) => string | undefined',
+      description:
+        'Fallback when the workflow streams no text via writer: derive the spoken reply from the final run result.',
+      isOptional: true,
+    },
+    {
+      name: 'generate',
+      type: 'VoiceReplyGenerator',
+      description:
+        'Lowest-level escape hatch: supply any reply generator directly (a custom workflow, remote bridge, and so on).',
+      isOptional: true,
+    },
+    {
+      name: 'stt',
+      type: 'STT | string',
+      description:
+        "Speech-to-text: a LiveKit plugin instance or an inference model string such as 'deepgram/nova-3'. For per-call selection, set the configuration.stt resolver — it takes precedence, with this option as the fallback.",
+      isOptional: true,
+    },
+    {
+      name: 'tts',
+      type: 'TTS | string',
+      description:
+        "Text-to-speech: a LiveKit plugin instance or an inference model string such as 'cartesia/sonic-3'. For per-call selection, set the configuration.tts resolver — it takes precedence, with this option as the fallback.",
+      isOptional: true,
+    },
+    {
+      name: 'vad',
+      type: "VAD | 'silero' | false",
+      description:
+        "Voice activity detection. 'silero' loads the Silero VAD from @livekit/agents-plugin-silero during prewarm. Pass an instance to bring your own, or false to disable.",
+      isOptional: true,
+      defaultValue: "'silero'",
+    },
+    {
+      name: 'turnDetection',
+      type: "'multilingual' | 'english' | TurnDetectionMode",
+      description:
+        "End-of-turn detection. 'multilingual' and 'english' load LiveKit's semantic turn detector from @livekit/agents-plugin-livekit. Other values such as 'vad', 'stt', or 'manual' pass through. To construct a TurnDetector instance per call, set the configuration.turnDetection resolver — it takes precedence, with this option as the fallback.",
+      isOptional: true,
+    },
+    {
+      name: 'turnHandling',
+      type: 'Partial<TurnHandlingOptions>',
+      description:
+        'Turn handling tuning: endpointing delays, interruption sensitivity, preemptive generation. The worker disables preemptiveGeneration unless set here — each preemptive attempt re-runs the Mastra agent and persists partial user and assistant messages unless memory.options.readOnly is set.',
+      isOptional: true,
+    },
+    {
+      name: 'sessionOptions',
+      type: 'Partial<AgentSessionOptions>',
+      description: 'Extra LiveKit AgentSession options merged over what this helper builds.',
+      isOptional: true,
+    },
+    {
+      name: 'memory',
+      type: 'false | ((args) => { thread, resource, options? } | false)',
+      description:
+        'Memory mapping. Defaults to { thread: metadata.threadId ?? room name, resource: metadata.resourceId ?? thread } when the resolved agent has memory configured. Pass false to disable, or a function to customize. `options` is forwarded to the agent as per-call memory config; `{ readOnly: true }` keeps speculative turns off the thread.',
+      isOptional: true,
+    },
+    {
+      name: 'toolFeedback',
+      type: '(toolCall) => string | undefined',
+      description:
+        'Called when the Mastra agent starts a tool call mid-reply. Return a short phrase to speak while the tool runs.',
+      isOptional: true,
+    },
+    {
+      name: 'onTurnComplete',
+      type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
+      description:
+        'Called once per turn after the reply finished streaming to text-to-speech. Runs off the audio path and is not awaited. The context carries the produced reply (text, toolCalls, interrupted, usage) and the resolved memory mapping.',
+      isOptional: true,
+    },
+    {
+      name: 'configuration',
+      type: 'LiveKitWorkerConfiguration',
+      description:
+        'Grouped conversation and compliance configuration: the opening greeting and AI disclosure, consent requirements, agent-initiated hang-up, and per-call STT/TTS/turn detection selection.',
+      isOptional: true,
+      properties: [
+        {
+          type: 'LiveKitWorkerConfiguration',
+          parameters: [
+            {
+              name: 'greeting',
+              type: 'GreetingConfiguration',
+              description:
+                'The opening greeting and AI disclosure: text (a fixed string or a per-call resolver for per-tenant greetings), allowInterruptions, awaitPlayout, persist, and periodic re-disclosure via repeatEvery and repeatText.',
+              isOptional: true,
+            },
+            {
+              name: 'consentPolicy',
+              type: 'ConsentConfiguration',
+              description:
+                "The call's consent policy, as named requirements (starting with summaryStorage). Declarative only — the worker blocks nothing by itself. Capture grants at runtime with createConsentTool and enforce them in your own code; the declared policy surfaces on onCallEnd for cross-checking.",
+              isOptional: true,
+            },
+            {
+              name: 'endCall',
+              type: 'EndCallConfiguration',
+              description:
+                "Agent-initiated hang-up: the worker watches each turn for the end-call tool (pair with createEndCallTool), waits for the agent's closing words to play out, then disconnects — running onCallEnd on the way out.",
+              isOptional: true,
+            },
+            {
+              name: 'stt',
+              type: '(context: VoiceCallContext) => STT | string | undefined',
+              description:
+                'Per-call speech-to-text: a resolver invoked once per call (post-connect) with { metadata, requestContext, roomName, ctx }, returning anything the top-level stt option accepts. Return undefined to fall back to the top-level stt. Cache plugin instances across calls — the resolver runs during call setup.',
+              isOptional: true,
+            },
+            {
+              name: 'tts',
+              type: '(context: VoiceCallContext) => TTS | string | undefined',
+              description:
+                'Per-call text-to-speech: a resolver invoked once per call (post-connect) with { metadata, requestContext, roomName, ctx }, returning anything the top-level tts option accepts — one voice or language per tenant. Return undefined to fall back to the top-level tts. Cache plugin instances across calls.',
+              isOptional: true,
+            },
+            {
+              name: 'turnDetection',
+              type: '(context: VoiceCallContext) => TurnDetectionMode | undefined',
+              description:
+                "Per-call end-of-turn detection: a resolver invoked once per call (post-connect, inside the LiveKit job) with { metadata, requestContext, roomName, ctx }, returning anything the top-level turnDetection option accepts. Use it to construct LiveKit TurnDetector instances, which need the job's inference executor. Return undefined to fall back to the top-level turnDetection.",
+              isOptional: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'greeting',
+      type: 'string',
+      description: 'Static greeting spoken when the session starts. Deprecated: prefer configuration.greeting.text.',
+      isOptional: true,
+    },
+    {
+      name: 'persistGreeting',
+      type: 'boolean',
+      description:
+        'Save the spoken greeting to the memory thread as an assistant message, making the saved thread a faithful call transcript. Only applies when a greeting is set and memory is enabled. Deprecated: prefer configuration.greeting.persist.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'observability',
+      type: 'boolean',
+      description:
+        "Trace each call when the Mastra instance has observability configured. Opens a `voice call` span per session: every turn's agent run nests under it, LiveKit's STT, TTS, end-of-utterance, VAD, and LLM latency metrics become child spans, and the span closes with a per-model usage roll-up. Pass false to disable.",
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'inputOptions',
+      type: 'Partial<RoomInputOptions>',
+      description: 'LiveKit room input options passed to session.start().',
+      isOptional: true,
+    },
+    {
+      name: 'outputOptions',
+      type: 'Partial<RoomOutputOptions>',
+      description: 'LiveKit room output options passed to session.start().',
+      isOptional: true,
+    },
+    {
+      name: 'onSessionStart',
+      type: '(args: { session, ctx, agent, metadata }) => void | Promise<void>',
+      description: 'Called after the session starts. Attach event listeners or trigger replies here.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `runLiveKitWorker()`
@@ -1094,25 +1094,25 @@ Starts the LiveKit worker CLI (`dev`, `start`, and `connect` subcommands) for a 
 
 <PropertiesTable
   content={[
-  {
-    name: 'entry',
-    type: 'string | URL',
-    description: 'The worker entry module whose default export is the agent definition. Pass import.meta.url.',
-  },
-  {
-    name: 'agentName',
-    type: 'string',
-    description: 'LiveKit agent name for explicit dispatch.',
-    isOptional: true,
-    defaultValue: "'mastra-voice'",
-  },
-  {
-    name: 'serverOptions',
-    type: 'Partial<ServerOptions>',
-    description: 'Extra LiveKit ServerOptions merged over what this helper builds.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'entry',
+      type: 'string | URL',
+      description: 'The worker entry module whose default export is the agent definition. Pass import.meta.url.',
+    },
+    {
+      name: 'agentName',
+      type: 'string',
+      description: 'LiveKit agent name for explicit dispatch.',
+      isOptional: true,
+      defaultValue: "'mastra-voice'",
+    },
+    {
+      name: 'serverOptions',
+      type: 'Partial<ServerOptions>',
+      description: 'Extra LiveKit ServerOptions merged over what this helper builds.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `pipeAgentReplyToWriter()`
@@ -1140,17 +1140,17 @@ Returns: `Promise<string>`, the accumulated reply text.
 
 <PropertiesTable
   content={[
-  {
-    name: 'agentStream',
-    type: 'AgentReplyStreamLike',
-    description: 'The stream returned by agent.stream() — anything exposing a fullStream async iterable.',
-  },
-  {
-    name: 'writer',
-    type: 'WritableStream<unknown>',
-    description: "The workflow step's writer.",
-  },
-]}
+    {
+      name: 'agentStream',
+      type: 'AgentReplyStreamLike',
+      description: 'The stream returned by agent.stream() — anything exposing a fullStream async iterable.',
+    },
+    {
+      name: 'writer',
+      type: 'WritableStream<unknown>',
+      description: "The workflow step's writer.",
+    },
+  ]}
 />
 
 ### `chatContextToMessages()`
@@ -1199,80 +1199,80 @@ Provide exactly one reply source: `agent` or `generate`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'Agent',
-    description: 'In-process Mastra agent. Tools and memory run inside it.',
-    isOptional: true,
-  },
-  {
-    name: 'generate',
-    type: 'VoiceReplyGenerator',
-    description:
-      'Custom reply source, for example from createRemoteAgentReplyGenerator(). A generate source owns its own hooks; toolFeedback, onToolCall, onTurnComplete, and streamOptions only apply to the agent source.',
-    isOptional: true,
-  },
-  {
-    name: 'memory',
-    type: 'MastraVoiceAgentMemory | false',
-    description:
-      'Conversation persistence as { thread, resource?, options? }. When set, only messages new since the agent last spoke are sent each turn and Mastra Memory supplies history. `options` is forwarded to the agent as per-call memory config, e.g. { readOnly: true }. When false, the full in-session LiveKit context is sent every turn.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext | Record<string, unknown>',
-    description: 'Request context entries forwarded to every generation.',
-    isOptional: true,
-  },
-  {
-    name: 'toolFeedback',
-    type: '(toolCall: VoiceToolCall) => string | undefined | void',
-    description: 'Return a short phrase to speak while a tool runs. Agent source only.',
-    isOptional: true,
-  },
-  {
-    name: 'onToolCall',
-    type: '(toolCall: VoiceToolCall) => void',
-    description:
-      'Called as each tool call starts, before its result is known. Keep it cheap and non-throwing. Agent source only.',
-    isOptional: true,
-  },
-  {
-    name: 'onTurnComplete',
-    type: 'VoiceTurnCompleteHook',
-    description:
-      'Called once per turn after the reply finished streaming to text-to-speech. Fire-and-forget; errors are logged. Agent source only.',
-    isOptional: true,
-  },
-  {
-    name: 'greetingReminder',
-    type: '{ everyMs: number; text?: string }',
-    description:
-      'Periodic AI re-disclosure: once everyMs has elapsed, the next reply is prefixed with text (spoken at the turn boundary). The worker derives this from configuration.greeting.repeatEvery / repeatText.',
-    isOptional: true,
-  },
-  {
-    name: 'streamOptions',
-    type: 'MastraStreamOptions',
-    description: 'Extra options merged into every agent.stream() call. Agent source only.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string',
-    description: 'LiveKit agent instructions. Not used for reply generation; the Mastra agent applies its own.',
-    isOptional: true,
-  },
-  {
-    name: 'id / stt / vad / tts / turnHandling',
-    type: "voice.AgentOptions['id' | 'stt' | 'vad' | 'tts' | 'turnHandling']",
-    description:
-      'Passed through to the LiveKit voice.Agent constructor. Use them to set per-agent speech components or turn handling.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'agent',
+      type: 'Agent',
+      description: 'In-process Mastra agent. Tools and memory run inside it.',
+      isOptional: true,
+    },
+    {
+      name: 'generate',
+      type: 'VoiceReplyGenerator',
+      description:
+        'Custom reply source, for example from createRemoteAgentReplyGenerator(). A generate source owns its own hooks; toolFeedback, onToolCall, onTurnComplete, and streamOptions only apply to the agent source.',
+      isOptional: true,
+    },
+    {
+      name: 'memory',
+      type: 'MastraVoiceAgentMemory | false',
+      description:
+        'Conversation persistence as { thread, resource?, options? }. When set, only messages new since the agent last spoke are sent each turn and Mastra Memory supplies history. `options` is forwarded to the agent as per-call memory config, e.g. { readOnly: true }. When false, the full in-session LiveKit context is sent every turn.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext | Record<string, unknown>',
+      description: 'Request context entries forwarded to every generation.',
+      isOptional: true,
+    },
+    {
+      name: 'toolFeedback',
+      type: '(toolCall: VoiceToolCall) => string | undefined | void',
+      description: 'Return a short phrase to speak while a tool runs. Agent source only.',
+      isOptional: true,
+    },
+    {
+      name: 'onToolCall',
+      type: '(toolCall: VoiceToolCall) => void',
+      description:
+        'Called as each tool call starts, before its result is known. Keep it cheap and non-throwing. Agent source only.',
+      isOptional: true,
+    },
+    {
+      name: 'onTurnComplete',
+      type: 'VoiceTurnCompleteHook',
+      description:
+        'Called once per turn after the reply finished streaming to text-to-speech. Fire-and-forget; errors are logged. Agent source only.',
+      isOptional: true,
+    },
+    {
+      name: 'greetingReminder',
+      type: '{ everyMs: number; text?: string }',
+      description:
+        'Periodic AI re-disclosure: once everyMs has elapsed, the next reply is prefixed with text (spoken at the turn boundary). The worker derives this from configuration.greeting.repeatEvery / repeatText.',
+      isOptional: true,
+    },
+    {
+      name: 'streamOptions',
+      type: 'MastraStreamOptions',
+      description: 'Extra options merged into every agent.stream() call. Agent source only.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string',
+      description: 'LiveKit agent instructions. Not used for reply generation; the Mastra agent applies its own.',
+      isOptional: true,
+    },
+    {
+      name: 'id / stt / vad / tts / turnHandling',
+      type: "voice.AgentOptions['id' | 'stt' | 'vad' | 'tts' | 'turnHandling']",
+      description:
+        'Passed through to the LiveKit voice.Agent constructor. Use them to set per-agent speech components or turn handling.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `MastraLLM`
@@ -1306,61 +1306,61 @@ Provide exactly one reply source: `remote`, `agent`, or `generate`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'remote',
-    type: 'RemoteMastraAgentOptions',
-    description:
-      'Remote Mastra server reached over HTTP. Takes the same connection options as createRemoteAgentReplyGenerator(): baseUrl, agentId, apiPrefix, headers, fetch, timeoutMs, retries, body.',
-    isOptional: true,
-  },
-  {
-    name: 'agent',
-    type: 'Agent',
-    description: 'In-process Mastra agent. Session ownership without a second deployment.',
-    isOptional: true,
-  },
-  {
-    name: 'generate',
-    type: 'VoiceReplyGenerator',
-    description:
-      'Custom reply source. A generate source owns its own hooks; toolFeedback, onToolCall, and onTurnComplete below only apply to the remote and agent sources.',
-    isOptional: true,
-  },
-  {
-    name: 'memory',
-    type: '{ thread: string; resource?: string; options?: MemoryConfig } | false',
-    description:
-      'Conversation persistence, resolved per call (for example from the SIP caller identity). When set, only messages new since the agent last spoke are sent each turn and Mastra Memory supplies history. `options` is forwarded in the request body as memory.options, e.g. { readOnly: true }. When omitted, the full LiveKit chat context is sent every turn.',
-    isOptional: true,
-    defaultValue: 'false',
-  },
-  {
-    name: 'requestContext',
-    type: 'RequestContext | Record<string, unknown>',
-    description: 'Request context forwarded to generation (tenant, dialed number, and so on).',
-    isOptional: true,
-  },
-  {
-    name: 'toolFeedback',
-    type: '(toolCall: VoiceToolCall) => string | undefined',
-    description: 'Return a short phrase to speak while a server-side tool runs.',
-    isOptional: true,
-  },
-  {
-    name: 'onToolCall',
-    type: '(toolCall: VoiceToolCall) => void',
-    description:
-      'Called as each tool call starts, mid-stream. Pair with runEndCall() to implement your own agent-initiated hang-up flow.',
-    isOptional: true,
-  },
-  {
-    name: 'onTurnComplete',
-    type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
-    description:
-      'Called once per turn after the reply finished streaming, off the audio path and not awaited. The context carries the produced reply: text, toolCalls, interrupted, and usage.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'remote',
+      type: 'RemoteMastraAgentOptions',
+      description:
+        'Remote Mastra server reached over HTTP. Takes the same connection options as createRemoteAgentReplyGenerator(): baseUrl, agentId, apiPrefix, headers, fetch, timeoutMs, retries, body.',
+      isOptional: true,
+    },
+    {
+      name: 'agent',
+      type: 'Agent',
+      description: 'In-process Mastra agent. Session ownership without a second deployment.',
+      isOptional: true,
+    },
+    {
+      name: 'generate',
+      type: 'VoiceReplyGenerator',
+      description:
+        'Custom reply source. A generate source owns its own hooks; toolFeedback, onToolCall, and onTurnComplete below only apply to the remote and agent sources.',
+      isOptional: true,
+    },
+    {
+      name: 'memory',
+      type: '{ thread: string; resource?: string; options?: MemoryConfig } | false',
+      description:
+        'Conversation persistence, resolved per call (for example from the SIP caller identity). When set, only messages new since the agent last spoke are sent each turn and Mastra Memory supplies history. `options` is forwarded in the request body as memory.options, e.g. { readOnly: true }. When omitted, the full LiveKit chat context is sent every turn.',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'requestContext',
+      type: 'RequestContext | Record<string, unknown>',
+      description: 'Request context forwarded to generation (tenant, dialed number, and so on).',
+      isOptional: true,
+    },
+    {
+      name: 'toolFeedback',
+      type: '(toolCall: VoiceToolCall) => string | undefined',
+      description: 'Return a short phrase to speak while a server-side tool runs.',
+      isOptional: true,
+    },
+    {
+      name: 'onToolCall',
+      type: '(toolCall: VoiceToolCall) => void',
+      description:
+        'Called as each tool call starts, mid-stream. Pair with runEndCall() to implement your own agent-initiated hang-up flow.',
+      isOptional: true,
+    },
+    {
+      name: 'onTurnComplete',
+      type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
+      description:
+        'Called once per turn after the reply finished streaming, off the audio path and not awaited. The context carries the produced reply: text, toolCalls, interrupted, and usage.',
+      isOptional: true,
+    },
+  ]}
 />
 
 :::warning
@@ -1458,77 +1458,77 @@ Returns: `VoiceReplyGenerator`.
 
 <PropertiesTable
   content={[
-  {
-    name: 'baseUrl',
-    type: 'string',
-    description: 'Base URL of the remote Mastra server, for example https://my-app.example.com.',
-  },
-  {
-    name: 'agentId',
-    type: 'string',
-    description: "The agent's registered key or id on the remote Mastra instance.",
-  },
-  {
-    name: 'apiPrefix',
-    type: 'string',
-    description: 'Path prefix for the Mastra API.',
-    isOptional: true,
-    defaultValue: "'/api'",
-  },
-  {
-    name: 'headers',
-    type: 'Record<string, string> | () => Record<string, string> | Promise<Record<string, string>>',
-    description: 'Static headers, or a resolver invoked per turn — for example to mint a fresh authorization token.',
-    isOptional: true,
-  },
-  {
-    name: 'fetch',
-    type: 'typeof fetch',
-    description: 'Injectable fetch implementation for tests or proxies.',
-    isOptional: true,
-    defaultValue: 'globalThis.fetch',
-  },
-  {
-    name: 'timeoutMs',
-    type: 'number',
-    description:
-      "Connect and first-token timeout in milliseconds. When used through MastraLLM, defaults to the session's connOptions.timeoutMs instead.",
-    isOptional: true,
-    defaultValue: '10000',
-  },
-  {
-    name: 'retries',
-    type: 'number',
-    description:
-      'Initial-connection retry attempts, before the first chunk only. When used through MastraLLM, the LiveKit session owns retries and this is forced to 0.',
-    isOptional: true,
-    defaultValue: '2',
-  },
-  {
-    name: 'body',
-    type: 'Record<string, unknown>',
-    description: 'Extra fields merged into each stream request body.',
-    isOptional: true,
-  },
-  {
-    name: 'toolFeedback',
-    type: '(toolCall: VoiceToolCall) => string | undefined',
-    description: 'Return a short phrase to speak while a server-side tool runs.',
-    isOptional: true,
-  },
-  {
-    name: 'onToolCall',
-    type: '(toolCall: VoiceToolCall) => void',
-    description: 'Called as each tool call starts, mid-stream.',
-    isOptional: true,
-  },
-  {
-    name: 'onTurnComplete',
-    type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
-    description: 'Called once per turn after the reply finished streaming, off the audio path.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'baseUrl',
+      type: 'string',
+      description: 'Base URL of the remote Mastra server, for example https://my-app.example.com.',
+    },
+    {
+      name: 'agentId',
+      type: 'string',
+      description: "The agent's registered key or id on the remote Mastra instance.",
+    },
+    {
+      name: 'apiPrefix',
+      type: 'string',
+      description: 'Path prefix for the Mastra API.',
+      isOptional: true,
+      defaultValue: "'/api'",
+    },
+    {
+      name: 'headers',
+      type: 'Record<string, string> | () => Record<string, string> | Promise<Record<string, string>>',
+      description: 'Static headers, or a resolver invoked per turn — for example to mint a fresh authorization token.',
+      isOptional: true,
+    },
+    {
+      name: 'fetch',
+      type: 'typeof fetch',
+      description: 'Injectable fetch implementation for tests or proxies.',
+      isOptional: true,
+      defaultValue: 'globalThis.fetch',
+    },
+    {
+      name: 'timeoutMs',
+      type: 'number',
+      description:
+        "Connect and first-token timeout in milliseconds. When used through MastraLLM, defaults to the session's connOptions.timeoutMs instead.",
+      isOptional: true,
+      defaultValue: '10000',
+    },
+    {
+      name: 'retries',
+      type: 'number',
+      description:
+        'Initial-connection retry attempts, before the first chunk only. When used through MastraLLM, the LiveKit session owns retries and this is forced to 0.',
+      isOptional: true,
+      defaultValue: '2',
+    },
+    {
+      name: 'body',
+      type: 'Record<string, unknown>',
+      description: 'Extra fields merged into each stream request body.',
+      isOptional: true,
+    },
+    {
+      name: 'toolFeedback',
+      type: '(toolCall: VoiceToolCall) => string | undefined',
+      description: 'Return a short phrase to speak while a server-side tool runs.',
+      isOptional: true,
+    },
+    {
+      name: 'onToolCall',
+      type: '(toolCall: VoiceToolCall) => void',
+      description: 'Called as each tool call starts, mid-stream.',
+      isOptional: true,
+    },
+    {
+      name: 'onTurnComplete',
+      type: '(ctx: VoiceTurnCompleteContext) => void | Promise<void>',
+      description: 'Called once per turn after the reply finished streaming, off the audio path.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `speakGreeting()`
@@ -1549,18 +1549,18 @@ await speakGreeting(session, {
 
 <PropertiesTable
   content={[
-  {
-    name: 'session',
-    type: 'voice.AgentSession',
-    description: 'The session to speak on.',
-  },
-  {
-    name: 'greeting',
-    type: '{ text?: string; allowInterruptions?: boolean; awaitPlayout?: boolean }',
-    description:
-      'The greeting text and playout options. When awaitPlayout is true, the returned promise resolves after the greeting finished playing (or was interrupted).',
-  },
-]}
+    {
+      name: 'session',
+      type: 'voice.AgentSession',
+      description: 'The session to speak on.',
+    },
+    {
+      name: 'greeting',
+      type: '{ text?: string; allowInterruptions?: boolean; awaitPlayout?: boolean }',
+      description:
+        'The greeting text and playout options. When awaitPlayout is true, the returned promise resolves after the greeting finished playing (or was interrupted).',
+    },
+  ]}
 />
 
 ### `waitForAgentDoneSpeaking()`
@@ -1601,28 +1601,28 @@ The exported constants `DEFAULT_END_CALL_TOOL` (`'endCall'`), `DEFAULT_END_CALL_
 
 <PropertiesTable
   content={[
-  {
-    name: 'session',
-    type: 'voice.AgentSession',
-    description: 'The session whose agent is finishing its closing words.',
-  },
-  {
-    name: 'ctx',
-    type: 'JobContext',
-    description: 'The LiveKit job context used to delete the room and shut down.',
-  },
-  {
-    name: 'config',
-    type: '{ message?: string; reason?: string; maxWaitMs?: number; drainMs?: number }',
-    description:
-      "Optional final message spoken before hang-up, the shutdown reason to record, the safety cap on waiting for closing words, and the post-playout drain (default 800ms) that lets audio buffered at the caller finish playing before the room is deleted — LiveKit's playout accounting is worker-local, so hanging up the instant it clears clips the goodbye.",
-  },
-  {
-    name: 'logger',
-    type: '{ warn: (message: string, ...args: unknown[]) => void }',
-    description: 'Receives warnings when teardown steps fail. Pass your logger or console.',
-  },
-]}
+    {
+      name: 'session',
+      type: 'voice.AgentSession',
+      description: 'The session whose agent is finishing its closing words.',
+    },
+    {
+      name: 'ctx',
+      type: 'JobContext',
+      description: 'The LiveKit job context used to delete the room and shut down.',
+    },
+    {
+      name: 'config',
+      type: '{ message?: string; reason?: string; maxWaitMs?: number; drainMs?: number }',
+      description:
+        "Optional final message spoken before hang-up, the shutdown reason to record, the safety cap on waiting for closing words, and the post-playout drain (default 800ms) that lets audio buffered at the caller finish playing before the room is deleted — LiveKit's playout accounting is worker-local, so hanging up the instant it clears clips the goodbye.",
+    },
+    {
+      name: 'logger',
+      type: '{ warn: (message: string, ...args: unknown[]) => void }',
+      description: 'Receives warnings when teardown steps fail. Pass your logger or console.',
+    },
+  ]}
 />
 
 ### `createEndCallTool()`
@@ -1638,7 +1638,7 @@ const supportAgent = new Agent({
   name: 'Support',
   instructions:
     'Help the caller. When everything is wrapped up, say goodbye and call endCall as your final action.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: { endCall: createEndCallTool() },
 })
 ```
@@ -1649,28 +1649,28 @@ With `createLiveKitWorker()`, set `configuration: { endCall: {} }` and the worke
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      "Tool id the agent calls to end the call. Must match the name the worker watches for (the worker's configuration.endCall.tool, or your own onToolCall check).",
-    isOptional: true,
-    defaultValue: "'endCall'",
-  },
-  {
-    name: 'description',
-    type: 'string',
-    description: 'Override the description the model sees when deciding to call the tool.',
-    isOptional: true,
-  },
-  {
-    name: 'onEndCall',
-    type: '(request: { reason?: string; resourceId?: string; threadId?: string }) => void | Promise<void>',
-    description:
-      'Bookkeeping hook called when the agent invokes the tool — record the reason or mark the call resolved. Runs inside the turn; keep it quick. It does not hang up the call.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        "Tool id the agent calls to end the call. Must match the name the worker watches for (the worker's configuration.endCall.tool, or your own onToolCall check).",
+      isOptional: true,
+      defaultValue: "'endCall'",
+    },
+    {
+      name: 'description',
+      type: 'string',
+      description: 'Override the description the model sees when deciding to call the tool.',
+      isOptional: true,
+    },
+    {
+      name: 'onEndCall',
+      type: '(request: { reason?: string; resourceId?: string; threadId?: string }) => void | Promise<void>',
+      description:
+        'Bookkeeping hook called when the agent invokes the tool — record the reason or mark the call resolved. Runs inside the turn; keep it quick. It does not hang up the call.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `liveKitConnectionRoute()`
@@ -1694,83 +1694,83 @@ The route accepts a JSON body with optional `agentId`, `threadId`, and `resource
 
 <PropertiesTable
   content={[
-  {
-    name: 'path',
-    type: 'string',
-    description: 'Route path.',
-    isOptional: true,
-    defaultValue: "'/voice/livekit/connection-details'",
-  },
-  {
-    name: 'serverUrl',
-    type: 'string',
-    description: 'LiveKit server URL.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_URL',
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'LiveKit API key.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_API_KEY',
-  },
-  {
-    name: 'apiSecret',
-    type: 'string',
-    description: 'LiveKit API secret.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_API_SECRET',
-  },
-  {
-    name: 'agentName',
-    type: 'string',
-    description: "LiveKit agent name for explicit dispatch. Must match the worker's agentName.",
-    isOptional: true,
-    defaultValue: "'mastra-voice'",
-  },
-  {
-    name: 'ttl',
-    type: 'string | number',
-    description: 'Token time-to-live.',
-    isOptional: true,
-    defaultValue: "'15m'",
-  },
-  {
-    name: 'requiresAuth',
-    type: 'boolean',
-    description: 'Whether the route requires authentication.',
-    isOptional: true,
-    defaultValue: 'true',
-  },
-  {
-    name: 'roomName',
-    type: 'string | (args) => string',
-    description:
-      'Room name or a function that derives one from the request. With recording enabled, use a unique name for each call. An existing room returns HTTP 409 before agent dispatch or token issuance.',
-    isOptional: true,
-  },
-  {
-    name: 'participantIdentity',
-    type: 'string | (args) => string',
-    description: 'Participant identity or a function that derives one from the request.',
-    isOptional: true,
-  },
-  {
-    name: 'metadata',
-    type: '(args) => LiveKitSessionMetadata | Promise<LiveKitSessionMetadata>',
-    description:
-      'Builds the session metadata delivered to the worker. Defaults to passing through agentId, threadId, and resourceId from the request body.',
-    isOptional: true,
-  },
-  {
-    name: 'recording',
-    type: 'LiveKitRecordingOptions | (args) => LiveKitRecordingOptions | undefined | Promise<LiveKitRecordingOptions | undefined>',
-    description:
-      'Creates a fresh room with automatic recording and dispatches the agent before returning connection details. The server-side callback receives body, context, and the resolved roomName. Return undefined to skip recording. Existing rooms return HTTP 409. Other setup failures reject the request.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'path',
+      type: 'string',
+      description: 'Route path.',
+      isOptional: true,
+      defaultValue: "'/voice/livekit/connection-details'",
+    },
+    {
+      name: 'serverUrl',
+      type: 'string',
+      description: 'LiveKit server URL.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_URL',
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'LiveKit API key.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_API_KEY',
+    },
+    {
+      name: 'apiSecret',
+      type: 'string',
+      description: 'LiveKit API secret.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_API_SECRET',
+    },
+    {
+      name: 'agentName',
+      type: 'string',
+      description: "LiveKit agent name for explicit dispatch. Must match the worker's agentName.",
+      isOptional: true,
+      defaultValue: "'mastra-voice'",
+    },
+    {
+      name: 'ttl',
+      type: 'string | number',
+      description: 'Token time-to-live.',
+      isOptional: true,
+      defaultValue: "'15m'",
+    },
+    {
+      name: 'requiresAuth',
+      type: 'boolean',
+      description: 'Whether the route requires authentication.',
+      isOptional: true,
+      defaultValue: 'true',
+    },
+    {
+      name: 'roomName',
+      type: 'string | (args) => string',
+      description:
+        'Room name or a function that derives one from the request. With recording enabled, use a unique name for each call. An existing room returns HTTP 409 before agent dispatch or token issuance.',
+      isOptional: true,
+    },
+    {
+      name: 'participantIdentity',
+      type: 'string | (args) => string',
+      description: 'Participant identity or a function that derives one from the request.',
+      isOptional: true,
+    },
+    {
+      name: 'metadata',
+      type: '(args) => LiveKitSessionMetadata | Promise<LiveKitSessionMetadata>',
+      description:
+        'Builds the session metadata delivered to the worker. Defaults to passing through agentId, threadId, and resourceId from the request body.',
+      isOptional: true,
+    },
+    {
+      name: 'recording',
+      type: 'LiveKitRecordingOptions | (args) => LiveKitRecordingOptions | undefined | Promise<LiveKitRecordingOptions | undefined>',
+      description:
+        'Creates a fresh room with automatic recording and dispatches the agent before returning connection details. The server-side callback receives body, context, and the resolved roomName. Return undefined to skip recording. Existing rooms return HTTP 409. Other setup failures reject the request.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ### `dispatchVoiceSession()`
@@ -1791,54 +1791,54 @@ await dispatchVoiceSession({
 
 <PropertiesTable
   content={[
-  {
-    name: 'roomName',
-    type: 'string',
-    description:
-      'Room to dispatch the agent into. Created on demand. With recording enabled, use a unique name for each call. An existing room throws LiveKitRecordingRoomConflictError.',
-  },
-  {
-    name: 'agentName',
-    type: 'string',
-    description: "Must match the worker's agentName.",
-    isOptional: true,
-    defaultValue: "'mastra-voice'",
-  },
-  {
-    name: 'metadata',
-    type: 'LiveKitSessionMetadata',
-    description: 'Session metadata: agentId, threadId, resourceId, requestContext.',
-    isOptional: true,
-  },
-  {
-    name: 'recording',
-    type: 'LiveKitRecordingOptions',
-    description:
-      'Creates a fresh room with automatic recording before dispatching. Accepts LiveKit RoomEgress settings as a plain object or SDK instance. Existing rooms and setup failures reject the operation. Omit to preserve dispatch-only behavior.',
-    isOptional: true,
-  },
-  {
-    name: 'serverUrl',
-    type: 'string',
-    description: 'LiveKit server URL.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_URL',
-  },
-  {
-    name: 'apiKey',
-    type: 'string',
-    description: 'LiveKit API key.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_API_KEY',
-  },
-  {
-    name: 'apiSecret',
-    type: 'string',
-    description: 'LiveKit API secret.',
-    isOptional: true,
-    defaultValue: 'process.env.LIVEKIT_API_SECRET',
-  },
-]}
+    {
+      name: 'roomName',
+      type: 'string',
+      description:
+        'Room to dispatch the agent into. Created on demand. With recording enabled, use a unique name for each call. An existing room throws LiveKitRecordingRoomConflictError.',
+    },
+    {
+      name: 'agentName',
+      type: 'string',
+      description: "Must match the worker's agentName.",
+      isOptional: true,
+      defaultValue: "'mastra-voice'",
+    },
+    {
+      name: 'metadata',
+      type: 'LiveKitSessionMetadata',
+      description: 'Session metadata: agentId, threadId, resourceId, requestContext.',
+      isOptional: true,
+    },
+    {
+      name: 'recording',
+      type: 'LiveKitRecordingOptions',
+      description:
+        'Creates a fresh room with automatic recording before dispatching. Accepts LiveKit RoomEgress settings as a plain object or SDK instance. Existing rooms and setup failures reject the operation. Omit to preserve dispatch-only behavior.',
+      isOptional: true,
+    },
+    {
+      name: 'serverUrl',
+      type: 'string',
+      description: 'LiveKit server URL.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_URL',
+    },
+    {
+      name: 'apiKey',
+      type: 'string',
+      description: 'LiveKit API key.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_API_KEY',
+    },
+    {
+      name: 'apiSecret',
+      type: 'string',
+      description: 'LiveKit API secret.',
+      isOptional: true,
+      defaultValue: 'process.env.LIVEKIT_API_SECRET',
+    },
+  ]}
 />
 
 ### `LiveKitSessionMetadata`
@@ -1847,31 +1847,31 @@ The metadata passed from the Mastra server to the worker through LiveKit job dis
 
 <PropertiesTable
   content={[
-  {
-    name: 'agentId',
-    type: 'string',
-    description: 'Mastra agent to run, by registered key or agent id.',
-    isOptional: true,
-  },
-  {
-    name: 'threadId',
-    type: 'string',
-    description: 'Memory thread id. Defaults to the LiveKit room name.',
-    isOptional: true,
-  },
-  {
-    name: 'resourceId',
-    type: 'string',
-    description: 'Memory resource id, typically the end user id.',
-    isOptional: true,
-  },
-  {
-    name: 'requestContext',
-    type: 'Record<string, unknown>',
-    description: 'Plain-object entries restored into a RequestContext for agent execution.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'agentId',
+      type: 'string',
+      description: 'Mastra agent to run, by registered key or agent id.',
+      isOptional: true,
+    },
+    {
+      name: 'threadId',
+      type: 'string',
+      description: 'Memory thread id. Defaults to the LiveKit room name.',
+      isOptional: true,
+    },
+    {
+      name: 'resourceId',
+      type: 'string',
+      description: 'Memory resource id, typically the end user id.',
+      isOptional: true,
+    },
+    {
+      name: 'requestContext',
+      type: 'Record<string, unknown>',
+      description: 'Plain-object entries restored into a RequestContext for agent execution.',
+      isOptional: true,
+    },
+  ]}
 />
 
 The metadata travels as a JSON string. `liveKitConnectionRoute()` and `dispatchVoiceSession()` serialize it for you; use `serializeSessionMetadata(metadata)` when dispatching through your own code, or write the JSON directly in LiveKit-side configuration such as a SIP dispatch rule. Entries in `requestContext` reach the agent's runtime-defined instructions, tools, and input processors on every turn of the call.

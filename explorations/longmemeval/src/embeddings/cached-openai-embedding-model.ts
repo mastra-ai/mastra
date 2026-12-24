@@ -1,4 +1,5 @@
-import { EmbeddingModelV2, TooManyEmbeddingValuesForCallError } from '@ai-sdk/provider';
+import { TooManyEmbeddingValuesForCallError } from '@ai-sdk/provider';
+import type { EmbeddingModelV3 } from '@ai-sdk/provider';
 import { xxh3 } from '@node-rs/xxhash';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -16,14 +17,14 @@ export const embeddingCacheStats = {
   },
 };
 
-export class CachedOpenAIEmbeddingModel implements EmbeddingModelV2<string> {
-  readonly specificationVersion = 'v2';
+export class CachedOpenAIEmbeddingModel implements EmbeddingModelV3 {
+  readonly specificationVersion = 'v3';
   readonly modelId: string;
   readonly maxEmbeddingsPerCall = 2048;
   readonly supportsParallelCalls = true;
 
   private readonly cacheDir: string;
-  private readonly delegate: EmbeddingModelV2<string>;
+  private readonly delegate: EmbeddingModelV3;
   private memoryCache: Map<string, number[]> = new Map();
   private readonly fileOperationMutex = new Mutex();
 
@@ -31,7 +32,7 @@ export class CachedOpenAIEmbeddingModel implements EmbeddingModelV2<string> {
     return this.delegate.provider;
   }
 
-  constructor(delegate: EmbeddingModelV2<string>, cacheDir: string = './embedding-cache') {
+  constructor(delegate: EmbeddingModelV3, cacheDir: string = './embedding-cache') {
     this.delegate = delegate;
     this.modelId = delegate.modelId;
     this.cacheDir = cacheDir;
@@ -156,9 +157,7 @@ export class CachedOpenAIEmbeddingModel implements EmbeddingModelV2<string> {
     headers,
     abortSignal,
     providerOptions,
-  }: Parameters<EmbeddingModelV2<string>['doEmbed']>[0]): Promise<
-    Awaited<ReturnType<EmbeddingModelV2<string>['doEmbed']>>
-  > {
+  }: Parameters<EmbeddingModelV3['doEmbed']>[0]): Promise<Awaited<ReturnType<EmbeddingModelV3['doEmbed']>>> {
     if (values.length > this.maxEmbeddingsPerCall) {
       throw new TooManyEmbeddingValuesForCallError({
         provider: this.provider,
@@ -183,10 +182,6 @@ export class CachedOpenAIEmbeddingModel implements EmbeddingModelV2<string> {
       }
     }
 
-    let usage = { tokens: 0 };
-    let responseHeaders: Record<string, string> = {};
-    let rawValue: any = {};
-
     // If we have uncached values, fetch them from the API
     if (uncachedValues.length > 0) {
       // console.log(`Fetching ${uncachedValues.length} uncached embeddings (${values.length - uncachedValues.length} cached)`);
@@ -208,19 +203,11 @@ export class CachedOpenAIEmbeddingModel implements EmbeddingModelV2<string> {
         embeddings[originalIndex] = embedding;
       }
 
-      usage = result.usage || { tokens: 0 };
-      responseHeaders = result.response?.headers || {};
-      rawValue = result.response?.body || {};
-    } else {
-      // console.log(`All ${values.length} embeddings served from cache`);
-      // Yield to prevent blocking when everything is cached
-      await new Promise(resolve => setImmediate(resolve));
+      return { ...result, embeddings, usage: result.usage ?? { tokens: 0 } };
     }
 
-    return {
-      embeddings,
-      usage,
-      response: { headers: responseHeaders, body: rawValue },
-    };
+    // Yield to prevent blocking when everything is cached
+    await new Promise(resolve => setImmediate(resolve));
+    return { embeddings, usage: { tokens: 0 }, warnings: [] };
   }
 }

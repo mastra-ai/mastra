@@ -903,4 +903,20 @@ describe('LibSQLFilterTranslator', () => {
       expect(() => translator.translate({ field: { $regex: 'value' } } as any)).toThrow();
     });
   });
+
+  describe('a Date given directly as the value (#33839)', () => {
+    const date = new Date('2024-01-02T03:04:05.000Z');
+    const iso = '2024-01-02T03:04:05.000Z';
+
+    it('keeps the date condition', () => {
+      expect(translator.translate({ createdAt: date })).toEqual({ createdAt: { $eq: iso } });
+    });
+
+    it('keeps the date condition next to other conditions', () => {
+      expect(translator.translate({ createdAt: date, k: 1 })).toEqual({
+        createdAt: { $eq: iso },
+        k: { $eq: 1 },
+      });
+    });
+  });
 });

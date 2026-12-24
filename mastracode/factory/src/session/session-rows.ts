@@ -401,6 +401,21 @@ export class SessionRowIndex {
     return [...oneRowPerCard(factoryRows, byCard, viewer), ...linkFollowedCards(userRows, byCard, viewer)];
   }
 
+  /**
+   * Each session's own status, by the id its row goes by, for the sessions the reader sees that are neither
+   * idle nor done. A card's row shows its most urgent session's status instead, and a person's row also waits
+   * on the cards that person follows.
+   */
+  sessionStatuses(viewer: SessionStatusViewer): ReadonlyMap<string, SessionActivityStatus> {
+    return new Map(
+      this.#sessions.flatMap(entry => {
+        if (!isSeenBy(entry.session, viewer.viewerUserId)) return [];
+        const status = sessionStatus(entry, viewer);
+        return isInFlight(status) ? [[entry.session.sessionId, status] as const] : [];
+      }),
+    );
+  }
+
   /** Each card's status as its sidebar row shows it, and whether one of its sessions holds it, by card id. */
   cardStatuses(viewer: SessionStatusViewer): ReadonlyMap<string, CardSessionStatus> {
     const sessionsAlone = { ...viewer, awaitingPerson: NO_CARDS };

@@ -19,32 +19,32 @@ mastra.getAgent('testAgent')
 
 <PropertiesTable
   content={[
-  {
-    name: 'name',
-    type: 'TAgentName extends keyof TAgents',
-    description:
-      'The name of the agent to retrieve. Must be a valid agent name that exists in the Mastra configuration.',
-  },
-  {
-    name: 'version',
-    type: "{ versionId: string } | { status?: 'draft' | 'published' }",
-    isOptional: true,
-    description: 'Selects a stored version of the agent. When provided, the method returns a promise.',
-  },
-]}
+    {
+      name: 'name',
+      type: 'TAgentName extends keyof TAgents',
+      description:
+        'The name of the agent to retrieve. Must be a valid agent name that exists in the Mastra configuration.',
+    },
+    {
+      name: 'version',
+      type: "{ versionId: string } | { status?: 'draft' | 'published' }",
+      isOptional: true,
+      description: 'Selects a stored version of the agent. When provided, the method returns a promise.',
+    },
+  ]}
 />
 
 ## Returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'agent',
-    type: 'TAgents[TAgentName] | Promise<TAgents[TAgentName]>',
-    description:
-      'The agent instance with the specified name, or a promise that resolves to it when `version` is provided. Throws an error if the agent is not found.',
-  },
-]}
+    {
+      name: 'agent',
+      type: 'TAgents[TAgentName] | Promise<TAgents[TAgentName]>',
+      description:
+        'The agent instance with the specified name, or a promise that resolves to it when `version` is provided. Throws an error if the agent is not found.',
+    },
+  ]}
 />
 
 ## Related

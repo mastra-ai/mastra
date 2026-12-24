@@ -461,7 +461,8 @@ describe('protocol imports', () => {
     );
 
     expect(result.externalDependencies.has('cloudflare:workers')).toBe(false);
-  }, 15000);
+    // Bundles all of @mastra/core/mastra's dist, which takes ~18s on CI runners.
+  }, 60000);
 });
 
 describe('npm alias dependencies', () => {

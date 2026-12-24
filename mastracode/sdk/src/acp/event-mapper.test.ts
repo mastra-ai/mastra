@@ -110,6 +110,31 @@ describe('ACP Event Mapper', () => {
         ' after',
       ]);
     });
+
+    it('separates text from successive assistant messages in one turn (#33637)', () => {
+      const state = createPromptState('session-1');
+      for (const [id, deltas] of [
+        ['assistant-1', ['First', ' reply.']],
+        ['assistant-2', ['Second reply.']],
+      ] as const) {
+        const message = { id, role: 'assistant' as const, content: { format: 2 as const, parts: [] } };
+        handleAgentControllerEvent({ type: 'message_start', message } as any, state, mockConnection, mockSession);
+        for (const delta of deltas) {
+          handleAgentControllerEvent(
+            { type: 'message_update', id, event: { type: 'text-delta', delta } } as any,
+            state,
+            mockConnection,
+            mockSession,
+          );
+        }
+        handleAgentControllerEvent({ type: 'message_end', id }, state, mockConnection, mockSession);
+      }
+      expect(sessionUpdateSpy.mock.calls.map(([notification]) => notification.update.content.text)).toEqual([
+        'First',
+        ' reply.',
+        '\n\nSecond reply.',
+      ]);
+    });
   });
 
   describe('message_update - compact text deltas', () => {
@@ -274,6 +299,25 @@ describe('ACP Event Mapper', () => {
           rawOutput: JSON.stringify({ error: 'Permission denied' }),
         },
       });
+    });
+
+    it('reports a denied call as failed (#33637)', () => {
+      const state = createPromptState('session-1');
+      handleAgentControllerEvent(
+        {
+          type: 'tool_end',
+          toolCallId: 'tool-123',
+          result: 'Tool call was not approved',
+          isError: false,
+          denied: true,
+        },
+        state,
+        mockConnection,
+        mockSession,
+      );
+      expect(sessionUpdateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ status: 'failed' }) }),
+      );
     });
   });
 

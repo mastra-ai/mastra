@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
+import { LibSQLStore } from '../../index';
 
 // Step guards move loop-condition evaluation to the guarded completion path (COR-1466).
 describe('LibSQL evented loop callback failures', () => {

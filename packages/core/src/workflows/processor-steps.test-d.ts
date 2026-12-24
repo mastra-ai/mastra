@@ -13,7 +13,7 @@ import type { Processor } from '../processors';
 import type { ProcessorStepInputType, ProcessorStepOutput, SerializableOutputResult } from '../processors/step-schema';
 import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './evented';
 import type { Step } from './step';
-import { createWorkflow, createStep } from '.';
+import { createWorkflow, createStep } from './index';
 
 // Chaining createStep(processor) with .then() failed with TS2345 because each
 // processor step's input type did not accept the previous step's output (#27577).

@@ -56,8 +56,30 @@ function toValidationErrors(errors: readonly OutputUnit[]): ValidationError[] {
     .map(unit => {
       // The interpreter reports locations as URI fragments ("#/items/0"); Ajv as JSON Pointers ("/items/0").
       const location = decodeUri(unit.instanceLocation);
-      return { instancePath: location.startsWith('#') ? location.slice(1) : location, message: unit.error };
+      return {
+        instancePath: location.startsWith('#') ? location.slice(1) : location,
+        message: unit.error,
+        ...toAjvKeyword(unit),
+      };
     });
+}
+
+/**
+ * Recovers Ajv's `keyword`/`params` for `required` and `type` errors. The interpreter only
+ * reports them in its message, which it builds from the schema, never from the instance value.
+ */
+function toAjvKeyword(unit: OutputUnit): Pick<ValidationError, 'keyword' | 'params'> {
+  if (unit.keyword === 'required') {
+    const missingProperty = /required property "(.*)"\.$/.exec(unit.error)?.[1];
+    return missingProperty === undefined
+      ? { keyword: 'required' }
+      : { keyword: 'required', params: { missingProperty } };
+  }
+  if (unit.keyword === 'type') {
+    const type = /Expected "([^"]+)"\.$/.exec(unit.error)?.[1];
+    return type === undefined ? { keyword: 'type' } : { keyword: 'type', params: { type } };
+  }
+  return {};
 }
 
 export const assertSupported: AssertSupported = ajvOptions => {

@@ -11,7 +11,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 function build(onResume: (data: any) => Promise<void>) {
   // A step before the gate, so the gate's execution path is not the [0] default.

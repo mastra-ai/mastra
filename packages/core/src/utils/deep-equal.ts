@@ -1,8 +1,15 @@
 /**
  * Deep equality comparison for comparing two values.
- * Handles primitives, arrays, objects, and Date instances.
+ * Handles primitives, arrays, objects, and Date, Map, Set and RegExp instances.
  */
 export function deepEqual(a: unknown, b: unknown): boolean {
+  return compare(a, b, new WeakMap());
+}
+
+// `inProgress` holds the Map pairs already being compared further up the stack, so a Map that
+// reaches itself treats the revisited pair as equal instead of recursing forever. Cyclic plain
+// objects and arrays still throw, which callers like the workflow engine rely on to mean "not comparable".
+function compare(a: unknown, b: unknown, inProgress: WeakMap<object, WeakSet<object>>): boolean {
   // Handle identical references and primitives
   if (a === b) return true;
 
@@ -18,16 +25,49 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   // `[1, 2]` would equal `{ '0': 1, '1': 2 }`.
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (a instanceof Date !== b instanceof Date) return false;
+  if (a instanceof Map !== b instanceof Map) return false;
+  if (a instanceof Set !== b instanceof Set) return false;
+  if (a instanceof RegExp !== b instanceof RegExp) return false;
 
   // Handle arrays
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
-    return a.every((item, index) => deepEqual(item, b[index]));
+    // A plain loop, not `every`, so holes are compared too instead of skipped.
+    for (let i = 0; i < a.length; i++) {
+      if (i in a !== i in b) return false;
+      if (!compare(a[i], b[i], inProgress)) return false;
+    }
+    return true;
   }
 
   // Handle dates (must check before generic objects since Date is also an object)
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() === b.getTime();
+  }
+
+  if (a instanceof RegExp && b instanceof RegExp) {
+    return a.source === b.source && a.flags === b.flags;
+  }
+
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    let partners = inProgress.get(a);
+    if (partners?.has(b)) return true;
+    if (!partners) inProgress.set(a, (partners = new WeakSet()));
+    partners.add(b);
+    for (const [key, value] of a) {
+      if (!b.has(key) || !compare(value, b.get(key), inProgress)) return false;
+    }
+    return true;
+  }
+
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    // Set membership is by SameValueZero, so NaN matches NaN and objects match only by reference.
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
   }
 
   // Handle objects (after Date check to avoid treating Dates as plain objects)
@@ -40,7 +80,9 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     if (aKeys.length !== bKeys.length) return false;
 
     // Verify that bObj has the same keys as aObj before comparing values
-    return aKeys.every(key => Object.prototype.hasOwnProperty.call(bObj, key) && deepEqual(aObj[key], bObj[key]));
+    return aKeys.every(
+      key => Object.prototype.hasOwnProperty.call(bObj, key) && compare(aObj[key], bObj[key], inProgress),
+    );
   }
 
   return false;

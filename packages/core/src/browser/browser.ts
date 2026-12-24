@@ -1025,9 +1025,13 @@ export abstract class MastraBrowser extends MastraBase {
     }
 
     // Save browser state before closing for potential restore on relaunch
-    const currentState = await this.getBrowserState();
+    const threadId = this.getCurrentThread();
+    const currentState = await this.getBrowserState(threadId);
     if (currentState && currentState.tabs.length > 0) {
       this.lastBrowserState = currentState;
+      if (this.getScope() === 'thread') {
+        this.threadManager?.updateBrowserState(threadId, currentState);
+      }
     }
 
     this.status = 'closing';
@@ -1270,6 +1274,11 @@ export abstract class MastraBrowser extends MastraBase {
     'closed externally',
   ];
 
+  protected static readonly NAVIGATION_RACE_PATTERNS = [
+    'execution context was destroyed',
+    'cannot find context with specified id',
+  ];
+
   /**
    * Check if an error message indicates browser disconnection.
    * @param message - Error message to check
@@ -1341,7 +1350,16 @@ export abstract class MastraBrowser extends MastraBase {
   protected createErrorFromException(error: unknown, context: string): BrowserToolError {
     const msg = error instanceof Error ? error.message : String(error);
 
-    // Check for browser disconnection errors first
+    const lower = msg.toLowerCase();
+    // CDP can report a missing execution context as a generic protocol error.
+    if (MastraBrowser.NAVIGATION_RACE_PATTERNS.some(pattern => lower.includes(pattern))) {
+      return createError(
+        'navigation_interrupted',
+        `${context} was interrupted because the page navigated.`,
+        'Retry once the page has settled. If the operation used element refs, take a fresh snapshot first.',
+      );
+    }
+
     if (this.isDisconnectionError(msg)) {
       this.handleBrowserDisconnected();
       return createError(
@@ -1577,7 +1595,8 @@ export abstract class MastraBrowser extends MastraBase {
     // For thread isolation, check thread manager first
     if (threadId && this.threadManager) {
       const savedState = this.threadManager.getSavedBrowserState(threadId);
-      if (savedState) {
+      // In thread scope, lastBrowserState can belong to another thread
+      if (savedState || this.getScope() === 'thread') {
         return savedState;
       }
     }
