@@ -12,6 +12,7 @@ import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { AsyncCallbackPubSub, waitForCondition, withTimeout } from './signals-test-utils';
+import { LeasePubSub, nextTicks } from './thread-stream-test-utils';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const thread = { resourceId: 'busy-user', threadId: 'busy-thread' };
@@ -386,7 +387,10 @@ describe('a message that arrives while a read-only run works beside the reply', 
   it('starts its own turn once the reply has ended before the read-only run', async () => {
     const held = { reply: gate(), readOnly: gate() };
     const { model, prompts } = replyingModel(call => [held.reply, held.readOnly][call - 1]?.opened);
-    const { agent } = supportAgent({ model });
+    // Replays the read-only run to a client that joins late, as Redis does.
+    const pubsub = new LeasePubSub();
+    pubsub.retain = true;
+    const { agent } = supportAgent({ model, pubsub });
     const reply = await agent.stream('first question', { memory });
     await waitForCondition(() => prompts.length === 1, 2000);
     const readOnly = await agent.stream('summarize', { memory: { ...memory, options: { readOnly: true } } });
@@ -395,6 +399,8 @@ describe('a message that arrives while a read-only run works beside the reply', 
     held.reply.open();
     await reply.consumeStream();
     await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+    const client = await agent.subscribeToThread(thread);
+    await nextTicks(20);
     const accepted = await agent.sendMessage('second question', thread).accepted;
 
     expect(accepted.action).toBe('wake');
@@ -402,6 +408,7 @@ describe('a message that arrives while a read-only run works beside the reply', 
     expect(prompts[2]).toContain('second question');
     held.readOnly.open();
     await readOnly.consumeStream();
+    client.unsubscribe();
   });
 
   it('still goes to a read-only run that is alone on its thread', async () => {
