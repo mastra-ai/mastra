@@ -1,0 +1,99 @@
+---
+title: 'Reference: defineKnowledge() | Knowledge'
+description: 'Declares Knowledge scopes and property schemas as plain data, using the Zod objects your app already validates with.'
+packages:
+  - '@mastra/core'
+---
+
+# defineKnowledge()
+
+`defineKnowledge()` declares scopes and property schemas in one place. An item type can be the Zod object your app already parses with, so the app and Knowledge accept the same properties. It returns plain data to spread into [`new Knowledge()`](/reference/knowledge/knowledge-class).
+
+:::alpha
+
+Knowledge is in alpha. Its API may change between releases.
+
+:::
+
+## Usage example
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, defineKnowledge } from '@mastra/core/knowledge'
+import { z } from 'zod'
+
+export const ticket = z
+  .strictObject({
+    subject: z.string(),
+    priority: z.enum(['normal', 'high']).describe('Support priority'),
+    urgent: z.boolean().optional(),
+  })
+  .describe('A support ticket')
+
+const definition = defineKnowledge({
+  scopes: {
+    'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] },
+  },
+  propertySchemas: {
+    support: { strict: true, types: { ticket } },
+  },
+})
+
+export const knowledge = new Knowledge({ id: 'acme', ...definition })
+```
+
+## Parameters
+
+<PropertiesTable
+  content={[
+    {
+      name: 'scopes',
+      type: 'KnowledgeScopeDeclarations',
+      description:
+        'Scope declarations, as in the Knowledge `scopes` option. They must be plain JSON. See [Scope declarations](/reference/knowledge/scope-declarations).',
+    },
+    {
+      name: 'propertySchemas',
+      type: 'Record<string, KnowledgePropertySchema>',
+      description:
+        "Property schemas by name, as in the Knowledge `propertySchemas` option. Each entry in `types`, or its `propertiesSchema`, can also be a `z.strictObject()` or a JSON Schema object. To set a `label` or `sensitive: true`, pass `{ label, sensitive, propertiesSchema: ticket }`.",
+      isOptional: true,
+      defaultValue: '{}',
+    },
+  ]}
+/>
+
+## Returns
+
+`{ scopes, propertySchemas }` as plain JSON. Invalid input throws an error that names the schema, type and field, such as `support.ticket.subject`.
+
+## Supported Zod schemas
+
+Use Zod 4's `z.strictObject()`, and set `strict: true` on the property schema. Both refuse undeclared fields. Each field can be:
+
+- `z.string()`
+- `z.enum([...])` with string choices
+- `z.number()`
+- `z.boolean()`
+- Any of these with `.optional()` or `.describe()`
+
+Knowledge can't run other rules, such as `.min()`, `.email()`, `.refine()`, `.transform()`, `.default()` or nested objects. `defineKnowledge()` throws instead of dropping them:
+
+```text
+support.ticket.subject: refine() cannot run in Knowledge; remove it or keep it app-only.
+```
+
+To keep a rule in your app, share the plain object and add the rule there:
+
+```typescript
+export const ticketForm = ticket.refine(value => value.subject.length > 0)
+```
+
+## Other validators
+
+For Valibot, ArkType or Zod 3, pass the JSON Schema they export. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
+
+Only the supplied JSON rules run in Knowledge. Checks your exporter leaves out stay in your app, so compare the export with your validator.
+
+## Undefined properties
+
+A validator can keep `{ urgent: undefined }` for an optional field. Page and sequence writes treat a top-level `undefined` property as left out. `null`, `false` and `0` are kept, and a missing required field is still refused.
