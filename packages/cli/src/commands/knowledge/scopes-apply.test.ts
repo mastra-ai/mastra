@@ -59,6 +59,7 @@ beforeEach(async () => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   cli = await mastraCli('http://127.0.0.1:1');
   cli.env.MASTRA_API_TOKEN = 'org-key';
+  cli.env.NO_COLOR = '1';
   cli.env.MASTRA_KNOWLEDGE_API_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await file('package.json', '{"name":"app","type":"module"}');
   await mkdir(join(cli.cwd, 'node_modules/@mastra'), { recursive: true });
@@ -249,7 +250,15 @@ describe('loading the module', () => {
 describe('saved definitions', () => {
   it('generates without a key, then applies the file without the module', async () => {
     delete cli.env.MASTRA_API_TOKEN;
-    const generated = await cli.run(['knowledge', 'scopes', 'apply', '--generate', 'out/knowledge.json']);
+    const generated = await cli.run([
+      'knowledge',
+      'scopes',
+      'apply',
+      '--app',
+      'support',
+      '--generate',
+      'out/knowledge.json',
+    ]);
     expect(generated.exitCode, generated.stderr).toBe(0);
     expect(requests).toEqual([]);
 
@@ -259,6 +268,11 @@ describe('saved definitions', () => {
     const applied = await apply('--artifact', 'out/knowledge.json', '--yes');
     expect(applied.exitCode, applied.stderr).toBe(0);
     expect(requests[1]!.input.scopes).toEqual({ 'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] } });
+
+    // The set replaces everything the named app declares, so another app's file must not stand in for it.
+    const other = await apply('--app', 'billing', '--artifact', 'out/knowledge.json', '--yes');
+    expect(other.exitCode).toBe(1);
+    expect(other.stderr).toContain('made for the app support');
 
     const path = join(cli.cwd, 'out/knowledge.json');
     await writeFile(path, (await readFile(path, 'utf8')).replace('viewer', 'owner'));
@@ -275,7 +289,7 @@ describe('saved definitions', () => {
     expect(live.exitCode).toBe(1);
     expect(live.stderr).toContain('--artifact');
 
-    await cli.run(['knowledge', 'scopes', 'apply', '--generate', 'knowledge.json']);
+    await cli.run(['knowledge', 'scopes', 'apply', '--app', 'support', '--generate', 'knowledge.json']);
     const narrowed = {
       ...ADDED,
       changes: [{ path: 'scopes.team:$teamId', action: 'change', lines: ['self: editor → viewer'] }],

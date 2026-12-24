@@ -52,7 +52,9 @@ describe.runIf(apiUrl && instanceId && token)('applying defineKnowledge() to hos
     const added = await apply();
     expect(added.body, added.stderr).toMatchObject({ applied: true, refused: [] });
     expect(added.body.changes.map((change: { action: string }) => change.action)).toEqual(['add', 'add']);
-    expect((await cli.run(['knowledge', 'scopes', 'apply', '--generate', 'editor.json'])).exitCode).toBe(0);
+    expect(
+      (await cli.run(['knowledge', 'scopes', 'apply', '--app', 'cli-test', '--generate', 'editor.json'])).exitCode,
+    ).toBe(0);
     expect((await apply()).body).toMatchObject({ applied: false, changes: [] });
 
     // The order choices are written in is not a change.
