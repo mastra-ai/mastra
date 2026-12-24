@@ -27,6 +27,7 @@ import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
 import { MastraCompositeStore, parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import type { KnowledgeStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -441,6 +442,37 @@ it('saves definitions only when the connected role can use the table another rol
     await appPool.end();
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     await pool.query(`DROP ROLE "${schemaName}"`);
+  }
+});
+it('commits the other writes when a caller catches a failed definition save', async () => {
+  const schemaName = `definitions_failure_${randomUUID().slice(0, 8)}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    await pool.query(
+      `ALTER TABLE "${schemaName}".mastra_knowledge_schema_definitions ADD CONSTRAINT refuse_bad CHECK ("name" <> 'bad')`,
+    );
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const create = (tx: KnowledgeStorage, name: string) =>
+      tx.createPage({ parentId: scope.id, name, provenance: { author: 'host' } });
+    const pages = await store.transaction(async tx => {
+      const before = await create(tx, 'before');
+      await expect(tx.saveSchemaDefinition!({ name: 'bad', fingerprint: 'f1', definition: {} })).rejects.toThrow(
+        /refuse_bad/,
+      );
+      expect(await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} })).toBe(true);
+      return [before, await create(tx, 'after')];
+    });
+    for (const page of pages) expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
+    expect(await store.getSchemaDefinition({ name: 'good', fingerprint: 'f1' })).toEqual({});
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   }
 });
 createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
