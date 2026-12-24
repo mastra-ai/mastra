@@ -6,7 +6,7 @@
 '@mastra/mysql': minor
 ---
 
-Knowledge now stores the property schema definition that each page was saved with, so the definition is still available after you change the schema.
+Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition.
 
 New databases have storage for definitions. Startup doesn't change an existing database. To add the storage to one, run this once:
 

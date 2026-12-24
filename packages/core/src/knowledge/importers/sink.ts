@@ -506,12 +506,21 @@ class RefusedFlush extends Error {
 
 class StaleAnchor extends Error {}
 
-export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  // The store's registrations are read once for the whole flush, so the definitions it stores are the
+  // ones its items are checked against.
+  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  const input = {
+    ...flush,
+    schemas: flush.schemas?.inTransaction({ getSchemas: () => (registrations ??= flush.storage.getSchemas()) }),
+  };
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
   // Outside the savepoints below: a refused item must not take back a definition a later page uses.
-  const schemas = ops.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : []));
-  if (schemas.length) await input.schemas?.saveDefinitions(input.storage, schemas);
+  const names = ops.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : []));
+  if (names.length && input.schemas && input.storage.saveSchemaDefinition) {
+    await input.schemas.saveDefinitions(input.storage, await input.schemas.definitions(names));
+  }
   if (input.binding.anchorPageId) {
     try {
       return await applyPageOps({ ...input, ops }, false);
@@ -615,11 +624,6 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
   });
   // Core sends a batch page records only when the store says it saves them.
   const batchedRecords = !!input.storage.getCapabilities().supportsBatchedPageRecords;
-  // Each typed item resolves its schema; the store's registrations are read once for the whole flush.
-  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
-  const schemas = input.schemas?.inTransaction({
-    getSchemas: () => (registrations ??= input.storage.getSchemas()),
-  });
   const validateRecord = async (
     item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
@@ -628,7 +632,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
     if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, schemas, item, {
+      return await pageRecord(storage, input.schemas, item, {
         current,
         parent,
         expectedVersion: current?.version,

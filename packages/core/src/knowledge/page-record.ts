@@ -143,7 +143,7 @@ export async function pageRecord(
     checkKnowledgeProperties({ resolvedSchema: resolved, type: type ?? null, properties: facts.properties ?? null });
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
-    if (!options.definitionsSaved) await schemas.saveDefinitions(storage, [schema]);
+    if (!options.definitionsSaved) await schemas.saveDefinitions(storage, new Map([[schema, resolved]]));
   } else if (parent?.requireStrictPages || current?.schemaBinding) {
     throw new PageRecordInvalidError('schema', 'This collection requires a strict page schema.');
   }
