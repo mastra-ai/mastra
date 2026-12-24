@@ -21,7 +21,7 @@ type OperatorType =
 type FilterOperator = {
   sql: string;
   needsValue: boolean;
-  transformValue?: () => any;
+  transformValue?: () => InValue[];
 };
 
 type OperatorFn = (key: string, value?: any) => FilterOperator;
@@ -131,7 +131,7 @@ const validateJsonArray = (key: string) => {
 // `$elemMatch` can repoint them at the current `json_each` element.
 const pattern = /(json_extract|json_type)\(metadata, ('\$\.(?:"[^"]*"(?:\."[^"]*")*|[^']+)')\)/g;
 
-function buildElemMatchConditions(value: any) {
+function buildElemMatchConditions(value: Record<string, any>): FilterResult[] {
   const conditions = Object.entries(value).map(([field, fieldValue]) => {
     if (field.startsWith('$')) {
       // Direct operators on array elements ($in, $gt, etc)
@@ -422,28 +422,11 @@ const FILTER_OPERATORS: Record<OperatorType, OperatorFn> = {
       },
     };
   },
-  /**
-   * $objectContains: True JSON containment for advanced use (deep sub-object match).
-   * Usage: { field: { $objectContains: { ...subobject } } }
-   */
-  // $objectContains: (key: string) => ({
-  //   sql: '', // Will be overridden by transformValue
-  //   needsValue: true,
-  //   transformValue: (value: any) => ({
-  //     sql: `json_type(json_extract(metadata, '$."${toJsonPathKey(key)}"')) = 'object'
-  //         AND json_patch(json_extract(metadata, '$."${toJsonPathKey(key)}"'), ?) = json_extract(metadata, '$."${toJsonPathKey(key)}"')`,
-  //     values: [JSON.stringify(value)],
-  //   }),
-  // }),
 };
 
 interface FilterResult {
   sql: string;
   values: InValue[];
-}
-
-function isFilterResult(obj: any): obj is FilterResult {
-  return obj && typeof obj === 'object' && typeof obj.sql === 'string' && Array.isArray(obj.values);
 }
 
 const parseJsonPathKey = (key: string) => {
@@ -615,14 +598,9 @@ const processOperator = (key: string, operator: OperatorType, operatorValue: any
     return { sql: operatorResult.sql, values: [] };
   }
 
-  const transformed = operatorResult.transformValue ? operatorResult.transformValue() : operatorValue;
-
-  if (isFilterResult(transformed)) {
-    return transformed;
-  }
-
+  // Only the operator supplies SQL. Transforms supply bindings, never predicates.
   return {
     sql: operatorResult.sql,
-    values: Array.isArray(transformed) ? transformed : [transformed],
+    values: operatorResult.transformValue?.() ?? (Array.isArray(operatorValue) ? operatorValue : [operatorValue]),
   };
 };

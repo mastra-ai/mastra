@@ -1,5 +1,47 @@
 import { describe, it, expect } from 'vitest';
+import { LibSQLFilterTranslator } from './filter';
 import { buildFilterQuery } from './sql-builder';
+
+describe('buildFilterQuery parameter binding', () => {
+  const operand = { sql: 'metadata label', values: ['sample'] };
+
+  it.each(['$eq', '$ne', '$gt', '$gte', '$lt', '$lte', '$size'])('keeps %s operands in one binding', operator => {
+    const { sql, values } = buildFilterQuery({ field: { [operator]: operand } });
+
+    expect(sql).not.toContain(operand.sql);
+    expect(sql.match(/\?/g)).toHaveLength(1);
+    expect(values).toEqual([operand]);
+  });
+
+  it('keeps object and translated array equality in separate bindings', () => {
+    const filter = new LibSQLFilterTranslator().translate({
+      details: { $eq: {} },
+      tags: { $eq: ['tools', 'hardware'] },
+    });
+    const { sql, values } = buildFilterQuery(filter);
+
+    expect(sql.match(/\?/g)).toHaveLength(2);
+    expect(values).toEqual([{}, '["tools","hardware"]']);
+  });
+
+  const comparison = { $gt: operand };
+  const condition = { count: comparison };
+  it.each([
+    ['top-level $not', { $not: condition }],
+    ['field $not', { count: { $not: comparison } }],
+    ['$and', { $and: [condition] }],
+    ['$or', { $or: [condition] }],
+    ['$nor', { $nor: [condition] }],
+    ['$elemMatch on an element', { entries: { $elemMatch: comparison } }],
+    ['$elemMatch on a field', { entries: { $elemMatch: condition } }],
+  ])('preserves binding order inside %s', (_, filter) => {
+    const { sql, values } = buildFilterQuery({ category: 'tools', ...filter, active: true });
+
+    expect(sql).not.toContain(operand.sql);
+    expect(sql.match(/\?/g)).toHaveLength(3);
+    expect(values).toEqual(['tools', operand, true]);
+  });
+});
 
 describe('buildFilterQuery $size operator', () => {
   it('binds $size with an anonymous placeholder and the filter value', () => {
