@@ -85,7 +85,9 @@ export async function lookUpQueuedUser(mastra: Mastra | undefined, queued: Queue
 
   // An access check goes by the membership a login named, so it must be the same one, if they still have it.
   const { organizationMembershipId } = queued;
-  const hasMembership = found.memberships?.some(membership => membership.id === organizationMembershipId);
+  const hasMembership =
+    found.organizationMembershipId === organizationMembershipId ||
+    found.memberships?.some(membership => membership.id === organizationMembershipId);
   if (organizationMembershipId && !hasMembership) return undefined;
   const user = organizationMembershipId ? { ...found, organizationMembershipId } : found;
 

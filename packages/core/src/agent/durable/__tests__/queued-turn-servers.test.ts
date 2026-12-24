@@ -107,6 +107,13 @@ function startServer(label: string, storage: InMemoryStore, pubsub: PubSub, call
   return { support: mastra.getAgent('support'), plain: mastra.getAgent('plain') };
 }
 
+/** The parts of a whole reply. A stopped one has an `abort`, a finished one only a `finish`. */
+async function partTypesOf(reply: { fullStream: AsyncIterable<{ type: string }> }) {
+  const types: string[] = [];
+  for await (const part of reply.fullStream) types.push(part.type);
+  return types;
+}
+
 async function twoServers() {
   const storage = sharedStorage();
   const events = new EventEmitter();
@@ -119,8 +126,9 @@ async function twoServers() {
   const store = (await storage.getStore('memory'))!;
   const aliceRuns = async () => {
     const alice = await a.support.stream('from alice', { memory, requestContext: contextOf('alice') });
-    void Promise.resolve(alice.consumeStream()).catch(() => {});
+    const types = partTypesOf(alice);
     await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    return { types };
   };
   const waiting = () => store.listPendingSignals({ threadId: memory.thread });
   return { a, b, busA, busB, calls, holds, store, finishAlice, aliceRuns, waiting };
@@ -219,6 +227,32 @@ describe('a queued message on a thread of several servers', () => {
     30_000,
   );
 
+  it('is refused when another server stores a different one under its id at the same time', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const queue = (server: typeof d.a, user: string) =>
+      server.support.queueSignal({ id: 'same', type: 'user', contents: `from ${user}` }, asUser(user)).accepted;
+    // Bob's is stored right after server B saw that the id is free.
+    vi.spyOn(d.store, 'listMessagesById').mockImplementationOnce(async () => {
+      await queue(d.a, 'bob');
+      return { messages: [] };
+    });
+    await expect(queue(d.b, 'carol')).rejects.toThrow('"same" is already used');
+    expect(await d.waiting()).toHaveLength(1);
+    d.finishAlice();
+  }, 30_000);
+
+  it('is refused when its server can not find out where the thread is stored', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    // Server A already knows from Alice's run.
+    vi.spyOn(d.b.support, 'getMemory').mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(d.b.support.queueMessage('from bob', target).accepted).rejects.toThrow('storage unavailable');
+    d.finishAlice();
+    await expect.poll(() => d.store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    expect(d.calls).toEqual(['A/support as alice: alice']);
+  }, 30_000);
+
   it('is no longer counted once another server cancelled it', async () => {
     const d = await twoServers();
     await d.aliceRuns();
@@ -294,24 +328,24 @@ describe('a stop while the other server starts a turn', () => {
   // That turn has not asked for the thread yet. It used to be stopped in place of the reply.
   it('stops the running reply', async () => {
     const d = await twoServers();
-    await d.aliceRuns();
+    const alice = await d.aliceRuns();
     const letBobStart = d.holds.hold('bob to start');
     const bob = d.b.support.stream('from bob', { memory, requestContext: contextOf('bob') });
     await pause(300);
-    const stop = vi.spyOn(d.busB, 'publish');
     expect(await d.b.support.__abortThreadStreamAcrossProcesses(target)).toBe(true);
-    const aliceRunId = await d.store.getSignalRun({ threadId: memory.thread });
-    const stopped = stop.mock.calls.map(([, event]) => event.data as { type?: string; runId?: string });
-    expect(stopped).toContainEqual(expect.objectContaining({ type: 'run-abort-requested', runId: aliceRunId }));
-    letBobStart();
+    await pause(300);
     d.finishAlice();
-    await (await bob).consumeStream();
+    expect(await alice.types).toContain('abort');
+    letBobStart();
+    const types = await partTypesOf(await bob);
+    expect(types).toContain('finish');
+    expect(types).not.toContain('abort');
     expect(d.calls.at(-1)).toBe('B/support as bob: bob');
   }, 30_000);
 
   it('fails, and stops neither, when storage can not tell which run has the thread', async () => {
     const d = await twoServers();
-    await d.aliceRuns();
+    const alice = await d.aliceRuns();
     const letBobStart = d.holds.hold('bob to start');
     const bob = d.b.support.stream('from bob', { memory, requestContext: contextOf('bob') });
     await pause(300);
@@ -319,7 +353,10 @@ describe('a stop while the other server starts a turn', () => {
     await expect(d.b.support.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
     letBobStart();
     d.finishAlice();
-    await (await bob).consumeStream();
+    for (const types of [await alice.types, await partTypesOf(await bob)]) {
+      expect(types).toContain('finish');
+      expect(types).not.toContain('abort');
+    }
     expect(d.calls).toEqual(['A/support as alice: alice', 'B/support as bob: bob']);
   }, 30_000);
 });

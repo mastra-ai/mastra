@@ -168,6 +168,36 @@ describe.each(['default', 'evented'] as const)('a message queued on the server o
     expect(calls).toHaveLength(callsBefore);
   }, 30_000);
 
+  it('is answered in the order it was queued, whatever time its sender gave it', async () => {
+    const { calls, server, finishAlice, threadIsFree } = await aliceIsRunning(engine);
+    for (const [user, createdAt] of [
+      ['bob', '2020-01-02'],
+      ['carol', '2020-01-01'],
+    ] as const) {
+      const signal = { type: 'user' as const, contents: `from ${user}`, createdAt };
+      await server.support.queueSignal(signal, asUser(user)).accepted;
+    }
+    await finishAlice();
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(3);
+    await threadIsFree();
+    expect(calls.slice(1)).toEqual(['support as bob: bob', 'support as carol: carol']);
+  }, 30_000);
+
+  it('is not answered when its sender aborted it while it waited', async () => {
+    const { calls, server, finishAlice, threadIsFree, waiting } = await aliceIsRunning(engine);
+    const abort = new AbortController();
+    const { streamOptions } = asUser('bob').ifIdle;
+    const options = { ...target, ifIdle: { streamOptions: { ...streamOptions, abortSignal: abort.signal } } };
+    await server.support.queueMessage('from bob', options).accepted;
+    await server.support.queueMessage('from carol', asUser('carol')).accepted;
+    abort.abort();
+    await finishAlice();
+    await expect.poll(() => calls.at(-1), { timeout: 10_000 }).toBe('support as carol: carol');
+    await threadIsFree();
+    expect(calls).toHaveLength(2);
+    expect(await waiting()).toEqual([]);
+  }, 30_000);
+
   it('is answered by the agent it was queued for', async () => {
     const { calls, server, finishAlice, threadIsFree } = await aliceIsRunning(engine);
     await server.billing.queueMessage('from bob', asUser('bob')).accepted;

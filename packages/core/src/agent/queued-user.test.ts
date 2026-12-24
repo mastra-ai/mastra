@@ -66,6 +66,17 @@ describe('looking up who queued a message', () => {
     expect(await lookUpQueuedUser(mastra, queued)).toBeUndefined();
   });
 
+  it.each([
+    ['names it on the user', { organizationMembershipId: 'in-acme' }, true],
+    ['lists it', { memberships: [{ id: 'in-globex' }, { id: 'in-acme' }] }, true],
+    ['only knows another one', { organizationMembershipId: 'in-globex', memberships: [{ id: 'in-globex' }] }, false],
+  ])('restores the membership of the login when the provider %s: %#', async (_how, known, isFound) => {
+    const mastra = mastraWith({ getUser: async (id: string) => ({ id, ...known }) });
+    const context = new RequestContext<unknown>([['mastra__user', { id: '1', organizationMembershipId: 'in-acme' }]]);
+    const user = await lookUpQueuedUser(mastra, queuedUserOf(mastra, context)!);
+    expect(user).toEqual(isFound ? { id: '1', ...known, organizationMembershipId: 'in-acme' } : undefined);
+  });
+
   it("asks Studio's provider for a Studio user", async () => {
     const mastra = mastraWith(customers, staff);
     const queued = queuedUserOf(mastra, signedIn({ id: '1', name: 'Ann from staff' }, 'studio'))!;
