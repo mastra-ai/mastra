@@ -301,9 +301,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return (await this.#connector.getCollection(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) as Collection<Document>;
   }
 
-  /** Definitions are only added, never changed. A write would create a missing collection, so it is asked for first. */
-  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<boolean> {
-    if (!(await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS))) return false;
+  /** Definitions are only added, never changed. */
+  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<void> {
     const { name, fingerprint } = input;
     try {
       await (
@@ -317,7 +316,6 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
     }
-    return true;
   }
 
   async getSchemaDefinition(input: { name: string; fingerprint: string }) {
@@ -329,10 +327,6 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async listSchemaDefinitions(input: { name: string }) {
     const rows = await (await this.#definitions()).find({ name: input.name }).toArray();
     return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
-  }
-
-  async createSchemaDefinitionStorage(): Promise<void> {
-    await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
   }
 
   async init(): Promise<void> {
@@ -360,9 +354,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
-    // An existing database gets this collection only from `createSchemaDefinitionStorage`.
-    if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages))
-      await this.createSchemaDefinitionStorage();
+    if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
+    }
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),

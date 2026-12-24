@@ -43,12 +43,12 @@ export function createKnowledgeSchemaDefinitionTests(
         scopes: { 'docs:$id': {} },
         propertySchemas: { books },
       });
-    /** The same database as a process started later sees it. */
+    /** A running store with the layout from before definitions were stored. */
     async function existing() {
-      await setup();
+      const store = await setup();
+      // Finish this handle's automatic startup before simulating an older database.
+      await open(store, first).getStorage();
       await dropDefinitions!();
-      const store = await createStore();
-      await store.init();
       return store;
     }
 
@@ -75,36 +75,33 @@ export function createKnowledgeSchemaDefinitionTests(
       expect(await store.getSchemaDefinition!({ ...key, fingerprint: 'f2' })).toEqual(second);
     });
 
-    it.runIf(dropDefinitions)(
-      'saves typed pages in an existing database without adding storage at startup',
-      async () => {
-        const store = await existing();
-        const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
-        const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
-        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
-        expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(false);
-        expect(await store.getSchemaDefinition!(key)).toBeNull();
-      },
-    );
+    it.runIf(dropDefinitions)('adds definition storage when opening an existing database', async () => {
+      const store = await existing();
+      await store.init();
+      const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+      const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
+      await store.saveSchemaDefinition!({ ...key, definition: first });
+      expect(await store.getSchemaDefinition!(key)).toEqual(first);
+    });
 
-    it.runIf(dropDefinitions)(
-      'starts saving definitions in an existing database once its storage is created',
-      async () => {
-        const store = await existing();
-        const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
-        const other = await createStore();
-        await Promise.all([store.createSchemaDefinitionStorage!(), other.createSchemaDefinitionStorage!()]);
-        await store.createSchemaDefinitionStorage!();
+    it.runIf(dropDefinitions)('opens twice concurrently while an older writer keeps saving pages', async () => {
+      const store = await setup();
+      const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+      await dropDefinitions!();
+      const other = await createStore();
+      const another = await createStore();
+      await Promise.all([other.init(), another.init()]);
+      await other.init();
 
-        const { page: edited } = await open(store, first).upsertPage({
-          ...at('one'),
-          body: 'edited',
-          expected: { id: page.id, version: page.version },
-        });
-        const { fingerprint } = edited.schemaBinding!;
-        expect(await store.getSchemaDefinition!({ name: 'books', fingerprint })).toEqual(first);
-      },
-    );
+      const { page: edited } = await open(store, first).upsertPage({
+        ...at('one'),
+        body: 'edited',
+        expected: { id: page.id, version: page.version },
+      });
+      const { fingerprint } = edited.schemaBinding!;
+      expect(await store.getSchemaDefinition!({ name: 'books', fingerprint })).toEqual(first);
+    });
 
     it('lists the definitions stored for one schema', async () => {
       const store = await setup();
@@ -205,8 +202,10 @@ export function createKnowledgeSchemaDefinitionTests(
     it.runIf(dropDefinitions)(
       'keeps pages on an earlier revision read-only in a database without stored definitions',
       async () => {
-        const store = await existing();
+        const store = await setup();
         const { page } = await open(store, { ...first, revision: 'r1' }).upsertPage({ ...at('one'), ...facts });
+        await dropDefinitions!();
+        await store.init();
         expect(await store.listSchemaDefinitions!({ name: 'books' })).toEqual([]);
         await expect(
           open(store, { ...first, revision: 'r2' }).upsertPage({ ...at('one'), body: 'edited' }),
@@ -303,15 +302,19 @@ export function createKnowledgeSchemaDefinitionTests(
         });
       });
 
-      it.runIf(dropDefinitions)('is refused in a database without stored definitions', async ({ skip }) => {
-        const store = await existing();
+      it('keeps the current revision when reading previous definitions fails', async ({ skip }) => {
+        const store = await setup();
         if (!store.importers) return skip();
         const r1 = { strict: true, revision: 'r1', ...first };
         await save(store, r1);
-        await expect(save(store, third)).rejects.toThrow(/createSchemaDefinitionStorage/);
+        const error = new Error('Cannot read definitions');
+        Object.defineProperty(store, 'listSchemaDefinitions', {
+          value: async () => {
+            throw error;
+          },
+        });
+        await expect(save(store, third)).rejects.toBe(error);
         expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
-        await store.createSchemaDefinitionStorage!();
-        expect(await save(store, third)).toEqual({ saved: ['shop/books'] });
       });
     });
 
@@ -329,24 +332,10 @@ export function createKnowledgeSchemaDefinitionTests(
       expect((await store.getSchemas())['shop/books']).toMatchObject({ revision: 'r1' });
     });
 
-    it.runIf(dropDefinitions)(
-      'starts saving definitions right after storage is created, without a restart',
-      async () => {
-        const store = await existing();
-        const knowledge = open(store, first);
-        const { page } = await knowledge.upsertPage({ ...at('one'), ...facts });
-        const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
-        expect(await store.getSchemaDefinition!(key)).toBeNull();
-        await store.createSchemaDefinitionStorage!();
-        await knowledge.upsertPage({ ...at('two'), ...facts });
-        expect(await store.getSchemaDefinition!(key)).toEqual(first);
-      },
-    );
-
     it('removes definitions with the pages', async () => {
       const store = await setup();
       const key = { name: 'books', fingerprint: 'f1' };
-      expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(true);
+      await store.saveSchemaDefinition!({ ...key, definition: first });
       await store.dangerouslyClearAll();
       expect(await store.getSchemaDefinition!(key)).toBeNull();
     });
@@ -379,7 +368,7 @@ export function createKnowledgeSchemaDefinitionTests(
     it.runIf(dropDefinitions)(
       'saves the definition when an importer updates a page without naming its schema',
       async ({ skip }) => {
-        const store = await existing();
+        const store = await setup();
         if (!store.importers) return skip();
         const run = async (item: { body: string } & Partial<typeof facts>) => {
           class Books extends KnowledgeImporter({ id: 'books', label: 'Books' }) {
@@ -401,7 +390,8 @@ export function createKnowledgeSchemaDefinitionTests(
           return (await store.getPage({ id: node!.pageId!, read: 'all' }))!;
         };
         await run({ body: '', ...facts });
-        await store.createSchemaDefinitionStorage!();
+        await dropDefinitions!();
+        await (await createStore()).init();
         const page = await run({ body: 'edited' });
         expect(page).toMatchObject({ body: 'edited', ...facts });
         const { name, fingerprint } = page.schemaBinding!;

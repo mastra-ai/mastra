@@ -7,6 +7,7 @@ import {
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
@@ -18,6 +19,10 @@ import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from
 import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, MySQLKnowledgeSchemaDefinitions } from './schema-definitions';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  static getSchemaDefinitionsExportDDL(): string[] {
+    return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
+  }
+
   static getExportDDL(): string[] {
     return [...KNOWLEDGE_PAGE_DDL, KNOWLEDGE_SCHEMA_DEFINITIONS_DDL].map(statement => `${statement};`);
   }
@@ -133,8 +138,9 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       const inspection = await this.#inspectPages(connection);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await connection.query(statement);
-      // An existing database gets this table only from `createSchemaDefinitionStorage`.
-      if (!before.tableNames.includes(TABLE_KNOWLEDGE_PAGES)) await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      }
       await connection.query(
         `INSERT IGNORE INTO \`${TABLE_KNOWLEDGE_PAGES_STATE}\` (id, schemaVersion) VALUES ('knowledge', ?)`,
         [KNOWLEDGE_PAGES_SCHEMA_VERSION],
@@ -392,9 +398,5 @@ export class KnowledgeMySQL extends KnowledgeStorage {
 
   override listSchemaDefinitions(input: { name: string }) {
     return this.#definitions.list(input);
-  }
-
-  override async createSchemaDefinitionStorage(): Promise<void> {
-    await this.#pool.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
   }
 }

@@ -8,6 +8,7 @@ import {
   KNOWLEDGE_STORAGE_CONTRACT_VERSION,
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
@@ -118,6 +119,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #importers?: LibSQLKnowledgeImporters;
   readonly #sequences?: LibSQLKnowledgeSequences;
   #savepoints = 0;
+
+  static getSchemaDefinitionsExportDDL(): string[] {
+    return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
+  }
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
@@ -250,10 +255,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#definitions.list(input);
   }
 
-  override async createSchemaDefinitionStorage(): Promise<void> {
-    await this.#transaction(tx => tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL));
-  }
-
   /**
    * Run once after restoring an older copy of the database file, or after moving the app to a copy
    * that was behind (the store can't detect that). Not needed when an embedded replica only lags its
@@ -299,8 +300,9 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       const inspection = await this.#inspectPages(tx);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
-      // An existing database gets this table only from `createSchemaDefinitionStorage`.
-      if (!before.tableNames.includes(KNOWLEDGE_PAGE_TABLES.pages)) await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      }
       if (this.#sequences) {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
         await upgradeKnowledgeSequenceItemColumns(tx);

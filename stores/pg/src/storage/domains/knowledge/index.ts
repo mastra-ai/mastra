@@ -25,11 +25,7 @@ import {
   pgKnowledgeStateInsert,
   resetPgKnowledgePagesSchema,
 } from './pages-schema';
-import {
-  createPgKnowledgeSchemaDefinitions,
-  PgKnowledgeSchemaDefinitions,
-  pgKnowledgeSchemaDefinitionsDDL,
-} from './schema-definitions';
+import { PgKnowledgeSchemaDefinitions, pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 import { runKnowledgeSetup } from './setup';
 
@@ -197,15 +193,13 @@ export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
     return [
       ...pgKnowledgePagesDDL(schemaName),
+      pgKnowledgeSchemaDefinitionsDDL(schemaName),
       ...pgKnowledgeSequencesDDL(schemaName),
       pgKnowledgeStateInsert(schemaName),
     ].map(statement => `${statement};`);
   }
 
-  /**
-   * The schema definitions table, which `createSchemaDefinitionStorage()` adds to an existing database.
-   * Not part of `getExportDDL()`: that lists what startup makes sure every database has.
-   */
+  /** Only the definitions table, for a database administrator provisioning an existing database. */
   static getSchemaDefinitionsExportDDL(schemaName?: string): string[] {
     return [`${pgKnowledgeSchemaDefinitionsDDL(schemaName)};`];
   }
@@ -489,10 +483,6 @@ export class KnowledgePG extends KnowledgeStorage {
 
   override listSchemaDefinitions(input: { name: string }) {
     return this.#definitions.list(input);
-  }
-
-  override createSchemaDefinitionStorage() {
-    return createPgKnowledgeSchemaDefinitions(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
   }
 
   /**
