@@ -31,8 +31,4 @@ export class MySQLKnowledgeSchemaDefinitions {
     });
     return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
   }
-
-  async clear(): Promise<void> {
-    await this.db.execute({ sql: `DELETE FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}`, args: [] });
-  }
 }
