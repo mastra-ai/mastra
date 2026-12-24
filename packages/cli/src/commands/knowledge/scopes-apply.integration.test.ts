@@ -85,5 +85,13 @@ describe.runIf(apiUrl && instanceId && token)('applying defineKnowledgeConfig() 
     const released = await apply();
     expect(released.body, released.stderr).toMatchObject({ applied: true, refused: [] });
     expect(released.body.changes.map((change: { action: string }) => change.action)).toEqual(['release', 'release']);
+
+    await write(module('viewer'));
+    const restored = await apply();
+    expect(restored.body, restored.stderr).toMatchObject({
+      applied: true,
+      changes: [{ action: 'return' }, { action: 'return' }],
+      refused: [],
+    });
   }, 180_000);
 });

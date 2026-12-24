@@ -112,6 +112,7 @@ Before you go back to code that's unsafe with a grant, remove the grant.
 
 - A property schema can't change after you apply it. Give the changed schema a new name.
 - Scopes made in Studio or by another tool stay as they are. Code can't take them over.
+- To bring a scope or property schema back under code management, add its current definition to the file and apply again.
 - Removing a scope from the file doesn't revoke access. It keeps its rules and pages and becomes editable outside code. To revoke access, narrow its rules and apply that first.
 - Requests and runs that are already going may keep their earlier access until they finish.
 
