@@ -4736,6 +4736,158 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       expect((await storage.importers!.listRefusals!('b1', {})).items).toEqual([]);
     });
 
+    describe.each([
+      ['a NUL character', '\u0000'],
+      ['half of a surrogate pair', '\ud800'],
+    ])('text holding %s', (_, odd) => {
+      const text = `a${odd}b`;
+      /** Runs an importer that sends whatever `send` says at the time. */
+      const feed = () => {
+        let send: (ctx: KnowledgeImporterContext<Record<string, never>, never>) => Promise<void> = async () => {};
+        class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+          import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+            return send(ctx);
+          }
+        }
+        const knowledge = new Knowledge({
+          scopes: { 'docs:$orgId': {} },
+          storage: fixture.storage,
+          importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+        });
+        return {
+          knowledge,
+          run: async (next: typeof send) => {
+            send = next;
+            return knowledge.importers!.run('b1');
+          },
+          refusals: async () =>
+            (await knowledge.importers!.refusals('b1', {})).items.map(r => [
+              r.sourceId,
+              r.externalId,
+              r.reason,
+              r.field,
+            ]),
+        };
+      };
+      /** Every store loses half a pair when it saves text; only some can't save a NUL. */
+      const refusesText = async (knowledge: Knowledge) =>
+        odd !== '\u0000' || (await knowledge.getStorage()).getCapabilities().cannotSaveNulText === true;
+
+      it('refuses only the pages the store cannot hold, names the field, and saves them once it is gone', async () => {
+        const { knowledge, run, refusals } = feed();
+        const fields = {
+          title: (value: string) => ({ title: value }),
+          description: (value: string) => ({ description: value }),
+          body: (value: string) => ({ body: value }),
+          key: (value: string) => ({ key: `key-${value}` }),
+          path: (value: string) => ({ path: ['folder', value] }),
+          parent: (value: string) => ({ parent: value }),
+          fallbackParent: (value: string) => ({ fallbackParent: value }),
+          links: (value: string) => ({ links: [{ sourceId: value }] }),
+          aliases: (value: string) => ({ aliases: [value] }),
+          fingerprint: (value: string) => ({ fingerprint: value }),
+        };
+        const send = (value: string) => async (ctx: KnowledgeImporterContext<Record<string, never>, never>) => {
+          await ctx.items.upsert({ sourceId: 'good', title: 'Good', body: 'g' });
+          await ctx.items.upsert({ sourceId: 'ab', title: 'Target', body: 't' });
+          for (const [field, bad] of Object.entries(fields)) {
+            await ctx.items.upsert({ sourceId: field, title: field, body: 'x', ...bad(value) });
+          }
+        };
+        const refuses = await refusesText(knowledge);
+        const first = await run(send(text));
+        expect(first).toMatchObject({ outcome: 'succeeded' });
+        if (refuses) {
+          expect(first).toMatchObject({ counts: { created: 2, refused: Object.keys(fields).length } });
+          expect(await refusals()).toEqual(
+            Object.keys(fields)
+              .sort()
+              .map(field => [field, null, 'invalid', field]),
+          );
+        }
+        expect(await run(send('ab'))).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
+        expect(await refusals()).toEqual([]);
+        const storage = await knowledge.getStorage();
+        for (const field of Object.keys(fields)) {
+          const node = await storage.importers!.getNode('b1', field);
+          expect(node?.pageId).toBeTruthy();
+          expect((await storage.getPage({ id: node!.pageId!, read: 'all' }))?.deletedAt).toBeUndefined();
+        }
+      });
+
+      it('keeps the last good version of a page whose new version the store cannot hold', async () => {
+        const { knowledge, run } = feed();
+        const send = (body: string) => (ctx: KnowledgeImporterContext<Record<string, never>, never>) =>
+          ctx.items.upsert({ sourceId: 'page', title: 'Page', body });
+        await run(send('first'));
+        const receipt = await run(send(text));
+        expect(receipt).toMatchObject({ outcome: 'succeeded' });
+        if (!(await refusesText(knowledge))) return;
+        const storage = await knowledge.getStorage();
+        const node = await storage.importers!.getNode('b1', 'page');
+        expect(await storage.getPage({ id: node!.pageId!, read: 'all' })).toMatchObject({ body: 'first' });
+      });
+
+      it('lists a refused id with a replacement character until the importer removes it', async () => {
+        const { knowledge, run, refusals } = feed();
+        const receipt = await run(async ctx => {
+          await ctx.items.upsert({ sourceId: 'good', title: 'Good', body: 'g' });
+          await ctx.items.upsert({ sourceId: text, title: 'Odd', body: 'o' });
+        });
+        expect(receipt).toMatchObject({ outcome: 'succeeded' });
+        if (!(await refusesText(knowledge))) return;
+        expect(receipt).toMatchObject({ counts: { created: 1, refused: 1 } });
+        expect(await refusals()).toEqual([['a\ufffdb', null, 'invalid', 'sourceId']]);
+        expect(await run(ctx => ctx.items.remove(text))).toMatchObject({
+          outcome: 'succeeded',
+          counts: { refused: 0 },
+        });
+        expect(await refusals()).toEqual([]);
+      });
+
+      it('refuses only the sequence items the store cannot hold', async () => {
+        const { knowledge, run, refusals } = feed();
+        const occurredAt = '2026-11-29T10:00:00.000Z';
+        const receipt = await run(async ctx => {
+          await ctx.items.upsert({ sourceId: 'log', title: 'Log', body: '', sequence: {} });
+          await ctx.items.sequenceItem('log', { externalId: 'good', occurredAt, body: 'g' });
+          await ctx.items.sequenceItem('log', { externalId: 'title', occurredAt, title: text });
+          await ctx.items.sequenceItem('log', { externalId: 'body', occurredAt, body: text });
+          await ctx.items.sequenceItem('log', { externalId: text, occurredAt, body: 'x' });
+          await ctx.items.sequenceItem(text, { externalId: 'lost', occurredAt, body: 'x' });
+        });
+        expect(receipt).toMatchObject({ outcome: 'succeeded' });
+        if (!(await refusesText(knowledge))) return;
+        expect(receipt).toMatchObject({ counts: { items: { created: 1, refused: 4 } } });
+        expect((await refusals()).map(([sourceId, externalId, reason]) => [sourceId, externalId, reason])).toEqual(
+          expect.arrayContaining([
+            ['log', 'title', 'invalid'],
+            ['log', 'body', 'invalid'],
+            ['log', 'a\ufffdb', 'invalid'],
+            ['a\ufffdb', 'lost', 'invalid'],
+          ]),
+        );
+        const removed = await run(async ctx => {
+          await ctx.items.removeSequenceItem('log', text);
+          await ctx.items.removeSequenceItem(text, 'lost');
+        });
+        expect(removed).toMatchObject({ outcome: 'succeeded' });
+        expect((await refusals()).map(([, externalId]) => externalId).sort()).toEqual(['body', 'title']);
+      });
+
+      it('saves a page that holds it in a property', async () => {
+        const { knowledge, run, refusals } = feed();
+        const receipt = await run(ctx =>
+          ctx.items.upsert({ sourceId: 'page', title: 'Page', body: '', properties: { note: text } }),
+        );
+        expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, refused: 0 } });
+        expect(await refusals()).toEqual([]);
+        const storage = await knowledge.getStorage();
+        const node = await storage.importers!.getNode('b1', 'page');
+        expect(await storage.getPage({ id: node!.pageId!, read: 'all' })).toMatchObject({ properties: { note: text } });
+      });
+    });
+
     it('refuses a replay for an importer without a replay method, before a run starts', async () => {
       const { knowledge, importers, broken, setIds } = refusalSetup(false);
       broken.add('m001');
