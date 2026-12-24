@@ -143,13 +143,13 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
       await d.opened('first');
       waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
       expect(await d.waitedOrWent('second')).toBe('waited');
-      const answered = waiter.next('done');
+      const [ended, answered] = [owner.next('done'), waiter.next('done')];
       if (how === 'fails') d.release('first');
       else owner.send({ cmd: 'abort', ...d.thread });
 
       const done = await answered;
       expect(done.error).toBeUndefined();
-      expect((await d.opened('second')).at - (await d.closed('first')).at).toBeLessThan(5_000);
+      expect((await d.opened('second')).at - (await ended).at).toBeLessThan(5_000);
     },
     180_000,
   );
