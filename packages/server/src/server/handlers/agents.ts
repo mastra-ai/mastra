@@ -120,6 +120,7 @@ import { authorizeMemoryThreadAccess, authorizeThreadBranchTree, inspectVisibleM
 import { stripInjectedToolOverrideFields } from './tool-schema-overrides';
 import {
   sanitizeBody,
+  SERVER_ONLY_EXECUTION_OPTIONS,
   stripClientCredentialHeaders,
   validateBody,
   getEffectiveResourceId,
@@ -251,19 +252,6 @@ function stripClientAuthoredTurnMarksFromBody(body: object): void {
     stripClientAuthoredTurnMarks((streamOptions as Record<string, unknown>).context);
   }
 }
-
-/**
- * Execution options only server code may set. Processors in a call replace the agent's own,
- * so a body with `inputProcessors: []` would turn its guardrails off.
- */
-const SERVER_ONLY_EXECUTION_OPTIONS = [
-  'tools',
-  'actor',
-  'scopes',
-  'inputProcessors',
-  'outputProcessors',
-  'errorProcessors',
-];
 
 function normalizePublicExecutionOptions(
   options: Record<string, unknown> | undefined,

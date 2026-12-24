@@ -86,6 +86,19 @@ export function sanitizeBody(body: Record<string, unknown>, disallowedKeys: stri
   }
 }
 
+/**
+ * Execution options only server code may set. Processors in a call replace the agent's own,
+ * so a body with `inputProcessors: []` would turn its guardrails off.
+ */
+export const SERVER_ONLY_EXECUTION_OPTIONS = [
+  'tools',
+  'actor',
+  'scopes',
+  'inputProcessors',
+  'outputProcessors',
+  'errorProcessors',
+];
+
 const CREDENTIAL_HEADER_NAMES = new Set([
   'authorization',
   'proxy-authorization',
