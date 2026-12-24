@@ -251,7 +251,11 @@ describe('a message that arrives while a reply is being saved', () => {
     await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
   });
 
-  it('a signal that must not wake the thread is saved and starts no turn', async () => {
+  it.each([
+    ['the thread', () => thread],
+    ['the thread and the reply', (runId: string) => ({ ...thread, runId })],
+    ['the reply', (runId: string) => ({ runId })],
+  ])('a signal to %s that must not wake it is saved and starts no turn', async (_to, target) => {
     const save = gate();
     let saving = false;
     const { model, prompts } = replyingModel();
@@ -268,7 +272,7 @@ describe('a message that arrives while a reply is being saved', () => {
 
     const sent = agent.sendSignal(
       { type: 'user-message', contents: 'note for later' },
-      { ...thread, ifIdle: { behavior: 'persist' } },
+      { ...target(first.runId), ifIdle: { behavior: 'persist' } },
     );
     expect(await sent.accepted).toEqual({ action: 'persist' });
     await sent.persisted;

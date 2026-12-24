@@ -11987,13 +11987,7 @@ export class AgentThreadStreamRuntime {
     let remoteCrossAgent = false;
     if (target.resourceId && target.threadId) {
       key = this.#threadKey(target.resourceId, target.threadId);
-      let activeRunId = state.activeThreadRunIds.get(key);
-
-      // The model is done, so a signal the run takes now starts a new turn. One that must not do that finds an idle
-      // thread instead.
-      const mayWake = idleBehavior === 'wake';
-      if (activeRunId && !mayWake && this.#isSavingReply(state, activeRunId)) activeRunId = undefined;
-
+      const activeRunId = state.activeThreadRunIds.get(key);
       activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
       if (activeRecord && !this.#isThreadBlockingRun(state, activeRecord)) {
         // A storage-backed run of this agent that finished here before this runtime handled its end. Usually it
@@ -12044,6 +12038,14 @@ export class AgentThreadStreamRuntime {
     const threadId = target.threadId ?? activeRecord?.threadId;
     if (!resourceId || !threadId) {
       throw new Error('No active agent run found for signal target');
+    }
+
+    // The model is done, so a signal the run takes now starts a new turn. One that must not do that finds an idle
+    // thread instead.
+    const mayWake = idleBehavior === 'wake';
+    if (runId && !mayWake && this.#isSavingReply(state, runId)) {
+      runId = undefined;
+      activeRecord = undefined;
     }
 
     const isActiveTarget = Boolean(
