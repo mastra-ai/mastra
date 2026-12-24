@@ -1143,7 +1143,8 @@ export class Mastra<
   #fallbackWrappers = new WeakMap<IMastraLogger, DualLogger>();
   #loggerExplicit = false;
   #workflows: TWorkflows;
-  #harnesses: Record<string, Harness<any>> = {};
+  // No prototype, so inherited names such as `toString` don't resolve and `__proto__` is an ordinary key.
+  #harnesses: Record<string, Harness<any>> = Object.create(null);
   #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
   #observability: ObservabilityEntrypoint;
@@ -3119,7 +3120,7 @@ export class Mastra<
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
     if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
-    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
+    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.getAgentController(id);
   }
 
   /**
