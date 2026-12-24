@@ -146,6 +146,14 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
       description: 'Optional instructions describing how to use the server and its features.',
     },
     {
+      name: 'subscriptions',
+      type: 'boolean',
+      isOptional: true,
+      defaultValue: 'true',
+      description:
+        'Whether clients can subscribe to list-changed and resource-updated notifications. Set to `false` when a gateway or serverless host ends long-lived streams. See [Notification delivery](#notification-delivery).',
+    },
+    {
       name: 'mapAuthInfoToUser',
       type: '({ authInfo, extra, requestContext }) => unknown | null | undefined | Promise<unknown | null | undefined>',
       isOptional: true,
@@ -1265,6 +1273,20 @@ Mastra storage saves the links with the spans. The OpenTelemetry exporter, [`Ote
 ## Notification delivery
 
 Request-scoped notifications (`context.mcp.log()`, `context.mcp.progress()`) stream inside the request that triggered them, so they reach exactly the caller. Notifications that outlive a request (`resources.notifyListChanged()`, `prompts.notifyListChanged()`, `toolActions.notifyListChanged()`, `resources.notifyUpdated()`) are delivered on the `subscriptions/listen` stream each interested client keeps open. `resources.notifyUpdated()` only reaches clients whose stream includes that resource URI. List-changed notifications reach every client listening for that list. Over stdio the connection itself carries the stream.
+
+Subscribed clients hold a `subscriptions/listen` stream open for as long as they are connected. Behind a gateway with a request timeout, set `subscriptions: false` so the server stops offering these notifications. Clients that still ask for them get a stream that ends immediately. Tool calls keep streaming progress and logs.
+
+```typescript
+const server = new MCPServer({
+  id: 'my-server',
+  name: 'My Server',
+  version: '1.0.0',
+  tools: { weatherTool },
+  subscriptions: false,
+})
+```
+
+This doesn't affect [`events/stream`](#push-streams), which only opens when you configure `events`.
 
 ## Examples
 

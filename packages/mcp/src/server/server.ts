@@ -272,6 +272,12 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * on the client's later requests.
    */
   appsRequireClientSupport?: boolean;
+  /**
+   * Set to `false` to stop offering list-changed and resource-updated notifications, so clients don't
+   * hold a `subscriptions/listen` stream open. Tool calls still stream progress and logs.
+   * @default true
+   */
+  subscriptions?: boolean;
   /** Custom JSON Schema validator, for runtimes where the SDK default is unavailable. */
   jsonSchemaValidator?: jsonSchemaValidator;
   cacheHints?: MCPServerCacheHints;
@@ -448,6 +454,7 @@ export class MCPServer extends MCPServerBase {
   private readonly skillsConfig?: MCPServerSkills;
   /** 2025-era instances serving a request that carries an apps session id (see `withAppsSession`). */
   private readonly legacyAppClients = new WeakSet<Server>();
+  private readonly subscriptions: boolean;
   private readonly jsonSchemaValidator?: jsonSchemaValidator;
   private readonly cacheHints?: MCPServerCacheHints;
   private readonly mapAuthInfoToUser?: MCPAuthInfoToUserMapper;
@@ -477,6 +484,7 @@ export class MCPServer extends MCPServerBase {
 
   constructor(config: MCPServerConfig) {
     super(config);
+    this.subscriptions = config.subscriptions ?? true;
     this.jsonSchemaValidator = config.jsonSchemaValidator;
     this.cacheHints = config.cacheHints;
     this.mapAuthInfoToUser = config.mapAuthInfoToUser;
@@ -873,14 +881,16 @@ export class MCPServer extends MCPServerBase {
   // Protocol instance
 
   private capabilities(): ServerCapabilities {
+    // The SDK ends a `subscriptions/listen` stream at once when none of its filters are advertised.
+    const listChanged = this.subscriptions ? { listChanged: true } : {};
     const capabilities: ServerCapabilities = {
-      tools: { listChanged: true },
+      tools: listChanged,
       // Static declaration required by the 2026-07-28 logging utility; delivery
       // itself is gated per request by the caller's `_meta` log-level opt-in.
       logging: {},
     };
     if (this.resourceOptions || this.skillsConfig || this.appResourceList.length > 0) {
-      capabilities.resources = { subscribe: true, listChanged: true };
+      capabilities.resources = this.subscriptions ? { subscribe: true, ...listChanged } : {};
     }
     if (this.skillsConfig) {
       capabilities.extensions = {
@@ -888,7 +898,7 @@ export class MCPServer extends MCPServerBase {
         [SKILLS_EXTENSION_ID]: { directoryRead: servesDirectories(this.skillsConfig) },
       };
     }
-    if (this.promptOptions) capabilities.prompts = { listChanged: true };
+    if (this.promptOptions) capabilities.prompts = listChanged;
     if (this.promptOptions?.complete || this.resourceOptions?.complete) capabilities.completions = {};
     if (this.appResourceList.length > 0 || this.hasUiMetadata()) {
       capabilities.extensions = { ...capabilities.extensions, [UI_EXTENSION_ID]: {} };
