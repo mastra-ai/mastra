@@ -1,7 +1,7 @@
 import { TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS } from '@internal/core/knowledge-compat';
 import type { KnowledgePropertySchema } from '@mastra/core/storage';
 
-import type { DbClient, TxClient } from '../../client';
+import type { DbClient } from '../../client';
 import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 const table = (schemaName?: string) => `${schemaName ? `"${schemaName}".` : ''}"${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}"`;
@@ -19,7 +19,7 @@ export function pgKnowledgeSchemaDefinitionsDDL(schemaName?: string): string {
 /** Rows are only added, never changed. The table may be missing: startup doesn't add it to an existing database. */
 export class PgKnowledgeSchemaDefinitions {
   constructor(
-    private readonly client: DbClient | TxClient,
+    private readonly client: DbClient,
     private readonly schemaName?: string,
   ) {}
 
@@ -37,9 +37,12 @@ export class PgKnowledgeSchemaDefinitions {
 
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
     if (!(await this.#usable())) return false;
-    await this.client.query(
-      `INSERT INTO ${table(this.schemaName)} ("name", "fingerprint", "definition") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-      [input.name, input.fingerprint, JSON.stringify(input.definition)],
+    // Inside a caller's transaction this is a savepoint, so a failure undoes only this insert.
+    await this.client.tx(tx =>
+      tx.query(
+        `INSERT INTO ${table(this.schemaName)} ("name", "fingerprint", "definition") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        [input.name, input.fingerprint, JSON.stringify(input.definition)],
+      ),
     );
     return true;
   }
