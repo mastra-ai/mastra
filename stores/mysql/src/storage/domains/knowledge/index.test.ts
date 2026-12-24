@@ -7,6 +7,7 @@ import {
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
+import { ConsoleLogger } from '@mastra/core/logger';
 import { KnowledgeConflictError } from '@mastra/core/storage';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
@@ -39,6 +40,35 @@ function afterSnapshot(count: number, resume: () => Promise<unknown>) {
     });
   }
 }
+
+it('warns why creating definition storage failed', async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  await pool.query('DROP TABLE mastra_knowledge_schema_definitions');
+  const connection = await pool.getConnection();
+  const query = connection.query.bind(connection);
+  const acquire = vi.spyOn(pool, 'getConnection').mockResolvedValueOnce(
+    new Proxy(connection, {
+      get(target, key) {
+        if (key !== 'query') return Reflect.get(target, key);
+        return (sql: string, values?: unknown[]) => {
+          if (/^CREATE TABLE.*mastra_knowledge_schema_definitions/.test(sql))
+            throw new Error('Disk full at mysql://app:private@example.org/db');
+          return query(sql, values);
+        };
+      },
+    }),
+  );
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Disk full'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('example.org');
+  } finally {
+    warn.mockRestore();
+    acquire.mockRestore();
+  }
+});
 
 createKnowledgeSchemaDefinitionTests(createStore, () => pool.query('DROP TABLE mastra_knowledge_schema_definitions'));
 

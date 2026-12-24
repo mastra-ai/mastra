@@ -5,8 +5,9 @@ import {
   createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
-import { MongoClient } from 'mongodb';
-import { afterAll, vi } from 'vitest';
+import { ConsoleLogger } from '@mastra/core/logger';
+import { Collection, MongoClient } from 'mongodb';
+import { afterAll, expect, it, vi } from 'vitest';
 
 import { KnowledgeMongoDB } from './index';
 
@@ -20,6 +21,25 @@ const uri =
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
+
+it('warns why creating definition storage failed', async () => {
+  const dbName = 'knowledge_contract_test';
+  const store = new KnowledgeMongoDB({ uri, dbName });
+  await store.dangerouslyReset();
+  await client.db(dbName).dropCollection('mastra_knowledge_schema_definitions');
+  const index = vi
+    .spyOn(Collection.prototype, 'createIndex')
+    .mockRejectedValueOnce(new Error('Disk full at mongodb://app:private@example.org/db'));
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Disk full'));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('example.org');
+  } finally {
+    index.mockRestore();
+    warn.mockRestore();
+  }
+});
 
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),

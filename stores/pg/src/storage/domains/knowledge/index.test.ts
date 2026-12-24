@@ -389,6 +389,25 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+it('warns why creating definition storage failed', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS (value text)`);
+    await store.init();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*already exists/i),
+    );
+  } finally {
+    warn.mockRestore();
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
@@ -440,6 +459,7 @@ it('saves definitions only when the connected role can use the table another rol
         warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
       ).toHaveLength(1);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('getSchemaDefinitionsExportDDL'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no CREATE'));
     } finally {
       warn.mockRestore();
     }

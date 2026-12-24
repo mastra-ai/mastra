@@ -69,6 +69,24 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+it('warns why creating definition storage failed', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  const store = new KnowledgeLibSQL({ client });
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    await client.execute('CREATE INDEX mastra_knowledge_schema_definitions ON mastra_knowledge_pages(id)');
+    await store.init();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*index/i),
+    );
+  } finally {
+    warn.mockRestore();
+    client.close();
+  }
+});
+
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }),
   () => createClient({ url: 'file::memory:?cache=shared' }).execute('DROP TABLE mastra_knowledge_schema_definitions'),
