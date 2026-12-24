@@ -27,6 +27,8 @@ export type TimeSignalProviderOptions = {
    * With `align` (the default) a number must be whole minutes that divide a day. Defaults to 15 minutes.
    */
   interval?: 'minute' | 'hour' | 'day' | number;
+  /** Start time in Unix milliseconds used by an elapsed-time formatter. A change starts a fresh snapshot. */
+  timeOrigin?: number;
   /** IANA time zone, e.g. `'America/Los_Angeles'`. Defaults to the host's time zone. */
   timeZone?: string;
   /**
@@ -139,7 +141,7 @@ function localClock(date: Date, timeZone: string): { date: string; msOfDay: numb
   };
 }
 
-type ShownTime = { iso?: unknown; timeZones?: unknown; cacheKey?: unknown };
+type ShownTime = { timeOrigin?: unknown; iso?: unknown; timeZones?: unknown; cacheKey?: unknown };
 
 /** The row the model last saw (the latest delta, or else the snapshot): its time, zones and key. */
 function lastShown(args: ComputeStateSignalArgs): ShownTime | undefined {
@@ -147,7 +149,7 @@ function lastShown(args: ComputeStateSignalArgs): ShownTime | undefined {
   if (!shown) return undefined;
   const value = shown.metadata?.value as ShownTime | undefined;
   const state = shown.metadata?.state as ShownTime | undefined;
-  return { iso: value?.iso, timeZones: value?.timeZones, cacheKey: state?.cacheKey };
+  return { timeOrigin: value?.timeOrigin, iso: value?.iso, timeZones: value?.timeZones, cacheKey: state?.cacheKey };
 }
 
 /**
@@ -197,6 +199,7 @@ class TimeStateProcessor {
   // The runner reads this lane's rows under `stateId`; it must match the emitted lane id.
   readonly stateId = TIME_TAG;
 
+  readonly #timeOrigin?: number;
   readonly #intervalMs: number;
   readonly timeZones: readonly string[];
   readonly #locale: string;
@@ -211,6 +214,7 @@ class TimeStateProcessor {
   constructor(options: Omit<TimeSignalProviderOptions, 'timeZone' | 'timeZones'>, timeZones: readonly string[]) {
     this.#messageZoneLimit = resolveMessageZoneLimit(options.messageTimeZones);
     this.#configured = new Set(timeZones.map(resolveTimeZone));
+    this.#timeOrigin = options.timeOrigin;
     this.#align = options.align ?? true;
     this.#intervalMs = resolveInterval(options.interval, this.#align);
     this.timeZones = timeZones;
@@ -282,23 +286,31 @@ class TimeStateProcessor {
     const shownZones = shown?.timeZones;
     const inWindow =
       typeof shown?.iso === 'string' &&
+      shown.timeOrigin === this.#timeOrigin &&
       Array.isArray(shownZones) &&
       shownZones.length === zones.length &&
       shownZones.every((zone, i) => zone === zones[i]);
+    // A new origin needs a distinct key even in the same clock bucket, or the runner drops the snapshot.
+    const prefix = this.#timeOrigin === undefined ? 'time:' : `time:${this.#timeOrigin}:`;
     let cacheKey: string;
 
     if (this.#align) {
       // The lane moves on when any zone enters a new bucket. The key names the zones, since the
       // runner drops a row whose key repeats, and another zone list can share these buckets.
-      cacheKey = `time:${zones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
+      cacheKey = `${prefix}${zones.map(timeZone => `${timeZone}=${this.#bucket(now, timeZone)}`).join('|')}`;
       if (inWindow && shown.cacheKey === cacheKey) return;
     } else {
       const last = inWindow ? Date.parse(shown.iso as string) : NaN;
       if (inWindow && now.getTime() - last < this.#intervalMs) return;
-      cacheKey = `time:${zones.join('|')}@${now.toISOString()}`;
+      cacheKey = `${prefix}${zones.join('|')}@${now.toISOString()}`;
     }
 
-    const value = { iso: now.toISOString(), timeZones: zones, interval: this.#intervalMs };
+    const value = {
+      iso: now.toISOString(),
+      timeZones: zones,
+      interval: this.#intervalMs,
+      ...(this.#timeOrigin !== undefined && { timeOrigin: this.#timeOrigin }),
+    };
     const line = (timeZone: string, format: TimeSignalFormatter) =>
       `${timeZone}: ${format(now, { timeZone, locale: this.#locale })}`;
     if (!inWindow) {

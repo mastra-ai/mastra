@@ -141,6 +141,13 @@ Set the zone in one place. When `attributes` has a value, the provider ignores `
         'Overrides the text the model sees. By default the text matches the interval: the date for `day`, the date and hour for whole-hour intervals, and the date and time to the minute otherwise, each with the zone name. Deltas then show only the time of day, or the full date after it rolls over. With an override, every delta repeats the full override text.',
     },
     {
+      name: 'timeOrigin',
+      type: 'number',
+      isOptional: true,
+      description:
+        'For elapsed time, pass the same start time in Unix milliseconds that your format function subtracts from the current time. Changing it adds a fresh snapshot on the next step, even within the same interval. It does not change the date passed to format.',
+    },
+    {
       name: 'messageTimeZones',
       type: 'boolean | { max?: number }',
       isOptional: true,
