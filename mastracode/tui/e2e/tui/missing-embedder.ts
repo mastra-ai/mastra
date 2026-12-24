@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
+import { closeDefaultFastembedWorker } from '@mastra/code-sdk/agents/fastembed-subprocess';
 import { expect } from 'vitest';
 import { installOpenAIFetchCapture } from './openai-fetch-capture.js';
 import type { McE2ePrepareContext, McE2eInProcessApp, McE2eScenario } from './types.js';
@@ -18,6 +19,8 @@ const NOTICE_LINE = `Warning: ${NOTICE_TEXT}`;
 
 /** Makes `@mastra/fastembed` unresolvable in this process, as if it were not installed. */
 function blockFastembed(): () => void {
+  // An earlier scenario in this process may have started the shared worker, which already loaded the package.
+  closeDefaultFastembedWorker();
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === '@mastra/fastembed' || specifier.startsWith('@mastra/fastembed/')) {

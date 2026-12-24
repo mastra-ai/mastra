@@ -7841,6 +7841,7 @@ export type GetWorkflowsWorkflowIdRuns_PathParams = GetWorkflowsWorkflowId_PathP
 
 export type GetWorkflowsWorkflowIdRuns_QueryParams = {
   page?: number | undefined;
+  /** Runs per page, up to 100. Defaults to 100. */
   perPage?: number | undefined;
   offset?: number | undefined;
   limit?: number | undefined;
@@ -15669,7 +15670,7 @@ export interface GetWorkspacesWorkspaceIdSkillsShSearch_RouteContract {
 export type GetWorkspacesWorkspaceIdSkillsShPopular_PathParams = GetWorkspacesWorkspaceId_PathParams;
 
 export type GetWorkspacesWorkspaceIdSkillsShPopular_QueryParams = {
-  /** Maximum number of results */
+  /** Maximum number of results (1-200) */
   limit?: number | undefined;
   /** Offset for pagination */
   offset?: number | undefined;
@@ -23497,7 +23498,7 @@ export type GetEditorBuilderRegistriesRegistryIdPopular_PathParams =
 export type GetEditorBuilderRegistriesRegistryIdPopular_QueryParams = {
   /** Maximum number of results (1-100) */
   limit?: number | undefined;
-  /** Offset for pagination (must be a multiple of `limit`) */
+  /** Offset for pagination */
   offset?: number | undefined;
 };
 

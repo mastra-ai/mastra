@@ -46,6 +46,11 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
+  /**
+   * `applyPageWrites` saves the page record a write carries. Adapters from before it don't report it,
+   * and would drop the record, so core saves typed pages one at a time on them.
+   */
+  supportsBatchedPageRecords?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
@@ -617,10 +622,10 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   /**
    * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
    * without that importer still resolves them. A new name or a safe change (new types, labels,
-   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
-   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
-   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
-   * without sequences. Returns the names written.
+   * descriptions, new optional properties) is saved without reading saved records; any other change
+   * refuses the whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved
+   * schemas, types and optional properties the importer no longer declares stay. Refuses with
+   * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
    *
    * @experimental
    */
@@ -777,6 +782,17 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * Of these pages, the ones nobody but `author` has written since `author` created them, or since
+   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing, with one
+   * exception: someone else removing a note whose id starts with `knowledge-import-original:`. That
+   * note said whose text the page holds. A page whose history doesn't show where that started is left
+   * out. Order edits as they were saved, not by their timestamps: one that waited for the page's lock
+   * can carry the earlier time.
+   *
+   * @experimental
+   */
+  getPagesWrittenOnlyBy?(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]>;
   /**
    * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
    * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than

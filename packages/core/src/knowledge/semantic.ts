@@ -295,6 +295,8 @@ export class KnowledgeSemanticIndex {
       size: size && size > 0 ? Math.min(size, 100) : 1,
       bytes: Number.isFinite(bytes) ? bytes : Infinity,
       tokens: Number.isFinite(tokens) ? tokens : Infinity,
+      // Providers disagree on the total for one request, so stay low unless the model states its own.
+      callTokens: Number.isFinite(tokens) ? tokens : 8192,
     };
   }
 
@@ -428,9 +430,7 @@ export class KnowledgeSemanticIndex {
         const cost = estimateTokenCount(text);
         if (
           pending.length &&
-          (pending.length >= limits.size ||
-            bytes + length > limits.bytes ||
-            tokens + cost > Math.min(8192, limits.tokens))
+          (pending.length >= limits.size || bytes + length > limits.bytes || tokens + cost > limits.callTokens)
         )
           await flush();
         if (doc.failed) break;

@@ -176,7 +176,10 @@ export type KnowledgeImporterState = Record<string, string>;
 
 /** Why the sink refused one op. The rest of the flush still commits. */
 export type KnowledgeImportRefusalReason =
-  /** Another page took the item's path at the same moment, or the page found there changed before it was locked. */
+  /**
+   * Another page took the item's path at the same moment, or the page found there changed before it was
+   * locked. With `field: 'body'`, someone else wrote the page found there and its body is too long to keep in a note.
+   */
   | 'occupied'
   /** The item's page or the pages on the way to it changed while the flush waited, or Knowledge refused the write (a move too large, for example). */
   | 'conflict'
