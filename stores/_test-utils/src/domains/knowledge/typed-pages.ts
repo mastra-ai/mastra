@@ -159,6 +159,27 @@ export function createKnowledgeTypedPageTests(
       });
     });
 
+    it('tells apart property texts that differ only in how an odd character is written', async () => {
+      const { store, parentId } = await setup();
+      const read = { addresses: ['docs:books'], prefixes: [], children: [] };
+      // Stores may stand in for a character their JSON parser refuses, so each stand-in is here as real text too.
+      const notes = ['\u0000', '\\u0000', '\uf8ff0000', '\uf8fff8ff0000', '\u00010000', '\u000100010000', '\\u00010000']
+        .concat(['\ud800', '\\ud800', '\uf8ffd800', '\u0001d800', '\uf8ff', '\uf8fff8ff', '\u0001', '\u00010001'])
+        .map(text => `a${text}b`)
+        .concat(['C:\\udb12x', 'C:\\\udb12x', 'C:\udb12x', 'C:\uf8ffdb12x', 'C:\\\uf8ffdb12x', 'C:\u0001db12x']);
+      const ids = new Map<string, string>();
+      for (const note of notes) {
+        const record = { properties: { note } };
+        const page = await store.createPage({ parentId, name: 'Odd', body: 'needle', provenance, record });
+        ids.set(note, page.id);
+      }
+      for (const [note, id] of ids) {
+        const input = { read, properties: { note } };
+        expect((await store.listPages(input)).pages.map(page => page.id)).toEqual([id]);
+        expect((await store.searchPages({ ...input, query: 'needle' })).map(hit => hit.page.id)).toEqual([id]);
+      }
+    });
+
     it('filters readable pages and their notes by exact properties before ranking and pagination', async () => {
       const { store, parentId } = await setup();
       const properties = { status: 'open', threadId: 't1', 'a.b': false, due: null };

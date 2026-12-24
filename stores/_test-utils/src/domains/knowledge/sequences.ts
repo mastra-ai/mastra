@@ -497,7 +497,11 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       ['half of a surrogate pair', '\ud800'],
     ])('searches items for a property holding %s', async (_, odd) => {
       const { sequences, item } = await setup();
-      await item('plain', 1, { body: 'release', properties: { note: 'ab' } });
+      const code = JSON.stringify(odd).slice(3, -1);
+      // The last two are how a store might write the character it can't hold.
+      for (const text of ['', '\ufffd', `\uf8ff${code}`, `\u0001${code}`]) {
+        await item(`plain-${text}`, 1, { body: 'release', properties: { note: `a${text}b` } });
+      }
       const input = { query: 'release', read: acme, properties: { note: `a${odd}b` }, limit: 2 };
       expect(await sequences.searchItems(input)).toEqual([]);
     });
