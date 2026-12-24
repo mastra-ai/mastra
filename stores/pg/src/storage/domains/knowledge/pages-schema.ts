@@ -1,4 +1,5 @@
 import {
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   inspectKnowledgePagesSchema,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
@@ -72,8 +73,7 @@ async function setupPages(
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
     const existing = await pgKnowledgeSnapshot(tx, schemaName);
     const statements = pgKnowledgePagesDDL(schemaName, !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links));
-    // An existing database gets this table only from `createSchemaDefinitionStorage`.
-    if (!existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages)) {
+    if (!existing.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
       statements.push(pgKnowledgeSchemaDefinitionsDDL(schemaName));
     }
     for (const statement of await missingStatements(tx, schemaName, statements)) await ddl(statement);

@@ -18,6 +18,6 @@ propertySchemas: {
 }
 ```
 
-Importers can declare a new `revision` too. Before this, the run failed. In a database created by an earlier version, run `createSchemaDefinitionStorage()` on the Knowledge store once first. For schemas in your Knowledge config, then save at least one page with each current definition before you change its revision.
+Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
 
 If a change under the same `revision` can leave existing pages invalid, such as a new required property, Knowledge now logs a warning that names it. Stores have a new experimental `listSchemaDefinitions({ name })` method.

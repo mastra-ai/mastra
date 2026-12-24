@@ -185,8 +185,7 @@ export class KnowledgeSchemaRuntime {
       const fingerprint = knowledgeSchemaFingerprint(definition);
       const key = `${name}\0${fingerprint}`;
       if (saved.has(key)) continue;
-      // Not remembered when the database has no storage for them: it can be added at any moment.
-      if (!(await storage.saveSchemaDefinition({ name, fingerprint, definition }))) return;
+      await storage.saveSchemaDefinition({ name, fingerprint, definition });
       saved.add(key);
     }
   }

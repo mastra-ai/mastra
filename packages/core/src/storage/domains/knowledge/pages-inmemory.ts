@@ -194,10 +194,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     name: string;
     fingerprint: string;
     definition: KnowledgePropertySchema;
-  }): Promise<boolean> {
+  }): Promise<void> {
     const key = JSON.stringify([input.name, input.fingerprint]);
     if (!this.#definitions.has(key)) this.#definitions.set(key, structuredClone(input.definition));
-    return true;
   }
 
   async getSchemaDefinition(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {

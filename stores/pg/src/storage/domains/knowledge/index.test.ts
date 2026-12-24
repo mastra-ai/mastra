@@ -26,8 +26,8 @@ import {
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
-import { MastraCompositeStore, parseKnowledgeSequenceTime } from '@mastra/core/storage';
-import type { KnowledgeStorage } from '@mastra/core/storage';
+import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import type { KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -236,20 +236,21 @@ describe('KnowledgePG storage isolation', () => {
     }
   });
 
-  it('exports the schema definitions table on its own, because only new databases get it at startup', async () => {
+  it('exports schema definitions both with all tables and on their own', async () => {
     const schemaName = `knowledge_definitions_export_${process.pid}`;
     await pool.query(`CREATE SCHEMA "${schemaName}"`);
     try {
       const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
-      expect(ddl).not.toContain('mastra_knowledge_schema_definitions');
+      expect(ddl).toContain('mastra_knowledge_schema_definitions');
       await pool.query(ddl);
       const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
       const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
-      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(false);
+      await knowledge.saveSchemaDefinition!(saved);
+      await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
       for (let run = 0; run < 2; run++)
         await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
-      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
+      await knowledge.saveSchemaDefinition!(saved);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -392,58 +393,20 @@ createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
 );
-it('saves definitions only when the connected role can use the table another role added', async () => {
-  const schemaName = `definitions_role_${randomUUID().slice(0, 8)}`;
-  const definitions = `"${schemaName}".mastra_knowledge_schema_definitions`;
-  await pool.query(`CREATE ROLE "${schemaName}" LOGIN PASSWORD 'definitions'`);
-  const url = new URL(connectionString);
-  url.username = schemaName;
-  url.password = 'definitions';
-  const appPool = new Pool({ connectionString: url.toString(), max: 2 });
+it('propagates the database error if definition storage cannot be created', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
   try {
-    await pool.query(`CREATE SCHEMA "${schemaName}" AUTHORIZATION "${schemaName}"`);
-    const open = async () => {
-      const store = new KnowledgePG({ pool: appPool, schemaName });
-      await store.init();
-      return store;
-    };
-    const save = async (store: KnowledgePG, path: string) => {
-      const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
-      const knowledge = new Knowledge({
-        storage: new MastraCompositeStore({ id: 'definitions-role', domains: { knowledge: store } }),
-        scopes: { 'docs:$id': {} },
-        propertySchemas: { books },
-      });
-      const { page } = await knowledge.upsertPage({
-        scope: 'docs:acme',
-        path,
-        name: path,
-        schema: 'books',
-        type: 'book',
-        properties: {},
-      });
-      const { name, fingerprint } = page.schemaBinding!;
-      return store.getSchemaDefinition({ name, fingerprint });
-    };
-    await open();
-    await pool.query(`DROP TABLE ${definitions}`);
-    await new KnowledgePG({ pool, schemaName }).createSchemaDefinitionStorage();
-
-    const refused = await open();
-    expect(await save(refused, 'one')).toBeNull();
-    await refused.dangerouslyClearAll();
-
-    await pool.query(`GRANT SELECT, INSERT, DELETE ON ${definitions} TO "${schemaName}"`);
-    const granted = await open();
-    expect(await save(granted, 'two')).not.toBeNull();
-    await granted.dangerouslyClearAll();
-    expect((await pool.query(`SELECT 1 FROM ${definitions}`)).rows).toEqual([]);
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
+    await expect(store.init()).rejects.toThrow(/already exists/i);
   } finally {
-    await appPool.end();
-    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-    await pool.query(`DROP ROLE "${schemaName}"`);
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
   }
 });
+
 it('commits the other writes when a caller catches a failed definition save', async () => {
   const schemaName = `definitions_failure_${randomUUID().slice(0, 8)}`;
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
@@ -466,7 +429,7 @@ it('commits the other writes when a caller catches a failed definition save', as
       await expect(tx.saveSchemaDefinition!({ name: 'bad', fingerprint: 'f1', definition: {} })).rejects.toThrow(
         /refuse_bad/,
       );
-      expect(await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} })).toBe(true);
+      await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} });
       return [before, await create(tx, 'after')];
     });
     for (const page of pages) expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });

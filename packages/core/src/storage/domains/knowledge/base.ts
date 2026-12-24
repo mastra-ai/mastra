@@ -630,7 +630,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * without that importer still resolves them. A new name or a safe change (new types, labels,
    * descriptions, new optional properties) is saved without reading saved records. A new `revision`
    * can change anything: the definition it replaces is kept with {@link saveSchemaDefinition} first,
-   * and the save is refused on a database without storage for it. Going back to a revision used before
+   * and the save is refused on a store without storage for it. Going back to a revision used before
    * keeps that revision's definitions, and refuses a shape they can't take. Any other change refuses the whole
    * save with `KnowledgeSequenceSchemaInvalidError`, leaving the saved schemas as they are. Saved
    * schemas, types and optional properties the importer no longer declares stay. Refuses with
@@ -680,12 +680,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       // Kept before the schemas change, then planned again: another run may have saved in between.
       for (const [key, definition] of replaced) {
         // A store that can't list definitions couldn't find the ones earlier pages follow.
-        if (!this.listSchemaDefinitions || !(await this.saveSchemaDefinition?.(definition))) {
+        if (!this.listSchemaDefinitions || !this.saveSchemaDefinition) {
           throw new KnowledgeSequenceSchemaInvalidError(
             `propertySchemas.${definition.name}`,
-            'can only change its revision in a database that stores schema definitions; run createSchemaDefinitionStorage() on the Knowledge store once.',
+            'can only change its revision in a database that stores schema definitions.',
           );
         }
+        await this.saveSchemaDefinition(definition);
         const stored = await this.listSchemaDefinitions({ name: definition.name });
         kept.set(
           key,
@@ -699,8 +700,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
    * still leads to the definition it was first saved with after the schema changes. Later edits under
    * the same revision are checked against the current definition. A definition already saved under the
-   * same name and fingerprint stays as it is. Returns false, saving nothing, on a database without
-   * storage for definitions ({@link createSchemaDefinitionStorage}).
+   * same name and fingerprint stays as it is.
    *
    * @experimental
    */
@@ -708,7 +708,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     name: string;
     fingerprint: string;
     definition: KnowledgePropertySchema;
-  }): Promise<boolean>;
+  }): Promise<void>;
 
   /**
    * The definition saved under a name and fingerprint, or null when there is none.
@@ -718,8 +718,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
 
   /**
-   * Every definition saved under a name, in no particular order: one revision can have several. Empty
-   * on a database without storage for definitions.
+   * Every definition saved under a name, in no particular order: one revision can have several.
    *
    * @experimental
    */
@@ -744,14 +743,6 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   replacePageRecord?(input: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage>;
-
-  /**
-   * Adds storage for schema definitions to an existing database. A new database gets it from `init`,
-   * which never adds it to one that already holds Knowledge. Safe to run again.
-   *
-   * @experimental
-   */
-  createSchemaDefinitionStorage?(): Promise<void>;
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
