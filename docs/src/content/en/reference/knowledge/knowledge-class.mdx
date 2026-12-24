@@ -529,6 +529,7 @@ try {
 | - | - | - |
 | `KNOWLEDGE_PAGE_PATH_INVALID` | `upsertPage()`, `removePage()`, `movePage()`, `addNote()`, `knowledge_page` | The path has no keys, is too deep or has a part that can't be a key. |
 | `KNOWLEDGE_PAGE_KEY_INVALID` | `upsertPage()`, `knowledge_page` | The key is empty or contains `/`, `#`, `%` or `\|`. |
+| `KNOWLEDGE_TEXT_INVALID` | `upsertPage()`, `addNote()` | The text contains a NUL character, which PostgreSQL and LibSQL can't save. The message names the field. |
 | `KNOWLEDGE_PAGE_NAME_REQUIRED` | In-memory store page writes, importer writes | The page name is blank. |
 | `KNOWLEDGE_PAGE_STRICT_NOT_ALLOWED` | `upsertPage()` | The input has `strict`, which belongs to the property schema. |
 | `KNOWLEDGE_DECLARED_PAGE_FIXED` | `removePage()`, `movePage()`, `knowledge_page` | The page is a template page declared in config. |

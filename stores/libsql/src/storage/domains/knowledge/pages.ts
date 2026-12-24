@@ -7,6 +7,7 @@ import {
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   createKnowledgeInputErrorClass,
+  knowledgeNulTextProblem,
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
   knowledgePageWritePlacements,
@@ -69,6 +70,19 @@ import type {
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
+
+const refuseNulText = <T extends object>(input: T, fields: readonly (keyof T & string)[]) => {
+  const problem = knowledgeNulTextProblem(input, fields);
+  if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
+};
+const refuseNulWrites = (writes: KnowledgePageWrite[]) => {
+  for (const write of writes) {
+    if (write.op === 'create') refuseNulText(write, ['name', 'description', 'body', 'key']);
+    else if (write.op === 'update') refuseNulText(write, ['name', 'description', 'body']);
+    else if (write.op === 'move') refuseNulText(write, ['key']);
+    else if (write.op === 'add-note') refuseNulText(write, ['text']);
+  }
+};
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 const assertKnowledgePageDescriptionWithinBound = async (description: string | undefined) =>
   (await loadPagesCore()).assertKnowledgePageDescriptionWithinBound(description);
@@ -831,6 +845,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   // Scopes
 
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
+    refuseNulText(input, ['address', 'name', 'description', 'children', 'pages']);
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
@@ -1381,11 +1396,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async createPage(input: CreateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['name', 'description', 'body', 'key']);
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(tx => this.#insertPage(tx, input));
   }
 
   async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['name', 'description', 'body']);
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
@@ -1480,7 +1497,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return { moved: live.length, scopeId: newScopeId };
   }
 
-  movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
+  async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['key']);
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1)
@@ -1810,6 +1828,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
+    refuseNulWrites(writes);
     if (!writes.length) return;
     const core = await loadPagesCore();
     for (const write of writes) {
@@ -2527,6 +2546,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {
+    refuseNulText(input, ['text']);
     await assertKnowledgeNoteTextWithinBound(input.text);
     return this.#transaction(async tx => {
       const page = await this.#livePage(tx, input.pageId);

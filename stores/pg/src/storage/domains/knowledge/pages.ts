@@ -12,6 +12,7 @@ import {
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   createKnowledgeInputErrorClass,
+  knowledgeNulTextProblem,
   knowledgePageKeyProblem,
   compareKnowledgeItemLinkEnds,
   knowledgeItemLinkLimit,
@@ -77,6 +78,19 @@ import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
+
+const refuseNulText = <T extends object>(input: T, fields: readonly (keyof T & string)[]) => {
+  const problem = knowledgeNulTextProblem(input, fields);
+  if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
+};
+const refuseNulWrites = (writes: KnowledgePageWrite[]) => {
+  for (const write of writes) {
+    if (write.op === 'create') refuseNulText(write, ['name', 'description', 'body', 'key']);
+    else if (write.op === 'update') refuseNulText(write, ['name', 'description', 'body']);
+    else if (write.op === 'move') refuseNulText(write, ['key']);
+    else if (write.op === 'add-note') refuseNulText(write, ['text']);
+  }
+};
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
 /** Core's bound checks, loaded lazily by the adapter so an old core fails with a clear message. */
@@ -956,6 +970,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   // Scopes ---------------------------------------------------------------------------------------
 
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
+    refuseNulText(input, ['address', 'name', 'description', 'children', 'pages']);
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
     for (const child of input.children ?? []) bounds.assertKnowledgePageDescriptionWithinBound(child.description);
@@ -1533,6 +1548,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async createPage(input: CreateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['name', 'description', 'body', 'key']);
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
     const core = await loadPagesCore();
@@ -1630,6 +1646,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['name', 'description', 'body']);
     const core = await loadPagesCore();
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
@@ -1680,6 +1697,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['key']);
     const core = await loadPagesCore();
     return this.#tx(async tx => {
       if (input.parentId === input.id) {
@@ -2115,6 +2133,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   async #applyPageWrites(input: { writes: KnowledgePageWrite[] }, looking: boolean, deadlocked = false): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
+    refuseNulWrites(writes);
     if (!writes.length) return;
     const core = await loadPagesCore();
     const bounds = await this.#bounds();
@@ -2880,6 +2899,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {
+    refuseNulText(input, ['text']);
     const bounds = await this.#bounds();
     bounds.assertKnowledgeNoteTextWithinBound(input.text);
     if (input.stampScopeIds.length === 0)

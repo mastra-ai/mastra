@@ -260,14 +260,19 @@ function mayBeUnstorable(value: unknown): boolean {
 
 /**
  * A batch writes only each item's final row, so a mutation PostgreSQL can't store (a NUL in text
- * or JSON, a lone surrogate in JSON) could be replaced before SQL sees it. Casting the fields of each
- * such mutation raises the error a write of it alone would, and the batch rolls back.
+ * or JSON, a lone surrogate in JSON) could be replaced before SQL sees it. Each such mutation is
+ * refused here with its field, or by a cast of its fields, and the batch rolls back.
  */
 async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBatchResult[]): Promise<void> {
   for (const result of results) {
     if (result.status !== 'created' && result.status !== 'updated') continue;
     const { item } = result;
     if (!mayBeUnstorable(item)) continue;
+    const field = unstorableField(item);
+    if (field) {
+      const { KnowledgeSequenceItemInvalidError } = await loadCore();
+      throw new KnowledgeSequenceItemInvalidError(field, unstorableProblem(field));
+    }
     const text = [item.externalId, item.type, item.title, item.body, item.writtenBy, item.placementIdentity].join('');
     await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
       text,
@@ -279,6 +284,9 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
 
 /** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
 export const bindable = (value: string) => !value.includes('\u0000');
+
+const unstorableProblem = (field: string) =>
+  `A sequence item's ${field} contains a NUL character or a lone surrogate PostgreSQL cannot store.`;
 
 function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
   for (const [field, value] of Object.entries({
@@ -928,10 +936,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
             if (!field) continue;
             refused.set(accepted[index]!, {
               status: 'refused',
-              error: new KnowledgeSequenceItemInvalidError(
-                field,
-                `A sequence item's ${field} contains a NUL character or a lone surrogate PostgreSQL cannot store.`,
-              ),
+              error: new KnowledgeSequenceItemInvalidError(field, unstorableProblem(field)),
             });
             accepted.splice(index, 1);
             rejected = true;

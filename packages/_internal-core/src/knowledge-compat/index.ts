@@ -504,6 +504,25 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
 }
 
 /**
+ * Why a database whose text columns can't hold a NUL character refuses `input`, naming the first of
+ * `fields` with one, nested values included. PostgreSQL fails such a write without naming the field;
+ * SQLite saves it and reads it back without what follows the NUL.
+ */
+export function knowledgeNulTextProblem<T extends object>(
+  input: T,
+  fields: readonly (keyof T & string)[],
+): string | undefined {
+  const holdsNul = (value: unknown): boolean =>
+    typeof value === 'string'
+      ? value.includes('\u0000')
+      : typeof value === 'object' && value !== null && Object.values(value).some(holdsNul);
+  const field = fields.find(field => holdsNul(input[field]));
+  return (
+    field && `Knowledge ${field} contains a NUL character, which this database can't save. Remove it and save again.`
+  );
+}
+
+/**
  * The error class for refused Knowledge input: `id` is stable, `message` is for the calling tool.
  * The serialized forms carry the id in place of the message, which can quote references and submitted
  * text. Takes the caller's `MastraError`, so an adapter that bundles this module still throws errors
