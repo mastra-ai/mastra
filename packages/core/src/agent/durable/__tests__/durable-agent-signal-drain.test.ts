@@ -21,8 +21,9 @@ import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
-import type { ProcessOutputResultArgs } from '../../../processors';
+import type { Processor, ProcessOutputResultArgs } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
+import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import type { CreatedAgentSignal } from '../../signals';
 import { createSignal } from '../../signals';
@@ -579,6 +580,81 @@ describe('EventedAgent inter-iteration signal drain', () => {
     } finally {
       await mastra.stopWorkers();
       await pubsub.close();
+    }
+  });
+});
+
+describe('a read-only run beside a reply on the same thread', () => {
+  it('gets a signal its processor sends after the step that created it', async () => {
+    let finishReply!: () => void;
+    const replyHeld = new Promise<void>(resolve => (finishReply = resolve));
+    const toolModel = makeToolThenStopModel();
+    const textModel = makeSimpleTextModel();
+    const summaryPrompts: string[] = [];
+    const model = new MockLanguageModelV2({
+      doStream: async options => {
+        const prompt = JSON.stringify(options.prompt);
+        if (!prompt.includes('Summarize')) {
+          await replyHeld;
+          return textModel.doStream(options);
+        }
+        summaryPrompts.push(prompt);
+        return toolModel.doStream(options);
+      },
+    });
+
+    let sendLater: Parameters<NonNullable<Processor['processOutputStep']>>[0]['sendSignal'];
+    const storage = new InMemoryStore();
+    const support = new Agent({
+      id: 'support',
+      name: 'support',
+      instructions: 'Help the customer.',
+      model: model as LanguageModelV2,
+      memory: new MockMemory({ storage }),
+      tools: {
+        myTool: createTool({
+          id: 'myTool',
+          description: 'Runs after the step that called it.',
+          inputSchema: z.object({ x: z.number() }),
+          execute: async () => {
+            await sendLater!({ type: 'user', contents: 'mention the refund' });
+            return 'ok';
+          },
+        }),
+      },
+      outputProcessors: [
+        {
+          id: 'keeps-send-signal',
+          processOutputStep: async ({ messages, sendSignal }) => {
+            sendLater ??= sendSignal;
+            return messages;
+          },
+        },
+      ],
+      durable: { executionEngine: 'default' },
+    });
+    const mastra = new Mastra({ agents: { support }, storage, logger: false });
+    const agent = mastra.getAgent('support');
+    const memory = { thread: 'thread-1', resource: 'user-1' };
+    try {
+      const reply = await agent.stream('first question', { memory });
+      const replyDone = reply.consumeStream();
+      await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+
+      const summary = await agent.stream('Summarize', {
+        memory: { ...memory, options: { readOnly: true } },
+        maxSteps: 3,
+      });
+      await summary.consumeStream();
+
+      expect(summaryPrompts).toHaveLength(2);
+      expect(summaryPrompts[1]).toContain('mention the refund');
+      finishReply();
+      await replyDone;
+      expect(model.doStreamCalls).toHaveLength(3);
+    } finally {
+      finishReply();
+      await mastra.shutdown({ drainTimeout: 0 });
     }
   });
 });

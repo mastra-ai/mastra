@@ -541,7 +541,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 ) {
                   throw new Error(`Cannot send processor signal: run ${runId} is no longer active`);
                 }
-                if (enqueuePendingSignal && typedInput.state?.threadId && typedInput.state?.resourceId) {
+                // Beside a reply, the thread's queue belongs to that reply, not to a read-only run.
+                const isReadOnly = typedInput.state?.memoryConfig?.readOnly;
+                const hasThread = typedInput.state?.threadId && typedInput.state?.resourceId;
+                if (enqueuePendingSignal && hasThread && !isReadOnly) {
                   return enqueuePendingSignal(signalInput);
                 }
                 const signal = createSignal(signalInput);
