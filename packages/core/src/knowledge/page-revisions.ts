@@ -20,25 +20,31 @@ export interface KnowledgeMovePagesToRevisionInput {
   /** The most pages to read in this call. Default 100. */
   limit?: number;
   /**
-   * Returns the page's properties under the new revision, for example dollars turned into cents. It
-   * can run again for a page that was edited meanwhile, so it must not have side effects. Without
-   * it, properties stay as they are.
+   * Returns the page's properties under the new revision, for example dollars turned into cents.
+   * Without it, properties stay as they are. It can run more than once for a page, so it must not have
+   * side effects. Moving back to an earlier revision and then forward converts values again.
    */
   convert?(page: KnowledgePage): Record<string, unknown> | Promise<Record<string, unknown>>;
   /** Recorded as the writer of pages whose properties `convert` changed. Default `host`. */
   author?: string;
+  /** Reads one pass and writes nothing. `moved` counts the pages that would move. */
+  dryRun?: boolean;
 }
 
 /** @experimental */
 export interface KnowledgeMovePagesToRevisionResult {
   /** Pages this call moved. */
   moved: number;
-  /** Pages this call left on their earlier revision, because their properties don't fit the new one. */
-  unfit: { id: string; field: string; message: string }[];
+  /** Pages this call left for the next pass, because other writes kept changing them. */
+  skipped: number;
   /**
-   * Pass it to the next call. Undefined once a whole pass over the schema's pages moved nothing. A
-   * later pass can return a page in `unfit` again.
+   * Pages this call left on their earlier revision, because their properties don't fit the new one.
+   * Each pass lists them again.
    */
+  unfit: { id: string; field: string; message: string }[];
+  /** Which pass over the schema's pages this call was part of, from 1. */
+  pass: number;
+  /** Pass it to the next call. Undefined once a whole pass moved and skipped nothing. */
   cursor?: string;
 }
 
@@ -48,10 +54,18 @@ const MAX_ATTEMPTS = 8;
 /** @internal */
 export async function moveKnowledgePagesToRevision(
   host: KnowledgeHostWriter,
-  { schema, revision, cursor, limit = 100, convert, author = 'host' }: KnowledgeMovePagesToRevisionInput,
+  {
+    schema,
+    revision,
+    cursor,
+    limit = 100,
+    convert,
+    author = 'host',
+    dryRun = false,
+  }: KnowledgeMovePagesToRevisionInput,
 ): Promise<KnowledgeMovePagesToRevisionResult> {
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError('limit must be a positive integer.');
-  const pass = readCursor(cursor);
+  const at = readCursor(cursor, { schema, revision, dryRun });
   const storage = await host.getStorage();
   if (!host.schemas || !storage.listPagesBySchema || !storage.replacePageRecord)
     throw new KnowledgeUnsupportedCapabilityError('replacePageRecord');
@@ -66,15 +80,15 @@ export async function moveKnowledgePagesToRevision(
       `has ${definition.revision ? `"${definition.revision}"` : 'no revision'} as its current revision, not "${revision}".`,
     );
   }
-  await host.schemas.saveDefinitions(storage, new Map([[schema, definition]]));
+  if (!dryRun) await host.schemas.saveDefinitions(storage, new Map([[schema, definition]]));
 
-  const result: KnowledgeMovePagesToRevisionResult = { moved: 0, unfit: [] };
-  const pages = await storage.listPagesBySchema({ schema, after: pass.after, limit });
+  const result: KnowledgeMovePagesToRevisionResult = { moved: 0, skipped: 0, unfit: [], pass: at.pass };
+  const pages = await storage.listPagesBySchema({ schema, after: at.after, limit });
   for (const listed of pages) {
     let page: KnowledgePage | null = listed;
     for (let attempt = 1; page && !page.deletedAt && isBehind(page, revision); attempt++) {
       try {
-        await movePage(storage, schemas, page, { convert, author });
+        await movePage(storage, schemas, page, { convert, author, dryRun });
         result.moved++;
         break;
       } catch (error) {
@@ -83,16 +97,20 @@ export async function moveKnowledgePagesToRevision(
           break;
         }
         const name = (error as Error | undefined)?.name;
-        const lostRace = error instanceof KnowledgeConflictError || name === 'KnowledgeNotFoundError';
-        if (!lostRace || attempt === MAX_ATTEMPTS) throw error;
+        if (!(error instanceof KnowledgeConflictError) && name !== 'KnowledgeNotFoundError') throw error;
+        if (attempt === MAX_ATTEMPTS) {
+          result.skipped++;
+          break;
+        }
         page = await storage.getPage({ id: page.id, read: 'all' });
       }
     }
   }
-  const moved = pass.moved || result.moved > 0;
-  if (pages.length === limit) result.cursor = JSON.stringify({ after: pages.at(-1)!.id, moved });
+  const unfinished = at.unfinished || result.moved + result.skipped > 0;
+  const next = { schema, revision, dryRun, pass: at.pass, unfinished };
+  if (pages.length === limit) result.cursor = JSON.stringify({ ...next, after: pages.at(-1)!.id });
   // A page saved meanwhile can be behind the cursor, so only a pass that moves nothing is the last.
-  else if (moved) result.cursor = JSON.stringify({ moved: false });
+  else if (unfinished && !dryRun) result.cursor = JSON.stringify({ ...next, pass: at.pass + 1, unfinished: false });
   return result;
 }
 
@@ -104,7 +122,7 @@ async function movePage(
   storage: KnowledgeStorage,
   schemas: KnowledgeSchemaRuntime,
   page: KnowledgePage,
-  { convert, author }: Pick<KnowledgeMovePagesToRevisionInput, 'convert' | 'author'>,
+  { convert, author, dryRun }: Pick<KnowledgeMovePagesToRevisionInput, 'convert' | 'author' | 'dryRun'>,
 ): Promise<void> {
   const properties = convert ? await convert(structuredClone(page)) : page.properties;
   const parent = page.parentId ? await storage.getPage({ id: page.parentId, read: 'all' }) : null;
@@ -121,6 +139,7 @@ async function movePage(
     throw pageRecordError(error);
   }
   if (page.requireStrictPages !== undefined) record!.requireStrictPages = page.requireStrictPages;
+  if (dryRun) return;
   await storage.replacePageRecord!({
     id: page.id,
     expectedVersion: page.version,
@@ -131,11 +150,32 @@ async function movePage(
   });
 }
 
-function readCursor(cursor: string | undefined): { after?: string; moved: boolean } {
-  if (cursor === undefined) return { moved: false };
+interface MoveCursor {
+  schema: string;
+  revision: string;
+  dryRun: boolean;
+  pass: number;
+  /** Whether this pass has moved or skipped a page. */
+  unfinished: boolean;
+  after?: string;
+}
+
+function readCursor(
+  cursor: string | undefined,
+  move: Pick<MoveCursor, 'schema' | 'revision' | 'dryRun'>,
+): Pick<MoveCursor, 'pass' | 'unfinished' | 'after'> {
+  if (cursor === undefined) return { pass: 1, unfinished: false };
   try {
-    const { after, moved } = JSON.parse(cursor);
-    if ((after === undefined || typeof after === 'string') && typeof moved === 'boolean') return { after, moved };
+    const { schema, revision, dryRun, pass, unfinished, after } = JSON.parse(cursor) as MoveCursor;
+    if (
+      schema === move.schema &&
+      revision === move.revision &&
+      dryRun === move.dryRun &&
+      Number.isInteger(pass) &&
+      typeof unfinished === 'boolean' &&
+      (after === undefined || typeof after === 'string')
+    )
+      return { pass, unfinished, after };
   } catch {
     // Refused below.
   }

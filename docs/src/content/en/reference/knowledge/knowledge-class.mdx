@@ -331,7 +331,7 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 ### Host writes
 
-`upsertPage()`, `removePage()`, `deleteScope()`, `movePage()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
+`upsertPage()`, `removePage()`, `deleteScope()`, `movePage()`, `movePagesToRevision()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
 
 Refused writes throw errors with a stable ID. See [Error IDs](#error-ids) for the ones each method can throw.
 
@@ -361,7 +361,7 @@ On an edit, omit `properties` to keep them. To replace the entire object, pass `
 
 You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. When a change such as a new required property leaves the `revision` as it was, Knowledge logs one warning that names the change.
 
-To change a schema without affecting existing pages, give it a new `revision`. New pages use the new definition. Existing pages stay on their earlier revision, and you can still edit, move and restore them while their values fit a definition stored for it. Code that reads `properties` must accept both shapes. Set a new `revision` too when a property's meaning changes but its shape doesn't, such as dollars to cents, because Knowledge can't detect that.
+To change a schema without affecting existing pages, give it a new `revision`. New pages use the new definition. Existing pages stay on their earlier revision, and you can still edit, move and restore them while their values fit a definition stored for it. Code that reads `properties` must accept both shapes until you [move the existing pages](#movepagestorevision). Set a new `revision` too when a property's meaning changes but its shape doesn't, such as dollars to cents, because Knowledge can't detect that.
 
 Knowledge refuses to change existing pages when the schema's `strict` setting changes under the same revision, when the schema is removed, or when the database has no stored definition for their revision.
 
@@ -476,6 +476,59 @@ Moves the page at `path` in `scope`, with its child pages, under the page at `pa
 Throws `KnowledgeNotFoundError` when the page or the parent doesn't exist, `"<scope>#<path>" is declared in config; change the scope's pages to move it.` for a template page, `"<scope>#<path>" can't move under itself or its own subtree.`, and `"<parent>" already has a page with key "<key>"; move or rename that one first.` It also throws when the move would exceed the store's [nesting limit](./limits), and without retrying when another write changed the page first or when `expectedVersion` is stale. To tell these refusals apart, match on the [error ID](#error-ids).
 
 Pass `expected`, the page's `id` and `version` as you read it, to move only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and moves nothing. The same applies when another write changes or removes the page during the call, or moves one of its parents, though a `toScope` the call created stays. Edits to a parent's content don't cause a conflict. A `parent` removed during the call still throws `KnowledgeNotFoundError`. On any store with transactions, the final check and the move run in one transaction, but only PostgreSQL and libSQL transactions keep outside writes out. There, a parent moved in the short gap between the check and the move is caught. On other stores it isn't. A move or edit of the page itself in that gap conflicts on every store, because it changes the page's version. That includes the in-memory store, whose transaction lets outside writes in, and where a refused move can also roll back another write made during the call. `expected` takes the place of `expectedVersion`.
+
+#### `movePagesToRevision()`
+
+```typescript oxfmt:false
+movePagesToRevision(input: {
+  schema: string
+  revision: string
+  cursor?: string
+  limit?: number
+  convert?: (page: KnowledgePage) => Record<string, unknown> | Promise<Record<string, unknown>>
+  author?: string
+  dryRun?: boolean
+}): Promise<{
+  moved: number
+  skipped: number
+  unfit: { id: string; field: string; message: string }[]
+  pass: number
+  cursor?: string
+}>
+```
+
+Moves pages saved under an earlier `revision` of a property schema to its current one, in every scope. Each call reads up to `limit` pages (default 100). Call it again with the returned `cursor` until there is none:
+
+```typescript
+const unfit = new Map<string, string>()
+let cursor: string | undefined
+do {
+  const result = await knowledge.movePagesToRevision({
+    schema: 'tickets',
+    revision: 'v2',
+    cursor,
+    convert: ({ properties }) => ({ ...properties, cost: Number(properties?.cost) * 100 }),
+  })
+  for (const page of result.unfit) unfit.set(page.id, page.field)
+  console.log(`Pass ${result.pass}: moved ${result.moved}, skipped ${result.skipped}`)
+  cursor = result.cursor
+  if (result.pass > 5) throw new Error('Pages are still being saved under an earlier revision')
+} while (cursor)
+```
+
+Before you start, update every process that writes pages. A process with the earlier config keeps creating pages under the earlier revision, so the move never finishes. For the same reason, stop after a number of passes. The move finishes after a whole pass that moves and skips nothing.
+
+- `revision` must be the schema's current revision. Otherwise, the call throws and moves nothing.
+- `unfit` lists pages whose properties don't fit the new definition, with the first field that doesn't. They stay on their earlier revision and you can still edit them. Each pass lists them again, so collect them by page ID.
+- `skipped` counts pages that other writes kept changing. The next pass tries them again.
+- `convert` returns the page's new properties. Without it, the page keeps its properties. It can run more than once for a page, so it must not have side effects.
+- `dryRun: true` reads one pass and writes nothing. `moved` then counts the pages that would move. It runs `convert` too.
+
+You can stop at any time and start again, with or without the last `cursor`. Knowledge saves each page on its own and never over a newer edit, and a page that already moved isn't converted again. If you move pages back to an earlier revision, convert their values back too. Otherwise, the next move forward converts them twice.
+
+A page whose values change gets a normal entry in its history, with `author` as the writer (default `host`). A page that only changes revision gets no entry, and its last editor and update time stay the same. Log the counts if you need a record. Both raise the page's version, so a tool that undoes a write only when the version still matches can't undo writes made before the move.
+
+It doesn't move timeline or list items, which have no revision. It throws `KnowledgeUnsupportedCapabilityError` on a store that can't move pages between revisions.
 
 #### `relinkPage()`
 

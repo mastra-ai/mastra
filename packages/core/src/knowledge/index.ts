@@ -470,8 +470,9 @@ export class Knowledge extends MastraBase {
    * returned `cursor` until there is none. Each page is checked against the new definition: one that
    * doesn't fit stays on its earlier revision, editable, and is listed in `unfit`. Safe to stop and
    * start over, because a page's own revision says whether it moved. First update every process that
-   * writes pages: one with the earlier config keeps creating pages on the earlier revision. Host-only,
-   * like {@link Knowledge.upsertPage}.
+   * writes pages: one with the earlier config keeps creating pages on the earlier revision, and the
+   * move doesn't finish. Pass `dryRun` to see the result without writing. Host-only, like
+   * {@link Knowledge.upsertPage}.
    *
    * @experimental
    */
