@@ -598,9 +598,13 @@ const processOperator = (key: string, operator: OperatorType, operatorValue: any
     return { sql: operatorResult.sql, values: [] };
   }
 
+  if (!operatorResult.transformValue && Array.isArray(operatorValue)) {
+    throw new Error(`${operator} does not accept an array`);
+  }
+
   // Only the operator supplies SQL. Transforms supply bindings, never predicates.
   return {
     sql: operatorResult.sql,
-    values: operatorResult.transformValue?.() ?? (Array.isArray(operatorValue) ? operatorValue : [operatorValue]),
+    values: operatorResult.transformValue?.() ?? [operatorValue],
   };
 };

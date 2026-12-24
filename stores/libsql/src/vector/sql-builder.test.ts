@@ -13,6 +13,19 @@ describe('buildFilterQuery parameter binding', () => {
     expect(values).toEqual([operand]);
   });
 
+  describe.each(['$gt', '$size'])('%s requires a scalar', operator => {
+    it.each([
+      { value: [], next: {} },
+      { value: [1, 2], next: {} },
+      { value: [], next: { active: true } },
+      { value: [1, 2], next: { active: true } },
+    ])('rejects $value before binding it alongside $next', ({ value, next }) => {
+      const filter = new LibSQLFilterTranslator().translate({ field: { [operator]: value }, ...next });
+
+      expect(() => buildFilterQuery(filter)).toThrow(`${operator} does not accept an array`);
+    });
+  });
+
   it('keeps object and translated array equality in separate bindings', () => {
     const filter = new LibSQLFilterTranslator().translate({
       details: { $eq: {} },
