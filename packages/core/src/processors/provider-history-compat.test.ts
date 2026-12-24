@@ -2687,6 +2687,75 @@ describe('anthropicToolIdFormat is prompt-scoped, not persisted', () => {
   });
 });
 
+describe('anthropicStripMismatchedThinking (#31812)', () => {
+  const message =
+    'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block". The `tools` list differs from the one this block was created with.';
+
+  function argsFor(errorMessage: string): ProcessAPIErrorArgs {
+    const messageList = new MessageList({ threadId: 'test-thread' });
+    messageList.add([createUserMessage('plan it')], 'input');
+    const assistant = createAssistantMessageWithToolCall('call-1', 'submit_plan');
+    messageList.add(
+      [
+        {
+          ...assistant,
+          content: {
+            ...assistant.content,
+            parts: [
+              {
+                type: 'reasoning' as const,
+                reasoning: 'thinking',
+                details: [{ type: 'text' as const, text: 'thinking', signature: 'SIGNED' }],
+                providerMetadata: { anthropic: { signature: 'SIGNED' } },
+              },
+              ...assistant.content.parts,
+            ],
+          },
+        },
+      ],
+      'memory',
+    );
+    return {
+      error: new APICallError({
+        message: errorMessage,
+        url: 'https://api.anthropic.com/v1/messages',
+        requestBodyValues: {},
+        statusCode: 400,
+        isRetryable: false,
+      }),
+      messages: messageList.get.all.db(),
+      messageList,
+      stepNumber: 0,
+      steps: [],
+      state: {},
+      retryCount: 0,
+      abort: (() => {
+        throw new Error('abort');
+      }) as any,
+    };
+  }
+
+  const assistantPartTypes = (args: ProcessAPIErrorArgs) =>
+    args.messageList.get.all
+      .db()
+      .filter(m => m.role === 'assistant')
+      .flatMap(m => m.content.parts.map(part => part.type));
+
+  it('drops the rejected thinking from the trailing assistant message and keeps its tool call', async () => {
+    const args = argsFor(message);
+
+    expect(await new ProviderHistoryCompat().processAPIError(args)).toEqual({ retry: true });
+    expect(assistantPartTypes(args)).toEqual(['tool-invocation']);
+  });
+
+  it('keeps thinking on other signature errors', async () => {
+    const args = argsFor('messages.1.content.0: Invalid `signature` in `thinking` block');
+
+    expect(await new ProviderHistoryCompat().processAPIError(args)).toBeUndefined();
+    expect(assistantPartTypes(args)).toEqual(['reasoning', 'tool-invocation']);
+  });
+});
+
 describe('anthropicStripEmptySignedReasoningContent (reactive)', () => {
   const thinkingModifiedError = () => {
     const message =
