@@ -60,6 +60,24 @@ const PG_UNIQUE_VIOLATION = '23505';
 const isUniqueViolation = (error: unknown) =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === PG_UNIQUE_VIOLATION;
 
+export function pgKnowledgePageFillsDDL(schemaName?: string): string[] {
+  const t = tables(schemaName);
+  return [
+    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
+      page_id text PRIMARY KEY,
+      owner text NOT NULL,
+      binding_id text NOT NULL,
+      source_id text NOT NULL,
+      token text NOT NULL,
+      body_hash text NOT NULL,
+      state text NOT NULL
+    )`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
+  ];
+}
+
 /** The importer tables in `schemaName`, next to the page tables. */
 export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
   const t = tables(schemaName);
@@ -139,18 +157,7 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (binding_id, source_id, external_id)
     )`,
-    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
-      page_id text PRIMARY KEY,
-      owner text NOT NULL,
-      binding_id text NOT NULL,
-      source_id text NOT NULL,
-      token text NOT NULL,
-      body_hash text NOT NULL,
-      state text NOT NULL
-    )`,
-    // One waiting page for each source item. Its earlier pages can still have rows in another state.
-    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
+    ...pgKnowledgePageFillsDDL(schemaName),
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
       source_id text NOT NULL,
