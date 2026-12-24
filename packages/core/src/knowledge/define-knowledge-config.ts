@@ -24,7 +24,7 @@ interface JsonSchemaObject {
 }
 
 /**
- * The properties of one item type, for {@link defineKnowledge}: a `z.strictObject()` or a JSON Schema
+ * The properties of one item type, for {@link defineKnowledgeConfig}: a `z.strictObject()` or a JSON Schema
  * object. Knowledge runs every rule of an accepted Zod object. A JSON Schema carries only the rules
  * its exporter wrote; checks the exporter left out stay in the app.
  *
@@ -33,7 +33,7 @@ interface JsonSchemaObject {
 export type KnowledgeShape = ZodSchema | JsonSchemaObject;
 
 /** @experimental */
-export interface DefineKnowledgeInput {
+export interface DefineKnowledgeConfigInput {
   /** As in {@link KnowledgeConfig.scopes}. */
   scopes: KnowledgeScopeDeclarations;
   /** As in {@link KnowledgeConfig.propertySchemas}, where a type, or its `propertiesSchema`, may be a {@link KnowledgeShape}. */
@@ -239,7 +239,7 @@ function normalizeType(input: unknown, path: string, strict: string | undefined)
  *
  * ```ts
  * export const ticket = z.strictObject({ subject: z.string(), urgent: z.boolean().optional() });
- * export const knowledge = defineKnowledge({
+ * export const knowledge = defineKnowledgeConfig({
  *   scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] } },
  *   propertySchemas: { support: { strict: true, types: { ticket } } },
  * });
@@ -247,11 +247,11 @@ function normalizeType(input: unknown, path: string, strict: string | undefined)
  *
  * @experimental
  */
-export function defineKnowledge(input: DefineKnowledgeInput): KnowledgeDefinition {
+export function defineKnowledgeConfig(input: DefineKnowledgeConfigInput): KnowledgeDefinition {
   const other = Object.keys(input).find(key => key !== 'scopes' && key !== 'propertySchemas');
   if (other) {
     throw new KnowledgeDeclarationError(
-      `defineKnowledge takes scopes and propertySchemas; pass ${JSON.stringify(other)} to new Knowledge().`,
+      `defineKnowledgeConfig takes scopes and propertySchemas; pass ${JSON.stringify(other)} to new Knowledge().`,
     );
   }
   const { scopes, propertySchemas = {} } = input;

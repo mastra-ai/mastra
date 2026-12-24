@@ -88,7 +88,7 @@ export const knowledge = new Knowledge({
 })
 ```
 
-To reuse a Zod object your app already validates with, declare it with [`defineKnowledge()`](/reference/knowledge/define-knowledge).
+To reuse a Zod object your app already validates with, declare it with [`defineKnowledgeConfig()`](/reference/knowledge/define-knowledge-config).
 
 A sequence names the schema its items follow with `itemSchema`. A typed item follows its type's `propertiesSchema`. An untyped item follows the schema's own `propertiesSchema`. A type the schema doesn't declare, and a sequence with no `itemSchema`, take free-form properties. An item whose properties don't fit is refused:
 

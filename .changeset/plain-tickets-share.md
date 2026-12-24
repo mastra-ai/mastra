@@ -2,15 +2,15 @@
 '@mastra/core': minor
 ---
 
-Added `defineKnowledge()`, which declares Knowledge scopes and property schemas from the Zod objects your app already uses. Knowledge then accepts the same properties your app does.
+Added `defineKnowledgeConfig()`, which declares Knowledge scopes and property schemas from the Zod objects your app already uses. Knowledge then accepts the same properties your app does.
 
 ```ts
-import { Knowledge, defineKnowledge } from '@mastra/core/knowledge';
+import { Knowledge, defineKnowledgeConfig } from '@mastra/core/knowledge';
 import { z } from 'zod';
 
 const ticket = z.strictObject({ subject: z.string(), urgent: z.boolean().optional() });
 
-const definition = defineKnowledge({
+const definition = defineKnowledgeConfig({
   scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] } },
   propertySchemas: { support: { strict: true, types: { ticket } } },
 });
