@@ -38,7 +38,6 @@ vi.mock('@mastra/auth-workos', () => ({
     handleCallback = mockHandleCallback;
     // The Factory's WorkOS always fetches memberships, so a fixture that names
     // no role or memberships is a member of each org it belongs to.
-    isOutsidePinnedOrganization = () => false;
     authenticateToken = async (...args: unknown[]) => {
       const user = await mockAuthenticate(...args);
       if (!user || typeof user !== 'object' || 'memberships' in user || 'role' in user || 'session' in user)
@@ -48,6 +47,7 @@ vi.mock('@mastra/auth-workos', () => ({
       return { ...user, memberships: orgIds.map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })) };
     };
     authorizeUser = async () => true;
+    isOutsidePinnedOrganization = () => false;
     getLogoutUrl = mockGetLogoutUrl;
     getClearSessionHeaders = mockGetClearSessionHeaders;
     ensureOrganization = mockEnsureOrganization;
