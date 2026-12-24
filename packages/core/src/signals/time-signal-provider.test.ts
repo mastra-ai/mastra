@@ -649,7 +649,10 @@ describe('TimeSignalProvider on an agent', () => {
   });
 
   /** Steps 1-3 call `wait` (moving the clock a minute), step 4 answers. Records each prompt. */
-  function setup(memory: MockMemory | undefined) {
+  function setup(
+    memory: MockMemory | undefined,
+    clock = new TimeSignalProvider({ interval: 'minute', timeZone: 'UTC' }),
+  ) {
     const prompts: string[] = [];
     let call = 0;
     const model = new MockLanguageModelV2({
@@ -684,7 +687,7 @@ describe('TimeSignalProvider on an agent', () => {
       model,
       tools: { wait },
       ...(memory ? { memory } : {}),
-      signals: [new TimeSignalProvider({ interval: 'minute', timeZone: 'UTC' })],
+      signals: [clock],
     });
     new Mastra({ agents: { clock: agent }, storage: new InMemoryStore(), logger: false });
     return { agent, prompts };
@@ -698,6 +701,36 @@ describe('TimeSignalProvider on an agent', () => {
       .filter(signal => signal.tagName === 'current-time' || signal.tagName === 'current-time-update')
       .map(signal => signal.contents);
   }
+
+  it.each([false, true])('starts a new elapsed clock on the same thread (align: %s)', async align => {
+    const memory = new MockMemory();
+    const target = { memory: { resource: 'resource-1', thread: { id: 'thread-1' } }, maxSteps: 2 };
+    const run = (timeOrigin: number) =>
+      setup(
+        memory,
+        new TimeSignalProvider({
+          interval: 5 * MINUTE,
+          timeZone: 'UTC',
+          timeOrigin,
+          align,
+          format: date => `${Math.floor((date.getTime() - timeOrigin) / MINUTE)} minutes elapsed`,
+        }),
+      );
+    const first = run(Date.now() - 5 * MINUTE);
+    await first.agent.generate('first', target);
+    expect(first.prompts[0]).toContain('5 minutes elapsed');
+
+    const start = Date.now();
+    const second = run(start);
+    await second.agent.generate('second', target);
+    expect(second.prompts[0]!.match(/\d+ minutes elapsed/g)?.at(-1)).toBe('0 minutes elapsed');
+    expect(await timeRows(memory)).toEqual(['UTC: 5 minutes elapsed', 'UTC: 0 minutes elapsed']);
+
+    vi.setSystemTime(start + 5 * MINUTE);
+    const continuation = run(start);
+    await continuation.agent.generate('continue', { ...target, maxSteps: 1 });
+    expect((await timeRows(memory)).at(-1)).toBe('UTC: 5 minutes elapsed');
+  });
 
   it('stores each step and its time signal in order', async () => {
     const memory = new MockMemory();
