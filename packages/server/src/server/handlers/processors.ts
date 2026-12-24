@@ -155,7 +155,6 @@ export const LIST_PROCESSORS_ROUTE = createRoute({
       const processors = mastra.listProcessors() || {};
       const processorConfigurations = mastra.listProcessorConfigurations();
       const visibleConfigurations = createProcessorConfigurationFilter(mastra, requestContext);
-      // No prototype, so a processor registered as `__proto__` stays in the list.
       const result: Record<
         string,
         {
@@ -167,7 +166,7 @@ export const LIST_PROCESSORS_ROUTE = createRoute({
           configurations: Array<{ agentId: string; type: 'input' | 'output' }>;
           isWorkflow: boolean;
         }
-      > = Object.create(null);
+      > = {};
 
       // Iterate through all individual processors registered with Mastra
       for (const [processorKey, processorEntry] of Object.entries(processors)) {

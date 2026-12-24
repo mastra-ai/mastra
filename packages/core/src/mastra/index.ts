@@ -1098,6 +1098,24 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
   );
 }
 
+/** Reads a registered entry, ignoring names inherited from `Object.prototype` such as `toString`. */
+function ownEntry<T extends object, K extends keyof T>(registry: T | undefined, key: K): T[K] | undefined {
+  return registry && Object.hasOwn(registry, key) ? registry[key] : undefined;
+}
+
+/** Assigning `__proto__` would replace the registry's prototype instead of adding an entry. */
+function assertRegistryKey(key: string): void {
+  if (key === '__proto__') {
+    throw new MastraError({
+      id: 'MASTRA_INVALID_REGISTRY_KEY',
+      domain: ErrorDomain.MASTRA,
+      category: ErrorCategory.USER,
+      text: '"__proto__" cannot be used as a registration key or id',
+      details: { status: 400 },
+    });
+  }
+}
+
 /**
  * Registers and coordinates agents, workflows, storage, and other Mastra services.
  *
@@ -1207,7 +1225,7 @@ export class Mastra<
   #knowledge: TKnowledge;
   #workspace?: Workspace;
   #vault?: Vault;
-  #workspaces: Record<string, RegisteredWorkspace> = Object.create(null);
+  #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
   #serverExplicit = false;
   #signalProviderRouteOwners = new WeakMap<ApiRoute, SignalProvider>();
@@ -1352,8 +1370,8 @@ export class Mastra<
 
   #events: {
     [topic: string]: ((event: Event) => Promise<void> | void)[];
-  } = Object.create(null);
-  #internalMastraWorkflows: Record<string, AnyWorkflow> = Object.create(null);
+  } = {};
+  #internalMastraWorkflows: Record<string, AnyWorkflow> = {};
   // Unscoped internal workflow ids that every process registers identically
   // (e.g. the evented durable-agent loop), so any process's workers can run
   // them. The pubsub proxy never tags their events `localOnly`.
@@ -1395,7 +1413,7 @@ export class Mastra<
   // Cache for stored scorers to allow in-memory modifications to persist across requests
   #storedScorersCache: Map<string, MastraScorer<any, any, any, any>> = new Map();
   // Registry for prompt blocks (stored or code-defined)
-  #promptBlocks: Record<string, StorageResolvedPromptBlockType> = Object.create(null);
+  #promptBlocks: Record<string, StorageResolvedPromptBlockType> = {};
   // Editor instance for handling agent instantiation and configuration
   #editor?: IMastraEditor;
   #identity?: AgentIdentity;
@@ -1990,7 +2008,7 @@ export class Mastra<
       this.#pubsub = new EventEmitterPubSub();
     }
 
-    this.#events = Object.create(null);
+    this.#events = {};
     for (const topic in config?.events ?? {}) {
       if (!Array.isArray(config?.events?.[topic])) {
         this.#events[topic] = [config?.events?.[topic] as any];
@@ -2159,18 +2177,18 @@ export class Mastra<
     // Initialize primitive registries before registering storage or editor integrations.
     // Those integrations can call back into Mastra during construction (for example,
     // an editor can replace storage), so registry-dependent methods must already be safe.
-    this.#vectors = Object.create(null) as TVectors;
-    this.#mcpServers = Object.create(null) as TMCPServers;
-    this.#tts = Object.create(null) as TTTS;
-    this.#agents = Object.create(null) as TAgents;
-    this.#scorers = Object.create(null) as TScorers;
-    this.#classifiers = Object.create(null) as TClassifiers;
-    this.#tools = Object.create(null) as TTools;
-    this.#processors = Object.create(null) as TProcessors;
-    this.#memory = Object.create(null) as TMemory;
-    this.#knowledge = Object.create(null) as TKnowledge;
-    this.#workflows = Object.create(null) as TWorkflows;
-    this.#gateways = Object.create(null) as Record<string, MastraModelGatewayInterface>;
+    this.#vectors = {} as TVectors;
+    this.#mcpServers = {} as TMCPServers;
+    this.#tts = {} as TTTS;
+    this.#agents = {} as TAgents;
+    this.#scorers = {} as TScorers;
+    this.#classifiers = {} as TClassifiers;
+    this.#tools = {} as TTools;
+    this.#processors = {} as TProcessors;
+    this.#memory = {} as TMemory;
+    this.#knowledge = {} as TKnowledge;
+    this.#workflows = {} as TWorkflows;
+    this.#gateways = {} as Record<string, MastraModelGatewayInterface>;
 
     this.#storage = storage;
 
@@ -2323,6 +2341,7 @@ export class Mastra<
     if (config?.tts) {
       Object.entries(config.tts).forEach(([key, tts]) => {
         if (tts != null) {
+          assertRegistryKey(key);
           (this.#tts as Record<string, MastraTTS>)[key] = tts;
         }
       });
@@ -2402,6 +2421,7 @@ export class Mastra<
       ...(config?.agentControllers ?? {}),
     };
     for (const [key, agentController] of Object.entries(agentControllerEntries)) {
+      assertRegistryKey(key);
       this.#harnesses[key] = agentController;
       agentController.__registerMastra(this);
 
@@ -2877,7 +2897,7 @@ export class Mastra<
     name: TAgentName,
     version?: { versionId: string } | { status?: 'draft' | 'published' },
   ): TAgents[TAgentName] | Promise<TAgents[TAgentName]> {
-    const agent = this.#agents?.[name];
+    const agent = ownEntry(this.#agents, name);
     if (!agent) {
       const error = new MastraError({
         id: 'MASTRA_GET_AGENT_BY_NAME_NOT_FOUND',
@@ -2908,7 +2928,7 @@ export class Mastra<
    * reported once, under the controller's key.
    */
   public getChannels(): Record<string, AgentChannels> {
-    const result: Record<string, AgentChannels> = Object.create(null);
+    const result: Record<string, AgentChannels> = {};
     // Collect controller channels first so mode agents carrying a
     // controller's channels instance aren't double-reported under agent
     // keys. (Identity match rather than `instanceof AgentControllerChannels`:
@@ -2930,7 +2950,7 @@ export class Mastra<
       }
     }
     for (const [controllerKey, controllerChannels] of controllerEntries) {
-      if (result[controllerKey]) {
+      if (ownEntry(result, controllerKey)) {
         this.#logger?.warn(
           `Channels key collision: an agent and an agent controller are both registered under '${controllerKey}'; reporting the controller's channels.`,
         );
@@ -3083,7 +3103,7 @@ export class Mastra<
    * ```
    */
   public listAgents() {
-    return { ...this.#agents } as TAgents;
+    return this.#agents;
   }
 
   /**
@@ -3101,7 +3121,7 @@ export class Mastra<
    * ```
    */
   public getAgentController(key: string): AgentController<any> | undefined {
-    return this.#harnesses[key];
+    return ownEntry(this.#harnesses, key);
   }
 
   /**
@@ -3125,8 +3145,7 @@ export class Mastra<
 
   /**
    * List all AgentControllers hosted on this Mastra instance, keyed by their
-   * registration key. Returns the live registry: assigning a key into it
-   * registers that controller.
+   * registration key.
    */
   public listAgentControllers(): Record<string, AgentController<any>> {
     return this.#harnesses;
@@ -3209,11 +3228,12 @@ export class Mastra<
       const durableAgent = agent as DurableAgentLike;
       const underlyingAgent = durableAgent.agent;
       const agentKey = key || durableAgent.id;
+      assertRegistryKey(agentKey);
 
       // Only re-registering the same wrapper is idempotent.
       const agents = this.#agents as Record<string, Agent<any>>;
-      if (agents[agentKey]) {
-        if (Object.is(agents[agentKey], durableAgent)) {
+      if (ownEntry(agents, agentKey)) {
+        if (Object.is(ownEntry(agents, agentKey), durableAgent)) {
           return;
         }
         throw new MastraError({
@@ -3369,14 +3389,15 @@ export class Mastra<
       mastraAgent = agent as Agent;
     }
     const agentKey = key || mastraAgent.id;
+    assertRegistryKey(agentKey);
     const agents = this.#agents as Record<string, Agent<any>>;
-    if (agents[agentKey]) {
+    if (ownEntry(agents, agentKey)) {
       if (
         agents[agentKey] === mastraAgent ||
         (toolLoopInput && this.#toolLoopRegistrations.get(toolLoopInput)?.get(agentKey) === agents[agentKey]) ||
-        (agents[agentKey].source === 'stored' && options?.source === 'stored')
+        (agents[agentKey]?.source === 'stored' && options?.source === 'stored')
       ) {
-        if (agents[agentKey] === mastraAgent) mastraAgent.__registerExecutionEnginePolicy?.(this.#durable);
+        if (ownEntry(agents, agentKey) === mastraAgent) mastraAgent.__registerExecutionEnginePolicy?.(this.#durable);
         return;
       }
       throw new MastraError({
@@ -3647,7 +3668,7 @@ export class Mastra<
       if (agent == null) {
         continue;
       }
-      if (agents[key]) {
+      if (ownEntry(agents, key)) {
         this.getLogger().warn(
           `File-system routed agent "${key}" conflicts with a code-registered agent of the same name. Keeping the code-registered agent.`,
         );
@@ -3686,7 +3707,7 @@ export class Mastra<
       if (workflow == null) {
         continue;
       }
-      if (workflows[key]) {
+      if (ownEntry(workflows, key)) {
         this.getLogger().warn(
           `File-system routed workflow "${key}" conflicts with a code-registered workflow of the same name. Keeping the code-registered workflow.`,
         );
@@ -3886,7 +3907,7 @@ export class Mastra<
     const agents = this.#agents as Record<string, Agent<any>>;
 
     // Try direct key lookup first
-    if (agents[keyOrId]) {
+    if (ownEntry(agents, keyOrId)) {
       const removedAgent = agents[keyOrId];
       const agentId = removedAgent?.id;
       delete agents[keyOrId];
@@ -3958,7 +3979,7 @@ export class Mastra<
    * ```
    */
   public getVector<TVectorName extends keyof TVectors>(name: TVectorName): TVectors[TVectorName] {
-    const vector = this.#vectors?.[name];
+    const vector = ownEntry(this.#vectors, name);
     if (!vector) {
       const error = new MastraError({
         id: 'MASTRA_GET_VECTOR_BY_NAME_NOT_FOUND',
@@ -4050,7 +4071,7 @@ export class Mastra<
    * ```
    */
   public listVectors(): TVectors | undefined {
-    return { ...this.#vectors } as TVectors;
+    return this.#vectors;
   }
 
   /**
@@ -4075,8 +4096,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('vector', vector, key);
     }
     const vectorKey = key || vector.id;
+    assertRegistryKey(vectorKey);
     const vectors = this.#vectors as Record<string, MastraVector>;
-    if (vectors[vectorKey]) {
+    if (ownEntry(vectors, vectorKey)) {
       return;
     }
 
@@ -4160,7 +4182,7 @@ export class Mastra<
   public getWorkspaceById(id: string, options: { optional: true }): Workspace | undefined;
   public getWorkspaceById(id: string, options?: { optional?: boolean }): Workspace | undefined;
   public getWorkspaceById(id: string, options?: { optional?: boolean }): Workspace | undefined {
-    const entry = this.#workspaces[id];
+    const entry = ownEntry(this.#workspaces, id);
     if (!entry) {
       if (options?.optional) return undefined;
       const error = new MastraError({
@@ -4230,7 +4252,8 @@ export class Mastra<
       });
     }
     const workspaceKey = key || workspace.id;
-    if (this.#workspaces[workspaceKey]) {
+    assertRegistryKey(workspaceKey);
+    if (ownEntry(this.#workspaces, workspaceKey)) {
       return;
     }
 
@@ -4256,7 +4279,7 @@ export class Mastra<
    * ```
    */
   public async removeWorkspace(id: string, options?: { destroy?: boolean }): Promise<boolean> {
-    const entry = this.#workspaces[id];
+    const entry = ownEntry(this.#workspaces, id);
     if (!entry) {
       return false;
     }
@@ -4305,7 +4328,7 @@ export class Mastra<
     id: TWorkflowId,
     { serialized }: { serialized?: boolean } = {},
   ): TWorkflows[TWorkflowId] {
-    const workflow = this.#workflows?.[id];
+    const workflow = ownEntry(this.#workflows, id);
     if (!workflow) {
       const error = new MastraError({
         id: 'MASTRA_GET_WORKFLOW_BY_ID_NOT_FOUND',
@@ -4589,7 +4612,7 @@ export class Mastra<
     // 3. Public workflow registry — direct lookup to avoid telemetry noise
     //    from getWorkflowById() on the expected "foreign workflow" path.
     const workflows = this.#workflows as Record<string, AnyWorkflow> | undefined;
-    if (workflows?.[workflowId]) return true;
+    if (ownEntry(workflows, workflowId)) return true;
     return Object.values(workflows ?? {}).some(w => w.id === workflowId);
   }
 
@@ -5545,7 +5568,7 @@ export class Mastra<
    * ```
    */
   public listScorers() {
-    return { ...this.#scorers } as TScorers;
+    return this.#scorers;
   }
 
   /**
@@ -5578,8 +5601,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('scorer', scorer, key);
     }
     const scorerKey = key || scorer.id;
+    assertRegistryKey(scorerKey);
     const scorers = this.#scorers as Record<string, MastraScorer<any, any, any, any>>;
-    if (scorers[scorerKey]) {
+    if (ownEntry(scorers, scorerKey)) {
       return;
     }
 
@@ -5628,7 +5652,7 @@ export class Mastra<
    * ```
    */
   public getScorer<TScorerKey extends keyof TScorers>(key: TScorerKey): TScorers[TScorerKey] {
-    const scorer = this.#scorers?.[key];
+    const scorer = ownEntry(this.#scorers, key);
     if (!scorer) {
       const error = new MastraError({
         id: 'MASTRA_GET_SCORER_NOT_FOUND',
@@ -5700,7 +5724,7 @@ export class Mastra<
     if (!scorers) return false;
 
     // Try direct key lookup first
-    if (scorers[keyOrId]) {
+    if (ownEntry(scorers, keyOrId)) {
       const scorerId = scorers[keyOrId]?.id;
       delete scorers[keyOrId];
       // Clear from stored scorers cache to prevent stale data
@@ -5733,7 +5757,7 @@ export class Mastra<
    * Returns all registered classifiers keyed by their registration key.
    */
   public listClassifiers() {
-    return { ...this.#classifiers } as TClassifiers;
+    return this.#classifiers;
   }
 
   /**
@@ -5754,8 +5778,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('classifier', classifier, key);
     }
     const classifierKey = key || classifier.id;
+    assertRegistryKey(classifierKey);
     const classifiers = this.#classifiers as Record<string, Classifier<any>>;
-    if (classifiers[classifierKey]) {
+    if (ownEntry(classifiers, classifierKey)) {
       return;
     }
 
@@ -5769,7 +5794,7 @@ export class Mastra<
    * @throws {MastraError} When the classifier with the specified key is not found
    */
   public getClassifier<TClassifierKey extends keyof TClassifiers>(key: TClassifierKey): TClassifiers[TClassifierKey] {
-    const classifier = this.#classifiers?.[key];
+    const classifier = ownEntry(this.#classifiers, key);
     if (!classifier) {
       const error = new MastraError({
         id: 'MASTRA_GET_CLASSIFIER_NOT_FOUND',
@@ -5818,7 +5843,7 @@ export class Mastra<
     const classifiers = this.#classifiers as Record<string, Classifier<any>> | undefined;
     if (!classifiers) return false;
 
-    if (classifiers[keyOrId]) {
+    if (ownEntry(classifiers, keyOrId)) {
       delete classifiers[keyOrId];
       return true;
     }
@@ -5840,7 +5865,7 @@ export class Mastra<
    * Returns all registered prompt blocks.
    */
   public listPromptBlocks(): Record<string, StorageResolvedPromptBlockType> {
-    return { ...this.#promptBlocks };
+    return this.#promptBlocks;
   }
 
   /**
@@ -5851,7 +5876,8 @@ export class Mastra<
    */
   public addPromptBlock(promptBlock: StorageResolvedPromptBlockType, key?: string): void {
     const blockKey = key || promptBlock.id;
-    if (this.#promptBlocks[blockKey]) {
+    assertRegistryKey(blockKey);
+    if (ownEntry(this.#promptBlocks, blockKey)) {
       return;
     }
     this.#promptBlocks[blockKey] = promptBlock;
@@ -5863,7 +5889,7 @@ export class Mastra<
    * @throws {MastraError} When the prompt block with the specified key is not found
    */
   public getPromptBlock(key: string): StorageResolvedPromptBlockType {
-    const block = this.#promptBlocks[key];
+    const block = ownEntry(this.#promptBlocks, key);
     if (!block) {
       throw new MastraError({
         id: 'MASTRA_GET_PROMPT_BLOCK_NOT_FOUND',
@@ -5902,7 +5928,7 @@ export class Mastra<
    * @returns true if a prompt block was removed, false if not found
    */
   public removePromptBlock(keyOrId: string): boolean {
-    if (this.#promptBlocks[keyOrId]) {
+    if (ownEntry(this.#promptBlocks, keyOrId)) {
       delete this.#promptBlocks[keyOrId];
       return true;
     }
@@ -5934,7 +5960,7 @@ export class Mastra<
    * ```
    */
   public getTool<TToolName extends keyof TTools>(name: TToolName): TTools[TToolName] {
-    if (!this.#tools || !this.#tools[name]) {
+    if (!this.#tools || !ownEntry(this.#tools, name)) {
       const error = new MastraError({
         id: 'MASTRA_GET_TOOL_BY_NAME_NOT_FOUND',
         domain: ErrorDomain.MASTRA,
@@ -6026,7 +6052,7 @@ export class Mastra<
    * ```
    */
   public listTools(): TTools | undefined {
-    return { ...this.#tools } as TTools;
+    return this.#tools;
   }
 
   /**
@@ -6057,8 +6083,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('tool', tool, key);
     }
     const toolKey = key || tool.id;
+    assertRegistryKey(toolKey);
     const tools = this.#tools as Record<string, ToolAction<any, any, any, any>>;
-    if (tools[toolKey]) {
+    if (ownEntry(tools, toolKey)) {
       return;
     }
 
@@ -6088,7 +6115,7 @@ export class Mastra<
    */
   public removeTool(key: string): boolean {
     const tools = this.#tools as Record<string, ToolAction<any, any, any, any>>;
-    if (!tools[key]) {
+    if (!ownEntry(tools, key)) {
       return false;
     }
     delete tools[key];
@@ -6114,7 +6141,7 @@ export class Mastra<
    * ```
    */
   public getProcessor<TProcessorName extends keyof TProcessors>(name: TProcessorName): TProcessors[TProcessorName] {
-    if (!this.#processors || !this.#processors[name]) {
+    if (!this.#processors || !ownEntry(this.#processors, name)) {
       const error = new MastraError({
         id: 'MASTRA_GET_PROCESSOR_BY_NAME_NOT_FOUND',
         domain: ErrorDomain.MASTRA,
@@ -6209,7 +6236,7 @@ export class Mastra<
    * ```
    */
   public listProcessors(): TProcessors | undefined {
-    return { ...this.#processors } as TProcessors;
+    return this.#processors;
   }
 
   /**
@@ -6242,8 +6269,9 @@ export class Mastra<
     }
 
     const processorKey = key || processor.id;
+    assertRegistryKey(processorKey);
     const processors = this.#processors as Record<string, Processor>;
-    if (processors[processorKey]) {
+    if (ownEntry(processors, processorKey)) {
       return;
     }
 
@@ -6339,8 +6367,9 @@ export class Mastra<
     }
 
     const knowledgeKey = key ?? knowledge.id;
+    assertRegistryKey(knowledgeKey);
     const registry = this.#knowledge as Record<string, Knowledge>;
-    if (registry[knowledgeKey]) {
+    if (ownEntry(registry, knowledgeKey)) {
       throw new MastraError({
         id: 'MASTRA_ADD_KNOWLEDGE_DUPLICATE_KEY',
         domain: ErrorDomain.MASTRA,
@@ -6393,7 +6422,7 @@ export class Mastra<
    * ```
    */
   public getMemory<TMemoryName extends keyof TMemory>(name: TMemoryName): TMemory[TMemoryName] {
-    if (!this.#memory || !this.#memory[name]) {
+    if (!this.#memory || !ownEntry(this.#memory, name)) {
       const error = new MastraError({
         id: 'MASTRA_GET_MEMORY_BY_KEY_NOT_FOUND',
         domain: ErrorDomain.MASTRA,
@@ -6473,7 +6502,7 @@ export class Mastra<
    * ```
    */
   public listMemory(): TMemory | undefined {
-    return { ...this.#memory } as TMemory;
+    return this.#memory;
   }
 
   /**
@@ -6499,8 +6528,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('memory', memory, key);
     }
     const memoryKey = key || memory.id;
+    assertRegistryKey(memoryKey);
     const memoryRegistry = this.#memory as Record<string, MastraMemory>;
-    if (memoryRegistry[memoryKey]) {
+    if (ownEntry(memoryRegistry, memoryKey)) {
       return;
     }
 
@@ -6626,7 +6656,7 @@ export class Mastra<
   public removeWorkflow(keyOrId: string): boolean {
     const workflows = this.#workflows as Record<string, AnyWorkflow>;
 
-    if (workflows[keyOrId]) {
+    if (ownEntry(workflows, keyOrId)) {
       delete workflows[keyOrId];
       this.#hiddenWorkflowKeys.delete(keyOrId);
       return true;
@@ -6654,7 +6684,7 @@ export class Mastra<
    */
   public getWorkflowOrigin(keyOrId: string): 'code' | 'dynamic' | undefined {
     const workflows = this.#workflows as Record<string, AnyWorkflow>;
-    const workflow = workflows[keyOrId] ?? Object.values(workflows).find(wf => wf?.id === keyOrId);
+    const workflow = ownEntry(workflows, keyOrId) ?? Object.values(workflows).find(wf => wf?.id === keyOrId);
     return workflow?.origin;
   }
 
@@ -6683,8 +6713,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('workflow', workflow, key);
     }
     const workflowKey = key || workflow.id;
+    assertRegistryKey(workflowKey);
     const workflows = this.#workflows as Record<string, AnyWorkflow>;
-    if (workflows[workflowKey]) {
+    if (ownEntry(workflows, workflowKey)) {
       return;
     }
 
@@ -6745,6 +6776,7 @@ export class Mastra<
       workflow.commit();
     }
 
+    assertRegistryKey(key);
     (this.#workflows as Record<string, AnyWorkflow>)[key] = workflow;
     this.#hiddenWorkflowKeys.delete(key);
     this.registerStaticWorkflowScorers(workflow);
@@ -7007,7 +7039,7 @@ export class Mastra<
     const priorWorkflows = new Map<string, AnyWorkflow | undefined>();
     const priorHiddenKeys = new Set<string>();
     for (const { normalized } of ordered) {
-      priorWorkflows.set(normalized.id, registry[normalized.id]);
+      priorWorkflows.set(normalized.id, ownEntry(registry, normalized.id));
       if (this.#hiddenWorkflowKeys.has(normalized.id)) priorHiddenKeys.add(normalized.id);
     }
     const restoreRegistry = () => {
@@ -7081,7 +7113,7 @@ export class Mastra<
     this.#failedDynamicWorkflowIds.clear();
 
     // Code-registered workflows win; storage is additive.
-    const pending = definitions.filter(d => !(this.#workflows as Record<string, AnyWorkflow>)[d.id]);
+    const pending = definitions.filter(d => !ownEntry(this.#workflows as Record<string, AnyWorkflow>, d.id));
 
     const pendingIds = new Set(pending.map(d => d.id));
     const deps = new Map<string, Set<string>>();
@@ -7657,7 +7689,7 @@ export class Mastra<
    * ```
    */
   public getTTS() {
-    return { ...this.#tts } as TTTS;
+    return this.#tts;
   }
 
   /**
@@ -7993,7 +8025,7 @@ export class Mastra<
    * ```
    */
   public listMCPServers(): Record<string, MCPServerBase> | undefined {
-    return { ...this.#mcpServers } as TMCPServers;
+    return this.#mcpServers;
   }
 
   /**
@@ -8040,8 +8072,9 @@ export class Mastra<
     }
 
     const serverKey = key ?? resolvedId;
+    assertRegistryKey(serverKey);
     const servers = this.#mcpServers as Record<string, MCPServerBase>;
-    if (servers[serverKey]) {
+    if (ownEntry(servers, serverKey)) {
       return;
     }
 
@@ -8071,7 +8104,7 @@ export class Mastra<
   public getMCPServer<TMCPServerName extends keyof TMCPServers>(
     name: TMCPServerName,
   ): TMCPServers[TMCPServerName] | undefined {
-    if (!this.#mcpServers || !this.#mcpServers[name]) {
+    if (!this.#mcpServers || !ownEntry(this.#mcpServers, name)) {
       this.#logger?.debug(`MCP server with name ${String(name)} not found`);
       return undefined as TMCPServers[TMCPServerName] | undefined;
     }
@@ -8934,7 +8967,7 @@ export class Mastra<
    * ```
    */
   public getGateway(key: string): MastraModelGatewayInterface {
-    const gateway = this.#gateways?.[key];
+    const gateway = ownEntry(this.#gateways, key);
     if (!gateway) {
       const error = new MastraError({
         id: 'MASTRA_GET_GATEWAY_BY_KEY_NOT_FOUND',
@@ -9041,7 +9074,7 @@ export class Mastra<
    * ```
    */
   public listGateways(): Record<string, MastraModelGatewayInterface> | undefined {
-    return { ...this.#gateways };
+    return this.#gateways;
   }
 
   /**
@@ -9110,8 +9143,9 @@ export class Mastra<
       throw createUndefinedPrimitiveError('gateway', gateway, key);
     }
     const gatewayKey = key || getGatewayId(gateway);
+    assertRegistryKey(gatewayKey);
     const gateways = this.#gateways as Record<string, MastraModelGatewayInterface>;
-    if (gateways[gatewayKey]) {
+    if (ownEntry(gateways, gatewayKey)) {
       return;
     }
 
@@ -9312,7 +9346,7 @@ export class Mastra<
     const workspaceIds = Object.keys(this.#workspaces);
     const teardownResults = await Promise.allSettled(
       workspaceIds.map(async id => {
-        const entry = this.#workspaces[id];
+        const entry = ownEntry(this.#workspaces, id);
         if (!entry) return;
         await entry.workspace.stop();
         await this.removeWorkspace(id);

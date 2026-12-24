@@ -6,7 +6,7 @@ import { AgentChannels } from '../channels';
 import { createTool } from '../tools';
 import { Mastra } from './index';
 
-const PROTOTYPE_KEYS = ['toString', 'constructor', 'hasOwnProperty', '__proto__'];
+const PROTOTYPE_KEYS = ['toString', 'constructor', 'hasOwnProperty'];
 
 const makeProcessor = (id: string) => ({
   id,
@@ -107,18 +107,6 @@ describe('Mastra registries with Object.prototype key names', () => {
     },
   );
 
-  it('reports a __proto__ agent from getChannels() as an own key', () => {
-    const agent = new Agent({ id: '__proto__', name: 'proto', instructions: 'x', model: 'openai/gpt-4o' });
-    const mastra = new Mastra({ logger: false });
-    mastra.addAgent(agent, '__proto__');
-    const channels = new AgentChannels({ adapters: { discord: { name: 'discord' } as any } });
-    agent.setChannels(channels);
-
-    const result = mastra.getChannels();
-    expect(Object.keys(result)).toEqual(['__proto__']);
-    expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toBe(channels);
-  });
-
   it.each(['toString', 'inputSchema'])(
     'rejects a dynamic workflow referencing unregistered tool id %s',
     async toolId => {
@@ -153,37 +141,37 @@ describe('Mastra registries with Object.prototype key names', () => {
     expect(mastra.getTool(key as never)).toBe(tool);
   });
 
-  it('keeps list getters spreadable records', () => {
+  it.each(PROTOTYPE_KEYS)('does not find or remove unregistered entries named %s', key => {
     const mastra = new Mastra({ logger: false });
-    mastra.addProcessor(makeProcessor('toString') as any);
-    const spread = { ...mastra.listProcessors() };
-    expect(Object.keys(spread)).toEqual(['toString']);
+
+    expect(() => mastra.getAgent(key as never)).toThrow('not found');
+    expect(() => mastra.getTool(key as never)).toThrow('not found');
+    expect(() => mastra.getProcessor(key as never)).toThrow('not found');
+    expect(() => mastra.getWorkflow(key as never)).toThrow('not found');
+    expect(mastra.removeAgent(key)).toBe(false);
+    expect(mastra.removeTool(key)).toBe(false);
   });
 
-  it('keeps list getters returning ordinary objects', () => {
+  it('rejects __proto__ as a registration key without changing the registry', () => {
     const agent = new Agent({ id: 'x', name: 'x', instructions: 'x', model: 'openai/gpt-4o' });
     const tool = createTool({ id: 'x', description: 'x', execute: async () => ({}) });
     const mastra = new Mastra({ logger: false });
-    mastra.addAgent(agent, 'x');
-    mastra.addTool(tool as any, 'x');
-    mastra.addProcessor(makeProcessor('x') as any);
+    const message = '"__proto__" cannot be used as a registration key or id';
 
-    for (const record of [mastra.listAgents(), mastra.listTools(), mastra.listProcessors()] as any[]) {
-      expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
-      expect(record.hasOwnProperty('x')).toBe(true);
-      expect(record.hasOwnProperty('toString')).toBe(false);
-      expect(String(record)).toBe('[object Object]');
+    expect(() => mastra.addAgent(agent, '__proto__')).toThrow(message);
+    expect(() => mastra.addTool(tool as any, '__proto__')).toThrow(message);
+    expect(() => mastra.addProcessor(makeProcessor('__proto__') as any)).toThrow(message);
+    expect(() => new Mastra({ logger: false, tools: { ['__proto__']: tool } as any })).toThrow(message);
+    for (const registry of [mastra.listAgents(), mastra.listTools(), mastra.listProcessors()]) {
+      expect(Object.getPrototypeOf(registry)).toBe(Object.prototype);
     }
   });
 
-  it('lists a __proto__ entry as an own key on an ordinary object', () => {
+  it('keeps list getters returning the live registry', () => {
+    const tool = createTool({ id: 'x', description: 'x', execute: async () => ({}) });
     const mastra = new Mastra({ logger: false });
-    const processor = makeProcessor('__proto__');
-    mastra.addProcessor(processor as any);
-    const listed = mastra.listProcessors() as any;
+    (mastra.listTools() as any).x = tool;
 
-    expect(Object.getPrototypeOf(listed)).toBe(Object.prototype);
-    expect(Object.hasOwn(listed, '__proto__')).toBe(true);
-    expect(Object.getOwnPropertyDescriptor(listed, '__proto__')?.value).toBe(processor);
+    expect(mastra.getTool('x' as never)).toBe(tool);
   });
 });
