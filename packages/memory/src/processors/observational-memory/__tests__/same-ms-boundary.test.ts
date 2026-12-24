@@ -152,6 +152,38 @@ describe('#27261 other threads in resource scope', () => {
     });
     expect(await om.getOtherThreadsContext(resourceId, 'cur')).toContain('text-tied');
   });
+
+  it.each(['cur', 'other'])(
+    'keeps and counts a tied message when the observed one is not in the list and is in thread "%s"',
+    async observedIn => {
+      const storage = new InMemoryStore().stores.memory;
+      const resourceId = 'resource';
+      for (const id of ['cur', 'other']) {
+        await storage.saveThread({ thread: { id, resourceId, title: id, createdAt: T, updatedAt: T } });
+      }
+      const tied = { ...message('b', T), threadId: 'cur' };
+      await storage.saveMessages({ messages: [{ ...message('a', T), threadId: observedIn }, tied] });
+      const om = new ObservationalMemory({
+        storage,
+        scope: 'resource',
+        observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000 },
+        reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1000 },
+      });
+      const { id } = await om.getOrCreateRecord('cur', resourceId);
+      await storage.updateActiveObservations({
+        id,
+        observations: '* observed a',
+        tokenCount: 5,
+        lastObservedAt: T,
+        observedMessageIds: ['a'],
+      });
+
+      const kept = await om.pruneObserved({ threadId: 'cur', resourceId, messages: [tied] });
+      expect(kept.map(m => m.id)).toEqual(['b']);
+      const status = await om.getStatus({ threadId: 'cur', resourceId, messages: [tied] });
+      expect(status.pendingTokens).toBeGreaterThan(0);
+    },
+  );
 });
 
 describe('#27261 buffering when every unobserved message shares the boundary millisecond', () => {
