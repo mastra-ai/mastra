@@ -203,4 +203,4 @@ export { createKnowledgeImporterReadbackTests } from './importer-readback';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';
 export { createKnowledgeTypedPageTests } from './typed-pages';
-export { createKnowledgeSchemaDefinitionTests } from './schema-definitions';
+export { createKnowledgeSchemaDefinitionTests, saveKnowledgeDefinitionPage } from './schema-definitions';

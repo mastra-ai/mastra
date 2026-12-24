@@ -69,6 +69,28 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+it('warns only once when definitions are missing across transaction views', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  const store = new KnowledgeLibSQL({ client });
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    for (let i = 0; i < 2; i++)
+      await store.transaction(async tx => {
+        expect(await tx.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: { types: {} } })).toBe(
+          false,
+        );
+      });
+    expect(
+      warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
+    ).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+    client.close();
+  }
+});
+
 it('warns why creating definition storage failed', async () => {
   const client = createClient({ url: 'file::memory:' });
   const store = new KnowledgeLibSQL({ client });

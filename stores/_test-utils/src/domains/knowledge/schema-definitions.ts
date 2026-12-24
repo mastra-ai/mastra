@@ -4,6 +4,27 @@ import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/sto
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
+/** Save through the public API on an already-open store with restricted grants. */
+export async function saveKnowledgeDefinitionPage(store: KnowledgeStorage, path: string) {
+  const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
+  const knowledge = new Knowledge({
+    storage: new MastraCompositeStore({ id: 'definitions-role', disableInit: true, domains: { knowledge: store } }),
+    scopes: { 'docs:$id': {} },
+    propertySchemas: { books },
+  });
+  const { page } = await knowledge.upsertPage({
+    scope: 'docs:acme',
+    path,
+    name: path,
+    schema: 'books',
+    type: 'book',
+    properties: {},
+  });
+  expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
+  const { name, fingerprint } = page.schemaBinding!;
+  return store.getSchemaDefinition!({ name, fingerprint });
+}
+
 /**
  * `dropDefinitions` removes the definitions table, leaving the database as an earlier version made it.
  * Leave it out for a store that has no database.
