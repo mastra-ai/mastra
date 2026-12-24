@@ -70,7 +70,14 @@ function agentForRun() {
     align: false,
     format: date => `${Math.floor((date.getTime() - startedAt) / 60_000)} minutes elapsed`,
   })
-  return new Agent({ id: 'assistant', name: 'assistant', instructions: '...', model, memory, signals: [clock] })
+  return new Agent({
+    id: 'assistant',
+    name: 'assistant',
+    instructions: '...',
+    model,
+    memory,
+    signals: [clock],
+  })
 }
 ```
 
