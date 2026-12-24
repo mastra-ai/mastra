@@ -18,6 +18,7 @@ import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
+import { createScorer } from '../../../evals';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -584,8 +585,8 @@ describe('EventedAgent inter-iteration signal drain', () => {
   });
 });
 
-describe('a read-only run beside a reply on the same thread', () => {
-  it('gets a signal its processor sends after the step that created it', async () => {
+describe.each(['alone on its thread', 'beside a reply'])('a read-only run %s', where => {
+  it.each(['while a tool runs', 'after its last step'])('gets a signal its processor sends %s', async when => {
     let finishReply!: () => void;
     const replyHeld = new Promise<void>(resolve => (finishReply = resolve));
     const toolModel = makeToolThenStopModel();
@@ -599,11 +600,20 @@ describe('a read-only run beside a reply on the same thread', () => {
           return textModel.doStream(options);
         }
         summaryPrompts.push(prompt);
-        return toolModel.doStream(options);
+        return (when === 'while a tool runs' ? toolModel : textModel).doStream(options);
       },
     });
 
     let sendLater: Parameters<NonNullable<Processor['processOutputStep']>>[0]['sendSignal'];
+    let sent = 0;
+    const sendOnce = async () => {
+      if (++sent === 1) await sendLater!({ type: 'user', contents: 'mention the refund' });
+    };
+    // Checks the answer of a step without tool calls, so after the last one.
+    const isAnswered = createScorer({ id: 'is-answered', description: 'Is it answered?' }).generateScore(async () => {
+      await sendOnce();
+      return 1;
+    });
     const storage = new InMemoryStore();
     const support = new Agent({
       id: 'support',
@@ -617,7 +627,7 @@ describe('a read-only run beside a reply on the same thread', () => {
           description: 'Runs after the step that called it.',
           inputSchema: z.object({ x: z.number() }),
           execute: async () => {
-            await sendLater!({ type: 'user', contents: 'mention the refund' });
+            await sendOnce();
             return 'ok';
           },
         }),
@@ -637,21 +647,23 @@ describe('a read-only run beside a reply on the same thread', () => {
     const agent = mastra.getAgent('support');
     const memory = { thread: 'thread-1', resource: 'user-1' };
     try {
-      const reply = await agent.stream('first question', { memory });
-      const replyDone = reply.consumeStream();
-      await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+      const reply = where === 'beside a reply' ? await agent.stream('first question', { memory }) : undefined;
+      const replyDone = reply?.consumeStream();
+      if (reply) await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
 
       const summary = await agent.stream('Summarize', {
         memory: { ...memory, options: { readOnly: true } },
         maxSteps: 3,
+        ...(when === 'after its last step' ? { isTaskComplete: { scorers: [isAnswered] } } : {}),
       });
       await summary.consumeStream();
 
+      expect(sent).toBeGreaterThan(0);
       expect(summaryPrompts).toHaveLength(2);
-      expect(summaryPrompts[1]).toContain('mention the refund');
+      expect(summaryPrompts[1]!.split('mention the refund')).toHaveLength(2);
       finishReply();
       await replyDone;
-      expect(model.doStreamCalls).toHaveLength(3);
+      expect(model.doStreamCalls).toHaveLength(reply ? 3 : 2);
     } finally {
       finishReply();
       await mastra.shutdown({ drainTimeout: 0 });

@@ -62,7 +62,13 @@ import {
 import { AGENT_LEASE_LOST_TOOL_GRACE_MS, AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { deriveAgentRunRequestContext, resolveAgentScopes } from './scopes';
 import { createSignal, resolveDeliveryAttributes } from './signals';
-import type { PendingSignalListener, AgentMessageInput, AgentStateSignalInput, CreatedAgentSignal } from './signals';
+import type {
+  AgentMessageInput,
+  AgentSignalInput,
+  AgentStateSignalInput,
+  CreatedAgentSignal,
+  PendingSignalListener,
+} from './signals';
 import { applyStateSignal } from './state-signals';
 import { createStoredRunSignals } from './stored-run-signals';
 import type { StoredRunSignals } from './stored-run-signals';
@@ -680,6 +686,8 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   leaseNotAcquired?: boolean;
   /** A read-only run started while another run was working. The thread and its queued messages stay with that run. */
   leavesThread?: boolean;
+  /** Signals of the run's own processors, for a run that `leavesThread`. */
+  ownSignals?: CreatedAgentSignal[];
   hold: ThreadHold;
   lifecycle: AgentThreadRunLifecycle;
   suspensions?: Map<string | undefined, AgentThreadRunSuspension>;
@@ -9501,6 +9509,24 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * @internal Queues a signal that a run's own processor sent, if that run left its thread to a reply. Any other run
+   * uses the thread's queue, and this returns `undefined`.
+   */
+  queueOwnSignal(runId: string, signalInput: AgentSignalInput, pubsub?: PubSub): CreatedAgentSignal | undefined {
+    const state = this.#getState(pubsub);
+    const record = state.threadRunsById.get(runId);
+    if (!record?.leavesThread || !this.#isThreadBlockingRun(state, record)) return undefined;
+
+    const signal = createSignal(signalInput);
+    record.ownSignals ??= [];
+    record.ownSignals.push(signal);
+
+    const listeners = [...(state.pendingSignalListenersByRunId.get(runId) ?? [])];
+    for (const listener of listeners) listener([signal.toDataPart().data]);
+    return signal;
+  }
+
+  /**
    * Drains queued signals for a run.
    *
    * - `scope: 'pending'` (default) returns active-run follow-up signals — each
@@ -9516,7 +9542,8 @@ export class AgentThreadStreamRuntime {
     }
     const record = state.threadRunsById.get(runId);
     const key = record ? this.#threadKey(record.resourceId, record.threadId) : state.threadKeysByRunId.get(runId);
-    if (!key || record?.leavesThread) return [];
+    if (!key) return [];
+    if (record?.leavesThread) return record.ownSignals?.splice(0) ?? [];
 
     const queue = state.signalQueues.take(scope, key);
     this.#recordStartedSignals(state, key, queue);
