@@ -63,6 +63,12 @@ function refuse(path: string, message: string): never {
   throw new KnowledgeDeclarationError(`${path}: ${message}`);
 }
 
+/** Zod and Knowledge read a name every object inherits differently, so one accepts what the other refuses. */
+function checkFieldName(path: string, name: string): string {
+  if (name in Object.prototype) refuse(`${path}.${name}`, 'every object already has this name; use another.');
+  return `${path}.${name}`;
+}
+
 const isObject = (value: unknown): value is Fields => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** Every setting each accepted Zod kind may carry. One that isn't here is a rule Knowledge would not run. */
@@ -134,7 +140,7 @@ function fromZodField(input: unknown, path: string): { required: boolean; proper
   if (def.type === 'enum') {
     const values = Object.values(def.entries as Fields);
     if (!values.every(value => typeof value === 'string')) refuse(path, 'enum choices must all be strings.');
-    Object.assign(property, { type: 'string', enum: values });
+    Object.assign(property, { type: 'string', enum: values.sort() });
   }
   return { required, property: { ...property, ...(description !== undefined && { description }) } };
 }
@@ -145,7 +151,7 @@ function fromZod(input: ZodSchema, path: string, strict: string | undefined): Fi
   if (def.type !== 'object' || catchall?._zod?.def?.type !== 'never') refuse(path, 'use z.strictObject({ ... }).');
   if (strict) refuse(path, strict);
   const fields = Object.entries(def.shape as Fields).map(
-    ([key, field]) => [key, fromZodField(field, `${path}.${key}`)] as const,
+    ([key, field]) => [key, fromZodField(field, checkFieldName(path, key))] as const,
   );
   return itemType(
     description,
@@ -165,6 +171,7 @@ function fromJsonSchema(input: Fields, path: string, strict: string | undefined)
   }
   if (!isObject(properties)) refuse(path, 'needs an object schema with properties.');
   const fields = Object.entries(properties).map(([key, value]) => {
+    checkFieldName(path, key);
     if (!isObject(value)) refuse(`${path}.${key}`, 'must be an object.');
     if (value.type === 'array' && value.maxItems === undefined) {
       refuse(`${path}.${key}`, `set maxItems, at most ${MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS}.`);
@@ -174,11 +181,13 @@ function fromJsonSchema(input: Fields, path: string, strict: string | undefined)
     const type = (['string', 'number'] as const).find(
       name => choices.length > 0 && choices.every(choice => typeof choice === name),
     );
-    return [key, type ? { type, ...value } : value];
+    const sorted = Array.isArray(value.enum) ? { ...value, enum: [...value.enum].sort() } : value;
+    return [key, type ? { type, ...sorted } : sorted];
   });
   return itemType(description, Object.fromEntries(fields), required, rest);
 }
 
+/** Lists are sorted throughout: their order means nothing, but it would count as a changed schema. */
 function itemType(
   description: unknown,
   properties: Fields,
@@ -190,7 +199,10 @@ function itemType(
     propertiesSchema: {
       ...rest,
       properties,
-      ...(required !== undefined && !(Array.isArray(required) && !required.length) && { required }),
+      ...(required !== undefined &&
+        !(Array.isArray(required) && !required.length) && {
+          required: Array.isArray(required) ? [...required].sort() : required,
+        }),
     },
   };
 }
@@ -248,7 +260,8 @@ export function defineKnowledge(input: DefineKnowledgeInput): KnowledgeDefinitio
       'scopes must be plain JSON: an object with no functions, class instances or undefined.',
     );
   }
-  compileKnowledgeScopes(structuredClone(scopes));
+  // Hosted Knowledge declares `org:$orgId` and others itself, so only what runs this can check references.
+  compileKnowledgeScopes(structuredClone(scopes), { checkReferences: false });
   const schemas = Object.entries(propertySchemas).map(([name, schema]) => {
     if (!isObject(schema)) return [name, schema];
     const { propertiesSchema, types } = schema as Fields;

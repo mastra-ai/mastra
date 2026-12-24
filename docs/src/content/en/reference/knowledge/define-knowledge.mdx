@@ -66,6 +66,8 @@ export const knowledge = new Knowledge({ id: 'acme', ...definition })
 
 `{ scopes, propertySchemas }` as plain JSON. Invalid input throws an error that names the schema, type and field, such as `support.ticket.subject`.
 
+Required fields and enum choices come back sorted, so listing them in another order isn't a schema change. A scope can refer to one that isn't declared here, such as `org:$orgId`. `new Knowledge()` or hosted Knowledge checks that it exists.
+
 ## Supported Zod schemas
 
 Use Zod 4's `z.strictObject()`, and set `strict: true` on the property schema. Both refuse undeclared fields. Each field can be:
@@ -90,10 +92,14 @@ export const ticketForm = ticket.refine(value => value.subject.length > 0)
 
 ## Other validators
 
-For Valibot or ArkType, pass the JSON Schema they export. Zod 3 has no export of its own, so convert it with a package such as `zod-to-json-schema`. Zod Mini objects are refused; pass them through `z.toJSONSchema()` first. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
+For Valibot or ArkType, pass the JSON Schema they export. Zod 3 has no export of its own, so convert it with a package such as `zod-to-json-schema`. Zod Mini objects are refused, so pass them through `z.toJSONSchema()` first. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
 
 Only the supplied JSON rules run in Knowledge. Checks your exporter leaves out stay in your app, so compare the export with your validator.
 
 ## Undefined properties
 
 A validator can keep `{ urgent: undefined }` for an optional field. Page and sequence writes treat a top-level `undefined` property as left out. `null`, `false` and `0` are kept, and a missing required field is still refused.
+
+## Size limit
+
+Knowledge refuses properties that take more than 16,384 bytes as JSON, even when your validator accepts them.

@@ -244,9 +244,9 @@ describe('defineKnowledge', () => {
     expect(defineKnowledge({ scopes })).toEqual({ scopes, propertySchemas: {} });
     expect(() => new Knowledge({ scopes, storage: new InMemoryStore() })).toThrow(/declared scope type/);
     const principal = 'org:$other';
-    expect(() =>
-      defineKnowledge({ scopes: { 'team:$teamId': { access: [{ principal, role: 'viewer' }] } } }),
-    ).toThrow(/can't bind/);
+    expect(() => defineKnowledge({ scopes: { 'team:$teamId': { access: [{ principal, role: 'viewer' }] } } })).toThrow(
+      /can't bind/,
+    );
   });
 
   it('checks the scopes and takes only plain declarations', () => {
