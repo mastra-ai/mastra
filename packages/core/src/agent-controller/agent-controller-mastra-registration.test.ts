@@ -198,12 +198,13 @@ describe('AgentController ↔ Mastra registration', () => {
     expect(mastra.getAgentControllerById('code')).toBe(controller);
   });
 
-  it('resolves a controller registered under an inherited name such as toString', () => {
+  it.each(['toString', '__proto__'])('resolves a controller registered under the inherited name %s', key => {
     const controller = createTestController({ id: 'code-controller', storage: new InMemoryStore() });
-    const mastra = new Mastra({ agentControllers: { toString: controller } });
+    const mastra = new Mastra({ agentControllers: { [key]: controller } });
 
-    expect(mastra.getAgentController('toString')).toBe(controller);
-    expect(mastra.getAgentControllerById('toString')).toBe(controller);
+    expect(mastra.getAgentController(key)).toBe(controller);
+    expect(mastra.getAgentControllerById(key)).toBe(controller);
+    expect(Object.keys(mastra.listAgentControllers())).toEqual([key]);
   });
 
   it('inherits the parent Mastra storage when registered', async () => {
