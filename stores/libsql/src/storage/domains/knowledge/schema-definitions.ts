@@ -17,12 +17,11 @@ export const KNOWLEDGE_SCHEMA_DEFINITIONS_DDL = `CREATE TABLE IF NOT EXISTS "${T
 export class LibSQLKnowledgeSchemaDefinitions {
   constructor(private readonly db: Executor) {}
 
-  async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
+  async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<void> {
     await this.db.execute({
       sql: `INSERT OR IGNORE INTO ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} (name, fingerprint, definition, savedAt) VALUES (?, ?, ?, ?)`,
       args: [input.name, input.fingerprint, JSON.stringify(input.definition), new Date().toISOString()],
     });
-    return true;
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {

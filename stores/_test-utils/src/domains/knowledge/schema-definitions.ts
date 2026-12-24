@@ -81,7 +81,7 @@ export function createKnowledgeSchemaDefinitionTests(
       const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
       const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
       expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
-      expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(true);
+      await store.saveSchemaDefinition!({ ...key, definition: first });
       expect(await store.getSchemaDefinition!(key)).toEqual(first);
     });
 
@@ -289,7 +289,7 @@ export function createKnowledgeSchemaDefinitionTests(
     it('removes definitions with the pages', async () => {
       const store = await setup();
       const key = { name: 'books', fingerprint: 'f1' };
-      expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(true);
+      await store.saveSchemaDefinition!({ ...key, definition: first });
       await store.dangerouslyClearAll();
       expect(await store.getSchemaDefinition!(key)).toBeNull();
     });

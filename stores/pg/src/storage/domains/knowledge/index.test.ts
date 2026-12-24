@@ -246,11 +246,11 @@ describe('KnowledgePG storage isolation', () => {
       const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
       const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
-      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
+      await knowledge.saveSchemaDefinition!(saved);
       await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
       for (let run = 0; run < 2; run++)
         await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
-      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
+      await knowledge.saveSchemaDefinition!(saved);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -429,7 +429,7 @@ it('commits the other writes when a caller catches a failed definition save', as
       await expect(tx.saveSchemaDefinition!({ name: 'bad', fingerprint: 'f1', definition: {} })).rejects.toThrow(
         /refuse_bad/,
       );
-      expect(await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} })).toBe(true);
+      await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} });
       return [before, await create(tx, 'after')];
     });
     for (const page of pages) expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
