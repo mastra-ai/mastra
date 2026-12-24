@@ -363,7 +363,7 @@ You can edit a schema that pages already use. For example, after you add an opti
 
 This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: without a `revision` you can add types to it, but changing an existing type's properties makes the next run fail, so declare a new type. With a `revision`, any change makes the next run fail, so declare it under a new name.
 
-Each page records which definition it was saved with, and Knowledge stores that definition in the database the first time a page uses it. Stored definitions are never changed or replaced. New databases have storage for them. To add it to a database created by an earlier version, run this once:
+Each page keeps the definition it was first saved with. Later edits under the same revision are checked against the current definition. Knowledge stores each definition in the database the first time a page is saved with it, and never changes or replaces a stored one. New databases have storage for them. To add it to a database created by an earlier version, run this once:
 
 ```typescript
 const knowledgeStorage = await storage.getStore('knowledge')

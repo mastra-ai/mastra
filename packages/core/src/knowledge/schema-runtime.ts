@@ -112,12 +112,29 @@ export class KnowledgeSchemaRuntime {
     return resolved;
   }
 
+  /** The definitions record writes use for these names. One without a usable definition is left out: the record check refuses it. */
+  async definitions(names: Iterable<string>): Promise<Map<string, KnowledgePropertySchema>> {
+    const stored = await (await this.getStorage()).getSchemas();
+    const found = new Map<string, KnowledgePropertySchema>();
+    for (const name of new Set(names)) {
+      try {
+        found.set(name, this.#current(name, stored));
+      } catch (error) {
+        if (!(error instanceof KnowledgeSequenceSchemaInvalidError)) throw error;
+      }
+    }
+    return found;
+  }
+
   /**
-   * Keeps the current definitions of these schemas in the store, before a page is saved with one. A
-   * definition whose page then isn't saved does no harm. A name without a usable definition is
-   * skipped: the record check refuses it.
+   * Keeps these definitions in the store, before a page is saved with one. Pass the definitions the
+   * pages are checked against: a second read could find a schema that changed in between. A
+   * definition whose page then isn't saved does no harm.
    */
-  async saveDefinitions(storage: KnowledgeStorage, names: Iterable<string>): Promise<void> {
+  async saveDefinitions(
+    storage: KnowledgeStorage,
+    definitions: ReadonlyMap<string, KnowledgePropertySchema>,
+  ): Promise<void> {
     if (!storage.saveSchemaDefinition) return;
     // Only what the root store saved is remembered: a transaction can still roll back.
     const root = storage === (await this.getStorage());
@@ -127,16 +144,9 @@ export class KnowledgeSchemaRuntime {
     }
     const known = root ? this.#definitions : { readAt: now, saved: new Set<string>() };
     if (!known.saved) return;
-    const stored = await storage.getSchemas();
     // Sorted, so two transactions saving the same definitions never wait for each other in a circle.
-    for (const name of [...new Set(names)].sort()) {
-      let definition: KnowledgePropertySchema;
-      try {
-        definition = this.#current(name, stored);
-      } catch (error) {
-        if (error instanceof KnowledgeSequenceSchemaInvalidError) continue;
-        throw error;
-      }
+    for (const name of [...definitions.keys()].sort()) {
+      const definition = definitions.get(name)!;
       const fingerprint = knowledgeSchemaFingerprint(definition);
       const key = `${name}\0${fingerprint}`;
       if (known.saved.has(key)) continue;
