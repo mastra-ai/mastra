@@ -516,7 +516,7 @@ do {
 } while (cursor)
 ```
 
-Before you start, update every process that writes pages. A process with the earlier config keeps creating pages under the earlier revision, so the move never finishes. For the same reason, stop after a number of passes. The move finishes after a whole pass that moves and skips nothing.
+Before you start, update every process that writes pages. A process with the earlier config keeps creating pages under the earlier revision. Until you update it, the move can't finish. Set a limit on the number of passes. The move finishes after a whole pass that moves and skips nothing.
 
 - `revision` must be the schema's current revision. Otherwise, the call throws and moves nothing.
 - `unfit` lists pages whose properties don't fit the new definition, with the first field that doesn't. They stay on their earlier revision and you can still edit them. Each pass lists them again, so collect them by page ID.
