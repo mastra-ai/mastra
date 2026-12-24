@@ -351,7 +351,7 @@ An item is refused when it can't be written, for example when someone changes th
 
 ## Page fill storage
 
-PostgreSQL and LibSQL create `mastra_knowledge_importer_page_fills` and its indexes during Knowledge setup. If you manage tables yourself, `getImportersExportDDL()` includes the SQL.
+PostgreSQL and LibSQL create `mastra_knowledge_importer_page_fills` and its indexes during Knowledge setup. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you use no importers. On PostgreSQL, `getExportDDL()` also includes this table.
 
 ## Next steps
 

@@ -74,6 +74,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { pgKnowledgePageFillsDDL } from './importers';
 import { freshLinkIndexes } from './link-indexes';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
@@ -113,6 +114,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
   const index = (name: string, table: string, columns: string, where = '', unique = false) =>
     `CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON ${q(table)} (${columns})${where ? ` WHERE ${where}` : ''}`;
   return [
+    ...pgKnowledgePageFillsDDL(schemaName),
     `CREATE TABLE IF NOT EXISTS ${q(INDEX_MANIFEST)} (
       ns TEXT COLLATE "C" NOT NULL,
       record_key TEXT COLLATE "C" NOT NULL,
