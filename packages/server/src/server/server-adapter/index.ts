@@ -1193,7 +1193,8 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Mastra middleware handlers use Hono's `(c, next)` signature, so only
    * Hono-based adapters can run them. Those adapters override this method and
    * MUST wrap each handler with `skipIfFrameworkPublic` (exported by
-   * `@mastra/hono`) so user middleware cannot block framework-public routes.
+   * `@mastra/hono`) so user middleware cannot block framework-public routes,
+   * unless the entry sets `runOnPublicRoutes: true`.
    * The default implementation warns when middleware is configured so the
    * config is not silently ignored on adapters that cannot honor it.
    */

@@ -1154,6 +1154,7 @@ export class Mastra<
   #serverMiddleware: Array<{
     handler: (c: any, next: () => Promise<void>) => Promise<Response | void>;
     path: string;
+    runOnPublicRoutes?: boolean;
   }> = [];
 
   #storage?: MastraCompositeStore;
@@ -7765,6 +7766,7 @@ export class Mastra<
       return {
         handler: m.handler,
         path: m.path || '/api/*',
+        runOnPublicRoutes: m.runOnPublicRoutes,
       };
     });
   }
