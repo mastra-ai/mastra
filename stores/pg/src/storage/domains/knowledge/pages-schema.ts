@@ -1,15 +1,13 @@
 import {
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   inspectKnowledgePagesSchema,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
-  knowledgeDefinitionSetupWarning,
-  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-compat';
 
-import { TransactionClient } from '../../client';
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
 import { pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
@@ -48,10 +46,8 @@ export async function initPgKnowledgePagesSchema(
   client: DbClient,
   schemaName?: string,
   timeoutMs?: number,
-  warn?: (message: string) => void,
-  outer?: TxClient,
 ): Promise<void> {
-  await setupPages(client, schemaName, timeoutMs, 'init', warn, outer);
+  await setupPages(client, schemaName, timeoutMs, 'init');
 }
 
 async function setupPages(
@@ -59,8 +55,6 @@ async function setupPages(
   schemaName: string | undefined,
   timeoutMs: number | undefined,
   mode: 'init' | 'reset',
-  warn?: (message: string) => void,
-  outer?: TxClient,
 ) {
   await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
     await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
@@ -79,37 +73,10 @@ async function setupPages(
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
     const existing = await pgKnowledgeSnapshot(tx, schemaName);
     const statements = pgKnowledgePagesDDL(schemaName, !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links));
-    const definitions = pgKnowledgeSchemaDefinitionsDDL(schemaName);
-    if (!existing.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) statements.push(definitions);
-    for (const statement of await missingStatements(tx, schemaName, statements)) {
-      if (statement !== definitions || !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages) || !warn) {
-        await ddl(statement);
-        continue;
-      }
-      const { rows } = await tx.query(
-        `SELECT has_schema_privilege(COALESCE($1, current_schema()), 'CREATE') AS allowed`,
-        [schemaName ?? null],
-      );
-      let cause: unknown = 'The role has no CREATE privilege on the schema';
-      if (rows[0]?.allowed) {
-        // TransactionClient remembers failed statements until commit unless its own savepoint handles them.
-        const transaction = outer ?? tx;
-        if (transaction instanceof TransactionClient) {
-          try {
-            await transaction.savepoint('knowledge_definitions', () => ddl(statement));
-            continue;
-          } catch (error) {
-            cause = error;
-          }
-        } else {
-          await ddl(statement);
-          continue;
-        }
-      }
-      warn(
-        knowledgeDefinitionSetupWarning(cause, `the SQL from KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)`),
-      );
+    if (!existing.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      statements.push(pgKnowledgeSchemaDefinitionsDDL(schemaName));
     }
+    for (const statement of await missingStatements(tx, schemaName, statements)) await ddl(statement);
     await ddl(pgKnowledgeStateInsert(schemaName));
   });
 }

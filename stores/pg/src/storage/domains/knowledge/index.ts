@@ -1,8 +1,4 @@
-import {
-  knowledgeDefinitionWarning,
-  createKnowledgePagesCoreLoader,
-  KNOWLEDGE_PAGES_SCHEMA_VERSION,
-} from '@internal/core/knowledge-compat';
+import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
 import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
@@ -194,8 +190,6 @@ type PageStoreMethod = {
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
-  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
-
   static getExportDDL(schemaName?: string): string[] {
     return [
       ...pgKnowledgePagesDDL(schemaName),
@@ -386,7 +380,7 @@ export class KnowledgePG extends KnowledgeStorage {
       // Legacy admission requires both layouts. Never commit page tables alone on a failed first attempt.
       const sequences = await runKnowledgeSetup(this.#raw, this.#setupLockTimeoutMs, async tx => {
         const client = new TransactionDbClient(tx);
-        await initPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs, this.#warnDefinition, tx);
+        await initPgKnowledgePagesSchema(client, this.#schemaName, this.#setupLockTimeoutMs);
         const view = new PgKnowledgeSequences({
           client,
           schemaName: this.#schemaName,
@@ -397,7 +391,7 @@ export class KnowledgePG extends KnowledgeStorage {
       });
       this.#sequences.sharesTablesWith(sequences);
     } else {
-      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName, this.#setupLockTimeoutMs, this.#warnDefinition);
+      await initPgKnowledgePagesSchema(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
       await this.#sequences?.init();
     }
     this.#verification = undefined;
@@ -426,7 +420,6 @@ export class KnowledgePG extends KnowledgeStorage {
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
           view.#pages.pageDepth = this.#pages.pageDepth;
           transactionClients.set(view, tx);
-          view.#warnDefinition = this.#warnDefinition;
           return operation(view);
         },
         { deadlineAt: options?.deadlineAt },
@@ -472,10 +465,8 @@ export class KnowledgePG extends KnowledgeStorage {
     await this.#definitions.clear();
   }
 
-  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    const saved = await this.#definitions.save(input);
-    if (!saved) this.#warnDefinition();
-    return saved;
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {

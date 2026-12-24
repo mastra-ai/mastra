@@ -657,7 +657,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
    * still leads to the definition it was first saved with after the schema changes. Later edits under
    * the same revision are checked against the current definition. A definition already saved under the
-   * same name and fingerprint stays as it is. Returns false on a database without definition storage.
+   * same name and fingerprint stays as it is.
    *
    * @experimental
    */

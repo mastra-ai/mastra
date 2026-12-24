@@ -15,27 +15,14 @@ export function pgKnowledgeSchemaDefinitionsDDL(schemaName?: string): string {
     )`;
 }
 
-/** Rows are only added, never changed. The table may be missing: the app may not have permission to create it. */
+/** Rows are only added, never changed. */
 export class PgKnowledgeSchemaDefinitions {
   constructor(
     private readonly client: DbClient,
     private readonly schemaName?: string,
   ) {}
 
-  /**
-   * Whether the table is there and the connected role can use it; a table another role added grants it
-   * nothing. Asked first because a failed query would abort the caller's transaction.
-   */
-  async #usable(): Promise<boolean> {
-    const { rows } = await this.client.query(
-      `SELECT coalesce(bool_and(has_table_privilege(to_regclass($1), privilege)), false) AS usable FROM unnest(ARRAY['SELECT', 'INSERT', 'DELETE']) AS privilege`,
-      [table(this.schemaName)],
-    );
-    return rows[0]!.usable === true;
-  }
-
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
-    if (!(await this.#usable())) return false;
     // Inside a caller's transaction this is a savepoint, so a failure undoes only this insert.
     await this.client.tx(tx =>
       tx.query(
@@ -47,7 +34,6 @@ export class PgKnowledgeSchemaDefinitions {
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
-    if (!(await this.#usable())) return null;
     const { rows } = await this.client.query(
       `SELECT "definition" FROM ${table(this.schemaName)} WHERE "name" = $1 AND "fingerprint" = $2`,
       [input.name, input.fingerprint],
@@ -56,6 +42,6 @@ export class PgKnowledgeSchemaDefinitions {
   }
 
   async clear(): Promise<void> {
-    if (await this.#usable()) await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
+    await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
   }
 }

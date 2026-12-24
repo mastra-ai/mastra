@@ -368,21 +368,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         'mastra-knowledge-sequences-schema',
         this.#schemaName ?? null,
       ]);
-      // A role that can save items may not be allowed to replace the existing trigger function.
-      const exists = await tx.query(
-        `SELECT to_regclass($1) IS NOT NULL AS present, EXISTS (
-           SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-           WHERE n.nspname = COALESCE($2, current_schema()) AND p.proname = 'mastra_knowledge_sequence_item_count'
-             AND p.pronargs = 0 AND p.prorettype = 'trigger'::regtype
-             AND NOT (has_schema_privilege(n.oid, 'CREATE') AND pg_has_role(p.proowner, 'USAGE'))
-         ) AS restricted`,
-        [this.#t.itemLinks, this.#schemaName ?? null],
-      );
+      const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
       const statements = pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present);
-      for (const statement of await missingStatements(tx, this.#schemaName, statements)) {
-        if (exists.rows[0]?.restricted && statement.startsWith('CREATE OR REPLACE FUNCTION ')) continue;
-        await ddl(statement);
-      }
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;

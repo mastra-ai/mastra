@@ -1,7 +1,6 @@
 import { resolve } from 'node:path';
 
 import {
-  knowledgeDefinitionWarning,
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
@@ -109,8 +108,6 @@ function sequenceTables(client: object): { sequences: boolean; importerNodeColum
 }
 
 export class KnowledgeLibSQL extends KnowledgeStorage {
-  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
-
   override get knowledgeLimits() {
     return coreFeatures.has('knowledge-page-limits') ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
   }
@@ -238,10 +235,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     await this.#definitions.clear();
   }
 
-  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    const saved = await this.#definitions.save(input);
-    if (!saved) this.#warnDefinition();
-    return saved;
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {
@@ -638,7 +633,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         [IN_TRANSACTION]: tx,
       });
       transactions.set(view, tx);
-      view.#warnDefinition = this.#warnDefinition;
       return operation(view);
     });
   }
