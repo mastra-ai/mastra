@@ -193,6 +193,8 @@ const isPostedCall = (
   if (!posted || !waiting.delegatedToolCallId) return true;
   if (posted.call) return delegatedCallKey(waiting.delegatedToolCallId) === posted.call;
   // The delegation's own card carries no key, but names the sub-agent instead of its tool.
+  // Any other name may be a custom card's own wording, which says nothing about the call.
+  if (!posted.toolName.startsWith('agent-')) return true;
   return !waiting.toolName || stripToolPrefix(waiting.toolName) === posted.toolName;
 };
 
@@ -1023,16 +1025,15 @@ export class AgentChannels {
               // instance, so the click needs no run id. A card this instance posted
               // still names the tool, and who asked for it.
               let stashed = this.pendingApprovalCards.get(toolCallId);
-              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
-              // can see it because the platform posted it to everyone.
-              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
-              let requesterId = stashed?.requesterId;
-
               // Every approval a sub-agent asks for resumes the same delegation, so a click on an
               // earlier card must not answer the one waiting now. What this instance remembers may be
               // the older of the two, when another instance moved the sub-agent on: history decides.
               const stashIsOtherCall = !!stashed && !isPostedCall(posted, stashed);
               if (stashIsOtherCall) stashed = undefined;
+              // A card asked for `visibility: 'requester'`: only that person answers it, whoever else
+              // can see it because the platform posted it to everyone.
+              const cardAnswerer = stashed?.requesterOnly ? stashed.requesterId : undefined;
+              let requesterId = stashed?.requesterId;
               let runId = stashed?.runId;
               let toolName = stashed?.toolName;
               let toolArgs = stashed?.args;
@@ -3033,10 +3034,10 @@ export class AgentChannels {
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
-      // Another instance may move a sub-agent on to its next approval, so one found waiting is read again.
+      // A sub-agent may move on to its next approval, so one found waiting, or not found, is read again.
       // One that looks answered may still go to core, and a failed attempt there can be retried.
       const superseding = mayBeSuperseded(args.posted);
-      if (!superseding || result.status === 'superseded' || result.status === 'missing') {
+      if (!superseding || result.status === 'superseded') {
         const short = superseding || result.status === 'missing';
         this.setApprovalLookup(key, {
           result,
@@ -3077,7 +3078,7 @@ export class AgentChannels {
    * cost is bounded instead by `lookupPersistedApproval`, which runs this at
    * most once per card per `APPROVAL_LOOKUP_TTL_MS` for pending or answered
    * approvals and per `APPROVAL_LOOKUP_MISSING_TTL_MS` for unknown ones. A sub-agent's waiting
-   * approval is read on every click, back to the message that holds it.
+   * or unknown approval is read on every click.
    */
   private async readPersistedApproval({
     mastra,

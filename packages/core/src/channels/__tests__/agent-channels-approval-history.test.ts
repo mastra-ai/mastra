@@ -368,6 +368,47 @@ describe('tool approval after AgentChannels is rebuilt (#29186)', () => {
     expect(replacement.decisions).toEqual([]);
   });
 
+  it("accepts a custom card that words the sub-agent's tool its own way", async () => {
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), subAgentApproval('first')], 'anyone');
+    (replacement as any).pendingApprovalCards.set('delegation', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: 0,
+      runId: 'run',
+      toolName: 'refund',
+      delegatedToolCallId: 'first',
+    });
+    await click('tool_approve:delegation', 'alice', JSON.stringify({ toolName: 'Issue refund', argsSummary: '10' }));
+    expect(replacement.decisions).toMatchObject([{ kind: 'approve', toolCallId: 'delegation' }]);
+  });
+
+  it('does not let an earlier card decide who may answer the current one', async () => {
+    const { replacement, click } = await setup([user('ask', 0, 'alice'), subAgentApproval('second')], 'anyone');
+    (replacement as any).pendingApprovalCards.set('delegation', {
+      messageId: 'approval-card',
+      displayName: 'refund',
+      argsSummary: '',
+      startedAt: 0,
+      runId: 'run',
+      toolName: 'refund',
+      delegatedToolCallId: 'first',
+      requesterId: 'alice',
+      requesterOnly: true,
+    });
+    await click('tool_approve:delegation', 'bob', subAgentCard('second'));
+    expect(replacement.decisions).toMatchObject([{ kind: 'approve', toolCallId: 'delegation' }]);
+  });
+
+  it("reads history again for a sub-agent's card it did not find before", async () => {
+    const { replacement, memory, click } = await setup([user('ask', 0, 'alice')], 'anyone');
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    expect(replacement.decisions).toHaveLength(1);
+    await memory.saveMessages({ messages: [subAgentApproval('second')] });
+    await click('tool_approve:delegation', 'alice', subAgentCard('first'));
+    expect(replacement.decisions).toHaveLength(1);
+  });
+
   it("sends on a click on a sub-agent's card when history has no trace of it", async () => {
     const { replacement, click } = await setup([user('ask', 0, 'alice')], 'anyone');
     await click(
