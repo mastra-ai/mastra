@@ -279,9 +279,9 @@ The worker build reads each workflow chain statically, so arguments must be reso
 | - | - |
 | `.then()` | A step or workflow |
 | `.parallel()` | An array literal of steps or workflows |
-| `.branch()` | An array literal of `[condition, step]` pairs |
-| `.dowhile()`, `.dountil()` | A step and a condition |
-| `.foreach()` | A step and an optional options object |
+| `.branch()` | An array literal of `[condition, step or workflow]` pairs |
+| `.dowhile()`, `.dountil()` | A step or workflow and a condition |
+| `.foreach()` | A step or workflow and an optional options object |
 | `.sleep()` | A numeric literal or a function identifier |
 | `.sleepUntil()` | A `new Date(...)` expression, a string or number literal, or a function identifier |
 | `.map()` | An inline function or a top-level function identifier. Declarative object mappings aren't supported |
