@@ -4845,6 +4845,23 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect(await refusals()).toEqual([]);
       });
 
+      it('reads the other items when one of the ids holds it', async () => {
+        const { run } = feed();
+        const upsert = { sourceId: 'good', title: 'Good', body: 'g', fingerprint: 'v1' };
+        await run(ctx => ctx.items.upsert(upsert));
+        let fingerprints: unknown;
+        let found: string[] = [];
+        const receipt = await run(async ctx => {
+          fingerprints = await ctx.items.fingerprints(['good', text]);
+          found = Object.keys(await ctx.items.lookup!(['good', text]));
+          await ctx.items.upsert(upsert);
+          await ctx.items.upsert({ sourceId: text, title: 'Odd', body: 'o' });
+        });
+        expect(receipt).toMatchObject({ outcome: 'succeeded' });
+        expect(fingerprints).toEqual({ good: 'v1' });
+        expect(found).toEqual(['good']);
+      });
+
       it('refuses only the sequence items the store cannot hold', async () => {
         const { knowledge, run, refusals } = feed();
         const occurredAt = '2026-11-29T10:00:00.000Z';
