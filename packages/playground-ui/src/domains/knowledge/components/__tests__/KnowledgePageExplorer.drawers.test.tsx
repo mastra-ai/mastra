@@ -160,6 +160,9 @@ describe('KnowledgePageExplorer drawers', () => {
   it('treats a tree view as the graph on a wide screen, so a tree pick opens the drawer', () => {
     renderWithProviders(<Host initialView="tree" />);
     expect(screen.getByRole('tab', { name: 'Graph' }).getAttribute('aria-selected')).toBe('true');
+    const [firstScope] = within(treeDrawer()).getAllByRole('button', { name: /^Expand / });
+    if (!firstScope) throw new Error('no closed scope');
+    fireEvent.click(firstScope);
     fireEvent.click(within(treeDrawer()).getByRole('treeitem', { name: /Customer onboarding/ }));
     expect(screen.getByTestId('view').textContent).toBe('graph');
     expect(within(pageDrawer()).getByRole('heading', { name: 'Customer onboarding' })).toBeTruthy();

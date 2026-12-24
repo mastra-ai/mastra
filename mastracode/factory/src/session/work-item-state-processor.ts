@@ -237,7 +237,8 @@ function exitCallOf(item: Card): string | undefined {
  */
 function reportedOutcomeThisRun(steps: RunStep[], exitCall: string | undefined): boolean {
   const reports = (part: RunStepPart): part is Extract<RunStepPart, { toolName: string }> =>
-    isOutcomeToolPart(part) || ('toolName' in part && exitCall !== undefined && part.toolCallId === exitCall);
+    isOutcomeToolPart(part) ||
+    ('toolName' in part && exitCall !== undefined && 'toolCallId' in part && part.toolCallId === exitCall);
   return steps.some(step => {
     const parts = step.content.filter(reports);
     const failed = new Set(parts.filter(isFailedToolCallPart).map(part => part.toolCallId));
