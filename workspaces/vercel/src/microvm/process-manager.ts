@@ -20,6 +20,30 @@ import type { VercelSandbox } from './index';
 
 const KILL_DRAIN_GRACE_MS = 1_000;
 
+/** Limit on the kill helper, so an unresponsive sandbox can't block `kill()`. */
+const KILL_HELPER_TIMEOUT_MS = 10_000;
+
+/**
+ * Runs the command ($2) in its own process group and records the group id in a file ($1),
+ * because `Command.kill()` signals only a single process. `-w` keeps the wrapper alive until
+ * the command exits and passes on its exit code. Without `setsid -w` the command runs directly.
+ */
+const SPAWN_SCRIPT = `
+if setsid -w true >/dev/null 2>&1; then
+  exec setsid -w sh -c 'echo $$ > "$1"; sh -c "$2"; ret=$?; rm -f "$1"; exit $ret' sh "$1" "$2"
+fi
+exec sh -c "$2"
+`;
+
+/** Kills the process group recorded in $1. Waits briefly for the file, in case the command only just started. */
+const KILL_SCRIPT = `
+i=0
+while [ ! -s "$1" ] && [ "$i" -lt 20 ]; do sleep 0.05; i=$((i + 1)); done
+pgid=$(cat "$1" 2>/dev/null)
+rm -f "$1"
+[ -n "$pgid" ] && kill -KILL -"$pgid"
+`;
+
 /**
  * Wraps a detached Vercel Sandbox {@link Command} to conform to Mastra's
  * ProcessHandle. Not exported — internal to this module.
@@ -28,6 +52,7 @@ class VercelSandboxProcessHandle extends ProcessHandle {
   readonly pid: string;
 
   private readonly _command: Command;
+  private readonly _killGroup: () => Promise<unknown>;
   private readonly _startTime: number;
   private readonly _timeout?: number;
 
@@ -38,10 +63,11 @@ class VercelSandboxProcessHandle extends ProcessHandle {
   readonly logsAbort = new AbortController();
   private _killed = false;
 
-  constructor(command: Command, startTime: number, options?: SpawnProcessOptions) {
+  constructor(command: Command, killGroup: () => Promise<unknown>, startTime: number, options?: SpawnProcessOptions) {
     super(options);
     this.pid = command.cmdId;
     this._command = command;
+    this._killGroup = killGroup;
     this._startTime = startTime;
     this._timeout = options?.timeout;
   }
@@ -124,8 +150,8 @@ class VercelSandboxProcessHandle extends ProcessHandle {
   }
 
   /**
-   * `Command.kill()` signals only the `sh -c` process, so a child still holding stdout/stderr
-   * (e.g. `sleep 30 | cat`) keeps the log stream open. After a kill, stop waiting for it after a grace period.
+   * A child that survives a kill (e.g. one that started its own session) can keep the log stream open,
+   * so after a kill, stop waiting for the stream after a grace period.
    */
   private async _drainStream(): Promise<void> {
     const streaming = this._streamingPromise?.catch(() => {});
@@ -141,6 +167,11 @@ class VercelSandboxProcessHandle extends ProcessHandle {
     if (this._exitCode !== undefined && !this._killed) return false;
     this._killed = true;
     if (this._exitCode === undefined) this._exitCode = 137; // SIGKILL
+    try {
+      await this._killGroup();
+    } catch {
+      // Still kill the command itself below.
+    }
     try {
       await this._command.kill();
     } catch {
@@ -177,15 +208,23 @@ export class VercelSandboxProcessManager extends SandboxProcessManager<VercelSan
     // The workspace passes a full command string; run it through a shell so
     // pipes, redirects, and builtins behave as expected.
     const cwd = options.cwd ?? this.sandbox.workingDirectory;
-    const cmd = await this.sandbox.sandbox.runCommand({
+    const sandbox = this.sandbox.sandbox;
+    const pgidFile = `/tmp/.mastra-pgid-${globalThis.crypto.randomUUID()}`;
+    const cmd = await sandbox.runCommand({
       cmd: 'sh',
-      args: ['-c', command],
+      args: ['-c', SPAWN_SCRIPT, 'sh', pgidFile, command],
       ...(cwd ? { cwd } : {}),
       ...(Object.keys(env).length ? { env } : {}),
       detached: true,
     });
 
-    const handle = new VercelSandboxProcessHandle(cmd, Date.now(), options);
+    const killGroup = () =>
+      sandbox.runCommand({
+        cmd: 'sh',
+        args: ['-c', KILL_SCRIPT, 'sh', pgidFile],
+        signal: AbortSignal.timeout(KILL_HELPER_TIMEOUT_MS),
+      });
+    const handle = new VercelSandboxProcessHandle(cmd, killGroup, Date.now(), options);
 
     const streamingPromise = (async () => {
       for await (const log of cmd.logs({ signal: handle.logsAbort.signal })) {
