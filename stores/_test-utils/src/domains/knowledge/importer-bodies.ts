@@ -30,7 +30,9 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
     });
     const run = async (next: Import, bindingId = 'b1') => {
       work = next;
-      return knowledge.importers!.run(bindingId);
+      const receipt = await knowledge.importers!.run(bindingId);
+      if (!('counts' in receipt)) throw new Error(`the run did not finish: ${receipt.status}`);
+      return receipt;
     };
     const page = async (path: string) => {
       const storage = await knowledge.getStorage();
@@ -313,6 +315,53 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
       await run(fillAll());
       expect((await page('notion/one'))?.body).toBe('Text of one.');
       expect((await page('notion/two'))?.body).toBe('');
+    });
+
+    it.each(['batched', 'one by one'])('settles each fill of a flush on its own, %s', async mode => {
+      const { knowledge, run, page, save } = setup();
+      await run(declare(...['edited', 'filled', 'gone', 'refused', 'twice'].map(sourceId => ({ sourceId }))));
+      const importers = (await knowledge.getStorage()).importers!;
+      // Without batch node writes the pages are filled one by one.
+      const proto = Object.getPrototypeOf(importers) as object;
+      const own = Object.getOwnPropertyDescriptor(proto, 'writeNodes')!;
+      if (mode === 'one by one') Object.defineProperty(proto, 'writeNodes', { ...own, value: undefined });
+      try {
+        const receipt = await run(async (_, bodies) => {
+          const { items } = await bodies.list();
+          await save('notion/edited', 'Mine.');
+          const storage = await knowledge.getStorage();
+          const gone = (await page('notion/gone'))!;
+          await storage.deletePage({ id: gone.id, expectedVersion: gone.version, deletedBy: 'user:ada' });
+          for (const { sourceId, ticket } of items) {
+            const fingerprint = sourceId === 'refused' ? 'x'.repeat(10_000) : undefined;
+            await bodies.fill({ ticket, body: `Text of ${sourceId}.`, ...(fingerprint && { fingerprint }) });
+            if (sourceId === 'twice') await bodies.fill({ ticket, body: 'Again.' });
+          }
+        });
+        expect(receipt.counts.bodies).toEqual({ filled: 2, skippedEdited: 1, stale: 2 });
+        expect(receipt.refused).toEqual([{ sourceId: 'refused', reason: 'invalid' }]);
+      } finally {
+        Object.defineProperty(proto, 'writeNodes', own);
+      }
+      expect((await page('notion/edited'))?.body).toBe('Mine.');
+      expect((await page('notion/filled'))?.body).toBe('Text of filled.');
+      expect((await page('notion/twice'))?.body).toBe('Text of twice.');
+      // A refused fill leaves its page waiting.
+      const seen: string[] = [];
+      expect((await run(fillAll(seen))).counts.bodies).toEqual({ filled: 1, skippedEdited: 0, stale: 0 });
+      expect(seen).toEqual(['refused']);
+    });
+
+    it('places and fills 200 pages in one flush each', async () => {
+      const { run, page } = setup();
+      const ids = Array.from({ length: 200 }, (_, i) => `n${String(i).padStart(3, '0')}`);
+      expect((await run(declare(...ids.map(sourceId => ({ sourceId }))))).counts.created).toBe(200);
+      const seen: string[] = [];
+      expect((await run(fillAll(seen))).counts.bodies).toEqual({ filled: 200, skippedEdited: 0, stale: 0 });
+      expect(seen).toEqual(ids);
+      expect((await page('notion/n000'))?.body).toBe('Text of n000.');
+      expect((await page('notion/n199'))?.body).toBe('Text of n199.');
+      expect((await run(fillAll())).counts.bodies).toBeUndefined();
     });
 
     it('no longer waits once another importer takes it over', async () => {

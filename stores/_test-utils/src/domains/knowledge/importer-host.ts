@@ -3744,7 +3744,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             else if (op.op === 'declare') await ctx.items.declare(op.item);
             else if (op.op === 'remove') await ctx.items.remove(op.sourceId);
             else if (op.op === 'sequenceItem') await ctx.items.sequenceItem(op.sequence, op.sequenceItem);
-            else await ctx.items.removeSequenceItem(op.sequence, op.externalId);
+            else if (op.op === 'removeSequenceItem') await ctx.items.removeSequenceItem(op.sequence, op.externalId);
           }
         }
       }

@@ -217,6 +217,80 @@ describe('importer flush statements (LibSQL)', () => {
     }
   });
 
+  it('places and fills 5, 40 or 200 pages whose text comes later in as few statements', async () => {
+    const fillClient = createClient({ url: `file:${join(dir, 'fills.db')}` });
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new LibSQLStore({ id: 'fill-statements', client: fillClient }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const run = await host.startRun('b1');
+    if (run.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      let statements = 0;
+      const open = fillClient.transaction.bind(fillClient);
+      const execute = vi.spyOn(fillClient, 'execute');
+      const transaction = vi.spyOn(fillClient, 'transaction').mockImplementation(async mode => {
+        const tx = await open(mode);
+        const execute = tx.execute.bind(tx);
+        tx.execute = (statement => {
+          statements++;
+          return execute(statement);
+        }) as typeof tx.execute;
+        return tx;
+      });
+      try {
+        const digest = await knowledgeImporterFlushDigest({ ops });
+        const receipt = await host.flush({ runId: run.runId, generation: run.generation, seq: ++seq, digest, ops });
+        return { receipt, statements: statements + execute.mock.calls.length };
+      } finally {
+        transaction.mockRestore();
+        execute.mockRestore();
+      }
+    };
+    const counts: Record<string, number[]> = { declared: [], filled: [], mixed: [] };
+    const waiting = async (n: number) => {
+      const { items } = await host.listBodies!({ runId: run.runId, generation: run.generation });
+      expect(items).toHaveLength(n);
+      return items;
+    };
+    const fills = (items: { sourceId: string; ticket: string }[]): KnowledgeImporterOp[] =>
+      items.map(({ sourceId, ticket }, i) => ({
+        op: 'fillBody',
+        ticket,
+        body: `Text of ${sourceId}`,
+        links: i ? [{ sourceId: items[i - 1]!.sourceId }] : [],
+        fingerprint: `v-${sourceId}`,
+      }));
+    const declares = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'declareBody',
+        item: { sourceId: `${tag}-${i}`, title: `${tag} page ${i}`, parent: i % 4 ? `${tag}-${i - (i % 4)}` : 'root' },
+      }));
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    for (const n of [5, 40, 200]) {
+      const declared = await flush(declares(n, `w${n}`));
+      expect(declared.receipt).toMatchObject({ created: n, refused: [] });
+      counts.declared!.push(declared.statements);
+      const filled = await flush(fills(await waiting(n)));
+      expect(filled.receipt).toMatchObject({ bodies: { filled: n, skippedEdited: 0, stale: 0 }, refused: [] });
+      expect(filled.receipt).not.toHaveProperty('fallback');
+      counts.filled!.push(filled.statements);
+      await flush(declares(n, `x${n}`));
+      const mixed = await flush([...fills(await waiting(n)), ...pages(n, `y${n}`)]);
+      expect(mixed.receipt).toMatchObject({ created: n, bodies: { filled: n }, refused: [] });
+      expect(mixed.receipt).not.toHaveProperty('fallback');
+      counts.mixed!.push(mixed.statements);
+    }
+    fillClient.close();
+    const taken = JSON.stringify(counts);
+    expect(Math.max(...counts.declared!), taken).toBeLessThanOrEqual(70);
+    expect(Math.max(...counts.filled!), taken).toBeLessThanOrEqual(70);
+    expect(Math.max(...counts.mixed!), taken).toBeLessThanOrEqual(115);
+  });
+
   it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
     const seqClient = createClient({ url: `file:${join(dir, 'sequence.db')}` });
     const knowledge = new Knowledge({

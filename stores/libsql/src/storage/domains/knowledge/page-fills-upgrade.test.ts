@@ -295,13 +295,19 @@ async function waitingPage(knowledge: KnowledgeLibSQL) {
   const wait = (token: string) =>
     knowledge.transaction(async tx => {
       const page = await tx.createPage({ parentId: scope.id, name: token, body: '', provenance: who });
-      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: 's', token });
+      await tx.importers!.declarePageFills!({ ...queue, pages: [{ pageId: page.id, sourceId: 's', token }] });
       return page;
     });
   const fill = (pageId: string, token: string) =>
-    knowledge.transaction(tx =>
-      tx.importers!.fillPage!({ ...queue, pageId, token, body: 'From the source.', provenance: who }),
-    );
+    knowledge.transaction(async tx => {
+      const [state] = await tx.importers!.lockPageFills!({ ...queue, pages: [{ pageId, token }] });
+      if (state === 'waiting') {
+        const { version } = (await tx.getPage({ id: pageId, read: 'all' }))!;
+        await tx.updatePage({ id: pageId, expectedVersion: version, body: 'From the source.', provenance: who });
+      }
+      if (state !== 'stale') await tx.importers!.dropPageFills!([pageId]);
+      return state === 'waiting' ? 'filled' : state;
+    });
   return { wait, fill };
 }
 
@@ -330,7 +336,7 @@ it('keeps text saved by a version that does not know the table, even after a mov
     parentId: folder.id,
     provenance: { author: 'ada' },
   });
-  expect(await fill(page.id, 'one')).toEqual({ status: 'edited' });
+  expect(await fill(page.id, 'one')).toBe('edited');
   expect((await knowledge.getPage({ id: page.id, read: 'all' }))!.body).toBe('Saved by an older version.');
 });
 
@@ -341,8 +347,8 @@ it('lets a source item wait again after a version that does not know the table d
   await sql(url, `UPDATE mastra_knowledge_pages SET deletedAt = '2026-01-01T00:00:00.000Z' WHERE id = '${page.id}'`);
   expect((await knowledge.importers!.listPageFills!({ owner: 'core', bindingId: 'b1' })).items).toEqual([]);
   const again = await wait('two');
-  expect(await fill(page.id, 'one')).toEqual({ status: 'stale' });
-  expect(await fill(again.id, 'two')).toMatchObject({ status: 'filled' });
+  expect(await fill(page.id, 'one')).toBe('stale');
+  expect(await fill(again.id, 'two')).toBe('filled');
 });
 
 it('saves and deletes pages as before on a database without the table', async () => {
