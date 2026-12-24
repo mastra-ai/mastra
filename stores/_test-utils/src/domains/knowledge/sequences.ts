@@ -492,6 +492,16 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await sequences.searchItems({ ...next, read: { addresses: [], prefixes: [], children: [] } })).toEqual([]);
     });
 
+    it.each([
+      ['a NUL character', '\u0000'],
+      ['half of a surrogate pair', '\ud800'],
+    ])('searches items for a property holding %s', async (_, odd) => {
+      const { sequences, item } = await setup();
+      await item('plain', 1, { body: 'release', properties: { note: 'ab' } });
+      const input = { query: 'release', read: acme, properties: { note: `a${odd}b` }, limit: 2 };
+      expect(await sequences.searchItems(input)).toEqual([]);
+    });
+
     it('searches item bodies by word, ranked by words matched then newest, within readable sequences', async () => {
       const { store, scope, other, page, sequences, item } = await setup();
       await item('old-both', 1, { body: 'Deploy failed: the Postgres migration timed out' });
