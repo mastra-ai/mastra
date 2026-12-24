@@ -2,6 +2,7 @@ import {
   inspectKnowledgePagesSchema,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
 } from '@internal/core/knowledge-compat';
@@ -45,8 +46,9 @@ export async function initPgKnowledgePagesSchema(
   client: DbClient,
   schemaName?: string,
   timeoutMs?: number,
+  warn?: (message: string) => void,
 ): Promise<void> {
-  await setupPages(client, schemaName, timeoutMs, 'init');
+  await setupPages(client, schemaName, timeoutMs, 'init', warn);
 }
 
 async function setupPages(
@@ -54,6 +56,7 @@ async function setupPages(
   schemaName: string | undefined,
   timeoutMs: number | undefined,
   mode: 'init' | 'reset',
+  warn?: (message: string) => void,
 ) {
   await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
     await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
@@ -72,11 +75,33 @@ async function setupPages(
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
     const existing = await pgKnowledgeSnapshot(tx, schemaName);
     const statements = pgKnowledgePagesDDL(schemaName, !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links));
-    // An existing database gets this table only from `createSchemaDefinitionStorage`.
-    if (!existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages)) {
-      statements.push(pgKnowledgeSchemaDefinitionsDDL(schemaName));
+    const definitions = pgKnowledgeSchemaDefinitionsDDL(schemaName);
+    if (!existing.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) statements.push(definitions);
+    for (const statement of await missingStatements(tx, schemaName, statements)) {
+      if (statement !== definitions || !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages) || !warn) {
+        await ddl(statement);
+        continue;
+      }
+      const { rows } = await tx.query(
+        `SELECT has_schema_privilege(COALESCE($1, current_schema()), 'CREATE') AS allowed`,
+        [schemaName ?? null],
+      );
+      if (rows[0]?.allowed) {
+        // A rejected optional CREATE must not abort the rest of setup.
+        await tx.query('SAVEPOINT knowledge_definitions');
+        try {
+          await ddl(statement);
+          await tx.query('RELEASE SAVEPOINT knowledge_definitions');
+          continue;
+        } catch {
+          await tx.query('ROLLBACK TO SAVEPOINT knowledge_definitions');
+          await tx.query('RELEASE SAVEPOINT knowledge_definitions');
+        }
+      }
+      warn(
+        `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run the SQL from KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).`,
+      );
     }
-    for (const statement of await missingStatements(tx, schemaName, statements)) await ddl(statement);
     await ddl(pgKnowledgeStateInsert(schemaName));
   });
 }

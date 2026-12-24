@@ -13,7 +13,7 @@ export const KNOWLEDGE_SCHEMA_DEFINITIONS_DDL = `CREATE TABLE IF NOT EXISTS \`${
   PRIMARY KEY (name, fingerprint)
 )`;
 
-/** Rows are only added, never changed. The table may be missing: startup doesn't add it to an existing database. */
+/** Rows are only added, never changed. The table may be missing: the app may not have permission to create it. */
 export class MySQLKnowledgeSchemaDefinitions {
   constructor(private readonly db: Executor) {}
 

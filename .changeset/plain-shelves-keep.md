@@ -8,17 +8,10 @@
 
 Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition.
 
-New databases have storage for definitions. Startup doesn't change an existing database. To add the storage to one, run this once:
+Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
 
-```ts
-const knowledgeStorage = await storage.getStore('knowledge');
-await knowledgeStorage?.createSchemaDefinitionStorage?.();
-```
+If your app can't create the table, Knowledge logs a warning and still saves pages without their definitions. Ask a database administrator to run the SQL from `KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)`, `KnowledgeLibSQL.getSchemaDefinitionsExportDDL()` or `KnowledgeMySQL.getSchemaDefinitionsExportDDL()`. On MongoDB, the warning gives the command to create the collection with its unique index.
 
-Until you do, pages save as before and their definitions aren't stored.
-
-On PostgreSQL, `exportSchemas()` and `KnowledgePG.getExportDDL()` don't include this table. If you create your database from either one, or your app can't change tables, also run the SQL from `KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)`.
-
-If a different role than your app's creates the table, grant the app's role `SELECT`, `INSERT` and `DELETE` on `mastra_knowledge_schema_definitions`. Without all three, pages still save, but Knowledge doesn't store their definitions.
+On PostgreSQL, `exportSchemas()` and `KnowledgePG.getExportDDL()` include the table. If a different role than your app's creates the table, grant the app's role `SELECT`, `INSERT` and `DELETE` on `mastra_knowledge_schema_definitions`. Without all three, pages still save, but Knowledge doesn't store their definitions.
 
 Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.

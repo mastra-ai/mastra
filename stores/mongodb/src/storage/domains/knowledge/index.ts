@@ -127,7 +127,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   async init(): Promise<void> {
     this.#supportsExpectedParent = false;
-    await this.#pages.init();
+    await this.#pages.init(message => this.logger.warn(message));
     this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
@@ -150,10 +150,6 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {
     return this.#pages.getSchemaDefinition(input);
-  }
-
-  override createSchemaDefinitionStorage() {
-    return this.#pages.createSchemaDefinitionStorage();
   }
 
   override materializeScope(

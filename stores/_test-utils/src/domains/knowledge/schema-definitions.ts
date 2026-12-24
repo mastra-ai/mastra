@@ -46,6 +46,8 @@ export function createKnowledgeSchemaDefinitionTests(
     /** A running store with the layout from before definitions were stored. */
     async function existing() {
       const store = await setup();
+      // Finish this handle's automatic startup before simulating an older database.
+      await open(store, first).getStorage();
       await dropDefinitions!();
       return store;
     }

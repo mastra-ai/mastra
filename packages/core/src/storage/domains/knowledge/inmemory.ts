@@ -386,8 +386,6 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getSchemaDefinition(input);
   }
 
-  override async createSchemaDefinitionStorage(): Promise<void> {}
-
   async lockEmbeddingSource() {
     // The storage transaction already serializes writers.
   }

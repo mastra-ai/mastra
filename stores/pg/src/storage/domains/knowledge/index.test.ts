@@ -411,7 +411,7 @@ it('saves definitions only when the connected role can use the table another rol
     const save = async (store: KnowledgePG, path: string) => {
       const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
       const knowledge = new Knowledge({
-        storage: new MastraCompositeStore({ id: 'definitions-role', domains: { knowledge: store } }),
+        storage: new MastraCompositeStore({ id: 'definitions-role', disableInit: true, domains: { knowledge: store } }),
         scopes: { 'docs:$id': {} },
         propertySchemas: { books },
       });
