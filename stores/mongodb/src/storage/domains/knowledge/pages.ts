@@ -13,6 +13,7 @@ import {
   knowledgePageKeyProblem,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
+  knowledgeDefinitionSetupWarning,
   TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
@@ -313,6 +314,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         { upsert: true },
       );
     } catch (error) {
+      if (isDefinitionAccessDenied(error)) return false;
       if (!isDuplicateKey(error)) throw error;
     }
     return true;
@@ -320,8 +322,13 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async getSchemaDefinition(input: { name: string; fingerprint: string }) {
     const { name, fingerprint } = input;
-    const row = await (await this.#definitions()).findOne({ name, fingerprint });
-    return row ? JSON.parse(String(row.definition)) : null;
+    try {
+      const row = await (await this.#definitions()).findOne({ name, fingerprint });
+      return row ? JSON.parse(String(row.definition)) : null;
+    } catch (error) {
+      if (isDefinitionAccessDenied(error)) return null;
+      throw error;
+    }
   }
 
   async listSchemaDefinitions(input: { name: string }) {
@@ -360,7 +367,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       } catch (error) {
         if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages) || !warn) throw error;
         warn(
-          `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run db.${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}.createIndex({name: 1, fingerprint: 1}, {unique: true}).`,
+          knowledgeDefinitionSetupWarning(
+            error,
+            `db.${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}.createIndex({name: 1, fingerprint: 1}, {unique: true})`,
+          ),
         );
       }
     }
@@ -2413,4 +2423,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       ...(total === undefined ? {} : { total }),
     };
   }
+}
+
+function isDefinitionAccessDenied(error: unknown) {
+  return error instanceof Error && 'codeName' in error && error.codeName === 'Unauthorized';
 }

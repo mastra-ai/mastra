@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 
 import {
+  knowledgeDefinitionWarning,
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
@@ -108,6 +109,8 @@ function sequenceTables(client: object): { sequences: boolean; importerNodeColum
 }
 
 export class KnowledgeLibSQL extends KnowledgeStorage {
+  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
+
   override get knowledgeLimits() {
     return coreFeatures.has('knowledge-page-limits') ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
   }
@@ -235,8 +238,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     await this.#definitions.clear();
   }
 
-  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    return this.#definitions.save(input);
+  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    const saved = await this.#definitions.save(input);
+    if (!saved) this.#warnDefinition();
+    return saved;
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {
@@ -293,14 +298,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
       if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-        try {
-          await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
-        } catch (error) {
-          if (!before.tableNames.includes(KNOWLEDGE_PAGE_TABLES.pages)) throw error;
-          this.logger.warn(
-            `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run the SQL from KnowledgeLibSQL.getSchemaDefinitionsExportDDL().`,
-          );
-        }
+        await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
       }
       if (this.#sequences) {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
@@ -644,6 +642,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         [IN_TRANSACTION]: tx,
       });
       transactions.set(view, tx);
+      view.#warnDefinition = this.#warnDefinition;
       return operation(view);
     });
   }

@@ -16,6 +16,7 @@ import {
   checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
+  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -26,8 +27,8 @@ import {
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
-import { MastraCompositeStore, parseKnowledgeSequenceTime } from '@mastra/core/storage';
-import type { KnowledgeStorage } from '@mastra/core/storage';
+import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import type { KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -389,6 +390,25 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+it('warns why creating definition storage failed', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
+    await store.init();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*already exists/i),
+    );
+  } finally {
+    warn.mockRestore();
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
@@ -408,24 +428,7 @@ it('saves definitions only when the connected role can use the table another rol
       await store.init();
       return store;
     };
-    const save = async (store: KnowledgePG, path: string) => {
-      const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
-      const knowledge = new Knowledge({
-        storage: new MastraCompositeStore({ id: 'definitions-role', disableInit: true, domains: { knowledge: store } }),
-        scopes: { 'docs:$id': {} },
-        propertySchemas: { books },
-      });
-      const { page } = await knowledge.upsertPage({
-        scope: 'docs:acme',
-        path,
-        name: path,
-        schema: 'books',
-        type: 'book',
-        properties: {},
-      });
-      const { name, fingerprint } = page.schemaBinding!;
-      return store.getSchemaDefinition({ name, fingerprint });
-    };
+    const save = saveKnowledgeDefinitionPage;
     await open();
     await pool.query(`DROP TABLE ${definitions}`);
     await pool.query(`ALTER SCHEMA "${schemaName}" OWNER TO CURRENT_USER`);
@@ -440,13 +443,28 @@ it('saves definitions only when the connected role can use the table another rol
         warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
       ).toHaveLength(1);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('getSchemaDefinitionsExportDDL'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no CREATE'));
     } finally {
       warn.mockRestore();
     }
     await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
 
     const refused = await open();
-    expect(await save(refused, 'one')).toBeNull();
+    const denied = vi.spyOn(ConsoleLogger.prototype, 'warn');
+    try {
+      expect(await save(refused, 'one')).toBeNull();
+      await refused.transaction(async tx => {
+        expect(await tx.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: { types: {} } })).toBe(
+          false,
+        );
+        expect(await tx.getScopesByAddress(['docs:acme'])).toHaveLength(1);
+      });
+      expect(
+        denied.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
+      ).toHaveLength(1);
+    } finally {
+      denied.mockRestore();
+    }
     await refused.dangerouslyClearAll();
 
     await pool.query(`GRANT SELECT, INSERT, DELETE ON ${definitions} TO "${schemaName}"`);
