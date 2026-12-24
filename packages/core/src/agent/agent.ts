@@ -1908,6 +1908,9 @@ export class Agent<
     signalInput: AgentSignalInput,
   ) => Promise<CreatedAgentSignal> {
     return async (target, signalInput) => {
+      const ownSignal = agentThreadStreamRuntime.queueOwnSignal(target.runId, signalInput, this.getPubSub());
+      if (ownSignal) return ownSignal;
+
       // A held processor callback belongs to its original run. Never wake a
       // new run or follow a newer owner of the same thread after it finishes.
       if (!agentThreadStreamRuntime.listActiveThreadRuns(this.getPubSub()).some(run => run.runId === target.runId)) {
