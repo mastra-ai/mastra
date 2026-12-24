@@ -1,14 +1,14 @@
 ---
-title: "Voice in Mastra | Voice"
-description: "Use Mastra Voice for text-to-speech, speech-to-text, and real-time speech-to-speech interactions through a unified provider interface."
+title: 'Voice in Mastra | Voice'
+description: 'Use Mastra Voice for text-to-speech, speech-to-text, and real-time speech-to-speech interactions through a unified provider interface.'
 packages:
-  - "@mastra/core"
-  - "@mastra/node-audio"
+  - '@mastra/core'
+  - '@mastra/node-audio'
 ---
 
-import { AudioPlayback } from "@site/src/components/AudioPlayback";
-import Tabs from "@theme/Tabs";
-import TabItem from "@theme/TabItem";
+import { AudioPlayback } from '@site/src/components/AudioPlayback';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
 
 # Voice in Mastra
 
@@ -761,7 +761,7 @@ Each voice provider can be configured with different models and options. Below a
         apiKey: process.env.OPENAI_API_KEY,
       },
       listeningModel: {
-        name: 'whisper-1',
+        name: 'gpt-transcribe',
         apiKey: process.env.OPENAI_API_KEY,
       },
       speaker: 'alloy', // Example speaker name
@@ -1116,7 +1116,7 @@ import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
 // Initialize OpenAI voice for STT
 const input = new OpenAIVoice({
   listeningModel: {
-    name: 'whisper-1',
+    name: 'gpt-transcribe',
     apiKey: process.env.OPENAI_API_KEY,
   },
 })

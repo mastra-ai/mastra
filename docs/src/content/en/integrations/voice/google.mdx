@@ -806,6 +806,27 @@ const voice = new GeminiLiveVoice({
       ],
     },
     {
+      name: 'thinkingConfig',
+      type: "{ includeThoughts?: boolean; thinkingBudget?: number; thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' }",
+      description:
+        'Controls how the model reasons before it answers. `gemini-3.8-live-extended-thinking` requires `thinkingLevel`. `gemini-3.8-live` rejects it.',
+      isOptional: true,
+    },
+    {
+      name: 'toolBehavior',
+      type: "'BLOCKING' | 'NON_BLOCKING' | Record<string, 'BLOCKING' | 'NON_BLOCKING'>",
+      description:
+        "Whether the model waits for a tool result or keeps talking while the tool runs. Pass one value for every tool, or a map keyed by tool name. Defaults to the model's own behavior.",
+      isOptional: true,
+    },
+    {
+      name: 'toolResponseScheduling',
+      type: "'INTERRUPT' | 'WHEN_IDLE' | 'SILENT' | Record<string, 'INTERRUPT' | 'WHEN_IDLE' | 'SILENT'>",
+      description:
+        "How the model handles the result of a non-blocking tool: cut in right away, wait until it is idle, or take it in without speaking. Pass one value for every tool, or a map keyed by tool name. Defaults to the model's own behavior.",
+      isOptional: true,
+    },
+    {
       name: 'inputAudioTranscription',
       type: 'GeminiAudioTranscriptionConfig',
       description:
@@ -996,6 +1017,35 @@ Streams audio data in real-time to the Gemini service for continuous audio strea
       type: 'NodeJS.ReadableStream | Int16Array',
       description: 'Audio stream or buffer to send to the service.',
       isOptional: false,
+    },
+  ]}
+/>
+
+Returns: `Promise<void>`
+
+#### `sendVideo()`
+
+Sends one video frame or still image to the model. To stream video, call it once for each frame. The Live API processes at most one frame per second.
+
+```typescript
+await voice.sendVideo(jpegFrame)
+await voice.sendVideo(screenshot, { mimeType: 'image/png' })
+```
+
+<PropertiesTable
+  content={[
+    {
+      name: 'frame',
+      type: 'Uint8Array | string',
+      description: 'Encoded JPEG or PNG bytes, or the same bytes as a base64 string.',
+      isOptional: false,
+    },
+    {
+      name: 'options.mimeType',
+      type: "'image/jpeg' | 'image/png'",
+      description: 'Image format of the frame.',
+      isOptional: true,
+      defaultValue: "'image/jpeg'",
     },
   ]}
 />
@@ -1204,7 +1254,7 @@ The GeminiLiveVoice class emits the following events:
 
 ### Native-audio behavior
 
-Native-audio Gemini Live models (any model whose ID contains `native-audio`, such as `gemini-2.5-flash-native-audio-preview-12-2025`) split text output across two channels:
+Native-audio Gemini Live models (`gemini-4-live`, the `gemini-3.8-live` models, and any model whose ID contains `native-audio`) split text output across two channels:
 
 - The model's spoken reply is delivered as audio plus an `output_audio_transcription` transcript and surfaced as `writing` with `role: 'assistant'`.
 - The model's internal reasoning is delivered as `modelTurn.parts.text` and surfaced as `thinking`.
@@ -1218,6 +1268,9 @@ Input transcription, output transcription, and barge-in detection (`realtime_inp
 The following Gemini Live models are available:
 
 - `gemini-3.1-flash-live-preview` (default)
+- `gemini-4-live`
+- `gemini-3.8-live`
+- `gemini-3.8-live-extended-thinking`: requires `thinkingConfig.thinkingLevel`, and doesn't support `BLOCKING` tools or `toolResponseScheduling`
 - `gemini-live-2.5-flash-preview-native-audio-09-2025`
 - `gemini-live-2.5-flash-native-audio`
 - `gemini-2.5-flash-native-audio-preview-12-2025`
@@ -1288,6 +1341,17 @@ voice.addTools({
 
 voice.on('toolCall', ({ name, args, id }) => {
   console.log(`Tool called: ${name} with args:`, args)
+})
+```
+
+To let the model keep talking while a slow tool runs, make that tool non-blocking and choose how its result comes back:
+
+```typescript
+const voice = new GeminiLiveVoice({
+  apiKey: process.env.GOOGLE_API_KEY,
+  model: 'gemini-3.8-live',
+  toolBehavior: { weather: 'NON_BLOCKING' },
+  toolResponseScheduling: { weather: 'WHEN_IDLE' },
 })
 ```
 

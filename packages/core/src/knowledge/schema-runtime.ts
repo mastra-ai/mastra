@@ -47,7 +47,7 @@ export class KnowledgeSchemaRuntime {
   #stored?: { readAt: number; schemas: Promise<Record<string, KnowledgePropertySchema>> };
   /** Store entries already warned about, by name and reason, so a bad entry warns once, not every read. */
   readonly #warned: Set<string>;
-  /** Definitions the root store holds, or null when it has no storage for them; asked again after a short window. */
+  /** Definitions the root store is known to hold; saved again after a short window, in case it was cleared. */
   #definitions = { readAt: -Infinity, saved: new Set<string>() };
 
   constructor(
