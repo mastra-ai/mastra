@@ -22,6 +22,7 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   checkPageRecordPlacement,
+  checkPageRecordReplacement,
   isStrictPageRecord,
   checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
@@ -70,6 +71,7 @@ import type {
   MergeKnowledgePagesInput,
   MoveKnowledgePageInput,
   SearchKnowledgePagesInput,
+  ReplaceKnowledgePageRecordInput,
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 
@@ -1615,7 +1617,24 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return Number(rows[0]?.depth ?? 0);
   }
 
-  async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+  async listPagesBySchema(input: { schema: string; after?: string; limit: number }): Promise<KnowledgePage[]> {
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT * FROM ${this.#pages} WHERE "id" > $1 AND "deletedAt" IS NULL AND ("pageRecord"::jsonb)->>'schema' = $2 ORDER BY "id" LIMIT $3`,
+      [input.after ?? '', input.schema, input.limit],
+    );
+    return rows.map(toPage);
+  }
+
+  replacePageRecord({ quiet, ...input }: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage> {
+    return this.#updatePage(input, { quiet });
+  }
+
+  updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    return this.#updatePage(input);
+  }
+
+  async #updatePage(input: UpdateKnowledgePageInput, replace?: { quiet?: boolean }): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
@@ -1625,17 +1644,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const parentId = page.parentId;
       // The page lock fixes its parent, whose collection policy is immutable. Locking the
       // parent here would block edits to children while an importer holds the ancestor.
-      checkPageRecordPlacement(
-        input.record,
-        parentId ? await this.#requireLivePage(tx, parentId, false) : undefined,
-        page,
-      );
+      const parent = parentId ? await this.#requireLivePage(tx, parentId, false) : undefined;
+      if (replace) checkPageRecordReplacement(input.record!, parent, page);
+      else checkPageRecordPlacement(input.record, parent, page);
       const now = new Date();
-      const sets = [`"version" = "version" + 1`, `"updatedAt" = $2`, `"updatedBy" = $3::jsonb`];
+      const sets = [`"version" = "version" + 1`];
       const params = new Params();
       params.add(input.id);
-      params.add(iso(now));
-      params.add(JSON.stringify(input.provenance));
+      if (!replace?.quiet) {
+        sets.push(
+          `"updatedAt" = ${params.add(iso(now))}`,
+          `"updatedBy" = ${params.add(JSON.stringify(input.provenance))}::jsonb`,
+        );
+      }
       if (input.name !== undefined) {
         sets.push(
           `"name" = ${params.add(input.name)}`,
@@ -1654,6 +1675,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         params.values,
       );
       if (input.name !== undefined || input.occurredAt !== undefined) await this.#placed?.(tx, input.id, page.parentId);
+      if (replace?.quiet) return toPage(rows[0]!);
       await this.#logActivity(tx, {
         action: 'page-updated',
         scopeId: page.scopeId,

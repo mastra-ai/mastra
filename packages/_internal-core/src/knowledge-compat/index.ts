@@ -795,6 +795,16 @@ export function checkPageRecordPlacement(
   if (parent?.requireStrictPages && !isStrictPageRecord(record))
     throw new Error('This collection requires a strict page schema with a reviewed revision.');
 }
+/** A replaced record may bind another definition, and nothing else about what it is may change. */
+export function checkPageRecordReplacement(
+  record: StoredPageFacts,
+  parent: StoredPageFacts | undefined,
+  current: StoredPageFacts,
+) {
+  if (!record.schemaBinding || !current.schemaBinding)
+    throw new Error('Only a page with a schema binding can have its record replaced, by one with a binding.');
+  checkPageRecordPlacement(record, parent, { ...current, schemaBinding: record.schemaBinding });
+}
 export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
   if (
     pages.some(

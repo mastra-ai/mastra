@@ -14,6 +14,7 @@ import {
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
   checkPageRecordPlacement,
+  checkPageRecordReplacement,
   checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type {
@@ -54,6 +55,7 @@ import type {
   MergeKnowledgePagesInput,
   MoveKnowledgePageInput,
   SearchKnowledgePagesInput,
+  ReplaceKnowledgePageRecordInput,
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 
@@ -1045,18 +1047,33 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     }
   }
 
-  async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+  async listPagesBySchema(input: { schema: string; after?: string; limit: number }): Promise<KnowledgePage[]> {
+    const rows = await this.#query(
+      this.#read,
+      `SELECT * FROM ${T.pages} WHERE id > ? AND deletedAt IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(pageRecord, '$.schema')) = ? ORDER BY id LIMIT ?`,
+      [input.after ?? '', input.schema, input.limit],
+    );
+    return rows.map(toPage);
+  }
+
+  replacePageRecord({ quiet, ...input }: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage> {
+    return this.#updatePage(input, { quiet });
+  }
+
+  updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    return this.#updatePage(input);
+  }
+
+  async #updatePage(input: UpdateKnowledgePageInput, replace?: { quiet?: boolean }): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id, true);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parentId = toPage(row).parentId;
-      checkPageRecordPlacement(
-        input.record,
-        parentId ? toPage(await this.#livePage(tx, parentId)) : undefined,
-        toPage(row),
-      );
+      const parent = parentId ? toPage(await this.#livePage(tx, parentId)) : undefined;
+      if (replace) checkPageRecordReplacement(input.record!, parent, toPage(row));
+      else checkPageRecordPlacement(input.record, parent, toPage(row));
       const now = new Date().toISOString();
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
@@ -1072,17 +1089,19 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
           body as InValue,
           ...(input.record ? [JSON.stringify(input.record)] : []),
           occurredAt as InValue,
-          JSON.stringify(input.provenance),
-          now,
+          replace?.quiet ? (row.updatedBy as InValue) : JSON.stringify(input.provenance),
+          replace?.quiet ? (row.updatedAt as InValue) : now,
           input.id,
         ],
       });
-      await this.#logActivity(
-        tx,
-        'page-updated',
-        { scopeId: String(row.scopeId), pageId: input.id, provenance: input.provenance },
-        now,
-      );
+      if (!replace?.quiet) {
+        await this.#logActivity(
+          tx,
+          'page-updated',
+          { scopeId: String(row.scopeId), pageId: input.id, provenance: input.provenance },
+          now,
+        );
+      }
       return toPage((await this.#pageRow(tx, input.id))!);
     });
   }

@@ -790,6 +790,17 @@ export interface UpdateKnowledgePageInput {
 }
 
 /** @experimental */
+export interface ReplaceKnowledgePageRecordInput {
+  id: string;
+  expectedVersion: number;
+  /** Whole record validated by the Knowledge writer. It keeps the page's schema and type. */
+  record: KnowledgePageFacts;
+  provenance: KnowledgeProvenance;
+  /** Log no activity, and leave `updatedBy` and `updatedAt` as they are: nobody edited the page. */
+  quiet?: boolean;
+}
+
+/** @experimental */
 export interface MoveKnowledgePageInput {
   /** @internal Whole record validated by the Knowledge writer. */
   record?: KnowledgePageFacts;

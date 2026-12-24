@@ -96,6 +96,7 @@ const WRITES: Record<string, Describe> = {
   createPage: page('create'),
   createSequencePage: page('create'),
   updatePage: page('update'),
+  replacePageRecord: (result, input: { quiet?: boolean }) => (input.quiet ? null : page('update')(result)),
   movePage: (result, _input, fromScopeId) => {
     const { id, scopeId } = result as KnowledgePage;
     return { kind: 'page', op: 'move', pageId: id, scopeId, fromScopeId };

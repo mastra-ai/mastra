@@ -25,6 +25,7 @@ import type {
   KnowledgePageWrite,
   KnowledgeProvenance,
   KnowledgeReadScope,
+  ReplaceKnowledgePageRecordInput,
 } from './pages';
 import {
   checkKnowledgeSchemas,
@@ -723,6 +724,24 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   listSchemaDefinitions?(input: {
     name: string;
   }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]>;
+
+  /**
+   * Up to `limit` live pages whose record names `schema`, whatever its revision, in the store's id
+   * order after the id `after`. Empty when none are left. Reads through the pages, so a schema with
+   * few pages costs a walk over all of them.
+   *
+   * @experimental
+   */
+  listPagesBySchema?(input: { schema: string; after?: string; limit: number }): Promise<KnowledgePage[]>;
+
+  /**
+   * Replaces a page's record if its version still matches, also with one bound to another definition
+   * of the same schema and type, which {@link updatePage} refuses. The page's version goes up, so an
+   * edit based on the earlier record conflicts.
+   *
+   * @experimental
+   */
+  replacePageRecord?(input: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage>;
 
   /**
    * Adds storage for schema definitions to an existing database. A new database gets it from `init`,

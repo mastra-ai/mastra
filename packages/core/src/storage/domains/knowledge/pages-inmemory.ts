@@ -3,6 +3,7 @@ import {
   assertKnowledgePageWritesBatchable,
   checkPageRecordMerge,
   checkPageRecordPlacement,
+  checkPageRecordReplacement,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgePageKeyProblem,
@@ -51,6 +52,7 @@ import type {
   KnowledgePinKind,
   KnowledgeProvenance,
   KnowledgeReadScope,
+  ReplaceKnowledgePageRecordInput,
 } from './pages';
 import type { KnowledgePropertySchema } from './schemas';
 import { checkKnowledgeSearchProperties } from './sequences';
@@ -938,13 +940,29 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return this.placement?.serialize([input.id, parentId], () => this.#updatePage(input)) ?? this.#updatePage(input);
   }
 
-  #updatePage(input: Parameters<Store['updatePage']>[0]) {
+  async listPagesBySchema(input: { schema: string; after?: string; limit: number }) {
+    return [...this.#pages.values()]
+      .filter(page => page.schema === input.schema && !page.deletedAt && (!input.after || page.id > input.after))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, input.limit)
+      .map(page => clone(page));
+  }
+
+  async replacePageRecord({ quiet, ...input }: ReplaceKnowledgePageRecordInput) {
+    const parentId = this.#livePage(input.id).parentId;
+    const replace = () => this.#updatePage(input, { quiet });
+    return this.placement?.serialize([input.id, parentId], replace) ?? replace();
+  }
+
+  #updatePage(input: Parameters<Store['updatePage']>[0], replace?: { quiet?: boolean }) {
     const page = this.#livePage(input.id);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (input.name !== undefined && !input.name.trim())
       throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
-    checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
+    const parent = page.parentId ? this.#livePage(page.parentId) : undefined;
+    if (replace) checkPageRecordReplacement(input.record!, parent, page);
+    else checkPageRecordPlacement(input.record, parent, page);
     if (input.record) Object.assign(page, clone(input.record));
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
@@ -955,6 +973,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (input.occurredAt) page.occurredAt = new Date(input.occurredAt);
     else if (input.occurredAt === null) delete page.occurredAt;
     page.version++;
+    if (replace?.quiet) return clone(page);
     page.updatedBy = clone(input.provenance);
     page.updatedAt = this.#now();
     if (input.name !== undefined || input.occurredAt !== undefined) this.placement?.pagePlaced(page, page.parentId);

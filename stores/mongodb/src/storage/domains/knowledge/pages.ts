@@ -17,6 +17,7 @@ import {
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
   checkPageRecordPlacement,
+  checkPageRecordReplacement,
   checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
@@ -57,6 +58,7 @@ import type {
   MergeKnowledgePagesInput,
   MoveKnowledgePageInput,
   SearchKnowledgePagesInput,
+  ReplaceKnowledgePageRecordInput,
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 import type { ClientSession, Collection, Document, Filter } from 'mongodb';
@@ -1105,7 +1107,36 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return Number(row?.depth ?? 0);
   }
 
-  async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+  async listPagesBySchema(input: { schema: string; after?: string; limit: number }): Promise<KnowledgePage[]> {
+    const pages: KnowledgePage[] = [];
+    // The record is JSON text: the pattern narrows the read, and the parsed record decides.
+    const found = (await this.#c('pages'))
+      .find(
+        {
+          ...live,
+          id: { $gt: input.after ?? '' },
+          pageRecord: { $regex: JSON.stringify(input.schema).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') },
+        },
+        { projection: { _id: 0 } },
+      )
+      .sort({ id: 1 });
+    for await (const row of found) {
+      const page = toPage(row);
+      if (page.schema === input.schema) pages.push(page);
+      if (pages.length >= input.limit) break;
+    }
+    return pages;
+  }
+
+  replacePageRecord({ quiet, ...input }: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage> {
+    return this.#updatePage(input, { quiet });
+  }
+
+  updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    return this.#updatePage(input);
+  }
+
+  async #updatePage(input: UpdateKnowledgePageInput, replace?: { quiet?: boolean }): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
@@ -1113,13 +1144,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parentId = page.parentId;
-      checkPageRecordPlacement(
-        input.record,
-        parentId ? await this.#requireLivePage(parentId, session) : undefined,
-        page,
-      );
+      const parent = parentId ? await this.#requireLivePage(parentId, session) : undefined;
+      if (replace) checkPageRecordReplacement(input.record!, parent, page);
+      else checkPageRecordPlacement(input.record, parent, page);
       const now = new Date();
-      const set: Document = { updatedAt: now, updatedBy: input.provenance };
+      const set: Document = replace?.quiet ? {} : { updatedAt: now, updatedBy: input.provenance };
       const unset: Document = {};
       if (input.name !== undefined) {
         set.name = input.name;
@@ -1141,6 +1170,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         { returnDocument: 'after', projection: { _id: 0 }, session },
       );
       if (!updated) throw new KnowledgeConflictError(input.id);
+      if (replace?.quiet) return toPage(updated);
       await this.#log(session, {
         action: 'page-updated',
         scopeId: page.scopeId,

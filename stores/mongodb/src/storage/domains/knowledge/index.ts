@@ -152,6 +152,14 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     return this.#pages.getSchemaDefinition(input);
   }
 
+  override listPagesBySchema(input: Parameters<NonNullable<KnowledgeStorage['listPagesBySchema']>>[0]) {
+    return this.#pages.listPagesBySchema(input);
+  }
+
+  override replacePageRecord(input: Parameters<NonNullable<KnowledgeStorage['replacePageRecord']>>[0]) {
+    return this.#pages.replacePageRecord(input);
+  }
+
   override listSchemaDefinitions(input: { name: string }) {
     return this.#pages.listSchemaDefinitions(input);
   }
