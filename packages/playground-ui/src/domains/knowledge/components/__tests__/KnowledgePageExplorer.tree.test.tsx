@@ -405,7 +405,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     const standIns = (container: HTMLElement) => container.querySelectorAll('[data-page-type="stand-in"]');
 
     it('starts from the root scope and its first level, with the level after as dots', () => {
-      const { container } = renderOpened(<Host requested={[]} />);
+      const { container } = renderWithProviders(<Host requested={[]} />);
       expect(parentLines(container)).toEqual([
         'parent:articles->first',
         'parent:articles->second',
