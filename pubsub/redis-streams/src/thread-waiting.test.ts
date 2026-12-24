@@ -175,7 +175,8 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
     const [winnerClose, loserOpen] = [await d.closed('second'), await d.opened('Q')];
     expect(loserOpen.replies).toContain(second.reply);
     expect(loserOpen.at).toBeGreaterThan(winnerClose.at);
-    expect(loserOpen.at - winnerClose.at).toBeLessThan(5_000);
+    // From the end of the turn, not of its model call: the turn still has its last steps to run after that.
+    expect(loserOpen.at - second.at).toBeLessThan(5_000);
   }, 180_000);
 });
 
