@@ -1187,6 +1187,31 @@ describe('MastraAuthWorkos organization pin', () => {
     expect(user?.memberships?.map(m => m.organizationId)).toEqual(listed);
   });
 
+  it.each([
+    ['another organization', OTHER, false, undefined],
+    ['no organization', undefined, false, undefined],
+    ['no organization, with trusted claims', undefined, true, undefined],
+    ['the pinned organization', PINNED, false, 'admin'],
+    ['the pinned organization, with trusted claims', PINNED, true, 'admin'],
+  ])('applies the role of a token issued for %s only where it holds', async (_name, org_id, trustJwtClaims, role) => {
+    memberOf(membership(OTHER), membership(PINNED));
+    vi.mocked(verifyJwks).mockResolvedValue({
+      sub: 'user_1',
+      org_id,
+      role: 'admin',
+      roles: ['admin'],
+      permissions: ['*'],
+    });
+    const auth = createAuth({ organizationId: PINNED, trustJwtClaims });
+
+    const user = (await auth.authenticateToken('jwt', bearerRequest() as never)) as Record<string, unknown> | null;
+
+    expect(user).toMatchObject({ organizationId: PINNED, memberships: [{ role: { slug: 'member' } }] });
+    expect(user?.role).toBe(role);
+    expect(user?.roles).toEqual(role && ['admin']);
+    expect(user?.permissions).toEqual(role && ['*']);
+  });
+
   it('never creates or picks another organization for a pinned deployment', async () => {
     const auth = createAuth({ organizationId: PINNED });
     memberOf(membership(OTHER));

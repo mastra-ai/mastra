@@ -264,6 +264,7 @@ export class MastraAuthWorkos
                 jwtUser,
                 { trustOrganizationClaims: this.trustJwtClaims },
               ),
+              jwtUser?.organizationId,
             );
           } catch {
             if (this.trustJwtClaims && jwtUser?.id && jwtUser?.workosId) {
@@ -386,16 +387,26 @@ export class MastraAuthWorkos
    * Scope a user to the pinned organization, or return `null` when they are not
    * an active member of it. Throws when memberships cannot be read, which callers
    * treat as unauthenticated.
+   *
+   * A token's role and permissions count only in the organization it was issued
+   * for, so they are dropped when that isn't the pinned one: the membership decides.
    */
-  private async pinToOrganization(user: WorkOSUser): Promise<WorkOSUser | null> {
+  private async pinToOrganization(user: WorkOSUser, tokenOrganizationId?: string): Promise<WorkOSUser | null> {
     if (!this.pinnedOrganizationId) return user;
 
     const memberships = await this.getMemberships(user.workosId);
     const membership = memberships.find(m => m.organizationId === this.pinnedOrganizationId && m.status === 'active');
     if (!membership) return null;
 
+    const pinned: WorkOSUser & { role?: unknown; roles?: unknown; permissions?: unknown } = { ...user };
+    if (tokenOrganizationId !== this.pinnedOrganizationId) {
+      delete pinned.role;
+      delete pinned.roles;
+      delete pinned.permissions;
+    }
+
     return {
-      ...user,
+      ...pinned,
       organizationId: this.pinnedOrganizationId,
       organizationMembershipId: membership.id,
       memberships: [membership],
@@ -411,7 +422,9 @@ export class MastraAuthWorkos
   private async resolveTrustedJwtUser(jwtUser: WorkOSUser): Promise<WorkOSUser | null> {
     if (this.pinnedOrganizationId) {
       if (jwtUser.organizationId && jwtUser.organizationId !== this.pinnedOrganizationId) return null;
-      if (!jwtUser.organizationId || jwtUser.workosId.startsWith('user_')) return this.pinToOrganization(jwtUser);
+      if (!jwtUser.organizationId || jwtUser.workosId.startsWith('user_')) {
+        return this.pinToOrganization(jwtUser, jwtUser.organizationId);
+      }
       return { ...jwtUser, memberships: [] };
     }
     return this.attachMembershipsIfNeeded(jwtUser);
