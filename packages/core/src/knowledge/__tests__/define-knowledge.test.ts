@@ -33,11 +33,11 @@ const ticketType = {
     type: 'object',
     properties: {
       subject: { type: 'string' },
-      priority: { type: 'string', enum: ['normal', 'high'], description: 'Support priority' },
+      priority: { type: 'string', enum: ['high', 'normal'], description: 'Support priority' },
       urgent: { type: 'boolean' },
       score: { type: 'number', description: '0 to 1' },
     },
-    required: ['subject', 'priority'],
+    required: ['priority', 'subject'],
   },
 };
 const define = (shape: any, strict: boolean | undefined = true) =>
@@ -154,6 +154,29 @@ describe('defineKnowledge', () => {
     ).toThrow(/^support: .*types/);
   });
 
+  it('gives the same config when fields or choices are listed in another order', () => {
+    const { subject, priority: _, ...rest } = ticket.shape;
+    const reordered = z
+      .strictObject({ ...rest, priority: z.enum(['high', 'normal']).describe('Support priority'), subject })
+      .describe('A support ticket');
+    const json = JSON.stringify(define(ticket).propertySchemas.support!.types!.ticket!.propertiesSchema!.required);
+    for (const shape of [ticket, reordered, z.toJSONSchema(ticket), z.toJSONSchema(reordered)]) {
+      const { propertiesSchema } = define(shape).propertySchemas.support!.types!.ticket!;
+      expect(propertiesSchema).toEqual(ticketType.propertiesSchema);
+      expect(JSON.stringify(propertiesSchema!.required)).toBe(json);
+    }
+  });
+
+  it.each(['__proto__', 'constructor', 'toString'])('refuses a field named %s', name => {
+    const shape = z.strictObject({ [name]: z.string().optional() });
+    const json = JSON.parse(
+      `{ "type": "object", "properties": { "${name}": { "type": "string" } }, "additionalProperties": false }`,
+    );
+    for (const input of [shape, json]) {
+      expect(() => define(input)).toThrow(`support.ticket.${name}: every object already has this name; use another.`);
+    }
+  });
+
   it('refuses a description over the limit', () => {
     expect(() => field(z.string().describe('x'.repeat(501)))).toThrow(/description must be a string of at most 500/);
   });
@@ -208,6 +231,22 @@ describe('defineKnowledge', () => {
         subject: tags,
       });
     });
+  });
+
+  it('leaves scopes declared elsewhere to whoever runs the definition', () => {
+    const scopes = {
+      'team:$orgId:$teamId': {
+        belongsTo: 'org:$orgId',
+        access: [{ principal: 'org:$orgId', role: 'viewer' as const }],
+        pinnedContext: ['org:$orgId#policies'],
+      },
+    };
+    expect(defineKnowledge({ scopes })).toEqual({ scopes, propertySchemas: {} });
+    expect(() => new Knowledge({ scopes, storage: new InMemoryStore() })).toThrow(/declared scope type/);
+    const principal = 'org:$other';
+    expect(() =>
+      defineKnowledge({ scopes: { 'team:$teamId': { access: [{ principal, role: 'viewer' }] } } }),
+    ).toThrow(/can't bind/);
   });
 
   it('checks the scopes and takes only plain declarations', () => {
