@@ -7,6 +7,7 @@ import { MockMemory } from '../../memory/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { withTimeout } from './signals-test-utils';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const memory = { resource: 'reentrant-user', thread: 'reentrant-thread' };
@@ -25,12 +26,14 @@ function streamOf(parts: any[]) {
 }
 
 /** A model that answers `reply`, optionally taking `delayMs`, and calls tool `toolName` on its first call. */
-function createModel(opts: { delayMs?: number; toolName?: string; onCall?: (signal?: AbortSignal) => void } = {}) {
+function createModel(
+  opts: { delayMs?: number; toolName?: string; onCall?: (signal?: AbortSignal) => void | Promise<void> } = {},
+) {
   let calls = 0;
   const model = new MockLanguageModelV2({
     doGenerate: async ({ abortSignal }) => {
       const call = ++calls;
-      opts.onCall?.(abortSignal);
+      await opts.onCall?.(abortSignal);
       if (opts.delayMs) await sleep(opts.delayMs);
       const tool = opts.toolName && call === 1;
       return {
@@ -44,7 +47,7 @@ function createModel(opts: { delayMs?: number; toolName?: string; onCall?: (sign
     },
     doStream: async () => {
       const call = ++calls;
-      opts.onCall?.();
+      await opts.onCall?.();
       if (opts.delayMs) await sleep(opts.delayMs);
       if (opts.toolName && call === 1) {
         return streamOf([
@@ -87,6 +90,90 @@ describe('thread-bound generate()/stream() on a thread that already has a runnin
   });
 
   for (const method of ['generate', 'stream'] as const) {
+    const cases = [
+      'persist',
+      'discard',
+      'delayed idle persist',
+      'subscribed idle persist',
+      'subscribed deliver',
+    ] as const;
+    it.each(cases)(`allows another turn after a cross-agent %s during ${method}() (#34302)`, async behavior => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const deliver = behavior === 'subscribed deliver';
+      const { model, calls } = createModel({
+        onCall: () => {
+          started.resolve();
+          return finish.promise;
+        },
+      });
+      const shared = new MockMemory();
+      const worker = new Agent({ id: 'worker', name: 'Worker', instructions: 'Test', model, memory: shared });
+      const notifier = new Agent({ id: 'notifier', name: 'Notifier', instructions: 'Test', model, memory: shared });
+      new Mastra({ agents: { worker, notifier }, logger: false });
+      const target = { resourceId: memory.resource, threadId: memory.thread };
+      const send = () =>
+        notifier.sendSignal(
+          { type: 'notification', contents: 'fyi' },
+          {
+            ...target,
+            ifActive: { behavior: deliver ? 'deliver' : behavior === 'discard' ? 'discard' : 'persist' },
+            ifIdle: { behavior: 'persist' },
+          },
+        );
+      const saving = Promise.withResolvers<void>();
+      const resumeSave = Promise.withResolvers<void>();
+      const subscription =
+        behavior === 'subscribed idle persist' || deliver ? await worker.subscribeToThread(target) : undefined;
+      const delayed = behavior === 'delayed idle persist' || behavior === 'subscribed idle persist';
+      if (delayed) {
+        const save = shared.saveMessages.bind(shared);
+        shared.saveMessages = async (...args) => {
+          shared.saveMessages = save;
+          saving.resolve();
+          await resumeSave.promise;
+          return save(...args);
+        };
+      }
+      const pending = delayed ? send() : undefined;
+      if (pending) await saving.promise;
+      const first = run(worker, method, { memory });
+      const again = () => worker.generate('again', { memory });
+      let queued: ReturnType<typeof again> | undefined;
+      try {
+        await started.promise;
+        const owner = worker.getActiveThreadRunId(target);
+        const signal = pending ?? send();
+        resumeSave.resolve();
+        await signal.persisted;
+        if (delayed || subscription) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(owner).toBeTruthy();
+          expect.soft(worker.getActiveThreadRunId(target)).toBe(owner);
+          if (subscription) {
+            queued = again();
+            // Give the queued turn time to reach the model while the first is still blocked.
+            await sleep(100);
+            expect.soft(calls()).toBe(1);
+            expect.soft(worker.getActiveThreadRunId(target)).toBe(owner);
+          }
+        }
+        // Another agent's run is active, so `ifIdle` decides.
+        expect.soft((await signal.accepted).action).toBe('persist');
+        expect(signal.persisted).toBeDefined();
+      } finally {
+        resumeSave.resolve();
+        subscription?.unsubscribe();
+        finish.resolve();
+        await first;
+      }
+      if (!queued) expect.soft(worker.getActiveThreadRunId(target)).toBeUndefined();
+      const next = await withTimeout(queued ?? again(), 'second generate stalled', 2000);
+      expect(next.text).toBe('done');
+      expect(calls()).toBe(2);
+      expect(worker.getActiveThreadRunId(target)).toBeUndefined();
+    });
+
     it(`serializes concurrent ${method}() calls on one thread, as stream() always has`, async () => {
       let active = 0;
       let maxActive = 0;

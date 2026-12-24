@@ -1,5 +1,19 @@
 # @mastra/memory
 
+## 1.45.1-alpha.7
+
+### Patch Changes
+
+- Fixed two cases where Observational Memory state outlived the messages or record it described: ([#34403](https://github.com/mastra-ai/mastra/pull/34403))
+
+  - After clearing a thread's Observational Memory, the agent no longer loses the earlier conversation on the next turn. If a thread is already affected, clear it again to repair it.
+  - `copyThread()` and `cloneThread()` with `messageLimit` or `messageFilter` no longer carry over observations about messages that were left out. The copied messages are observed again from the start. Copies that share resource-scoped Observational Memory with their source still share it.
+
+  Fixes [#28872](https://github.com/mastra-ai/mastra/issues/28872).
+
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+
 ## 1.45.1-alpha.6
 
 ### Patch Changes

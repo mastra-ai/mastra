@@ -49,22 +49,22 @@
     "kimi-k3.2-flash"
   ],
   "reasoning": {
-    "glm-5.3": [
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "doubao-seed-2.2-turbo": [
+    "glm-5.4": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k2.8-preview": [
+    "doubao-seed-2.1-pro": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
     "deepseek-v4.1-flash-economy": [
@@ -76,6 +76,23 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "coze-2.2-turbo": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2.2-turbo": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek-v4.1-flash-1214": [
       {
         "type": "toggle"
@@ -85,19 +102,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "doubao-seed-evolving": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "doubao-seed-2.0-mini": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "kimi-k3.2-flash": [
+    "kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -112,16 +117,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "doubao-seed-2.1-pro": [
+    "doubao-seed-evolving": [
       {
         "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-v4-pro": [
@@ -129,18 +128,13 @@
         "type": "toggle"
       }
     ],
-    "glm-5.3-flash": [
+    "kimi-k3.2-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "kimi-k3.1-pro": [
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -152,10 +146,16 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "coze-2.2-turbo": [
+    "kimi-k2.8-preview": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "doubao-seed-2.0-mini": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
       }
     ]
   }

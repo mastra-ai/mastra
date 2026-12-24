@@ -10,7 +10,7 @@ import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-co
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
 import { pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
-import { runKnowledgeSetup, schemaLockKey } from './setup';
+import { missingStatements, runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<DbClient, 'query'> | Pick<TxClient, 'query'>;
 
@@ -71,15 +71,12 @@ async function setupPages(
     const inspection = await inspectPgKnowledgePagesSchema(tx, schemaName);
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
     const existing = await pgKnowledgeSnapshot(tx, schemaName);
-    for (const statement of pgKnowledgePagesDDL(
-      schemaName,
-      !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links),
-    ))
-      await ddl(statement);
+    const statements = pgKnowledgePagesDDL(schemaName, !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links));
     // An existing database gets this table only from `createSchemaDefinitionStorage`.
     if (!existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages)) {
-      await ddl(pgKnowledgeSchemaDefinitionsDDL(schemaName));
+      statements.push(pgKnowledgeSchemaDefinitionsDDL(schemaName));
     }
+    for (const statement of await missingStatements(tx, schemaName, statements)) await ddl(statement);
     await ddl(pgKnowledgeStateInsert(schemaName));
   });
 }

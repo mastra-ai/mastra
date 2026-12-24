@@ -68,7 +68,7 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * The property schemas a binding's importer declares, by its importer id. Each run start saves them
    * to the store under `<importer id>/<name>` (`saveImporterSchemas`) before the run starts, so any
-   * Knowledge on the store resolves them; a change stored items may no longer meet refuses the start.
+   * Knowledge on the store resolves them; a change other than an addition refuses the start.
    * Each flush asks it again: only a schema the importer declares now wins over a config schema of the
    * same short name, so a rollback stops shadowing config.
    */
