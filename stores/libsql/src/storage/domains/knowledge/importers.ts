@@ -1,3 +1,4 @@
+import { knowledgeNulStateProblem } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeImporterBindingRecord,
   KnowledgeImporterFlushRecord,
@@ -764,6 +765,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     return out;
   }
   async setState(bindingId: string, state: Record<string, string>) {
+    const problem = knowledgeNulStateProblem(state);
+    if (problem) throw new TypeError(problem);
     const keys = Object.keys(state);
     if (keys.length === 0) return;
     await this.#transaction(async tx => {

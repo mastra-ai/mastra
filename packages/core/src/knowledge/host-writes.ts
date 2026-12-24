@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+
+import { knowledgeNulTextProblem } from '@internal/core/knowledge-compat';
+
 import {
   KnowledgeConflictError,
   KnowledgeNotFoundError,
@@ -260,6 +263,13 @@ function unchanged(fields: { name: string; description?: string; body?: string }
   );
 }
 
+/** Refuses text the store can't save before the write creates a scope or parent page for it. */
+function refuseUnstorableText<T extends object>(storage: KnowledgeStorage, input: T, fields: (keyof T & string)[]) {
+  if (!storage.getCapabilities().cannotSaveNulText) return;
+  const problem = knowledgeNulTextProblem(input, fields);
+  if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
+}
+
 /** Creates or updates the page at `path` in `scopeId`; `overwrite: false` only fills a missing page. */
 async function upsertAt(
   storage: KnowledgeStorage,
@@ -344,6 +354,7 @@ export async function upsertKnowledgePage(
       'KNOWLEDGE_PAGE_STRICT_NOT_ALLOWED',
       'Strictness belongs to the property schema.',
     );
+  refuseUnstorableText(await host.getStorage(), input, ['scope', 'path', 'name', 'description', 'body', 'author']);
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
   if (hasPageFacts(input)) {
     const store = await host.getStorage();
@@ -837,6 +848,7 @@ export async function addKnowledgeNote(
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   const storage = await host.getStorage();
+  refuseUnstorableText(storage, input, ['text', 'stamps', 'author']);
   const [scope] = await storage.getScopesByAddress([input.scope]);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
   if (!scope || !page) throw new KnowledgeNotFoundError('page', `${input.scope}#${input.path}`);
@@ -861,6 +873,7 @@ export async function updateKnowledgeNote(
   assertKnowledgeNoteTextWithinBound(input.text);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   const storage = await host.getStorage();
+  refuseUnstorableText(storage, input, ['text', 'stamps', 'author']);
   const old = await storage.getNote({ id: input.id, read: 'all' });
   if (!old) throw new KnowledgeNotFoundError('note', input.id);
   // Notes are immutable: add the new one first so a failed write never loses the old text.

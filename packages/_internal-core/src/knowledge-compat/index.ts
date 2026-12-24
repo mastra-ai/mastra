@@ -522,6 +522,23 @@ export function knowledgeNulTextProblem<T extends object>(
   );
 }
 
+/** The caller's text in each batched page write, for {@link knowledgeNulTextProblem}. */
+export const KNOWLEDGE_PAGE_WRITE_TEXT_FIELDS = {
+  create: ['id', 'name', 'description', 'body', 'key', 'position', 'provenance'],
+  update: ['name', 'description', 'body', 'provenance'],
+  move: ['key', 'position', 'provenance'],
+  delete: ['deletedBy'],
+  'add-note': ['id', 'text', 'provenance'],
+  'remove-note': ['deletedBy', 'provenance'],
+  'replace-links': ['links'],
+} as const;
+
+/** {@link knowledgeNulTextProblem} for an importer's saved state, naming the state key. */
+export function knowledgeNulStateProblem(state: Record<string, string>): string | undefined {
+  const odd = Object.entries(state).find(entry => entry.some(text => text.includes('\u0000')));
+  return odd && `Importer state ${JSON.stringify(odd[0])} contains a NUL character, which this database can't save.`;
+}
+
 /**
  * The error class for refused Knowledge input: `id` is stable, `message` is for the calling tool.
  * The serialized forms carry the id in place of the message, which can quote references and submitted

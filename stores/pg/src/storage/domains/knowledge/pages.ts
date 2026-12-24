@@ -12,6 +12,7 @@ import {
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   createKnowledgeInputErrorClass,
+  KNOWLEDGE_PAGE_WRITE_TEXT_FIELDS as TEXT_FIELDS,
   knowledgeNulTextProblem,
   knowledgePageKeyProblem,
   compareKnowledgeItemLinkEnds,
@@ -84,12 +85,7 @@ const refuseNulText = <T extends object>(input: T, fields: readonly (keyof T & s
   if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
 };
 const refuseNulWrites = (writes: KnowledgePageWrite[]) => {
-  for (const write of writes) {
-    if (write.op === 'create') refuseNulText(write, ['name', 'description', 'body', 'key']);
-    else if (write.op === 'update') refuseNulText(write, ['name', 'description', 'body']);
-    else if (write.op === 'move') refuseNulText(write, ['key']);
-    else if (write.op === 'add-note') refuseNulText(write, ['text']);
-  }
+  for (const write of writes) refuseNulText(write as Record<string, unknown>, TEXT_FIELDS[write.op]);
 };
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
@@ -970,7 +966,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   // Scopes ---------------------------------------------------------------------------------------
 
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
-    refuseNulText(input, ['address', 'name', 'description', 'children', 'pages']);
+    refuseNulText(input, ['address', 'declaration', 'name', 'description', 'children', 'pages', 'provenance']);
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
     for (const child of input.children ?? []) bounds.assertKnowledgePageDescriptionWithinBound(child.description);
@@ -1139,7 +1135,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT * FROM ${this.#pages} WHERE "isScope" AND "address" = ANY($1::text[])`,
-      [addresses],
+      // PostgreSQL can't store or bind a NUL, so no scope has such an address.
+      [addresses.filter(address => !address.includes('\u0000'))],
     );
     const byAddress = new Map(rows.map(row => [String(row.address), toPage(row)]));
     return [...new Set(addresses)].flatMap(address => byAddress.get(address) ?? []);
@@ -1161,6 +1158,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     to: string;
     check: (scopes: KnowledgeScopeDeclarationRename[]) => void;
   }): Promise<number> {
+    refuseNulText(input, ['to']);
     return this.#tx(async tx => {
       const rows = await this.#rows(
         tx,
@@ -1315,9 +1313,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]> {
     const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
-    if (!input.lookups.some(lookup => lookup.path.length)) return found;
+    // PostgreSQL can't store or bind a NUL, so no page has such a path. An empty path finds nothing.
+    const paths = input.lookups.map(({ path }) => (path.some(key => key.includes('\u0000')) ? [] : path));
+    if (!paths.some(path => path.length)) return found;
     const params = new Params();
-    const lookups = params.add(JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])));
+    const lookups = params.add(JSON.stringify(input.lookups.map((lookup, i) => [lookup.scopeId, paths[i]])));
     const filter = new ReadFilter(input.read, params, this.#pages);
     const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
     const rows = await this.#rows(
@@ -1548,7 +1548,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async createPage(input: CreateKnowledgePageInput): Promise<KnowledgePage> {
-    refuseNulText(input, ['name', 'description', 'body', 'key']);
+    refuseNulText(input, TEXT_FIELDS.create);
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
     const core = await loadPagesCore();
@@ -1646,7 +1646,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
-    refuseNulText(input, ['name', 'description', 'body']);
+    refuseNulText(input, TEXT_FIELDS.update);
     const core = await loadPagesCore();
     const bounds = await this.#bounds();
     bounds.assertKnowledgePageDescriptionWithinBound(input.description);
@@ -1697,7 +1697,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
-    refuseNulText(input, ['key']);
+    refuseNulText(input, TEXT_FIELDS.move);
     const core = await loadPagesCore();
     return this.#tx(async tx => {
       if (input.parentId === input.id) {
@@ -1796,6 +1796,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async mergePages(input: MergeKnowledgePagesInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['provenance']);
     const core = await loadPagesCore();
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
@@ -1889,6 +1890,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.delete);
     return this.#deletePage(input, true);
   }
 
@@ -1969,6 +1971,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.delete);
     return this.#deletePage(input, false);
   }
 
@@ -2485,6 +2488,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
+    refuseNulText(input, TEXT_FIELDS['replace-links']);
     await this.#tx(async tx => {
       await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = $1`, [input.pageId]);
       if (!input.links.length) return;
@@ -2899,7 +2903,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {
-    refuseNulText(input, ['text']);
+    refuseNulText(input, TEXT_FIELDS['add-note']);
     const bounds = await this.#bounds();
     bounds.assertKnowledgeNoteTextWithinBound(input.text);
     if (input.stampScopeIds.length === 0)
@@ -3038,6 +3042,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async removeNote(input: { id: string; deletedBy: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+    refuseNulText(input, TEXT_FIELDS['remove-note']);
     return this.#tx(async tx => {
       const note = await this.#noteById(tx, input.id, true);
       if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
@@ -3059,6 +3064,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async restoreNote(input: { id: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+    refuseNulText(input, ['provenance']);
     return this.#tx(async tx => {
       const note = await this.#noteById(tx, input.id, true);
       if (!note.deletedAt) return note;
@@ -3365,6 +3371,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   // Pins -----------------------------------------------------------------------------------------
 
   async addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {
+    refuseNulText(input, ['audience', 'createdBy']);
     const kind = input.kind ?? 'page';
     return this.#tx(async tx => {
       const page = await this.#requireLivePage(tx, input.pageId, false);
@@ -3429,6 +3436,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async removePinAudience(input: Parameters<KnowledgePageStore['removePinAudience']>[0]): Promise<KnowledgePin | null> {
+    refuseNulText(input, ['removedBy']);
     return this.#tx(async tx => {
       const existing = (
         await this.#rows(tx, `SELECT * FROM ${this.#pins} WHERE "pageId" = $1 AND "kind" = $2 FOR UPDATE`, [
