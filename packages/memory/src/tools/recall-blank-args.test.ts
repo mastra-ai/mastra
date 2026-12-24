@@ -36,7 +36,7 @@ async function setup() {
       },
     ],
   });
-  const tool = recallTool(undefined, { retrievalScope: 'resource' });
+  const tool = recallTool(undefined, { retrievalScope: 'resource', searchEnabled: true });
   const context = { memory, agent: { threadId: 't', resourceId: 'r' } };
   return (args: Record<string, unknown>) => tool.execute!(args, context);
 }
@@ -70,6 +70,16 @@ describe('recall absent optional arguments', () => {
     expect(
       await recall({ threadId: value, toolName: value, before: value, after: value, query: value, groupId: value }),
     ).toEqual(await recall({}));
+  });
+  it.each(['', ' '])('requires a query in search mode for %j', async query => {
+    const recall = await setup();
+    await expect(recall({ mode: 'search', query })).rejects.toThrow('query is required for mode="search"');
+  });
+  it.each(['', ' '])('requires a group ID in observations mode for %j', async groupId => {
+    const recall = await setup();
+    await expect(recall({ mode: 'observations', groupId })).rejects.toThrow(
+      'groupId is required for mode="observations"',
+    );
   });
   it('preserves an explicit first-part read and zero offset', async () => {
     const recall = await setup();
