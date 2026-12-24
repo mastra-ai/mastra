@@ -769,6 +769,10 @@ interface StoredPageFacts {
   requireStrictPages?: boolean;
   schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
 }
+/** True for a record a collection that requires strict pages takes. */
+export function isStrictPageRecord(record: StoredPageFacts | undefined): boolean {
+  return !!(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type);
+}
 export function checkPageRecordPlacement(
   record: StoredPageFacts | undefined,
   parent?: StoredPageFacts,
@@ -784,7 +788,7 @@ export function checkPageRecordPlacement(
           record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
   )
     throw new Error('Page record must preserve the validated binding and collection policy.');
-  if (parent?.requireStrictPages && !(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type))
+  if (parent?.requireStrictPages && !isStrictPageRecord(record))
     throw new Error('This collection requires a strict page schema with a reviewed revision.');
 }
 export function checkPageRecordMerge(...pages: StoredPageFacts[]) {

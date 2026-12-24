@@ -3464,11 +3464,15 @@ export class SessionModel {
    * and emits `model_changed` with the current thinking level. When
    * `thinkingLevel` is provided it is applied and persisted with the model
    * (through the session-state preference, which also survives restarts).
+   * `metadata` is saved on the thread in the same write as the model; an `undefined` value removes its key.
    * Rejects if a thread change cancels the switch before any selection is committed.
    */
   async switch(
     modelId: string,
-    { thinkingLevel }: { thinkingLevel?: AgentControllerThinkingLevel } = {},
+    {
+      thinkingLevel,
+      metadata,
+    }: { thinkingLevel?: AgentControllerThinkingLevel; metadata?: Record<string, unknown> } = {},
   ): Promise<void> {
     const store = this.#store();
     const threadId = store?.getThreadId();
@@ -3479,6 +3483,7 @@ export class SessionModel {
         const commit = async () => {
           if (threadId) {
             await store?.setModelOn(threadId, {
+              ...metadata,
               currentModelId: modelId,
               [MODEL_PERSISTENCE_VERSION_KEY]: MODEL_PERSISTENCE_VERSION,
               ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
@@ -4079,6 +4084,9 @@ class SessionState<TState = unknown> {
       source.threadId = input!.threadId;
       source.persistSetting = input!.persistSetting;
       source.selection = input!.selection;
+    } else if (input && source !== this.#source) {
+      // An earlier run can still hold this source, with the mode and model the thread had then.
+      source.selection = input.selection;
     }
     const retainedSource = source;
     if (source === this.#source) this.captureSelection();

@@ -266,6 +266,7 @@ const durableLLMOutputSchema = z.object({
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
       activeTools: z.array(z.string()).nullable().optional(),
+      offered: z.boolean().optional(),
       requireApproval: z.boolean().optional(),
       hasSuspendSchema: z.boolean().optional(),
       stepSpanData: z.any().optional(),
@@ -353,6 +354,15 @@ function withStepLifetime<Params, Result extends { state?: SerializableDurableSt
       lifetime.onClose?.();
     }
   };
+}
+
+/** Whether a call's tool name matches a tool by its key, provider name or id, as the tool step looks it up. */
+function hasTool(tools: Record<string, any> | undefined, toolName: string): boolean {
+  return (
+    !!tools?.[toolName] ||
+    !!findProviderToolByName(tools as any, toolName) ||
+    Object.values(tools ?? {}).some(tool => tool?.id === toolName)
+  );
 }
 
 /**
@@ -566,6 +576,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       let request: any = {};
 
+      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
+      let processorRetryCount = 0;
+
       /**
        * Runs the step's terminal error through the output processors, as plain does once nothing
        * recovered the failure. A processor may observe or rewrite it, but a reader must still learn
@@ -575,8 +588,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
        * chunk (an error chunk without an Error) falls back too, since readers fail the step from it.
        * @returns The chunk to publish, and whether it is final here
        */
-      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
-      let processorRetryCount = 0;
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
         chunk: T,
         isValid: (processed: T) => boolean = () => true,
@@ -925,6 +936,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         interruptForSignals(signals);
       });
       if (signalRegistry) signalRegistry.stopStepSignalListener = stopListening;
+      const releaseStepListener = () => {
+        stopListening?.();
+        // The listener's closures hold the whole step, so a finished run must not keep them.
+        if (signalRegistry && signalRegistry.stopStepSignalListener === stopListening) {
+          delete signalRegistry.stopStepSignalListener;
+        }
+      };
+      stepLifetime.onClose = releaseStepListener;
       // Ids announced on the run's control topic before this step's request starts. Their rows committed before the
       // announcement, so a claim that missed one only ran too early.
       const hintedSignalIds = new Set<string>();
@@ -946,6 +965,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         signalRegistry.onSignalAvailable = onSignalAvailable;
         // A signal stored after this step ended must not interrupt a request it no longer makes.
         stepLifetime.onClose = () => {
+          releaseStepListener();
           if (signalRegistry.interruptStepForSignals === interruptForSignals) {
             delete signalRegistry.interruptStepForSignals;
           }
@@ -1210,6 +1230,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // 5. Prepare tools - cast through unknown as CoreTool and ToolSet are structurally compatible at runtime
             let currentModel = model;
             let currentTools = tools as unknown as ToolSet;
+            // Set when a processor chose this step's tools, so a tool missing from them was not offered.
+            let processorsSetTools = false;
             let currentToolChoice = execOptions.toolChoice as ToolChoice<ToolSet> | undefined;
             let currentActiveTools = execOptions.activeTools;
             // Per-entry settings shallow-merge over call-time settings, timeout
@@ -1528,6 +1550,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   writer: inputStepWriter,
                 });
                 ownership?.throwIfLost();
+                processorsSetTools = !!processInputStepResult.tools && processInputStepResult.tools !== currentTools;
                 const merged = composeStepInput(
                   {
                     messageId: currentMessageId,
@@ -3149,6 +3172,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
+                      offered: hasTool(currentTools, payload.toolName)
+                        ? true
+                        : processorsSetTools || hasTool(tools, payload.toolName)
+                          ? false
+                          : undefined,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
                       ...(effectiveTool?.hasSuspendSchema ? { hasSuspendSchema: true } : {}),
                     });

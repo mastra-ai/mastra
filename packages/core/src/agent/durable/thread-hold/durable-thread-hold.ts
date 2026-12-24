@@ -150,19 +150,20 @@ export class DurableThreadHold implements ThreadHold {
         const { abortSignal } = run;
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };
         const wait = new RemoteRunWait(this.options, target);
-        return runtime.whileAwaiting(thread, runId, holderRunId, wait.finish());
+        return runtime.whileAwaiting(
+          thread,
+          runId,
+          holderRunId,
+          wait.finish().then(() => wait.endStatus),
+        );
       },
     });
 
-    let hasEntered = false;
     return {
       hold: this,
-      enter: async () => {
-        await turn.take();
-        hasEntered = true;
-      },
+      enter: () => turn.take(),
       leave: async () => {
-        if (!hasEntered) return;
+        if (!turn.holdsThread) return;
         // Nothing was consumed, so a stored message this run took waits again.
         await store.closeSignalRun({ threadId, runId, consumedIds: [], fence });
         await runtime.announceUnstartedRun(thread, runId);

@@ -14,7 +14,7 @@ import type {
 
 import type { DbClient, TxClient } from '../../client';
 import { pgKnowledgePageFillsDDL, pgKnowledgePageFillsTable } from './page-fills';
-import { runKnowledgeSetup } from './setup';
+import { missingStatements, runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -236,7 +236,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
       const existing = await tx.one('SELECT to_regclass($1) AS t', [this.#t.bindings]);
-      for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await ddl(statement);
+      const statements = pgKnowledgeImportersDDL(this.#schemaName);
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
       // An existing database gets this table only from an explicit upgrade.
       if (!existing.t) for (const statement of pgKnowledgePageFillsDDL(this.#schemaName)) await ddl(statement);
     });

@@ -729,6 +729,23 @@ describe('signals of a running evented agent kept in memory storage', () => {
     expect((await savedMessages()).some(message => message.id === sent.signal.id)).toBe(false);
   });
 
+  it('stores and delivers a signal sent again after it was cancelled', async () => {
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup();
+    const { done } = await start();
+    const signal = createSignal({ type: 'user', contents: 'CANCELLED_THEN_RESENT' });
+    await agent.sendSignal(signal, scope).accepted;
+    await expect(agent.cancelQueuedMessages({ ...scope, signalIds: [signal.id] })).resolves.toEqual({
+      cancelledSignalIds: [signal.id],
+    });
+
+    await agent.sendSignal(signal, scope).accepted;
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toHaveLength(1);
+    toolGate.release();
+    await done;
+
+    expect(prompts.map(textOf).some(prompt => prompt.includes('CANCELLED_THEN_RESENT'))).toBe(true);
+  });
+
   it('keeps a signal sent right after a stop that clears the thread, and delivers it', async () => {
     const { agent, memoryStore, scope, prompts, toolGate, start, afterFollowUps } = setup();
     const { done } = await start();

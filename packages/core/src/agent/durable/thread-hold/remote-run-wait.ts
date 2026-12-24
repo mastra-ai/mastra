@@ -27,6 +27,8 @@ export class RemoteRunWait {
   #hasParked = false;
   #checking = false;
   #checkAgain = false;
+  /** The final status the run announced. `undefined` when its end was not heard. */
+  endStatus: string | undefined;
 
   constructor(
     private readonly options: ThreadHoldOptions,
@@ -75,7 +77,7 @@ export class RemoteRunWait {
       await ack?.();
     } catch {}
 
-    const data = event.data as { type: string; runId?: string; streamId?: string } | undefined;
+    const data = event.data as { type: string; runId?: string; streamId?: string; status?: string } | undefined;
     const isOwn = data?.runId === this.target.runId;
 
     switch (data?.type) {
@@ -83,7 +85,10 @@ export class RemoteRunWait {
       case 'run-aborted':
       case 'run-failed':
       case 'run-discarded':
-        if (isOwn) this.#leave(data.streamId);
+        if (isOwn) {
+          this.endStatus = finalStatus(data);
+          this.#leave(data.streamId);
+        }
         // The end of another run means that one had taken the thread over.
         else void this.#check();
         return;
@@ -166,4 +171,11 @@ export class RemoteRunWait {
     clearTimeout(this.#timer);
     this.#settle();
   }
+}
+
+function finalStatus({ type, status }: { type: string; status?: string }): string | undefined {
+  if (type === 'run-failed') return 'failed';
+  if (type === 'run-aborted') return 'canceled';
+  // A server that shuts down hands its run back, and another one can continue it.
+  return status === 'interrupted' ? undefined : status;
 }

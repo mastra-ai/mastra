@@ -131,7 +131,7 @@ const { thread, messageIdMap } = await memory.copyThread({
 
 ## Derived memory
 
-`copyThread()` uses the same derived-memory rules as `cloneThread()`: thread-scoped Working Memory and Observational Memory are copied, resource-scoped Working Memory remains shared for the same resource, and only the active Observational Memory generation is considered. A same-resource copy uses the resource's normal shared Observational Memory record rather than a branch-owned record. A changed-resource copy snapshots the source branch's active Observational Memory into the destination resource.
+`copyThread()` uses the same derived-memory rules as `cloneThread()`: thread-scoped Working Memory and Observational Memory are copied, resource-scoped Working Memory remains shared for the same resource, and only the active Observational Memory generation is considered. A same-resource copy uses the resource's normal shared Observational Memory record rather than a branch-owned record. A changed-resource copy snapshots the source branch's active Observational Memory into the destination resource. A copy made with `messageLimit` or `messageFilter` doesn't carry a copied Observational Memory record, because the observations can describe messages that were left out.
 
 ## Related
 
