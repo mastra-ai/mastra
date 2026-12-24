@@ -231,8 +231,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll(this.#sequences?.clearTables);
-    await this.#definitions.clear();
+    await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS]);
   }
 
   override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {

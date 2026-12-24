@@ -461,8 +461,7 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll(this.#sequences?.clearTables);
-    await this.#definitions.clear();
+    await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), this.#definitions.clearTable]);
   }
 
   override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {

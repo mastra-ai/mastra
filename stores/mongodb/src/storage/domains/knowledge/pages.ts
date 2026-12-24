@@ -347,9 +347,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
-    if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-      await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
-    }
+    await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),

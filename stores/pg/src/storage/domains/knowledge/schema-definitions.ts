@@ -40,7 +40,7 @@ export class PgKnowledgeSchemaDefinitions {
     return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
   }
 
-  async clear(): Promise<void> {
-    await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
+  get clearTable(): string {
+    return table(this.schemaName);
   }
 }
