@@ -60,6 +60,11 @@ export class AgentsMSSQL extends AgentsStorage {
     await this.db.createTable({ tableName: TABLE_AGENTS, schema: AGENTS_SCHEMA });
     await this.db.createTable({ tableName: TABLE_AGENT_VERSIONS, schema: AGENT_VERSIONS_SCHEMA });
     await this.db.alterTable({
+      tableName: TABLE_AGENTS,
+      schema: AGENTS_SCHEMA,
+      ifNotExists: ['visibility', 'favoriteCount'],
+    });
+    await this.db.alterTable({
       tableName: TABLE_AGENT_VERSIONS,
       schema: AGENT_VERSIONS_SCHEMA,
       ifNotExists: ['modelList'],
@@ -345,7 +350,7 @@ export class AgentsMSSQL extends AgentsStorage {
   }
 
   async list(args?: StorageListAgentsInput): Promise<StorageListAgentsOutput> {
-    const { page = 0, perPage: perPageInput, orderBy, authorId, metadata, status } = args || {};
+    const { page = 0, perPage: perPageInput, orderBy, authorId, metadata, status, visibility } = args || {};
     const { field, direction } = this.parseOrderBy(orderBy);
     if (page < 0) {
       throw new MastraError(
@@ -370,6 +375,10 @@ export class AgentsMSSQL extends AgentsStorage {
       if (authorId !== undefined) {
         conditions.push('[authorId] = @authorId');
         inputs.push(['authorId', authorId]);
+      }
+      if (visibility !== undefined) {
+        conditions.push('[visibility] = @visibility');
+        inputs.push(['visibility', visibility]);
       }
       if (metadata && Object.keys(metadata).length > 0) {
         let metaIdx = 0;
