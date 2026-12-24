@@ -84,6 +84,28 @@ async function runImport(schema: string, items: { sourceId: string; body: string
   return { outcome, counts, pages: pages.rows };
 }
 
+it.each(['init', 'reset', 'export'])(
+  'allows text saves and deletes after page %s without importer setup',
+  async action => {
+    if (action === 'reset') await openExisting();
+    const knowledge = new PostgresStore({ id: 'pages', pool, schemaName, disableInit: true }).stores.knowledge!;
+    if (action === 'reset') await knowledge.dangerouslyReset();
+    else if (action === 'export') await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+    else await knowledge.init();
+    const provenance = { author: 'host' };
+    const { scope } = await knowledge.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance,
+    });
+    const page = await knowledge.createPage({ parentId: scope.id, name: 'Page', provenance });
+    const saved = await knowledge.updatePage({ id: page.id, expectedVersion: page.version, body: 'Saved', provenance });
+    await knowledge.deletePage({ id: page.id, expectedVersion: saved.version, deletedBy: 'host' });
+    expect((await layout()).indexes.map(row => row.indexname)).toEqual(expect.arrayContaining(INDEXES));
+  },
+);
+
 it.each(['clear', 'reset'])('can %s before setup adds the page fills table', async action => {
   await openExisting();
   const knowledge = new PostgresStore({ id: 'reset', pool, schemaName }).stores.knowledge!;
