@@ -6985,7 +6985,11 @@ export class AgentThreadStreamRuntime {
     state.threadRunsByStreamId.set(streamId, record);
     state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(runId, key);
-    state.activeThreadStreamIds.set(key, streamId);
+    // A different turn may have started while the idle signal was being saved.
+    const activeRunId = state.activeThreadRunIds.get(key);
+    if (!activeRunId || activeRunId === runId) {
+      state.activeThreadStreamIds.set(key, streamId);
+    }
     const registered = this.#publishAndWait(pubsub, key, {
       type: 'run-registered',
       runId,
@@ -10488,7 +10492,8 @@ export class AgentThreadStreamRuntime {
         // but the run takes no sends.
         const endedHere = !localRecord && state.registeredStreamIds.get(data.streamId) === true;
         if (live) {
-          if (!endedHere) {
+          // Subscribers can receive a persisted signal without taking ownership from a running turn.
+          if (!endedHere && !displacesActiveRun) {
             state.activeThreadRunIds.set(key, data.runId);
             state.activeThreadStreamIds.set(key, data.streamId);
           }
