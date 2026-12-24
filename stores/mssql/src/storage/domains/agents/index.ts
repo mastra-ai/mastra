@@ -161,7 +161,9 @@ export class AgentsMSSQL extends AgentsStorage {
       status: row.status as StorageAgentType['status'],
       activeVersionId: (row.activeVersionId as string | null | undefined) ?? undefined,
       authorId: (row.authorId as string | null | undefined) ?? undefined,
+      visibility: (row.visibility as StorageAgentType['visibility'] | null) ?? undefined,
       metadata: this.parseJson(row.metadata, 'metadata') as StorageAgentType['metadata'],
+      favoriteCount: Number(row.favoriteCount ?? 0),
       createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt as string),
       updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt as string),
     };
@@ -232,12 +234,15 @@ export class AgentsMSSQL extends AgentsStorage {
           status: 'draft',
           activeVersionId: null,
           authorId: agent.authorId ?? null,
+          // An owned agent is private unless the caller says otherwise.
+          visibility: agent.visibility ?? (agent.authorId ? 'private' : null),
           metadata: agent.metadata ?? null,
+          favoriteCount: 0,
           createdAt: now,
           updatedAt: now,
         },
       });
-      const { id: _id, authorId: _authorId, metadata: _metadata, ...snapshotConfig } = agent;
+      const { id: _id, authorId: _authorId, visibility: _visibility, metadata: _metadata, ...snapshotConfig } = agent;
       const versionId = globalThis.crypto.randomUUID();
       await this.createVersion({
         id: versionId,
@@ -285,11 +290,12 @@ export class AgentsMSSQL extends AgentsStorage {
           details: { agentId: id },
         });
       }
-      const { authorId, activeVersionId, metadata, status } = updates;
+      const { authorId, activeVersionId, metadata, status, visibility } = updates;
       const data: Record<string, unknown> = { updatedAt: new Date() };
       if (authorId !== undefined) data.authorId = authorId;
       if (activeVersionId !== undefined) data.activeVersionId = activeVersionId;
       if (status !== undefined) data.status = status;
+      if (visibility !== undefined) data.visibility = visibility;
       if (metadata !== undefined) data.metadata = { ...existing.metadata, ...metadata };
       await this.db.update({ tableName: TABLE_AGENTS, keys: { id }, data });
       const updated = await this.getById(id);
