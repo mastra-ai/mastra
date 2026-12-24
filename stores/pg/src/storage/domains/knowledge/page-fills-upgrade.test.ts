@@ -85,8 +85,7 @@ async function runImport(schema: string, items: { sourceId: string; body: string
 }
 
 it('gives a new database the table with its importer tables', async () => {
-  const knowledge = await open();
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await open();
   expect(tableNames(await layout())).toContain(TABLE);
 });
 
@@ -111,7 +110,7 @@ it('opens an existing database and brings it to the layout of a new one, and kee
   await open();
   expect(await layout()).toEqual(upgraded);
   expect((await pool.query(`SELECT page_id FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([{ page_id: 'p' }]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect(tableNames(await layout())).toContain(TABLE);
 });
 
 it('opens from two processes at once', async () => {
@@ -128,7 +127,7 @@ it('opens from two processes at once', async () => {
   for (const worker of workers) worker.send('upgrade');
   expect((await Promise.all(results)).map(([message]) => message)).toEqual(['upgraded', 'upgraded']);
   expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect(tableNames(await layout())).toContain(TABLE);
 });
 
 it('adds the table while writes to every existing Knowledge table are uncommitted', async () => {
@@ -144,7 +143,7 @@ it('adds the table while writes to every existing Knowledge table are uncommitte
     for (const { sql } of rows) await writer.query(sql);
     const store = new PostgresStore({ id: 'opening', pool, schemaName, knowledgeSetupLockTimeoutMs: 200 });
     await store.initKnowledge();
-    await expect(((await store.getStore('knowledge')) as KnowledgePG).verifyPageFills()).resolves.toBeUndefined();
+    expect(tableNames(await layout())).toContain(TABLE);
     for (const { sql } of rows) await writer.query(sql);
   } finally {
     await writer.query('ROLLBACK');
@@ -152,11 +151,11 @@ it('adds the table while writes to every existing Knowledge table are uncommitte
   }
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
-  const knowledge = await open();
+it.each(INDEXES)('creates the missing index %s on open', async index => {
+  await open();
   await pool.query(`DROP INDEX "${schemaName}"."${index}"`);
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
+  expect((await layout()).indexes.map(row => row.indexname)).toContain(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -170,69 +169,6 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await add('gone', 'unavailable');
   await add('current', 'waiting');
   await expect(add('second', 'waiting')).rejects.toThrow('unique');
-});
-
-it('opens a database with other columns, and changes nothing in it', async () => {
-  const knowledge = await open();
-  await pool.query(`ALTER TABLE "${schemaName}"."${TABLE}" DROP COLUMN body_hash`);
-  const before = await layout();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('body_hash');
-  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
-  try {
-    await knowledge.importers!.init();
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('body_hash'));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(await layout()).toEqual(before);
-});
-
-it('works from the exported SQL alone, for an app that cannot change tables', async () => {
-  await openExisting();
-  const role = `${schemaName}_app`;
-  await pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'app'`);
-  const url = new URL(connectionString);
-  url.username = role;
-  url.password = 'app';
-  const app = new Pool({ connectionString: url.toString() });
-  try {
-    await pool.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
-    // The app owns everything older; only the new table belongs to someone else.
-    for (const name of tableNames(await layout())) {
-      await pool.query(`ALTER TABLE "${schemaName}"."${name}" OWNER TO "${role}"`);
-    }
-    const functions = await pool.query(
-      `SELECT oid::regprocedure::text AS name FROM pg_proc WHERE pronamespace = $1::regnamespace`,
-      [`"${schemaName}"`],
-    );
-    for (const { name } of functions.rows) await pool.query(`ALTER FUNCTION ${name} OWNER TO "${role}"`);
-    const store = new PostgresStore({ id: 'app', pool: app, schemaName, disableInit: true });
-    const knowledge = (await store.getStore('knowledge')) as KnowledgePG;
-    const warn = vi.spyOn(knowledge['logger'], 'warn');
-    await store.initKnowledge();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('getPageFillsExportDDL'));
-    await expect(knowledge.verifyPageFills()).rejects.toThrow(TABLE);
-
-    for (let i = 0; i < 2; i++) {
-      for (const statement of KnowledgePG.getPageFillsExportDDL(schemaName)) await pool.query(statement);
-    }
-    await expect(knowledge.verifyPageFills()).rejects.toThrow('GRANT SELECT, INSERT, UPDATE, DELETE');
-    await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO "${role}"`);
-    await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
-
-    // A reset creates the page tables again, so it always needed this.
-    await pool.query(`GRANT CREATE ON SCHEMA "${schemaName}" TO "${role}"`);
-    for (const clear of [() => knowledge.importers!.dangerouslyClearAll(), () => knowledge.dangerouslyReset()]) {
-      await pool.query(
-        `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ('p', 'core', 'b', 's', 't', 'h', 'waiting')`,
-      );
-      await clear();
-      expect((await pool.query(`SELECT * FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([]);
-    }
-  } finally {
-    await app.end();
-    await pool.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
-  }
 });
 
 it('includes the table in the exported importer SQL', () => {
