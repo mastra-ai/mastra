@@ -2,6 +2,7 @@ import {
   createKnowledgeKeepApartTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
@@ -19,6 +20,11 @@ const uri =
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
+
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),
+  () => client.db('knowledge_contract_test').dropCollection('mastra_knowledge_schema_definitions'),
+);
 
 const LEGACY_DB = 'knowledge_legacy_test';
 const client = new MongoClient(uri);

@@ -20,6 +20,7 @@ import {
   createKnowledgeHostWriteTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -68,6 +69,10 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }),
+  () => createClient({ url: 'file::memory:?cache=shared' }).execute('DROP TABLE mastra_knowledge_schema_definitions'),
+);
 createKnowledgeTypedPageTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
@@ -257,6 +262,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_schema_definitions',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );

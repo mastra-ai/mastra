@@ -3,6 +3,7 @@ import {
   createKnowledgeKeepApartTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
@@ -38,6 +39,8 @@ function afterSnapshot(count: number, resume: () => Promise<unknown>) {
     });
   }
 }
+
+createKnowledgeSchemaDefinitionTests(createStore, () => pool.query('DROP TABLE mastra_knowledge_schema_definitions'));
 
 createKnowledgeTypedPageTests(
   async () => {
@@ -122,6 +125,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_schema_definitions',
         ]),
       );
     },

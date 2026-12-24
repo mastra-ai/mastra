@@ -13,6 +13,7 @@ import {
   checkKnowledgeManifestUpgrade,
   checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -366,6 +367,10 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
+  () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
+);
 createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));

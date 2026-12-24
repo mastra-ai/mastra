@@ -1,0 +1,142 @@
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
+import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
+import { MastraCompositeStore } from '@mastra/core/storage';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * `dropDefinitions` removes the definitions table, leaving the database as an earlier version made it.
+ * Leave it out for a store that has no database.
+ */
+export function createKnowledgeSchemaDefinitionTests(
+  createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage,
+  dropDefinitions?: () => Promise<unknown>,
+) {
+  describe('stored schema definitions', () => {
+    const first: KnowledgePropertySchema = {
+      types: {
+        book: { propertiesSchema: { type: 'object', properties: { price: { type: 'number' } }, required: ['price'] } },
+      },
+    };
+    const second: KnowledgePropertySchema = {
+      types: {
+        book: {
+          propertiesSchema: {
+            type: 'object',
+            properties: { price: { type: 'number' }, note: { type: 'string' } },
+            required: ['price'],
+          },
+        },
+      },
+    };
+    const facts = { schema: 'books', type: 'book', properties: { price: 1 } };
+    const at = (path: string) => ({ scope: 'docs:acme', path, name: path });
+
+    async function setup() {
+      const store = await createStore();
+      await store.dangerouslyReset();
+      return store;
+    }
+    const open = (store: KnowledgeStorage, books: KnowledgePropertySchema) =>
+      new Knowledge({
+        storage: new MastraCompositeStore({ id: 'schema-definitions', domains: { knowledge: store } }),
+        scopes: { 'docs:$id': {} },
+        propertySchemas: { books },
+      });
+    /** The same database as a process started later sees it. */
+    async function existing() {
+      await setup();
+      await dropDefinitions!();
+      const store = await createStore();
+      await store.init();
+      return store;
+    }
+
+    it('keeps every definition pages were saved with', async () => {
+      const store = await setup();
+      const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+      const { page: later } = await open(store, second).upsertPage({ ...at('two'), ...facts });
+      const definitionOf = (binding = page.schemaBinding!) =>
+        store.getSchemaDefinition!({ name: binding.name, fingerprint: binding.fingerprint });
+
+      expect(later.schemaBinding!.fingerprint).not.toBe(page.schemaBinding!.fingerprint);
+      expect(await definitionOf()).toEqual(first);
+      expect(await definitionOf(later.schemaBinding)).toEqual(second);
+      expect(await store.getSchemaDefinition!({ name: 'books', fingerprint: 'unknown' })).toBeNull();
+    });
+
+    it('never replaces a saved definition, also when writers save at once', async () => {
+      const store = await setup();
+      const key = { name: 'books', fingerprint: 'f1' };
+      await Promise.all(Array.from({ length: 4 }, () => store.saveSchemaDefinition!({ ...key, definition: first })));
+      await store.saveSchemaDefinition!({ ...key, definition: second });
+      await store.saveSchemaDefinition!({ ...key, fingerprint: 'f2', definition: second });
+      expect(await store.getSchemaDefinition!(key)).toEqual(first);
+      expect(await store.getSchemaDefinition!({ ...key, fingerprint: 'f2' })).toEqual(second);
+    });
+
+    it.runIf(dropDefinitions)(
+      'saves typed pages in an existing database without adding storage at startup',
+      async () => {
+        const store = await existing();
+        const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+        const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
+        expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(false);
+        expect(await store.getSchemaDefinition!(key)).toBeNull();
+      },
+    );
+
+    it.runIf(dropDefinitions)(
+      'starts saving definitions in an existing database once its storage is created',
+      async () => {
+        const store = await existing();
+        const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+        const other = await createStore();
+        await Promise.all([store.createSchemaDefinitionStorage!(), other.createSchemaDefinitionStorage!()]);
+        await store.createSchemaDefinitionStorage!();
+
+        const { page: edited } = await open(store, first).upsertPage({
+          ...at('one'),
+          body: 'edited',
+          expected: { id: page.id, version: page.version },
+        });
+        const { fingerprint } = edited.schemaBinding!;
+        expect(await store.getSchemaDefinition!({ name: 'books', fingerprint })).toEqual(first);
+      },
+    );
+
+    it('removes definitions with the pages', async () => {
+      const store = await setup();
+      const key = { name: 'books', fingerprint: 'f1' };
+      expect(await store.saveSchemaDefinition!({ ...key, definition: first })).toBe(true);
+      await store.dangerouslyClearAll();
+      expect(await store.getSchemaDefinition!(key)).toBeNull();
+    });
+
+    it("saves an importer's definition with its pages, also when an item is refused first", async ({ skip }) => {
+      const store = await setup();
+      if (!store.importers) return skip();
+      class Books extends KnowledgeImporter({ id: 'books', label: 'Books', propertySchemas: { books: first } }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          await ctx.items.upsert({ sourceId: 'bad', title: 'Bad', body: '', ...facts, properties: { price: 'free' } });
+          await ctx.items.upsert({ sourceId: 'good', title: 'Good', body: '', ...facts });
+        }
+      }
+      const knowledge = new Knowledge({
+        storage: new MastraCompositeStore({ id: 'schema-definitions', domains: { knowledge: store } }),
+        scopes: { 'docs:$id': {} },
+        importers: [new Books({ id: 'b1', target: 'docs:acme#library' })],
+      });
+      expect(await knowledge.importers!.run('b1')).toMatchObject({
+        outcome: 'succeeded',
+        counts: { created: 1, refused: 1 },
+      });
+      const node = await store.importers.getNode('b1', 'good');
+      const page = await store.getPage({ id: node!.pageId!, read: 'all' });
+      expect(page!.schemaBinding).toBeDefined();
+      const { name, fingerprint } = page!.schemaBinding!;
+      expect(await store.getSchemaDefinition!({ name, fingerprint })).toEqual(first);
+    });
+  });
+}
