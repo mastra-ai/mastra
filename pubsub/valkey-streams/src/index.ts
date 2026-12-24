@@ -520,7 +520,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       options.valkeyOptions?.requestTimeout === undefined
         ? Math.max(publishRetryBudget, PUBLISH_RETRY_BUDGET_MS)
         : undefined;
-    this.#writeClient = createClient(this.#connectOptions) as ValkeyClientType;
+    this.#writeClient = createClient(this.#connectOptions);
     this.#logger = options.logger;
     this.#attachErrorLogger(this.#writeClient, 'write');
     this.#keyPrefix = options.keyPrefix ?? 'mastra:topic';
@@ -1059,7 +1059,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // Each reader (per fan-out topic, per grouped subscription) gets a
     // dedicated connection because XREADGROUP with BLOCK > 0 holds the
     // connection until a message arrives.
-    const readClient = createClient(this.#connectOptions) as ValkeyClientType;
+    const readClient = createClient(this.#connectOptions);
     this.#attachErrorLogger(readClient, 'read', { topic });
     try {
       await readClient.connect();

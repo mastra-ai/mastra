@@ -47,7 +47,7 @@ export function fakeDesktop(
     const call = { command, args, opts };
     calls.push(call);
     const step = readinessStep(call);
-    if (step && override[step]) return result(await override[step]!(call));
+    if (step && override[step]) return result(await override[step](call));
     switch (step) {
       case 'capability':
         return result(ok());

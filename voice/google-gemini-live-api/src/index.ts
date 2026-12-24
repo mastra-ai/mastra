@@ -159,7 +159,7 @@ export class GeminiLiveVoice extends MastraVoice<
   ): VoiceConfig<GeminiLiveVoiceConfig> {
     // Check if this is already a proper VoiceConfig (has realtimeConfig or standard VoiceConfig properties)
     if ('realtimeConfig' in config || 'speechModel' in config || 'listeningModel' in config) {
-      return config as VoiceConfig<GeminiLiveVoiceConfig>;
+      return config;
     }
 
     // Convert direct GeminiLiveVoiceConfig to VoiceConfig format
@@ -291,7 +291,7 @@ export class GeminiLiveVoice extends MastraVoice<
     callback: (data: E extends keyof GeminiLiveEventMap ? GeminiLiveEventMap[E] : unknown) => void,
   ): void {
     try {
-      this.eventManager.on(event as GeminiEventName, callback as any);
+      this.eventManager.on(event, callback as any);
       this.log(`Event listener registered for: ${event}`);
     } catch (error) {
       this.log(`Failed to register event listener for ${event}:`, error);
@@ -309,7 +309,7 @@ export class GeminiLiveVoice extends MastraVoice<
     callback: (data: E extends keyof GeminiLiveEventMap ? GeminiLiveEventMap[E] : unknown) => void,
   ): void {
     try {
-      this.eventManager.off(event as GeminiEventName, callback as any);
+      this.eventManager.off(event, callback as any);
       this.log(`Event listener removed for: ${event}`);
     } catch (error) {
       this.log(`Failed to remove event listener for ${event}:`, error);
@@ -326,7 +326,7 @@ export class GeminiLiveVoice extends MastraVoice<
     callback: (data: E extends keyof GeminiLiveEventMap ? GeminiLiveEventMap[E] : unknown) => void,
   ): void {
     try {
-      this.eventManager.once(event as GeminiEventName, callback as any);
+      this.eventManager.once(event, callback as any);
       this.log(`One-time event listener registered for: ${event}`);
     } catch (error) {
       this.log(`Failed to register one-time event listener for ${event}:`, error);
@@ -345,7 +345,7 @@ export class GeminiLiveVoice extends MastraVoice<
         this.log(`No listeners for event: ${String(event)}`);
       }
 
-      const result = this.eventManager.emit(event as GeminiEventName, data as any);
+      const result = this.eventManager.emit(event as GeminiEventName, data);
 
       if (this.debug && listenerCount > 0) {
         this.log(`Emitted event: ${String(event)} to ${listenerCount} listeners`);
@@ -407,7 +407,7 @@ export class GeminiLiveVoice extends MastraVoice<
       return this.eventManager.getEventListenerInfo();
     } catch (error) {
       this.log('Error getting event listener info:', error);
-      return {} as Record<string, number>;
+      return {};
     }
   }
 
@@ -721,7 +721,7 @@ export class GeminiLiveVoice extends MastraVoice<
     this.validateConnectionState();
 
     if ('readable' in audioData && typeof audioData.on === 'function') {
-      const stream = audioData as NodeJS.ReadableStream;
+      const stream = audioData;
 
       stream.on('data', (chunk: Buffer) => {
         try {
@@ -797,8 +797,8 @@ export class GeminiLiveVoice extends MastraVoice<
               const message = this.audioStreamManager.createAudioMessage(base64Audio, 'input');
 
               const cleanup = () => {
-                this.off('turnComplete' as any, onTurnComplete as any);
-                this.off('error', onErr as any);
+                this.off('turnComplete' as any, onTurnComplete);
+                this.off('error', onErr);
               };
 
               // Handlers
@@ -813,14 +813,14 @@ export class GeminiLiveVoice extends MastraVoice<
               };
 
               // Wire listeners before sending
-              this.on('turnComplete' as any, onTurnComplete as any);
-              this.on('error', onErr as any);
+              this.on('turnComplete' as any, onTurnComplete);
+              this.on('error', onErr);
 
               // Send to Gemini Live API
               this.sendEvent('client_content', message);
               this.log('Sent audio for transcription');
             } catch (err) {
-              reject(err as Error);
+              reject(err);
             }
           });
         },

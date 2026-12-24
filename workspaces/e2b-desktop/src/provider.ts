@@ -67,7 +67,7 @@ export const e2bDesktopSandboxProvider: SandboxProvider<E2BDesktopProviderConfig
     const { resolution, ...rest } = config;
     return new E2BDesktopSandbox({
       ...rest,
-      ...(resolution && { resolution: [resolution[0]!, resolution[1]!] }),
+      ...(resolution && { resolution: [resolution[0], resolution[1]] }),
     });
   },
 };

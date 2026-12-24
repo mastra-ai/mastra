@@ -9,7 +9,7 @@ const sandbox = new DockerSandbox({
 
 try {
   await sandbox.start();
-  const handle = await sandbox.processes!.spawn(`node -e "setInterval(() => {}, 60000)"`);
+  const handle = await sandbox.processes.spawn(`node -e "setInterval(() => {}, 60000)"`);
 
   if (closeStdin) {
     await handle.closeStdin();

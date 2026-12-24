@@ -40,7 +40,7 @@ import {
 } from '@internal/workspace';
 
 import { Template } from 'e2b';
-import type { ConnectionOpts, TemplateClass } from 'e2b';
+import type { ConnectionOpts } from 'e2b';
 
 import { createDefaultMountableTemplate, DEFAULT_CPU_COUNT, DEFAULT_MEMORY_MB } from './template';
 import type { DeferredNamedTemplateSpec, NamedTemplateSpec } from './template';
@@ -545,7 +545,7 @@ export async function refreshRepoTemplate(
   if (await Template.exists(spec.ref, connection)) {
     return { ref: spec.ref, action: 'reused', ...shaField };
   }
-  await Template.build(spec.template as TemplateClass, spec.ref, {
+  await Template.build(spec.template, spec.ref, {
     ...connection,
     ...(spec.buildTags?.length ? { tags: spec.buildTags } : {}),
     ...spec.buildResources,

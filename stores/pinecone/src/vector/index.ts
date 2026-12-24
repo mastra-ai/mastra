@@ -319,7 +319,7 @@ export class PineconeVector extends MastraVector<PineconeVectorFilter> {
       return {
         dimension: description.dimension,
         count: stats.totalRecordCount || 0,
-        metric: description.metric as 'cosine' | 'euclidean' | 'dotproduct',
+        metric: description.metric,
         namespaces: stats.namespaces,
       };
     } catch (error) {
@@ -448,7 +448,7 @@ export class PineconeVector extends MastraVector<PineconeVectorFilter> {
           });
 
           // Update each matching vector
-          const idsToUpdate = results.matches.map(m => m.id as string);
+          const idsToUpdate = results.matches.map(m => m.id);
           for (const id of idsToUpdate) {
             const updateObj: UpdateOptions = { id };
 
@@ -594,7 +594,7 @@ export class PineconeVector extends MastraVector<PineconeVectorFilter> {
           });
 
           // Extract IDs and delete them
-          const idsToDelete = results.matches.map(m => m.id as string);
+          const idsToDelete = results.matches.map(m => m.id);
           if (idsToDelete.length > 0) {
             await index.deleteMany(idsToDelete);
           }

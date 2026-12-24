@@ -116,9 +116,7 @@ export class TurbopufferFilterTranslator extends BaseFilterTranslator<
     // Without this, a logical key in the first position drops its siblings and a
     // logical key in a later position is misread as a field condition.
     if (entries.length > 1 && entries.some(([entryKey]) => this.isLogicalOperator(entryKey))) {
-      const conditions = entries.map(([entryKey, entryValue]) =>
-        this.translateNode({ [entryKey]: entryValue } as TurbopufferVectorFilter),
-      );
+      const conditions = entries.map(([entryKey, entryValue]) => this.translateNode({ [entryKey]: entryValue }));
       return ['And', conditions] as TurbopufferFilter;
     }
 

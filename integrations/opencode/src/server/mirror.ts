@@ -3,7 +3,7 @@ import type { MemoryStorage } from '@mastra/core/storage';
 import { warn } from './log.js';
 import type { Runtime } from './runtime.js';
 import { CHECKPOINT_METADATA_KEY } from './units.js';
-import type { MastraPart, UnitDraft } from './units.js';
+import type { UnitDraft } from './units.js';
 
 export interface Mirror {
   /**
@@ -184,7 +184,7 @@ function toMessage(sessionID: string, draft: UnitDraft, createdAt: number): Mast
     type: 'text',
     content: {
       format: 2,
-      parts: draft.parts.map(part => ({ ...structuredClone(part), createdAt }) as MastraPart),
+      parts: draft.parts.map(part => ({ ...structuredClone(part), createdAt })),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     },
   };

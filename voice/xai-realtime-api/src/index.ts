@@ -18,7 +18,7 @@ import type {
   XAITool,
   XAIVoice,
 } from './types';
-import type { XAIExecuteFunction, XAITransformedTool } from './utils';
+import type { XAITransformedTool } from './utils';
 import { int16ArrayToBase64, isReadableStream, readableToBase64, transformTools } from './utils';
 
 export type {
@@ -159,7 +159,7 @@ export class XAIRealtimeVoice extends MastraVoice<
     config: VoiceConfig<XAIRealtimeVoiceConfig> | XAIRealtimeVoiceConfig,
   ): VoiceConfig<XAIRealtimeVoiceConfig> {
     if ('realtimeConfig' in config || 'speechModel' in config || 'listeningModel' in config) {
-      const voiceConfig = config as VoiceConfig<XAIRealtimeVoiceConfig>;
+      const voiceConfig = config;
       const options = voiceConfig.realtimeConfig?.options || {};
       return {
         ...voiceConfig,
@@ -695,7 +695,7 @@ export class XAIRealtimeVoice extends MastraVoice<
       throw new Error(`Tool "${name}" not found`);
     }
 
-    return (transformedTool.execute as XAIExecuteFunction)(args, {
+    return transformedTool.execute(args, {
       toolCallId: callId,
       requestContext: this.requestContext,
     });

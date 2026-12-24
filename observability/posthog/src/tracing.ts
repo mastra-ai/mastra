@@ -832,7 +832,7 @@ export class PosthogExporter extends TrackingExporter<
 
     return {
       role: msg.role as PostHogMessage['role'],
-      content: msg.content as PostHogContent[],
+      content: msg.content,
     };
   }
 

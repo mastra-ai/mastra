@@ -105,7 +105,7 @@ export const createCustomTransport = (
   if (listLogsByRunId) {
     transport.listLogsByRunId = listLogsByRunId;
   }
-  return transport as LoggerTransport;
+  return transport;
 };
 
 export interface IMastraLogger {

@@ -8,7 +8,7 @@ import type {
   FactorySandboxContext,
 } from '@mastra/core/workspace';
 import { ApiClient, ConnectionConfig, Template } from 'e2b';
-import type { ConnectionOpts, TemplateBuildStatus, TemplateClass } from 'e2b';
+import type { ConnectionOpts, TemplateBuildStatus } from 'e2b';
 
 import { E2BSandbox } from './sandbox';
 import type { E2BSandboxOptions } from './sandbox';
@@ -102,7 +102,7 @@ function settingsSchema(options: E2BFactorySandboxOptions): PublicSchema<E2BFact
       { ...property, default: effective[key as keyof typeof effective] },
     ]),
   );
-  return { ...SETTINGS_SCHEMA, properties } as PublicSchema<E2BFactorySandboxSettings>;
+  return { ...SETTINGS_SCHEMA, properties };
 }
 
 export interface E2BFactorySandboxOptions extends Omit<E2BSandboxOptions, 'id' | 'sandboxId' | 'template' | 'env'> {
@@ -197,7 +197,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     if (await Template.exists(spec.ref, this.#connection)) {
       return { buildId: `${spec.ref}:${EXISTING_BUILD}`, templateId: spec.ref, status: 'ready' };
     }
-    const info = await Template.buildInBackground(spec.template as TemplateClass, spec.ref, {
+    const info = await Template.buildInBackground(spec.template, spec.ref, {
       ...this.#connection,
       ...(spec.buildTags?.length ? { tags: spec.buildTags } : {}),
       ...spec.buildResources,

@@ -61,13 +61,7 @@ import { createDefaultMountableTemplate, isDeferredNamedTemplateSpec, isNamedTem
 import type { DeferredNamedTemplateSpec, NamedTemplateSpec, TemplateResources, TemplateSpec } from '../utils/template';
 import { E2BSandboxFilesystem } from './filesystem';
 import { mountS3, mountGCS, mountAzure, LOG_PREFIX } from './mounts';
-import type {
-  E2BMountConfig,
-  E2BS3MountConfig,
-  E2BGCSMountConfig,
-  E2BAzureBlobMountConfig,
-  MountContext,
-} from './mounts';
+import type { E2BMountConfig, MountContext } from './mounts';
 import { E2BProcessManager } from './process-manager';
 
 /** Allowlist pattern for mount paths — absolute path with safe characters only. */
@@ -972,17 +966,17 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       switch (config.type) {
         case 's3':
           this.logger.debug(`${LOG_PREFIX} Mounting S3 bucket at ${mountPath}...`);
-          await mountS3(mountPath, config as E2BS3MountConfig, mountCtx);
+          await mountS3(mountPath, config, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted S3 bucket at ${mountPath}`);
           break;
         case 'gcs':
           this.logger.debug(`${LOG_PREFIX} Mounting GCS bucket at ${mountPath}...`);
-          await mountGCS(mountPath, config as E2BGCSMountConfig, mountCtx);
+          await mountGCS(mountPath, config, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted GCS bucket at ${mountPath}`);
           break;
         case 'azure-blob':
           this.logger.debug(`${LOG_PREFIX} Mounting Azure Blob container at ${mountPath}...`);
-          await mountAzure(mountPath, config as E2BAzureBlobMountConfig, mountCtx);
+          await mountAzure(mountPath, config, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted Azure Blob container at ${mountPath}`);
           break;
         default: {
@@ -1606,12 +1600,12 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
         // stale checkout, so freshness never depends on the template.
         if (staleRef && staleRef !== ref && (await Template.exists(staleRef, this.connectionOpts))) {
           this.logger.debug(`${LOG_PREFIX} Using stale build ${staleRef}; rebuilding ${ref} in background`);
-          this.triggerBackgroundBuild(namedTemplate as TemplateClass, ref, buildOpts);
+          this.triggerBackgroundBuild(namedTemplate, ref, buildOpts);
           this._resolvedTemplateId = staleRef;
           return staleRef;
         }
         this.logger.debug(`${LOG_PREFIX} Building template: ${ref}...`);
-        const buildResult = await Template.build(namedTemplate as TemplateClass, ref, buildOpts);
+        const buildResult = await Template.build(namedTemplate, ref, buildOpts);
         this.logger.debug(`${LOG_PREFIX} Template built: ${buildResult.templateId}`);
         // Resolve to the ref, NOT the raw build id: creating a sandbox from
         // a bare template id looks up its `default` tag, which a
@@ -1647,7 +1641,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     // Build the template
     this.logger.debug(`${LOG_PREFIX} Building custom template: ${templateName}...`);
-    const buildResult = await Template.build(template as TemplateClass, templateName, this.connectionOpts);
+    const buildResult = await Template.build(template, templateName, this.connectionOpts);
     this._resolvedTemplateId = buildResult.templateId;
     this.logger.debug(`${LOG_PREFIX} Template built: ${buildResult.templateId}`);
 
@@ -1699,7 +1693,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
           this._resolvedTemplateId = fallbackTemplate.ref;
           return fallbackTemplate.ref;
         }
-        const buildResult = await Template.build(fallbackTemplate.template as TemplateClass, fallbackTemplate.ref, {
+        const buildResult = await Template.build(fallbackTemplate.template, fallbackTemplate.ref, {
           ...this.connectionOpts,
           ...fallbackTemplate.buildResources,
         });
@@ -1713,7 +1707,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     if (fallbackTemplate) {
       try {
         const buildResult = await Template.build(
-          fallbackTemplate as unknown as TemplateClass,
+          fallbackTemplate,
           `mastra-fallback-${this.id.replace(/[^a-zA-Z0-9-]/g, '-')}`,
           this.connectionOpts,
         );
@@ -1750,7 +1744,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     this.logger.debug(`${LOG_PREFIX} Building default mountable template: ${id}...`);
-    const buildResult = await Template.build(template as TemplateClass, id, { ...this.connectionOpts, ...resources });
+    const buildResult = await Template.build(template, id, { ...this.connectionOpts, ...resources });
     this._resolvedTemplateId = buildResult.templateId;
     this.logger.debug(`${LOG_PREFIX} Template built and cached: ${buildResult.templateId}`);
     return buildResult.templateId;
@@ -1765,7 +1759,7 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   protected async buildDefaultTemplate(): Promise<string> {
     const { template, id, resources } = createDefaultMountableTemplate(this.requestedBuildResources());
     this.logger.debug(`${LOG_PREFIX} Building default mountable template: ${id}...`);
-    const buildResult = await Template.build(template as TemplateClass, id, { ...this.connectionOpts, ...resources });
+    const buildResult = await Template.build(template, id, { ...this.connectionOpts, ...resources });
     this._resolvedTemplateId = buildResult.templateId;
     this.logger.debug(`${LOG_PREFIX} Template built: ${buildResult.templateId}`);
     return buildResult.templateId;

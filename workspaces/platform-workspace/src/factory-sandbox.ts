@@ -134,7 +134,7 @@ function settingsSchema(
       .filter(([key]) => key !== 'desktop' || experimentalComputerEnabled())
       .map(([key, property]) => [key, { ...property, default: effective[key as keyof typeof effective] }]),
   );
-  return { ...SETTINGS_SCHEMA, properties } as PublicSchema<PlatformFactorySandboxSettings>;
+  return { ...SETTINGS_SCHEMA, properties };
 }
 
 export interface PlatformFactorySandboxOptions extends Omit<

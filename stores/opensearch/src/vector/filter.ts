@@ -140,7 +140,7 @@ export class OpenSearchFilterTranslator extends BaseFilterTranslator<OpenSearchV
 
       // Check if this is an operator in a nested field
       if (this.isOperator(subField)) {
-        return this.translateOperator(subField as QueryOperator, subValue, field);
+        return this.translateOperator(subField, subValue, field);
       }
 
       if (subValue instanceof Date) {
@@ -458,7 +458,7 @@ export class OpenSearchFilterTranslator extends BaseFilterTranslator<OpenSearchV
     const queryConditions: any[] = [];
     Object.entries(conditions).forEach(([operator, value]) => {
       if (this.isOperator(operator)) {
-        queryConditions.push(this.translateOperator(operator as QueryOperator, value, field));
+        queryConditions.push(this.translateOperator(operator, value, field));
       } else {
         // Handle non-operator keys (should not happen in normal usage)
         const fieldWithKeyword = this.addKeywordIfNeeded(`${field}.${operator}`, value);

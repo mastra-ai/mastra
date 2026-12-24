@@ -240,8 +240,8 @@ async function loadTurnDetector(kind: 'multilingual' | 'english'): Promise<TurnD
     );
   }
   return kind === 'english'
-    ? (new plugin.turnDetector.EnglishModel() as TurnDetectionSetting)
-    : (new plugin.turnDetector.MultilingualModel() as TurnDetectionSetting);
+    ? new plugin.turnDetector.EnglishModel()
+    : new plugin.turnDetector.MultilingualModel();
 }
 
 async function resolveMastraAgent(
@@ -281,7 +281,7 @@ async function resolveWorkflow(
   }
   if (typeof ref !== 'string') return { workflow: ref };
   // getWorkflowById matches by workflow id and falls back to the registration key.
-  return { workflow: options.mastra.getWorkflowById(ref as never) as Workflow };
+  return { workflow: options.mastra.getWorkflowById(ref) as Workflow };
 }
 
 function resolveMemory(

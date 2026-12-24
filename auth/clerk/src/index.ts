@@ -383,7 +383,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
     // that only carry a session cookie.
     if (this.ssoEnabled && request) {
       const sessionUser = await this.getUserFromSessionCookie(request);
-      if (sessionUser) return sessionUser as unknown as ClerkUser;
+      if (sessionUser) return sessionUser;
     }
 
     // Fall back to JWT verification from Authorization header
@@ -427,8 +427,8 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
    * is denied.
    */
   protected async isUserInOrganization(userId: string, claims?: ClerkUser): Promise<boolean> {
-    const claimOrgId = (claims as Record<string, unknown> | undefined)?.org_id as string | undefined;
-    const claimOrgSlug = (claims as Record<string, unknown> | undefined)?.org_slug as string | undefined;
+    const claimOrgId = claims?.org_id as string | undefined;
+    const claimOrgSlug = claims?.org_slug as string | undefined;
 
     if (
       (this.organizationId && claimOrgId === this.organizationId) ||
@@ -509,7 +509,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
           email: clerkUser.emailAddresses?.[0]?.emailAddress,
           name: [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ') || undefined,
           avatarUrl: clerkUser.imageUrl,
-          metadata: clerkUser.publicMetadata as Record<string, unknown> | undefined,
+          metadata: clerkUser.publicMetadata,
         };
       } catch {
         // Fall back to JWT claims if Clerk API call fails
@@ -532,7 +532,7 @@ export class MastraAuthClerk extends MastraAuthProvider<ClerkUser> implements IU
         email: clerkUser.emailAddresses?.[0]?.emailAddress,
         name: [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ') || undefined,
         avatarUrl: clerkUser.imageUrl,
-        metadata: clerkUser.publicMetadata as Record<string, unknown> | undefined,
+        metadata: clerkUser.publicMetadata,
       };
     } catch {
       return null;

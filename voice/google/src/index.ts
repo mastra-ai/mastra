@@ -342,7 +342,7 @@ export class GoogleVoice extends MastraVoice {
       !options.input.markup &&
       !options.input.multiSpeakerMarkup
     ) {
-      requestInput!.text = typeof input === 'string' ? input : await this.streamToString(input);
+      requestInput.text = typeof input === 'string' ? input : await this.streamToString(input);
     }
 
     const request: ISynthesizeSpeechRequest = {

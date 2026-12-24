@@ -393,7 +393,7 @@ function validateStringRecord(value: unknown, name: string, entryName: string): 
 
 function validateBooleanOptions(value: unknown, keys: readonly string[]): Record<string, boolean> {
   assertPlainObject(value, 'options');
-  const options = value as Record<string, unknown>;
+  const options = value;
   const unknownKey = Object.keys(options).find(key => !keys.includes(key));
   if (unknownKey) throw new TypeError(`Unsupported option: ${unknownKey}`);
 

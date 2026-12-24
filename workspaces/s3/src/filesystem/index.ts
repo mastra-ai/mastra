@@ -531,8 +531,8 @@ export class S3Filesystem extends MastraFilesystem {
       credentials = this.credentials;
     } else if (hasStaticCredentials) {
       credentials = {
-        accessKeyId: this.accessKeyId!,
-        secretAccessKey: this.secretAccessKey!,
+        accessKeyId: this.accessKeyId,
+        secretAccessKey: this.secretAccessKey,
         ...(this.sessionToken && { sessionToken: this.sessionToken }),
       };
     }

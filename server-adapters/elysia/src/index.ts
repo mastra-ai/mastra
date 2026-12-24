@@ -188,7 +188,7 @@ async function createForwardRequest(ctx: any): Promise<Request> {
     body,
     signal: request.signal,
     ...(body ? { duplex: 'half' as const } : {}),
-  } as RequestInit);
+  });
 }
 
 /**
@@ -932,7 +932,7 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
 
       try {
         const result = await route.handler(handlerParams);
-        return this.sendResponse(route, ctx as any, result, prefix);
+        return this.sendResponse(route, ctx, result, prefix);
       } catch (error) {
         const httpStatus =
           error && typeof error === 'object' ? ((error as any).status ?? (error as any).details?.status) : undefined;

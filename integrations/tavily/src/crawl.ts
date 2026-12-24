@@ -74,7 +74,7 @@ export function createTavilyCrawlTool(config?: TavilyClientOptions) {
 
       return {
         baseUrl: response.baseUrl,
-        results: ((response.results || []) as any[]).map(r => ({
+        results: (response.results || []).map(r => ({
           url: r.url,
           rawContent: r.rawContent,
           images: r.images || undefined,

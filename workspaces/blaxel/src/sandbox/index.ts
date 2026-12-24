@@ -24,7 +24,7 @@ import { MastraSandbox, SandboxNotReadyError } from '@mastra/core/workspace';
 
 import { shellQuote } from '../utils/shell-quote';
 import { mountS3, mountGCS, LOG_PREFIX, runCommand } from './mounts';
-import type { BlaxelMountConfig, BlaxelS3MountConfig, BlaxelGCSMountConfig, MountContext } from './mounts';
+import type { BlaxelMountConfig, MountContext } from './mounts';
 import { BlaxelProcessManager } from './process-manager';
 
 /** Allowlist pattern for mount paths — absolute path with safe characters only. */
@@ -34,8 +34,8 @@ const SAFE_MOUNT_PATH = /^\/[a-zA-Z0-9_.\-/]+$/;
 function errorToString(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
-  if (error && typeof error === 'object' && 'message' in error && typeof (error as any).message === 'string') {
-    return (error as any).message;
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message;
   }
   try {
     return JSON.stringify(error);
@@ -353,12 +353,12 @@ export class BlaxelSandbox extends MastraSandbox {
       switch (config.type) {
         case 's3':
           this.logger.debug(`${LOG_PREFIX} Mounting S3 bucket at ${mountPath}...`);
-          await mountS3(mountPath, config as BlaxelS3MountConfig, mountCtx);
+          await mountS3(mountPath, config, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted S3 bucket at ${mountPath}`);
           break;
         case 'gcs':
           this.logger.debug(`${LOG_PREFIX} Mounting GCS bucket at ${mountPath}...`);
-          await mountGCS(mountPath, config as BlaxelGCSMountConfig, mountCtx);
+          await mountGCS(mountPath, config, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted GCS bucket at ${mountPath}`);
           break;
         default:
@@ -383,7 +383,7 @@ export class BlaxelSandbox extends MastraSandbox {
 
       // Clean up the directory we created since mount failed
       try {
-        await runCommand(this._sandbox!, `rmdir "${mountPath}" 2>/dev/null || true`);
+        await runCommand(this._sandbox, `rmdir "${mountPath}" 2>/dev/null || true`);
         this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
       } catch {
         // Ignore cleanup errors
@@ -557,15 +557,15 @@ export class BlaxelSandbox extends MastraSandbox {
               this.logger.debug(`${LOG_PREFIX} Cleaning up orphaned marker and directory for ${mountPath}`);
 
               // Remove marker file
-              await runCommand(this._sandbox!, `rm -f "/tmp/.mastra-mounts/${markerFile}" 2>/dev/null || true`);
+              await runCommand(this._sandbox, `rm -f "/tmp/.mastra-mounts/${markerFile}" 2>/dev/null || true`);
 
               // Try to remove the directory (will fail if not empty or doesn't exist, which is fine)
-              await runCommand(this._sandbox!, `rmdir "${mountPath}" 2>/dev/null || true`);
+              await runCommand(this._sandbox, `rmdir "${mountPath}" 2>/dev/null || true`);
             }
           } else {
             // Malformed marker file - just delete it
             this.logger.debug(`${LOG_PREFIX} Removing malformed marker file: ${markerFile}`);
-            await runCommand(this._sandbox!, `rm -f "/tmp/.mastra-mounts/${markerFile}" 2>/dev/null || true`);
+            await runCommand(this._sandbox, `rm -f "/tmp/.mastra-mounts/${markerFile}" 2>/dev/null || true`);
           }
         }
       }
@@ -993,7 +993,7 @@ export class BlaxelSandbox extends MastraSandbox {
               // so we attempt to kill by command string.
               runCommand(sandbox, `pkill -f ${shellQuote(fullCommand)}`, { timeout: 5000 }).catch(() => {});
               reject(new Error(`Command timed out after ${options.timeout}ms`));
-            }, options.timeout!);
+            }, options.timeout);
           }),
         );
       }

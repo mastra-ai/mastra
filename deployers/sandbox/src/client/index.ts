@@ -200,7 +200,7 @@ export function createSandboxHandler(options: CreateSandboxHandlerOptions): (req
       // duplex is required by Node's fetch for streamed request bodies
       duplex: 'half',
       redirect: 'manual',
-    } as RequestInit);
+    });
 
     // Redirects are passed through manually — rewrite sandbox-host Locations
     // onto the incoming origin so the rotating sandbox URL never reaches the

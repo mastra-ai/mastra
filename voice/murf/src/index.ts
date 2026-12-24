@@ -95,7 +95,7 @@ export class MurfVoice extends MastraVoice {
     const text = typeof input === 'string' ? input : await this.streamToString(input);
 
     const response = await this.makeRequest<SpeechCreateResponse>('/v1/speech/generate', {
-      voiceId: (options?.speaker || this.defaultVoice) as MurfVoiceId,
+      voiceId: options?.speaker || this.defaultVoice,
       text,
       modelVersion: this.speechModel?.name,
       ...this.properties,
