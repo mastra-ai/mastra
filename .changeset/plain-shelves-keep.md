@@ -15,6 +15,6 @@ const knowledgeStorage = await storage.getStore('knowledge');
 await knowledgeStorage?.createSchemaDefinitionStorage?.();
 ```
 
-On PostgreSQL, you can run the SQL from `KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)` instead. `KnowledgePG.getExportDDL()` doesn't include this table.
+On PostgreSQL, `exportSchemas()` and `KnowledgePG.getExportDDL()` don't include this table. If you create your database from either one, or your app can't change tables, also run the SQL from `KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)`.
 
 Until you do, pages save as before and their definitions aren't stored. Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
