@@ -224,7 +224,7 @@ Text that someone saves before the fill arrives stays, even when they saved it e
 
 `bodies.declare()` is refused with the reason `occupied` when someone else's page is already at the item's place. Declaring a page again never clears its text or makes it wait again.
 
-`ctx.items.bodies` is `undefined` when the storage doesn't support it. PostgreSQL, LibSQL and in-memory storage do. See [page fill storage](#page-fill-storage) for setup and permissions.
+`ctx.items.bodies` is `undefined` when the storage doesn't support it. PostgreSQL, LibSQL and in-memory storage do. See [page fill storage](#page-fill-storage) for setup.
 
 ## Read back what you imported
 
@@ -351,13 +351,7 @@ An item is refused when it can't be written, for example when someone changes th
 
 ## Page fill storage
 
-[Saving the page tree before its text](#save-the-page-tree-before-its-text) needs the `mastra_knowledge_importer_page_fills` table, which keeps the list of pages that still wait.
-
-PostgreSQL and LibSQL create the empty table and its indexes during Knowledge setup. This applies to new and existing databases. Setup doesn't change an existing table or add indexes to it.
-
-Setup warns if the table has a different layout. On an existing PostgreSQL database, setup also warns if the app can't create the table. Existing importers still work. For LibSQL apps without permission to create tables, apply the exported SQL and set `disableInit: true`. Call `verifyPageFills()` on the Knowledge store to check the layout.
-
-If you manage tables separately, `getImportersExportDDL()` includes this table. For the table alone, use `KnowledgePG.getPageFillsExportDDL(schemaName)` or `KnowledgeLibSQL.getPageFillsExportDDL()`. On PostgreSQL, grant your app's role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table.
+PostgreSQL and LibSQL create `mastra_knowledge_importer_page_fills` and its indexes during Knowledge setup. If you manage tables yourself, `getImportersExportDDL()` includes the SQL.
 
 ## Next steps
 

@@ -1,13 +1,8 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 
-import {
-  Knowledge,
-  KnowledgeImporter,
-  createKnowledgeImporterHost,
-  knowledgeImporterFlushDigest,
-} from '@mastra/core/knowledge';
-import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -47,9 +42,8 @@ async function open(schema = schemaName) {
 
 /** A database from before the table: everything else is in place. */
 async function openExisting(schema = schemaName) {
-  const knowledge = await open(schema);
+  await open(schema);
   await pool.query(`DROP TABLE IF EXISTS "${schema}"."${TABLE}"`);
-  return knowledge;
 }
 
 async function layout(schema = schemaName) {
@@ -91,8 +85,7 @@ async function runImport(schema: string, items: { sourceId: string; body: string
 }
 
 it('gives a new database the table with its importer tables', async () => {
-  const knowledge = await open();
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await open();
   expect(tableNames(await layout())).toContain(TABLE);
 });
 
@@ -117,7 +110,7 @@ it('opens an existing database and brings it to the layout of a new one, and kee
   await open();
   expect(await layout()).toEqual(upgraded);
   expect((await pool.query(`SELECT page_id FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([{ page_id: 'p' }]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect(tableNames(await layout())).toContain(TABLE);
 });
 
 it('opens from two processes at once', async () => {
@@ -134,7 +127,7 @@ it('opens from two processes at once', async () => {
   for (const worker of workers) worker.send('upgrade');
   expect((await Promise.all(results)).map(([message]) => message)).toEqual(['upgraded', 'upgraded']);
   expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect(tableNames(await layout())).toContain(TABLE);
 });
 
 it('adds the table while writes to every existing Knowledge table are uncommitted', async () => {
@@ -150,7 +143,7 @@ it('adds the table while writes to every existing Knowledge table are uncommitte
     for (const { sql } of rows) await writer.query(sql);
     const store = new PostgresStore({ id: 'opening', pool, schemaName, knowledgeSetupLockTimeoutMs: 200 });
     await store.initKnowledge();
-    await expect(((await store.getStore('knowledge')) as KnowledgePG).verifyPageFills()).resolves.toBeUndefined();
+    expect(tableNames(await layout())).toContain(TABLE);
     for (const { sql } of rows) await writer.query(sql);
   } finally {
     await writer.query('ROLLBACK');
@@ -158,11 +151,11 @@ it('adds the table while writes to every existing Knowledge table are uncommitte
   }
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
-  const knowledge = await open();
+it.each(INDEXES)('creates the missing index %s on open', async index => {
+  await open();
   await pool.query(`DROP INDEX "${schemaName}"."${index}"`);
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
+  expect((await layout()).indexes.map(row => row.indexname)).toContain(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -176,69 +169,6 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await add('gone', 'unavailable');
   await add('current', 'waiting');
   await expect(add('second', 'waiting')).rejects.toThrow('unique');
-});
-
-it('opens a database with other columns, and changes nothing in it', async () => {
-  const knowledge = await open();
-  await pool.query(`ALTER TABLE "${schemaName}"."${TABLE}" DROP COLUMN body_hash`);
-  const before = await layout();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('body_hash');
-  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
-  try {
-    await knowledge.importers!.init();
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('body_hash'));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(await layout()).toEqual(before);
-});
-
-it('works from the exported SQL alone, for an app that cannot change tables', async () => {
-  await openExisting();
-  const role = `${schemaName}_app`;
-  await pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'app'`);
-  const url = new URL(connectionString);
-  url.username = role;
-  url.password = 'app';
-  const app = new Pool({ connectionString: url.toString() });
-  try {
-    await pool.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
-    // The app owns everything older; only the new table belongs to someone else.
-    for (const name of tableNames(await layout())) {
-      await pool.query(`ALTER TABLE "${schemaName}"."${name}" OWNER TO "${role}"`);
-    }
-    const functions = await pool.query(
-      `SELECT oid::regprocedure::text AS name FROM pg_proc WHERE pronamespace = $1::regnamespace`,
-      [`"${schemaName}"`],
-    );
-    for (const { name } of functions.rows) await pool.query(`ALTER FUNCTION ${name} OWNER TO "${role}"`);
-    const store = new PostgresStore({ id: 'app', pool: app, schemaName, disableInit: true });
-    const knowledge = (await store.getStore('knowledge')) as KnowledgePG;
-    const warn = vi.spyOn(knowledge['logger'], 'warn');
-    await store.initKnowledge();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('getPageFillsExportDDL'));
-    await expect(knowledge.verifyPageFills()).rejects.toThrow(TABLE);
-
-    for (let i = 0; i < 2; i++) {
-      for (const statement of KnowledgePG.getPageFillsExportDDL(schemaName)) await pool.query(statement);
-    }
-    await expect(knowledge.verifyPageFills()).rejects.toThrow('GRANT SELECT, INSERT, UPDATE, DELETE');
-    await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${schemaName}"."${TABLE}" TO "${role}"`);
-    await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
-
-    // A reset creates the page tables again, so it always needed this.
-    await pool.query(`GRANT CREATE ON SCHEMA "${schemaName}" TO "${role}"`);
-    for (const clear of [() => knowledge.importers!.dangerouslyClearAll(), () => knowledge.dangerouslyReset()]) {
-      await pool.query(
-        `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ('p', 'core', 'b', 's', 't', 'h', 'waiting')`,
-      );
-      await clear();
-      expect((await pool.query(`SELECT * FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([]);
-    }
-  } finally {
-    await app.end();
-    await pool.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
-  }
 });
 
 it('includes the table in the exported importer SQL', () => {
@@ -265,43 +195,6 @@ it('runs existing importers the same after a reopen', async () => {
   expect(upgraded).toMatchObject({ outcome: 'succeeded', counts: { created: 1, updated: 1 } });
 });
 
-it('offers tree-first imports only when page fill storage is available', async () => {
-  await openExisting();
-  const offered: boolean[] = [];
-  class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
-    async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
-      offered.push(!!ctx.items.bodies);
-    }
-  }
-  const binding = { id: 'b1', importer: 'notes', target: 'docs:acme#notes', settings: {}, credentials: {} };
-  const start = () => {
-    const knowledge = new Knowledge({
-      scopes: { 'docs:$orgId': {} },
-      storage: new PostgresStore({ id: 'page-fills-tree', disableInit: true, pool, schemaName }),
-      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
-    });
-    return { knowledge, host: createKnowledgeImporterHost(knowledge, { bindings: [binding] }) };
-  };
-  const { knowledge, host } = start();
-  await knowledge.importers!.run('b1');
-
-  // A client that sends the ops anyway is refused, and its seq stays free.
-  const started = await host.startRun('b1');
-  if (started.status !== 'started') throw new Error('not started');
-  const { runId, generation } = started;
-  const send = async (ops: KnowledgeImporterOp[]) =>
-    host.flush({ runId, generation, seq: 1, digest: await knowledgeImporterFlushDigest({ ops }), ops });
-  const item = { sourceId: 'a', title: 'A' };
-  await expect(send([{ op: 'declareBody', item }])).rejects.toMatchObject({ code: 'unsupported' });
-  await expect(host.listBodies!({ runId, generation })).rejects.toMatchObject({ code: 'unsupported' });
-  await expect(send([{ op: 'declare', item }])).resolves.toMatchObject({ created: 1 });
-  await host.finishRun({ runId, generation, outcome: 'succeeded', backlog: false, lastSeq: 1 });
-
-  await open();
-  await knowledge.importers!.run('b1');
-  expect(offered).toEqual([false, true]);
-});
-
 it('empties the table when Knowledge is reset or its importers are cleared', async () => {
   const knowledge = await open();
   const add = () =>
@@ -317,7 +210,7 @@ it('empties the table when Knowledge is reset or its importers are cleared', asy
   expect(await rows()).toBe(0);
 });
 
-/** Saves a page before its text, on a store opened before the upgrade ran. */
+/** Saves a page before its text. */
 async function waitingPage(knowledge: KnowledgePG) {
   const who = { author: 'importer:b1' };
   const { scope } = await knowledge.materializeScope({
@@ -330,28 +223,19 @@ async function waitingPage(knowledge: KnowledgePG) {
   const wait = (token: string) =>
     knowledge.transaction(async tx => {
       const page = await tx.createPage({ parentId: scope.id, name: token, body: '', provenance: who });
-      await tx.importers!.declarePageFills!({ ...queue, pages: [{ pageId: page.id, sourceId: 's', token }] });
+      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: 's', token });
       return page;
     });
   const fill = (pageId: string, token: string) =>
-    knowledge.transaction(async tx => {
-      const [state] = await tx.importers!.lockPageFills!({ ...queue, pages: [{ pageId, token }] });
-      if (state === 'waiting') {
-        const { version } = (await tx.getPage({ id: pageId, read: 'all' }))!;
-        await tx.updatePage({ id: pageId, expectedVersion: version, body: 'From the source.', provenance: who });
-      }
-      if (state !== 'stale') await tx.importers!.dropPageFills!([pageId]);
-      return state === 'waiting' ? 'filled' : state;
-    });
+    knowledge.transaction(tx =>
+      tx.importers!.fillPage!({ ...queue, pageId, token, body: 'From the source.', provenance: who }),
+    );
   return { wait, fill };
 }
 
 it('keeps text saved by a version that does not know the table, even after a move', async () => {
-  const knowledge = await openExisting();
+  const knowledge = await open();
   const { wait, fill } = await waitingPage(knowledge);
-  await expect(wait('one')).rejects.toThrow('verifyPageFills()');
-  await open();
-  // The store opened before the upgrade sees the table without reopening.
   const page = await wait('one');
   // That version writes the page and leaves the waiting row as it is.
   await pool.query(
@@ -370,7 +254,7 @@ it('keeps text saved by a version that does not know the table, even after a mov
     parentId: folder.id,
     provenance: { author: 'ada' },
   });
-  expect(await fill(page.id, 'one')).toBe('edited');
+  expect(await fill(page.id, 'one')).toEqual({ status: 'edited' });
   expect((await knowledge.getPage({ id: page.id, read: 'all' }))!.body).toBe('Saved by an older version.');
 });
 
@@ -383,8 +267,8 @@ it('lets a source item wait again after a version that does not know the table d
   ]);
   expect((await knowledge.importers!.listPageFills!({ owner: 'core', bindingId: 'b1' })).items).toEqual([]);
   const again = await wait('two');
-  expect(await fill(page.id, 'one')).toBe('stale');
-  expect(await fill(again.id, 'two')).toBe('filled');
+  expect(await fill(page.id, 'one')).toEqual({ status: 'stale' });
+  expect(await fill(again.id, 'two')).toMatchObject({ status: 'filled' });
 });
 
 it('retires a binding while a batch saves the text of its waiting pages', async () => {
@@ -404,10 +288,7 @@ it('retires a binding while a batch saves the text of its waiting pages', async 
     made.sort((a, b) => (a.id < b.id ? -1 : 1));
     // Stored last to first, so a table scan meets the rows in the opposite order to the primary key.
     for (const page of [...made].reverse())
-      await tx.importers!.declarePageFills!({
-        ...queue,
-        pages: [{ pageId: page.id, sourceId: page.name, token: page.name }],
-      });
+      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: page.name, token: page.name });
     return made;
   });
 
@@ -460,23 +341,4 @@ it('retires a binding while a batch saves the text of its waiting pages', async 
     blocker.release();
     await Promise.all([saving.end(), retiring.end()]);
   }
-});
-
-it('saves and deletes pages as before on a database without the table', async () => {
-  const knowledge = await openExisting();
-  const who = { author: 'ada' };
-  const { scope } = await knowledge.materializeScope({
-    address: 'docs:acme',
-    declaration: 'docs:$orgId',
-    name: 'Docs',
-    provenance: who,
-  });
-  const page = await knowledge.createPage({ parentId: scope.id, name: 'Page', provenance: who });
-  const saved = await knowledge.updatePage({ id: page.id, expectedVersion: 1, body: 'Text.', provenance: who });
-  expect(saved.body).toBe('Text.');
-  await knowledge.applyPageWrites({
-    writes: [{ op: 'update', id: page.id, scopeId: page.scopeId, expectedVersion: 2, body: 'More.', provenance: who }],
-  });
-  await knowledge.deletePage({ id: page.id, expectedVersion: 3, deletedBy: 'ada' });
-  expect((await knowledge.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeInstanceOf(Date);
 });

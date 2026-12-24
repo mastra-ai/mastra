@@ -89,8 +89,7 @@ export interface KnowledgeImporterItems {
    */
   lookup?(sourceIds: string[]): Promise<Record<string, KnowledgeImporterItemView>>;
   /**
-   * Undefined when the host or its database can't save pages before their text, so check before
-   * relying on it. The store's `verifyPageFills()` says what an existing database needs.
+   * Undefined when the host does not support saving pages before their text.
    * @experimental
    */
   bodies?: KnowledgeImporterBodies;

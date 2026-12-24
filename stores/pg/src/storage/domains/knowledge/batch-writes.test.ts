@@ -121,8 +121,6 @@ describe('KnowledgePG batch writes', () => {
   });
 
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
-    // The first save looks for the page fills table; later ones know it is there.
-    await store.importers!.listPageFills!({ owner: 'core', bindingId: 'none' });
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));
     // Insert, update, waiting pages whose text was saved, note pages and stamps locked, notes, stamps, mentions, link delete, link insert, activity.

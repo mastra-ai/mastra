@@ -437,12 +437,6 @@ export abstract class KnowledgeImportersStorage {
   ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>>;
 
   /**
-   * Whether this database has the storage these methods need. An older one may not.
-   *
-   * @experimental
-   */
-  hasPageFills?(): Promise<boolean>;
-  /**
    * Inside a transaction: forgets the pages' waits, whoever keeps them and whatever their state. For
    * an importer's own save, which ends a wait without being anyone's edit.
    *

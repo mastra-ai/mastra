@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   KnowledgeImportersStorage,
   KnowledgePageFillQueue,
@@ -16,14 +17,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
-import {
-  bodyHash,
-  canUsePgKnowledgePageFills,
-  inspectPgKnowledgePageFills,
-  PAGE_FILLS_UNAVAILABLE,
-  pgKnowledgePageFillsDDL,
-  pgKnowledgePageFillsTable,
-} from './page-fills';
+
 import { missingStatements, runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -37,6 +31,7 @@ export const PG_KNOWLEDGE_IMPORTER_TABLES = {
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
   refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -142,6 +137,18 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (binding_id, source_id, external_id)
     )`,
+    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
+      page_id text PRIMARY KEY,
+      owner text NOT NULL,
+      binding_id text NOT NULL,
+      source_id text NOT NULL,
+      token text NOT NULL,
+      body_hash text NOT NULL,
+      state text NOT NULL
+    )`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
       source_id text NOT NULL,
@@ -234,11 +241,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #t: ReturnType<typeof tables>;
   readonly #inTransaction: boolean;
   readonly #pages: string;
-  readonly #fills: { usable: boolean; committed?: { usable: boolean } } = { usable: false };
 
-  readonly #warn?: (message: string) => void;
   constructor(config: {
-    warn?: (message: string) => void;
     client: DbClient;
     schemaName?: string;
     setupLockTimeoutMs?: number;
@@ -247,7 +251,6 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }) {
     this.#inTransaction = !!config.inTransaction;
     this.#pages = `${config.schemaName ? `"${config.schemaName}".` : ''}"mastra_knowledge_pages"`;
-    this.#warn = config.warn;
     this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
@@ -259,51 +262,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      const layout = await inspectPgKnowledgePageFills(tx, this.#schemaName);
       const statements = pgKnowledgeImportersDDL(this.#schemaName);
-      // Only build indexes on the new, empty table, never on an existing relation.
-      if (!layout.exists && layout.canCreate) statements.push(...pgKnowledgePageFillsDDL(this.#schemaName));
-      else if (!layout.allowed || layout.missingColumns.length || layout.missingIndexes.length) {
-        const reason = !layout.exists
-          ? 'the role lacks CREATE'
-          : !layout.allowed
-            ? 'the role lacks row access. Grant the app SELECT, INSERT, UPDATE and DELETE'
-            : `missing or incompatible: ${[...layout.missingColumns, ...layout.missingIndexes].join(', ')}`;
-        this.#warn?.(
-          `Page fills disabled for ${pgKnowledgePageFillsTable(this.#schemaName)}: ${reason}. Check KnowledgePG.getPageFillsExportDDL().`,
-        );
-      }
       for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
-  }
-
-  /** Empties the page fills table, which an older database can lack. */
-  async #clearPageFills(db: Queryable): Promise<void> {
-    const table = pgKnowledgePageFillsTable(this.#schemaName);
-    // DELETE, not TRUNCATE: another role can own this table, and the app is granted only row access.
-    if (await canUsePgKnowledgePageFills(db, this.#schemaName)) await db.query(`DELETE FROM ${table}`);
-  }
-
-  /** A transaction view reads what its store knows, but a table it finds can still roll back. */
-  sharesTablesWith(store: PgKnowledgeImporters): void {
-    this.#fills.committed = store.#fills;
-  }
-
-  /**
-   * The page fills table, or null while this database lacks it or the role can't use it. Once usable
-   * it stays so, and is looked up until then: another process can add it at any time.
-   */
-  async #pageFills(tx: Queryable): Promise<string | null> {
-    if (!this.#fills.usable && !this.#fills.committed?.usable) {
-      if (!(await canUsePgKnowledgePageFills(tx, this.#schemaName))) return null;
-      this.#fills.usable = true;
-    }
-    return pgKnowledgePageFillsTable(this.#schemaName);
-  }
-  async #requirePageFills(tx: Queryable): Promise<string> {
-    const table = await this.#pageFills(tx);
-    if (!table) throw new Error(PAGE_FILLS_UNAVAILABLE);
-    return table;
   }
 
   /** Locks the rows in page ID order, so two statements over the same pages wait instead of deadlocking. */
@@ -312,8 +273,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }
 
   async textSaved(tx: Queryable, pageIds: string[]): Promise<void> {
-    const table = await this.#pageFills(tx);
-    if (!table) return;
+    const table = this.#t.pageFills;
     await tx.query(
       `${this.#lockedPageFills(table, `page_id = ANY ($1::text[]) AND state = 'waiting'`)}
        UPDATE ${table} f SET state = 'edited' FROM locked WHERE f.page_id = locked.page_id`,
@@ -321,8 +281,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     );
   }
   async pagesDeleted(tx: Queryable, pageIds: string[]): Promise<void> {
-    const table = await this.#pageFills(tx);
-    if (!table) return;
+    const table = this.#t.pageFills;
     await tx.query(
       `${this.#lockedPageFills(table, `page_id = ANY ($1::text[])`)}
        DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
@@ -334,7 +293,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     if (!this.#inTransaction) throw new Error('declarePageFills must run inside a transaction');
     const { owner, bindingId, pages } = input;
     if (!pages.length) return;
-    const table = await this.#requirePageFills(this.#client);
+    const table = this.#t.pageFills;
     const bodies = await this.#lockBodies(pages.map(page => page.pageId));
     const missing = pages.find(page => !bodies.has(page.pageId));
     if (missing) throw new Error(`Knowledge page ${missing.pageId} not found`);
@@ -365,7 +324,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   ): Promise<KnowledgePageFillState[]> {
     if (!this.#inTransaction) throw new Error('lockPageFills must run inside a transaction');
     if (!input.pages.length) return [];
-    const table = await this.#requirePageFills(this.#client);
+    const table = this.#t.pageFills;
     const pageIds = input.pages.map(page => page.pageId);
     // The pages before their rows, the order every page write takes them in.
     const bodies = await this.#lockBodies(pageIds);
@@ -397,17 +356,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return new Map(rows.map(row => [row.id, row.body]));
   }
 
-  async hasPageFills(): Promise<boolean> {
-    return !!(await this.#pageFills(this.#client));
-  }
-
   async dropPageFills(pageIds: string[]): Promise<void> {
     if (pageIds.length) await this.pagesDeleted(this.#client, pageIds);
   }
 
   async takeEditedPageFills(input: KnowledgePageFillQueue): Promise<number> {
-    const table = await this.#pageFills(this.#client);
-    if (!table) return 0;
+    const table = this.#t.pageFills;
     // Skips a row another save holds: waiting for it could deadlock, and a later run still finds it.
     const rows = await this.#client.any(
       `DELETE FROM ${table} WHERE page_id IN (
@@ -421,7 +375,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   async listPageFills(
     input: KnowledgePageFillQueue & { after?: string; limit?: number },
   ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
-    const table = await this.#requirePageFills(this.#client);
+    const table = this.#t.pageFills;
     const limit = input.limit ?? 500;
     const rows = await this.#client.any(
       `SELECT f.page_id, f.source_id, f.token FROM ${table} f JOIN ${this.#pages} p ON p."id" = f.page_id AND p."deletedAt" IS NULL
@@ -436,10 +390,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      await this.#clearPageFills(tx);
       const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
       await tx.query(
-        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -454,10 +407,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    await this.#clearPageFills(this.#client);
     const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
     await this.#client.query(
-      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }
@@ -498,8 +450,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   async retireBinding(id: string) {
     await this.#client.tx(async tx => {
       await tx.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
-      const table = await this.#pageFills(tx);
-      if (!table) return;
+      const table = this.#t.pageFills;
       await tx.none(
         `${this.#lockedPageFills(table, `owner = 'core' AND binding_id = $1`)}
          DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
@@ -992,3 +943,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return toGuard(row);
   }
 }
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');

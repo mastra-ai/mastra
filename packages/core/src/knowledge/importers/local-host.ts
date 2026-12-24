@@ -255,10 +255,16 @@ class AdmitRefusal extends Error {
 }
 
 /** What this host takes: sequence and body ops only over a store that has their storage. */
-const localCapabilities = async (storage: KnowledgeStorage): Promise<KnowledgeImporterCapabilities> => ({
+const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
   contract: 2,
   sequences: !!storage.sequences,
-  bodies: !!(await storage.importers?.hasPageFills?.()),
+  bodies: !!(
+    storage.importers?.listPageFills &&
+    storage.importers.declarePageFills &&
+    storage.importers.lockPageFills &&
+    storage.importers.dropPageFills &&
+    storage.importers.takeEditedPageFills
+  ),
 });
 
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
@@ -766,7 +772,7 @@ export function createLocalKnowledgeImporterHost(
           state: result.state,
           lastSeq: result.run.run.lastSeq,
           binding,
-          capabilities: await localCapabilities(storage),
+          capabilities: localCapabilities(storage),
         };
       } catch (error) {
         if (error instanceof SkippedClaim) return { status: 'skipped', runId: error.runId };
@@ -864,7 +870,7 @@ export function createLocalKnowledgeImporterHost(
       if ((sequenceOps.length > 0 || declaresSequence) && !storage.sequences) {
         throw conflict('unsupported', 'This host takes no sequences; nothing in the flush was applied.');
       }
-      if (bodyOps && !(await localCapabilities(storage)).bodies) {
+      if (bodyOps && !localCapabilities(storage).bodies) {
         throw conflict('unsupported', 'This host takes no text for pages saved before it; nothing was applied.');
       }
       const [peek, peekRun] = await Promise.all([
@@ -1224,7 +1230,7 @@ export function createLocalKnowledgeImporterHost(
       }
       try {
         const { importers, bindingId } = await readableTarget(runId, generation);
-        if (!importers.listPageFills || !(await importers.hasPageFills?.())) {
+        if (!importers.listPageFills) {
           throw conflict('unsupported', 'This host keeps no list of pages waiting for their text.');
         }
         const { items, next } = await importers.listPageFills({

@@ -5,13 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createClient } from '@libsql/client';
-import {
-  Knowledge,
-  KnowledgeImporter,
-  createKnowledgeImporterHost,
-  knowledgeImporterFlushDigest,
-} from '@mastra/core/knowledge';
-import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { KnowledgeLibSQL, LibSQLStore } from '../../index';
@@ -50,9 +45,8 @@ async function open(database = url) {
 
 /** A database from before the table: everything else is in place. */
 async function openExisting(database = url) {
-  const knowledge = await open(database);
+  await open(database);
   await sql(database, `DROP TABLE IF EXISTS "${TABLE}"`);
-  return knowledge;
 }
 
 const layout = (database = url) =>
@@ -81,19 +75,8 @@ async function runImport(database: string, items: { sourceId: string; body: stri
 }
 
 it('gives a new database the table with its importer tables', async () => {
-  const knowledge = await open();
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await open();
   expect((await layout()).map(row => row.name)).toContain(TABLE);
-});
-
-it('names a remote database without its credentials', async () => {
-  await openExisting();
-  const client = createClient({ url });
-  const remote = new KnowledgeLibSQL({ client, databaseUrl: 'libsql://user:hunter2@db.example.com?authToken=hunter2' });
-  const { message } = (await remote.verifyPageFills().catch((e: Error) => e)) as Error;
-  client.close();
-  expect(message).toContain('libsql://db.example.com');
-  expect(message).not.toContain('hunter2');
 });
 
 it('opens an existing database and brings it to the layout of a new one, and keeps its rows when run again', async () => {
@@ -109,7 +92,7 @@ it('opens an existing database and brings it to the layout of a new one, and kee
   await open();
   expect(await layout()).toEqual(upgraded);
   expect(await sql(url, `SELECT pageId FROM "${TABLE}"`)).toEqual([{ pageId: 'p' }]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect((await layout()).map(row => row.name)).toContain(TABLE);
 });
 
 it('opens from two processes at once', async () => {
@@ -123,14 +106,14 @@ it('opens from two processes at once', async () => {
   for (const worker of workers) worker.send('upgrade');
   expect((await Promise.all(results)).map(([message]) => message)).toEqual(['upgraded', 'upgraded']);
   expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect((await layout()).map(row => row.name)).toContain(TABLE);
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
-  const knowledge = await open();
+it.each(INDEXES)('creates the missing index %s on open', async index => {
+  await open();
   await sql(url, `DROP INDEX "${index}"`);
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
+  expect((await layout()).map(row => row.name)).toContain(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -144,44 +127,6 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await add('gone', 'unavailable');
   await add('current', 'waiting');
   await expect(add('second', 'waiting')).rejects.toThrow('UNIQUE');
-});
-
-it('opens a database with other columns, and changes nothing in it', async () => {
-  const knowledge = await open();
-  await sql(url, `ALTER TABLE "${TABLE}" DROP COLUMN bodyHash`);
-  const before = await layout();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('bodyHash');
-  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
-  try {
-    await knowledge.importers!.init();
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('bodyHash'));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(await layout()).toEqual(before);
-});
-
-it.each([
-  ['the primary key', 'primary key', (ddl: string) => ddl.replace('PRIMARY KEY', 'NOT NULL')],
-  ['the unique rule', INDEXES[0]!, (ddl: string) => ddl.replace('CREATE UNIQUE INDEX', 'CREATE INDEX')],
-])('refuses a table without %s, and changes nothing in it', async (_, missing, change) => {
-  await openExisting();
-  // Leave the last index out to detect an attempted repair.
-  const changed = KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2).map(change);
-  expect(changed).not.toEqual(KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2));
-  await sql(url, ...changed);
-  const before = await layout();
-  await expect((await open()).verifyPageFills()).rejects.toThrow(missing);
-  expect(await layout()).toEqual(before);
-});
-
-it('works from the exported SQL alone, for an app that cannot change tables', async () => {
-  await openExisting();
-  for (let i = 0; i < 2; i++) await sql(url, ...KnowledgeLibSQL.getPageFillsExportDDL());
-  const exported = await layout();
-  const store = new LibSQLStore({ id: 'app', url, disableInit: true });
-  await expect(((await store.getStore('knowledge')) as KnowledgeLibSQL).verifyPageFills()).resolves.toBeUndefined();
-  expect(await layout()).toEqual(exported);
 });
 
 it('includes the table in the exported importer SQL', () => {
@@ -208,43 +153,6 @@ it('runs existing importers the same after a reopen', async () => {
   expect(upgraded).toMatchObject({ outcome: 'succeeded', counts: { created: 1, updated: 1 } });
 });
 
-it('offers tree-first imports only when page fill storage is available', async () => {
-  await openExisting();
-  const offered: boolean[] = [];
-  class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
-    async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
-      offered.push(!!ctx.items.bodies);
-    }
-  }
-  const binding = { id: 'b1', importer: 'notes', target: 'docs:acme#notes', settings: {}, credentials: {} };
-  const start = () => {
-    const knowledge = new Knowledge({
-      scopes: { 'docs:$orgId': {} },
-      storage: new LibSQLStore({ id: 'page-fills-tree', disableInit: true, url }),
-      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
-    });
-    return { knowledge, host: createKnowledgeImporterHost(knowledge, { bindings: [binding] }) };
-  };
-  const { knowledge, host } = start();
-  await knowledge.importers!.run('b1');
-
-  // A client that sends the ops anyway is refused, and its seq stays free.
-  const started = await host.startRun('b1');
-  if (started.status !== 'started') throw new Error('not started');
-  const { runId, generation } = started;
-  const send = async (ops: KnowledgeImporterOp[]) =>
-    host.flush({ runId, generation, seq: 1, digest: await knowledgeImporterFlushDigest({ ops }), ops });
-  const item = { sourceId: 'a', title: 'A' };
-  await expect(send([{ op: 'declareBody', item }])).rejects.toMatchObject({ code: 'unsupported' });
-  await expect(host.listBodies!({ runId, generation })).rejects.toMatchObject({ code: 'unsupported' });
-  await expect(send([{ op: 'declare', item }])).resolves.toMatchObject({ created: 1 });
-  await host.finishRun({ runId, generation, outcome: 'succeeded', backlog: false, lastSeq: 1 });
-
-  await open();
-  await knowledge.importers!.run('b1');
-  expect(offered).toEqual([false, true]);
-});
-
 it('empties the table when Knowledge is reset or its importers are cleared', async () => {
   const knowledge = await open();
   const rows = () => sql(url, `SELECT pageId FROM "${TABLE}"`);
@@ -256,7 +164,7 @@ it('empties the table when Knowledge is reset or its importers are cleared', asy
   expect(await rows()).toEqual([]);
 });
 
-/** Saves a page before its text, on a store opened before the upgrade ran. */
+/** Saves a page before its text. */
 async function waitingPage(knowledge: KnowledgeLibSQL) {
   const who = { author: 'importer:b1' };
   const { scope } = await knowledge.materializeScope({
@@ -269,28 +177,19 @@ async function waitingPage(knowledge: KnowledgeLibSQL) {
   const wait = (token: string) =>
     knowledge.transaction(async tx => {
       const page = await tx.createPage({ parentId: scope.id, name: token, body: '', provenance: who });
-      await tx.importers!.declarePageFills!({ ...queue, pages: [{ pageId: page.id, sourceId: 's', token }] });
+      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: 's', token });
       return page;
     });
   const fill = (pageId: string, token: string) =>
-    knowledge.transaction(async tx => {
-      const [state] = await tx.importers!.lockPageFills!({ ...queue, pages: [{ pageId, token }] });
-      if (state === 'waiting') {
-        const { version } = (await tx.getPage({ id: pageId, read: 'all' }))!;
-        await tx.updatePage({ id: pageId, expectedVersion: version, body: 'From the source.', provenance: who });
-      }
-      if (state !== 'stale') await tx.importers!.dropPageFills!([pageId]);
-      return state === 'waiting' ? 'filled' : state;
-    });
+    knowledge.transaction(tx =>
+      tx.importers!.fillPage!({ ...queue, pageId, token, body: 'From the source.', provenance: who }),
+    );
   return { wait, fill };
 }
 
 it('keeps text saved by a version that does not know the table, even after a move', async () => {
-  const knowledge = await openExisting();
+  const knowledge = await open();
   const { wait, fill } = await waitingPage(knowledge);
-  await expect(wait('one')).rejects.toThrow('verifyPageFills()');
-  await open();
-  // The store opened before the upgrade sees the table without reopening.
   const page = await wait('one');
   // That version writes the page and leaves the waiting row as it is.
   await sql(
@@ -309,7 +208,7 @@ it('keeps text saved by a version that does not know the table, even after a mov
     parentId: folder.id,
     provenance: { author: 'ada' },
   });
-  expect(await fill(page.id, 'one')).toBe('edited');
+  expect(await fill(page.id, 'one')).toEqual({ status: 'edited' });
   expect((await knowledge.getPage({ id: page.id, read: 'all' }))!.body).toBe('Saved by an older version.');
 });
 
@@ -320,25 +219,6 @@ it('lets a source item wait again after a version that does not know the table d
   await sql(url, `UPDATE mastra_knowledge_pages SET deletedAt = '2026-01-01T00:00:00.000Z' WHERE id = '${page.id}'`);
   expect((await knowledge.importers!.listPageFills!({ owner: 'core', bindingId: 'b1' })).items).toEqual([]);
   const again = await wait('two');
-  expect(await fill(page.id, 'one')).toBe('stale');
-  expect(await fill(again.id, 'two')).toBe('filled');
-});
-
-it('saves and deletes pages as before on a database without the table', async () => {
-  const knowledge = await openExisting();
-  const who = { author: 'ada' };
-  const { scope } = await knowledge.materializeScope({
-    address: 'docs:acme',
-    declaration: 'docs:$orgId',
-    name: 'Docs',
-    provenance: who,
-  });
-  const page = await knowledge.createPage({ parentId: scope.id, name: 'Page', provenance: who });
-  const saved = await knowledge.updatePage({ id: page.id, expectedVersion: 1, body: 'Text.', provenance: who });
-  expect(saved.body).toBe('Text.');
-  await knowledge.applyPageWrites({
-    writes: [{ op: 'update', id: page.id, scopeId: page.scopeId, expectedVersion: 2, body: 'More.', provenance: who }],
-  });
-  await knowledge.deletePage({ id: page.id, expectedVersion: 3, deletedBy: 'ada' });
-  expect((await knowledge.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeInstanceOf(Date);
+  expect(await fill(page.id, 'one')).toEqual({ status: 'stale' });
+  expect(await fill(again.id, 'two')).toMatchObject({ status: 'filled' });
 });

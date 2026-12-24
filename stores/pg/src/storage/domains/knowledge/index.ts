@@ -18,7 +18,6 @@ import {
   verifiedLinkIndexes,
   upgradeInBackground,
 } from './link-indexes';
-import { inspectPgKnowledgePageFills, pgKnowledgePageFillsDDL, pgKnowledgePageFillsTable } from './page-fills';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import {
   inspectPgKnowledgePagesSchema,
@@ -208,18 +207,11 @@ export class KnowledgePG extends KnowledgeStorage {
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(schemaName?: string): string[] {
-    return [...pgKnowledgeImportersDDL(schemaName), ...pgKnowledgePageFillsDDL(schemaName)].map(
-      statement => `${statement};`,
-    );
+    return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
   }
 
   readonly #autoMigrate?: boolean;
   readonly #build: KnowledgeConfig['knowledgeLinkIndexBuild'];
-  /** Standalone SQL for installations where the app cannot create tables. */
-  static getPageFillsExportDDL(schemaName?: string): string[] {
-    return pgKnowledgePageFillsDDL(schemaName).map(statement => `${statement};`);
-  }
-
   constructor(config: KnowledgeConfig) {
     super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
     const { client: raw, schemaName } = resolvePgConfig(config);
@@ -234,7 +226,6 @@ export class KnowledgePG extends KnowledgeStorage {
       this.#importers = new PgKnowledgeImporters({
         client,
         schemaName,
-        warn: message => this.logger.warn(message),
         setupLockTimeoutMs: this.#setupLockTimeoutMs,
         inTransaction: client instanceof TransactionDbClient,
       });
@@ -340,30 +331,6 @@ export class KnowledgePG extends KnowledgeStorage {
       config.knowledgeLinkIndexBuild,
     );
   }
-  /** Throws if this database cannot save pages before their text. */
-  async verifyPageFills(): Promise<void> {
-    const { missingColumns, missingIndexes, allowed } = await inspectPgKnowledgePageFills(
-      this.#client,
-      this.#schemaName,
-    );
-    const missing = [...missingColumns, ...missingIndexes];
-    const table = pgKnowledgePageFillsTable(this.#schemaName);
-    const schema = this.#schemaName === undefined ? '' : JSON.stringify(this.#schemaName);
-    const store = `KnowledgePG${schema && ` (schema ${schema})`}`;
-    if (missing.length > 0) {
-      throw new Error(
-        `${store} can't save imported pages before their text: ${table} is missing or incomplete (${missing.join(', ')}). ` +
-          `Compare the layout with KnowledgePG.getPageFillsExportDDL(${schema}).`,
-      );
-    }
-    if (!allowed) {
-      throw new Error(
-        `${store} can't save imported pages before their text: the connected role can't use ${table}. ` +
-          `As the table's owner, run: GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO <your app's role>;`,
-      );
-    }
-  }
-
   #verification?: Promise<void>;
   override verifyKnowledgeLimits() {
     return this.#checkLimits(this.#autoMigrate === true);
@@ -448,7 +415,6 @@ export class KnowledgePG extends KnowledgeStorage {
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
-          if (this.#importers) view.#importers?.sharesTablesWith(this.#importers);
           view.#pages.pageDepth = this.#pages.pageDepth;
           transactionClients.set(view, tx);
           return operation(view);

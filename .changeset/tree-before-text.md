@@ -15,4 +15,4 @@ for (const { sourceId, ticket } of waiting?.items ?? []) {
 }
 ```
 
-`counts.bodies` in the run result reports filled, skipped and stale pages. PostgreSQL and LibSQL add the table during Knowledge setup. If the table is unavailable, `ctx.items.bodies` is `undefined`. This API is experimental.
+`counts.bodies` in the run result reports filled, skipped and stale pages. PostgreSQL and LibSQL add the table during Knowledge setup. This API is experimental.
