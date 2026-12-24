@@ -142,6 +142,7 @@ import type { AnyWorkspace, RegisteredWorkspace, Workspace } from '../workspace'
 import {
   declaredSchedulesOf,
   findFsAgentScheduleHandler,
+  findFsAgentScheduleOwner,
   hasFsAgentSchedule,
   syncFsAgentSchedules,
 } from './fs-agent-schedules';
@@ -2569,6 +2570,16 @@ export class Mastra<
       }
     }
     return out;
+  }
+
+  /**
+   * Resolve the registered agent that declares a file-based schedule. Agents can
+   * share an id, so the id on the schedule row alone may name a different agent.
+   *
+   * @internal — public so the agent-schedule worker can call it.
+   */
+  __getFsAgentScheduleOwner(scheduleId: string): Agent<any> | undefined {
+    return findFsAgentScheduleOwner(this.#agents as Record<string, Agent<any>>, scheduleId);
   }
 
   /**

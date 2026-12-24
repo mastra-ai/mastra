@@ -90,14 +90,30 @@ export function collectFsAgentSchedules(agents: RegisteredAgents | undefined): F
 }
 
 /**
+ * Resolve the agent that declares a file-based schedule. Agents registered under
+ * different keys can share an id, so the owner is the first one with this id that
+ * declares this key, matching {@link collectFsAgentSchedules}.
+ */
+export function findFsAgentScheduleOwner(
+  agents: RegisteredAgents | undefined,
+  scheduleId: string,
+): Agent<any> | undefined {
+  const parsed = parseFsAgentScheduleRowId(scheduleId);
+  if (!parsed) return undefined;
+
+  return Object.values(agents ?? {}).find(
+    agent => agent.id === parsed.agentId && declaredSchedulesOf(agent).some(entry => entry.key === parsed.key),
+  );
+}
+
+/**
  * Resolve the handler for a handler-mode file-based schedule. Handlers are
  * functions and therefore cannot be persisted on the JSON schedule row, so the
  * agent-schedule worker looks them up in-process by row id at fire time.
  *
  * The row id already encodes the agent and the key, so this decodes it and
  * reads that one agent rather than rebuilding the whole cross-agent collection
- * on every fire. When two agents share an id the first wins, matching
- * {@link collectFsAgentSchedules}.
+ * on every fire.
  */
 export function findFsAgentScheduleHandler<TMastra>(
   agents: RegisteredAgents | undefined,
@@ -106,9 +122,7 @@ export function findFsAgentScheduleHandler<TMastra>(
   const parsed = parseFsAgentScheduleRowId(scheduleId);
   if (!parsed) return undefined;
 
-  // `find`, not a filter: the first agent with this id owns the row, matching
-  // how the collector resolves a duplicate id.
-  const owner = Object.values(agents ?? {}).find(agent => agent.id === parsed.agentId);
+  const owner = findFsAgentScheduleOwner(agents, scheduleId);
   const declared = declaredSchedulesOf(owner).find(entry => entry.key === parsed.key);
   const handler = declared?.definition.handler;
 

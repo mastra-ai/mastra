@@ -299,7 +299,10 @@ export async function executeAgentSchedule(
   };
   const log = ctx.logger ?? mastra.getLogger?.();
 
-  const resolved = await resolveAgentById(mastra, agentId);
+  // A file-based schedule runs on the agent that declares it. Its id alone is
+  // ambiguous when several registered agents share one.
+  const fsOwner = mastra.__getFsAgentScheduleOwner?.(scheduleId);
+  const resolved = fsOwner ? { status: 'found' as const, agent: fsOwner } : await resolveAgentById(mastra, agentId);
   if (resolved.status === 'error') {
     // A transient editor/storage failure does not prove the agent was
     // removed. Preserve the schedule so a later fire can retry resolution.

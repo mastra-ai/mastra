@@ -378,6 +378,29 @@ describe('Mastra — file-based agent schedules', () => {
     await mastra.shutdown();
   });
 
+  it.each([
+    ['prompt', { cron: '0 4 * * *', prompt: 'from second' }],
+    ['handler', { cron: '0 4 * * *', handler: async () => ({ prompt: 'from second' }) }],
+  ])('runs a %s schedule on the declaring agent when another agent shares its id', async (_mode, schedule) => {
+    const first = makeFsAgent('support', []);
+    const second = makeFsAgent('support', [{ key: 'sweep', schedule }]);
+    const firstGenerate = vi.fn(async () => ({ text: 'first' }));
+    const secondGenerate = vi.fn(async () => ({ text: 'second' }));
+    (first as any).generate = firstGenerate;
+    (second as any).generate = secondGenerate;
+
+    const mastra = makeMastra({ first, second });
+    await mastra.startWorkers();
+    await waitUntil(() => mastra.scheduler?.isRunning === true);
+    await mastra.schedules.run(fsAgentScheduleRowId('support', 'sweep'));
+
+    await waitUntil(() => firstGenerate.mock.calls.length + secondGenerate.mock.calls.length > 0);
+    expect(firstGenerate).not.toHaveBeenCalled();
+    expect((secondGenerate.mock.calls[0] as any[])[0]).toBe('from second');
+
+    await mastra.shutdown();
+  });
+
   it('finds schedules on an agent wrapped for durable execution', async () => {
     // A durable wrapper is a distinct instance around the inner agent, with its
     // own private schedule field. `DurableAgent.getDeclaredSchedules` delegates
