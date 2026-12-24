@@ -24,15 +24,33 @@ const KILL_DRAIN_GRACE_MS = 1_000;
 const KILL_HELPER_TIMEOUT_MS = 10_000;
 
 /**
- * Runs the command ($2) in its own process group and records the group id in a file ($1),
- * because `Command.kill()` signals only a single process. `-w` keeps the wrapper alive until
- * the command exits and passes on its exit code. Without `setsid -w` the command runs directly.
+ * Runs a command ($2) in its own process group and records the group id in a file ($1), because
+ * `Command.kill()` signals only a single process. The group comes from `setsid`, or from bash's job control
+ * on images without it. With neither, the command runs directly.
+ *
+ * On SIGTERM, which `Command.kill()` sends, the wrapper kills the group itself, so a kill still works when
+ * KILL_SCRIPT can't run. That needs the command in the background, where shells ignore SIGINT and SIGQUIT,
+ * so `env` restores those where it can. Job control doesn't ignore them.
  */
 const SPAWN_SCRIPT = `
-if setsid -w true >/dev/null 2>&1; then
-  exec setsid -w sh -c 'echo $$ > "$1"; sh -c "$2"; ret=$?; rm -f "$1"; exit $ret' sh "$1" "$2"
+trap 'kill -KILL -"$!" 2>/dev/null || kill -KILL "$!" 2>/dev/null; rm -f "$1"; exit 137' TERM
+if setsid true >/dev/null 2>&1; then
+  reset='env --default-signal=INT,QUIT'
+  $reset true >/dev/null 2>&1 || reset=
+  setsid $reset sh -c "$2" &
+elif [ -n "$BASH_VERSION" ]; then
+  set -m
+  sh -c "$2" &
+  set +m
+else
+  exec sh -c "$2"
 fi
-exec sh -c "$2"
+echo "$!" > "$1"
+exec 2>/dev/null # The shell would report a killed command here.
+wait "$!"
+ret=$?
+rm -f "$1"
+exit $ret
 `;
 
 /** Kills the process group recorded in $1. Waits briefly for the file, in case the command only just started. */
