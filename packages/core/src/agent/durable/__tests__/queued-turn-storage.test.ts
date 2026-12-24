@@ -16,6 +16,9 @@ const memory = { thread: 'shared-thread', resource: 'team' };
 const target = { threadId: memory.thread, resourceId: memory.resource };
 const contextOf = (user: string) => new RequestContext([['user', user]]);
 
+/** What a test compares of `accepted`, which also has the whole output when the message started a run. */
+type Accepted = { action: string; runId: string };
+
 const instances: Mastra[] = [];
 afterEach(async () => {
   for (const mastra of instances.splice(0)) await mastra.shutdown().catch(() => {});
@@ -101,6 +104,51 @@ describe.each(['default', 'evented'] as const)('a message queued on the server o
     await threadIsFree();
     expect(calls[1]).toBe('support as bob: bob');
     expect(await waiting()).toEqual([]);
+  }, 30_000);
+
+  // A client that got no reply in time sends the message again under the same id. (#25778)
+  it('is answered once when its sender retries, who is told the same run each time', async () => {
+    const { calls, server, finishAlice, threadIsFree, waiting } = await aliceIsRunning(engine);
+    const bob = { id: 'bob-1', type: 'user' as const, contents: 'from bob' };
+    const queue = async () => {
+      const { action, runId } = (await server.support.queueSignal(bob, asUser('bob')).accepted) as Accepted;
+      return { action, runId };
+    };
+    const first = await queue();
+    expect(await queue()).toEqual(first);
+    expect(await waiting()).toHaveLength(1);
+    await expect(
+      server.support.queueSignal({ ...bob, contents: 'from bobby' }, asUser('bob')).accepted,
+    ).rejects.toThrow('"bob-1" is already used');
+
+    await finishAlice();
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(2);
+    await threadIsFree();
+    expect(await queue()).toEqual(first);
+    // Sent at once after the retry, which must not take it down with it.
+    await queue().then(() => server.support.queueMessage('from carol', asUser('carol')).accepted);
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(3);
+    await threadIsFree();
+    expect(calls.slice(1)).toEqual(['support as bob: bob', 'support as carol: carol']);
+  }, 30_000);
+
+  it('is answered once when it was queued on a free thread and its sender retries', async () => {
+    const { calls, server, finishAlice, threadIsFree } = await aliceIsRunning(engine);
+    await finishAlice();
+    await threadIsFree();
+    const bob = { id: 'bob-1', type: 'user' as const, contents: 'from bob' };
+    const first = (await server.support.queueSignal(bob, asUser('bob')).accepted) as Accepted;
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(2);
+    await threadIsFree();
+    const retried = server.support.queueSignal(bob, asUser('bob'));
+    // Joins the retry while that still looks for the first attempt.
+    const carol = server.support.sendMessage('from carol', asUser('carol'));
+    const { action, runId } = (await retried.accepted) as Accepted;
+    expect({ action, runId }).toEqual({ action: 'deliver', runId: first.runId });
+    await carol.accepted;
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(3);
+    await threadIsFree();
+    expect(calls.map(call => call.split(': ')[1])).toEqual(['alice', 'bob', 'carol']);
   }, 30_000);
 
   it('is answered by the agent it was queued for', async () => {

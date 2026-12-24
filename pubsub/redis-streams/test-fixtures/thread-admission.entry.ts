@@ -742,10 +742,11 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     process.stdout.write('', () => process.exit(0));
   },
   async queue(cmd) {
-    const queued = agent.queueMessage(cmd.text, {
-      ...target,
-      ...(env.FUNCTION_MEMORY ? { ifIdle: { streamOptions: caller() } } : {}),
-    });
+    const options = { ...target, ...(env.FUNCTION_MEMORY ? { ifIdle: { streamOptions: caller() } } : {}) };
+    // With an id, as a client that may send it again.
+    const queued = cmd.id
+      ? agent.queueSignal({ id: cmd.id, type: 'user', contents: cmd.text }, options)
+      : agent.queueMessage(cmd.text, options);
     emit('queued', { id: queued.signal.id, accepted: decision(await queued.accepted) });
   },
   async cancel(cmd) {

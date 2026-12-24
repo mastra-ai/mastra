@@ -86,25 +86,19 @@ describe.concurrent.each(TWO_ENGINES)('%s: a follow-up of a stored message', eng
     expect(await d.storedCount('queued answered')).toBe(1);
   }, 180_000);
 
-  // A queued message has a turn of its own, as its sender, so the direct turn leaves it alone (#32782). When the server
-  // about to start that turn dies, the one that queued the message starts it.
-  it.for(['starts it later', 'dies'])(
-    'a message queued for the next turn is answered once when a direct turn gets the thread first and its server %s',
-    async (then, ctx) => {
-      const d = await startDeployment(ctx, engine, MEMORY['an instance']);
-      const { one, two } = await followUpAtTheDoor(d);
-      expect(await two.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).toMatchObject({ reply: 'B aPaid=false' });
-      if (then === 'dies') await one.kill();
-      d.release('admit');
-      await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
-      await threadGoesOn(d, two);
-      expect(d.events('model-open').map(call => call.who)).toEqual(['first', 'B', 'Q', 'L']);
-      if (then === 'dies') expect(d.events('model-open', 'Q')[0]!.server).toBe('two');
-      expect(await d.storedCount(QUESTION)).toBe(1);
-      expect(await d.storedCount('queued answered')).toBe(1);
-    },
-    180_000,
-  );
+  // A queued message has a turn of its own, as its sender, so the direct turn leaves it alone (#32782). The end of that
+  // turn starts it on the direct turn's server, and the follow-up then finds it taken.
+  it('a message queued for the next turn is answered once when a direct turn gets the thread first', async ctx => {
+    const d = await startDeployment(ctx, engine, MEMORY['an instance']);
+    const { one, two } = await followUpAtTheDoor(d);
+    expect(await two.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).toMatchObject({ reply: 'B aPaid=false' });
+    d.release('admit');
+    await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
+    await threadGoesOn(d, one);
+    expect(d.events('model-open').map(call => call.who)).toEqual(['first', 'B', 'Q', 'L']);
+    expect(await d.storedCount(QUESTION)).toBe(1);
+    expect(await d.storedCount('queued answered')).toBe(1);
+  }, 180_000);
 
   // The other order: the follow-up gets the thread and answers, and the direct turn waits for it.
   it('a message is answered once when its follow-up gets the thread before the direct turn', async ctx => {

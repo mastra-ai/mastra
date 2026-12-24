@@ -62,6 +62,8 @@ type AgentSignalInputBase = {
    * message (also visible to UI consumers via `useChat` message metadata).
    */
   providerOptions?: MastraProviderMetadata;
+  /** @internal The run that answers a queued signal. Saved with it, so that a sender who retries is told the same run. */
+  queuedRunId?: string;
 };
 
 export type AgentSignalInput =
@@ -584,6 +586,7 @@ function signalToDBMessage(
           ...(signal.metadata ? { metadata: signal.metadata } : {}),
           ...(signal.author ? { author: signal.author } : {}),
           ...(signal.transient ? { transient: true } : {}),
+          ...(signal.queuedRunId ? { queuedRunId: signal.queuedRunId } : {}),
         },
       },
     },
@@ -727,6 +730,7 @@ export function mastraDBMessageToSignal(message: MastraDBMessage): CreatedAgentS
       providerMetadata && typeof providerMetadata === 'object' && !Array.isArray(providerMetadata)
         ? (providerMetadata as MastraProviderMetadata)
         : undefined,
+    ...(typeof signalMetadata?.queuedRunId === 'string' ? { queuedRunId: signalMetadata.queuedRunId } : {}),
   };
 
   if (type === 'state' && signalMetadata?.transient !== undefined) {

@@ -22,6 +22,7 @@ import {
 } from '../request-context';
 import { getRequestContextInputSource } from '../request-context/input-source';
 import type { MemoryStorage } from '../storage/domains/memory/base';
+import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '../storage/domains/memory/queue-thread';
 import type { MastraModelOutput } from '../stream/base/output';
 import { getChunkProducedAt } from '../stream/base/produced-at';
 import { isSignalChunkExcluded } from '../stream/signal-exclusions';
@@ -45,6 +46,7 @@ import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
 import { EXECUTION_CONFLICT_ERROR_ID } from './durable/execution-fence';
 import { RemoteRunWait } from './durable/thread-hold/remote-run-wait';
+import { hasAnswerAfter } from './durable/thread-hold/repeated-wake-signal';
 import { agentUsesStorage } from './durable/thread-hold/thread-store-lookup';
 import type { SignalRunAdmissionStore, StoredStartInput } from './durable/thread-hold/thread-store-lookup';
 import type { MessageListInput } from './message-list';
@@ -69,7 +71,7 @@ import {
 } from './run-lease-fence';
 import { AGENT_LEASE_LOST_TOOL_GRACE_MS, AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { deriveAgentRunRequestContext, resolveAgentScopes } from './scopes';
-import { createSignal, resolveDeliveryAttributes } from './signals';
+import { createSignal, mastraDBMessageToSignal, resolveDeliveryAttributes } from './signals';
 import type { PendingSignalListener, AgentMessageInput, AgentStateSignalInput, CreatedAgentSignal } from './signals';
 import { applyStateSignal } from './state-signals';
 import { createStoredRunSignals } from './stored-run-signals';
@@ -132,9 +134,6 @@ function userMessageSignalId(part: unknown): string | undefined {
   if (!('data' in part) || !part.data || typeof part.data !== 'object') return;
   return 'id' in part.data && typeof part.data.id === 'string' ? part.data.id : undefined;
 }
-
-/** How often a server that watches over a stored message tries to start its turn, before it leaves that to the next run. */
-const MAX_WATCHED_TURN_STARTS = 3;
 
 /** Keys {@link AgentThreadRuntimeState.claimedQueuedMessages} by thread and signal id. */
 function claimedQueuedMessageKey(key: string, signalId: string): string {
@@ -835,7 +834,8 @@ type AcceptedIdleMessage = {
 type RunPreparation = { action: 'deliver' | 'blocked'; runId: string };
 
 type ThreadAdmissionOutcome = {
-  action: 'local' | 'remote' | 'blocked';
+  /** `released`: the thread was free, yet no run starts from the reservation. What joined it is sent again. */
+  action: 'local' | 'remote' | 'blocked' | 'released';
   runId: string;
 };
 
@@ -933,8 +933,6 @@ type AgentThreadRuntimeState = {
    * still waits. This only counts them for listeners and keeps their live options, for a turn that starts here.
    */
   storedQueuedTurns: Map<string, Map<string, PendingIdleSignal<any>>>;
-  /** The thread keys whose stored messages this process watches over, see `#watchStoredTurns`. */
-  watchedStoredTurns: Set<string>;
   /**
    * Idle messages this runtime forwarded to another process's lease-owning run, keyed by thread key and then
    * signal ID. A forward can reach the owner after its run has finished locally, and the owner then drops it, so
@@ -1399,7 +1397,6 @@ function createRuntimeState(): AgentThreadRuntimeState {
     lostRunsByThread: new Map(),
     pendingIdleSignalsByThread: new Map(),
     storedQueuedTurns: new Map(),
-    watchedStoredTurns: new Set(),
     forwardedIdleSignalsByThread: new Map(),
     forwardedIdleLeaseChecks: new Map(),
     sweptLeasedRunIds: new Map(),
@@ -6117,7 +6114,6 @@ export class AgentThreadStreamRuntime {
     state.lostRunsByThread.clear();
     state.pendingIdleSignalsByThread.clear();
     state.storedQueuedTurns.clear();
-    state.watchedStoredTurns.clear();
     state.forwardedIdleSignalsByThread.clear();
     for (const check of state.forwardedIdleLeaseChecks.values()) clearInterval(check);
     state.forwardedIdleLeaseChecks.clear();
@@ -8879,12 +8875,13 @@ export class AgentThreadStreamRuntime {
       // First what was sent to the ended run: after a queued turn, it would continue as that turn's sender.
       const sentToEndedRun = previousRun.startsQueuedTurnsOnly ? [] : leftovers.filter(({ id }) => !turns.get(id));
       const checkId = previousRun.checkId ?? previousRun.runId;
-      const signal = state.storedSignals.takeFollowUpInput(key, [...sentToEndedRun, ...queued], rows, checkId);
-      if (!signal || !store) return { next: undefined };
-      const turn = turns.get(signal.id);
-      const live = turn && state.storedQueuedTurns.get(key)?.get(signal.id);
+      const leftover = state.storedSignals.takeFollowUpInput(key, [...sentToEndedRun, ...queued], rows, checkId);
+      if (!leftover || !store) return { next: undefined };
+      const turn = turns.get(leftover.id);
+      const live = turn && state.storedQueuedTurns.get(key)?.get(leftover.id);
       // The run id its sender was told, unless a run already used it.
       const runId = turn?.runId && !this.#isRunIdInUse(state, turn.runId) ? turn.runId : globalThis.crypto.randomUUID();
+      const signal = turn ? createSignal({ ...leftover, queuedRunId: runId }) : leftover;
       const takesRowOnEntry = !previousRun.hold.usesLease;
       const draining = { signal, cancelled: false, handedOff: false, runId, store, takesRowOnEntry };
       // Queued input runs as its sender. Other leftovers were sent to the ended run and continue as that run.
@@ -11946,8 +11943,17 @@ export class AgentThreadStreamRuntime {
         const ownOptions = target.ifIdle?.streamOptions ?? (await controllerSessionOptions(runContext, session));
         const streamOptions = { ...ownOptions, ...(queuedScopes ? { scopes: queuedScopes } : {}) };
         const stored: PendingIdleSignal<any> = { ...pending, streamOptions: streamOptions as any };
-        await this.#storeQueuedTurn(state, pubsub, threadKey, hold, hold.signalsStore, stored, behindRunId);
-        return accepted;
+        const { signalsStore } = hold;
+        const answeredBy = await this.#storeQueuedTurn(
+          state,
+          pubsub,
+          threadKey,
+          hold,
+          signalsStore,
+          stored,
+          behindRunId,
+        );
+        return { ...accepted, runId: answeredBy };
       })();
       void storing.catch(() => {});
       return { signal: queuedSignal, accepted: storing };
@@ -11962,7 +11968,31 @@ export class AgentThreadStreamRuntime {
     );
   }
 
-  /** Stores a queued message with what its turn needs, so that any server can answer it. Rejects when it wasn't stored. */
+  /** What storage knows of a message queued before under this id, waiting or saved. `queuedRunId` is the run its sender was told. */
+  async #queuedBefore(
+    { store, threadId }: ThreadSignalsStore,
+    signal: CreatedAgentSignal,
+  ): Promise<{ message: MastraDBMessage; queuedRunId?: string } | undefined> {
+    const { messages } = await store.listMessagesById({ messageIds: [signal.id] });
+    const message = messages.find(({ id }) => id === signal.id);
+    if (!message) return undefined;
+
+    const isSaved = message.threadId === threadId;
+    const waitsFor = [queuedQueueThreadId, pendingQueueThreadId, takenQueueThreadId].map(idOf => idOf(threadId));
+    // Through storage, as the first copy went: files change form there. A processor may have changed a saved one.
+    const contentOf = (row: MastraDBMessage) => signalContentKey(mastraDBMessageToSignal(row));
+    const isSame =
+      isSaved || (waitsFor.includes(message.threadId ?? '') && contentOf(message) === contentOf(signal.toDBMessage()));
+    if (!isSame) throw new Error(`The id "${signal.id}" is already used by another message`);
+
+    const { queuedRunId } = message.role === 'signal' ? mastraDBMessageToSignal(message) : {};
+    return { message, queuedRunId };
+  }
+
+  /**
+   * Stores a queued message with what its turn needs, so that any server can answer it. Resolves with the run that
+   * answers it: a sender who retries gets the run of the first attempt. Rejects when it wasn't stored.
+   */
   async #storeQueuedTurn(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
@@ -11971,20 +12001,34 @@ export class AgentThreadStreamRuntime {
     store: ThreadSignalsStore,
     pending: PendingIdleSignal<any>,
     behindRunId: string,
-  ): Promise<void> {
-    const { agent, signal, runId, streamOptions } = pending;
+  ): Promise<string> {
+    const { agent, runId, streamOptions } = pending;
+    const signal = createSignal({ ...pending.signal, queuedRunId: runId });
     // Its turn may start on the server of the run it waits for, which never saw this request.
     const startsHere = state.threadKeysByRunId.get(state.activeThreadRunIds.get(key) ?? '') === key;
     await agent.__authorizeQueuedTurn?.(streamOptions, { startsHere });
     const turn = { ...createQueuedTurn(agent, streamOptions), runId };
     await this.#ensureThreadControlSubscription(state, pubsub, key).ready;
     // Remembered in the same write, so nothing finds one without the other.
-    await state.storedSignals.runWrite(key, async () => {
+    const answeringRunId = await state.storedSignals.runWrite(key, async () => {
+      const before = await this.#queuedBefore(store, signal);
+      if (before) {
+        // Sent to a run instead of queued. The store keeps one message per id, so this one would be lost.
+        if (!before.queuedRunId) throw new Error(`The id "${signal.id}" is already used by another message`);
+        return before.queuedRunId;
+      }
+
       await this.#insertStoredSignal(state, key, store, signal, undefined, true, turn);
+      // Another server may have stored the same message since the read above. The store kept only the first.
+      const first = await this.#queuedBefore(store, signal);
+      if (first?.queuedRunId && first.queuedRunId !== runId) return first.queuedRunId;
+
       const waiting = state.storedQueuedTurns.get(key) ?? new Map<string, PendingIdleSignal<any>>();
-      waiting.set(signal.id, pending);
+      waiting.set(signal.id, { ...pending, signal });
       state.storedQueuedTurns.set(key, waiting);
+      return runId;
     });
+    if (answeringRunId !== runId || !state.storedQueuedTurns.get(key)?.has(signal.id)) return answeringRunId;
 
     this.#publishPendingUserMessage(pubsub, key, behindRunId, signal, 'queued');
     this.#notifyThreadEvents(state);
@@ -11994,11 +12038,12 @@ export class AgentThreadStreamRuntime {
         error,
       });
     });
+    return runId;
   }
 
   /**
    * The end of the run on the thread starts the stored messages, on the server where it ends. This starts them when
-   * that run ended before the message was stored, and watches over them in case that server dies.
+   * that run ended before the message was stored.
    */
   async #startStoredTurnsOnceFree(
     state: AgentThreadRuntimeState,
@@ -12015,65 +12060,11 @@ export class AgentThreadStreamRuntime {
       // A run parked with auto-resume on has ended for queued work: this is its next message. (#30190)
       this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, local);
     } else if (!(await hold.runAhead())) {
+      // The store says the thread is free, so a run of another server still noted here ended without a word.
+      const notedRunId = state.activeThreadRunIds.get(key);
+      const isElsewhere = notedRunId !== undefined && state.threadKeysByRunId.get(notedRunId) !== key;
+      if (isElsewhere) this.forgetRemoteRun({ pubsub: this.#getPubSub(pubsub), key }, notedRunId);
       this.#startStoredTurns(state, pubsub, key, agent, hold, store);
-    }
-    await this.#watchStoredTurns(state, pubsub, key, agent, hold, store);
-  }
-
-  /**
-   * Until the thread's stored messages are answered, looks now and then whether their turns still get started. Not at
-   * once when a run ends: the server where it ended starts the next one, and two servers would start the same message.
-   */
-  async #watchStoredTurns(
-    state: AgentThreadRuntimeState,
-    pubsub: PubSub | undefined,
-    key: string,
-    agent: Agent<any, any, any, any>,
-    hold: ThreadHold,
-    store: ThreadSignalsStore,
-  ): Promise<void> {
-    if (state.watchedStoredTurns.has(key)) return;
-    state.watchedStoredTurns.add(key);
-    const starts = new Map<string, number>();
-    let delay = AGENT_LEASE_RENEW_INTERVAL_MS;
-    let wasFree = false;
-    try {
-      while (state.watchedStoredTurns.has(key)) {
-        await new Promise<void>(resolve => {
-          setTimeout(resolve, delay).unref?.();
-        });
-        if (agent.getMastraInstance?.()?.__shuttingDown) return;
-
-        const rows = await store.store.listPendingSignals({ threadId: store.threadId }).catch(() => undefined);
-        if (rows) {
-          await this.#forgetTurnsStartedElsewhere(state, key).catch(() => {});
-          const isStuck = ({ id }: { id: string }) => (starts.get(id) ?? 0) >= MAX_WATCHED_TURN_STARTS;
-          const waiting = rows.filter(row => readQueuedTurn(row));
-          if (waiting.every(isStuck)) return;
-
-          const activeRunId = state.activeThreadRunIds.get(key);
-          const runsHere = activeRunId !== undefined && state.threadKeysByRunId.get(activeRunId) === key;
-          const isFree = !runsHere && !(await hold.runAhead());
-          if (isFree && !wasFree) {
-            // The server where the run ended may be about to start the next turn, so it gets one more delay.
-            wasFree = true;
-            delay = AGENT_LEASE_RENEW_INTERVAL_MS;
-            continue;
-          }
-          wasFree = isFree;
-          if (isFree) {
-            // The run last seen on the thread was another server's, and its end was never heard.
-            if (activeRunId) this.forgetRemoteRun({ pubsub: this.#getPubSub(pubsub), key }, activeRunId);
-            for (const { id } of waiting) starts.set(id, (starts.get(id) ?? 0) + 1);
-            this.#startStoredTurns(state, pubsub, key, agent, hold, store);
-            delay = AGENT_LEASE_RENEW_INTERVAL_MS;
-            continue;
-          }
-        }
-        delay = Math.min(delay * 2, AGENT_LEASE_TTL_MS * 2);
-      }
-    } finally {
-      state.watchedStoredTurns.delete(key);
     }
   }
 
@@ -12501,6 +12492,10 @@ export class AgentThreadStreamRuntime {
             // reservation whose slot guard keeps the losing rollback from cleaning
             // it, and a later run there must not replay acknowledged input.
             this.#discardQueuedPreRunSignal(state, pendingKey, signal.id);
+            if (admission.action === 'released') {
+              if (target.runId) return { action: 'discard' as const };
+              return this.#sendSignal<OUTPUT>(agent, { ...signalInput, id: signal.id }, target, pubsub, false).accepted;
+            }
             if (admission.action === 'remote') {
               // A joiner pinned to the reserved run never follows the lease into a different run.
               if (
@@ -12702,6 +12697,8 @@ export class AgentThreadStreamRuntime {
     const sharePendingAdmission = !localClaimedOwner && !target.ifIdle?.requireClaimedOwner;
     // Set when only this signal must not join the thread's run. Signals that joined this reservation still go there.
     let keptFromRunId: string | undefined;
+    // Set when the thread was free, but this signal had its answer already or lined up behind others.
+    let startsNoRun = false;
     const accepted: Promise<SendAgentSignalAccepted<OUTPUT>> = (async () => {
       if (localClaimedOwner) {
         if (state.activeThreadRunIds.get(reservedKey) === reservedRunId) {
@@ -12793,6 +12790,7 @@ export class AgentThreadStreamRuntime {
         if (holderRunId || (await this.#hasStoredTurns(signalsStore))) {
           this.#dropReservation(state, reservedKey, reservedRunId);
           keptFromRunId = holderRunId;
+          startsNoRun = !holderRunId;
           if (holderRunId && target.runId && target.runId !== holderRunId) return { action: 'discard' as const };
 
           const { streamOptions } = target.ifIdle ?? {};
@@ -12800,8 +12798,17 @@ export class AgentThreadStreamRuntime {
           const queued = { agent, signal, runId: reservedRunId, resourceId, threadId, queueOwnerId };
           const pending: PendingIdleSignal<any> = { ...queued, streamOptions: streamOptions as any };
           const behindRunId = holderRunId ?? reservedRunId;
-          await this.#storeQueuedTurn(state, pubsub, reservedKey, hold, signalsStore, pending, behindRunId);
-          return { action: 'deliver' as const, runId: reservedRunId };
+          const store = signalsStore;
+          const answeredBy = await this.#storeQueuedTurn(state, pubsub, reservedKey, hold, store, pending, behindRunId);
+          return { action: 'deliver' as const, runId: answeredBy };
+        }
+
+        // A sender who retries after the answer. One that was never answered, as its run failed, gets a new run.
+        const before = await this.#queuedBefore(signalsStore, signal);
+        if (before?.queuedRunId && (await hasAnswerAfter(signalsStore.store, threadId, before.message))) {
+          this.#dropReservation(state, reservedKey, reservedRunId);
+          startsNoRun = true;
+          return { action: 'deliver' as const, runId: before.queuedRunId };
         }
       }
 
@@ -12935,7 +12942,7 @@ export class AgentThreadStreamRuntime {
       }
       try {
         const output = toModelOutput<OUTPUT>(
-          await agent.stream(signal, {
+          await agent.stream(waitForIdle ? createSignal({ ...signal, queuedRunId: reservedRunId }) : signal, {
             // The woken run stays open until its background tasks finish, unless the app sets
             // `backgroundTasks.wokenRunsEndAfterTurn`; its deferred tasks then report back through
             // a `background-task` signal. The signal's own `untilIdle` wins either way.
@@ -12985,6 +12992,7 @@ export class AgentThreadStreamRuntime {
         agent.id,
         accepted.then(admission => {
           if (admission.action === 'wake') return { action: 'local' as const, runId: admission.runId };
+          if (startsNoRun) return { action: 'released' as const, runId: reservedRunId };
           // A queued signal is told its own run id, while signals that joined this reservation go to the run ahead.
           if (admission.action === 'deliver') {
             return { action: 'remote' as const, runId: keptFromRunId ?? admission.runId };

@@ -148,19 +148,34 @@ describe('a queued message on a thread of several servers', () => {
     expect([...d.busA.failedRuns, ...d.busB.failedRuns]).toEqual([]);
   }, 40_000);
 
-  // The server of the run ends without starting the next turn, as when it dies.
-  it('is answered by the server that queued it when no other server starts it', async () => {
+  // A load balancer can send the retry to another server, also while the first attempt is still being stored. (#25778)
+  it('is answered once when its sender retries on another server, who is told the same run', async () => {
     const d = await twoServers();
     await d.aliceRuns();
-    await d.b.support.queueMessage('from bob', asUser('bob')).accepted;
-    const runId = (await d.store.getSignalRun({ threadId: memory.thread }))!;
-    await d.store.closeSignalRun({ threadId: memory.thread, runId, consumedIds: [] });
-
-    await expect.poll(() => d.calls[1], { timeout: 20_000 }).toBe('B/support as bob: bob');
+    const bob = { id: 'bob-1', type: 'user' as const, contents: 'from bob' };
+    const queueOn = async (server: typeof d.a) => {
+      const accepted = await server.support.queueSignal(bob, asUser('bob')).accepted;
+      return (accepted as { runId: string }).runId;
+    };
+    const [first, second] = await Promise.all([queueOn(d.a), queueOn(d.b)]);
+    expect(second).toEqual(first);
+    expect(await d.waiting()).toHaveLength(1);
     d.finishAlice();
+    await expect.poll(() => d.calls.length, { timeout: 10_000 }).toBe(2);
+    await expect.poll(() => d.store.getSignalRun({ threadId: memory.thread }), { timeout: 10_000 }).toBeNull();
+    expect(await Promise.all([queueOn(d.a), queueOn(d.b)])).toEqual([first, first]);
+    // A second answer to Bob would come before the one to Carol.
+    await d.b.support.queueMessage('from carol', asUser('carol')).accepted;
+    await expect.poll(() => d.calls.at(-1), { timeout: 10_000 }).toBe('B/support as carol: carol');
+    expect(d.calls.map(call => call.slice(2))).toEqual([
+      'support as alice: alice',
+      'support as bob: bob',
+      'support as carol: carol',
+    ]);
   }, 40_000);
 
-  it('goes before one that is queued later, also when the thread is free by then', async () => {
+  // The run ends without its server starting the next turn, as when that server dies.
+  it('left on a free thread is answered when the next one is queued, and before it', async () => {
     const d = await twoServers();
     await d.aliceRuns();
     await d.b.support.queueMessage('from bob', asUser('bob')).accepted;

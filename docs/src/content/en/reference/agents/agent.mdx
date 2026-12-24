@@ -357,6 +357,8 @@ agent.queueSignal(
 
 `queueSignal()` accepts the same `options` as `queueMessage()`, including `queueOwnerId`, and returns the same result shape. Queued signals share the `queueMessage()` queue, so they count toward queue-count events and `cancelQueuedMessages()` can cancel them.
 
+To retry safely, pass your own `id` in the signal, with `type: 'user'` for a user message. On [durable agents on shared storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage), a second call with the same `id` returns the `runId` of the first one and doesn't start another run, on any process and also after the run answered. If that run failed without an answer and the thread is idle, the retry starts a new run. `accepted` rejects when another message already uses the `id`. A [transient](/docs/signals/sending-signals#send-context-from-a-system) signal is only recognized until its run ends, because it's never saved.
+
 ### `cancelQueuedMessages(options)`
 
 Cancels pending input without aborting the active run. Supply exactly one selector:
