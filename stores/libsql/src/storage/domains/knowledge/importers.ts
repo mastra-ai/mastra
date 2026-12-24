@@ -275,19 +275,18 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     this.#provisioned.importerNodeColumns = true;
   }
 
-  static async #refusalTables(read: Executor): Promise<string[]> {
+  static async #optionalTables(read: Executor): Promise<string[]> {
     const found = await read.execute({
-      sql: `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
-      args: [T.refusals],
+      sql: `SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?)`,
+      args: [T.refusals, T.pageFills],
     });
-    return found.rows.length ? [T.refusals] : [];
+    return [T.refusals, T.pageFills].filter(table => found.rows.some(row => row.name === table));
   }
 
   async dangerouslyClearAll(): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
-        ...(await LibSQLKnowledgeImporters.#refusalTables(tx)),
-        T.pageFills,
+        ...(await LibSQLKnowledgeImporters.#optionalTables(tx)),
         T.changes,
         T.flushes,
         T.runs,
@@ -314,8 +313,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     if (provisioned.rows.length === 0) return [];
     return [
       ...[
-        ...(await LibSQLKnowledgeImporters.#refusalTables(read)),
-        T.pageFills,
+        ...(await LibSQLKnowledgeImporters.#optionalTables(read)),
         T.changes,
         T.flushes,
         T.runs,
