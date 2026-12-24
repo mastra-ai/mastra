@@ -24,6 +24,7 @@ import {
   getBufferedChunks,
   getDurableObservedMessageIds,
   getLastObservedMessageCursor,
+  mergeObservedMessageCursor,
   isBoundaryMessageKnown,
   isMessageAtOrBeforeCursor,
   sortThreadsByOldestMessage,
@@ -598,7 +599,10 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
               ...(previousOmMetadata?.extracted ?? {}),
               ...(metadataUpdate.extracted ?? {}),
             },
-            lastObservedMessageCursor: update.lastObservedMessageCursor,
+            lastObservedMessageCursor: mergeObservedMessageCursor(
+              update.lastObservedMessageCursor,
+              previousOmMetadata?.lastObservedMessageCursor,
+            ),
           });
           this.opts.abortSignal?.throwIfAborted();
           await this.storage.patchThread({

@@ -17,6 +17,7 @@ import {
   buildMessageEmbeddingRows,
   chunkMessageText,
   getMemoryTokenBoundary,
+  getThreadOMMetadata,
   isAfterMemoryTokenBoundary,
   loadMessageHistory,
   normalizeMessageHistoryConfig,
@@ -110,7 +111,7 @@ import {
 import type { ThreadBranchSegment } from './branching/query';
 import { queryDistinctMessages, queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
-import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
+import { withCursorMessageIds, withDurableObservationCursor } from './processors/observational-memory/message-utils';
 import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
 import { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
 import type {
@@ -2509,7 +2510,8 @@ export class Memory extends MastraMemory {
         .map(message => [message.id, message.id]),
     );
     const hasher = scope === 'resource' ? await this.hasher : undefined;
-    let cloned = remapObservationalMemoryRecord(sourceRecord, {
+    const sourceCursor = getThreadOMMetadata(source.thread.metadata)?.lastObservedMessageCursor;
+    let cloned = remapObservationalMemoryRecord(withCursorMessageIds(sourceRecord, sourceCursor), {
       newThreadId: childThreadId,
       newResourceId: resourceId,
       messageIdMap: reachableMessageIds,
@@ -5100,7 +5102,14 @@ Notes:
     // Resource-scoped: only clone when the resourceId changes (same resourceId shares OM naturally).
     if (memoryStore.supportsObservationalMemory && sourceResourceId) {
       try {
-        await this.cloneObservationalMemory(memoryStore, args.sourceThreadId, sourceResourceId, result, contextOM);
+        await this.cloneObservationalMemory(
+          memoryStore,
+          args.sourceThreadId,
+          sourceResourceId,
+          result,
+          contextOM,
+          sourceThreadRaw,
+        );
       } catch (error) {
         await this.rollbackCopiedThread(memoryStore, result.thread, 'OM clone', false, priorDestinationResourceWm);
         throw error;
@@ -5518,6 +5527,7 @@ Notes:
     sourceResourceId: string,
     result: StorageCopyThreadOutput,
     contextOM: ObservationalMemoryRecord | null,
+    sourceThread: StorageThreadType | null,
   ): Promise<void> {
     // Copy the record that set the message cutoff, so the clone's observations match its messages
     // even if the source changes during the copy. Without a configured engine, look up
@@ -5542,7 +5552,8 @@ Notes:
     const messageIdMap = result.messageIdMap ?? {};
     const hasher = await this.hasher;
 
-    const cloned = remapObservationalMemoryRecord(sourceOM, {
+    const sourceCursor = getThreadOMMetadata(sourceThread?.metadata)?.lastObservedMessageCursor;
+    const cloned = remapObservationalMemoryRecord(withCursorMessageIds(sourceOM, sourceCursor), {
       newThreadId: sourceOM.scope === 'thread' ? clonedThreadId : null,
       newResourceId: clonedResourceId,
       messageIdMap,

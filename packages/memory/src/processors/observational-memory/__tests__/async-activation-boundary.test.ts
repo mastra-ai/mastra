@@ -129,6 +129,23 @@ describe('messages saved next to the last message of an activated chunk', () => 
     expect((await om.getStatus({ threadId, resourceId })).pendingTokens).toBe(0);
   });
 
+  it('does not offer activated messages while the activation has not saved its position yet', async () => {
+    const { threadId, storage, om, save, buffer, context } = await setup();
+    await save('old', -1000);
+    await om.observe({ threadId, resourceId, force: true });
+    await save('b', 0);
+    await buffer();
+    const swap = storage.swapBufferedToActive.bind(storage);
+    let duringActivation: unknown;
+    vi.spyOn(storage, 'swapBufferedToActive').mockImplementation(async input => {
+      const result = await swap(input);
+      duringActivation = await context();
+      return result;
+    });
+    await om.activate({ threadId, resourceId });
+    expect(duringActivation).toEqual([]);
+  });
+
   it('checks status without storage reads while activated messages stay in the context', async () => {
     const { threadId, storage, om, save, buffer, activate } = await setup();
     await save('b', 0);
