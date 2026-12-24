@@ -2211,6 +2211,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
+    const hasDefinitions = await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS);
     await this.#tx(async session => {
       const state = await this.#c('state');
       await state.db
@@ -2219,10 +2220,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }
+      if (hasDefinitions) await (await this.#definitions()).deleteMany({}, { session });
     });
-    if (await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-      await (await this.#definitions()).deleteMany({});
-    }
   }
 
   async addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {
