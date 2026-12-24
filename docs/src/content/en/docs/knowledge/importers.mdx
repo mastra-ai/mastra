@@ -307,6 +307,8 @@ When someone merges an imported page into another page, the importer leaves it a
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 
+An item is also refused, as `invalid`, when the database can't save its text. That is a character cut in two (such as half of an emoji) on any store, or a NUL character on PostgreSQL and LibSQL. The rest of the batch is saved, and a page imported earlier keeps its last good version. Remove the character in your importer and send the item again. If the character is in the item's ID, the list shows `�` in its place. Remove the old ID to clear it from the list.
+
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).

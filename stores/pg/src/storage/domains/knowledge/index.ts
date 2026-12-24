@@ -290,6 +290,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
+      cannotSaveNulText: true,
     } as const;
   }
 

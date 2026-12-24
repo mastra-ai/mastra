@@ -57,6 +57,7 @@ import type {
   KnowledgeImportItemCounts,
   KnowledgeImporterRunReceipt,
 } from './types';
+import { storableText } from './unstorable-text';
 
 /** @experimental */
 export interface LocalKnowledgeImporterHostOptions {
@@ -1010,8 +1011,8 @@ export function createLocalKnowledgeImporterHost(
                   importer: binding.importer,
                   runId: run.id,
                   refused: refused.map(r => ({
-                    sourceId: r.sourceId,
-                    externalId: r.externalId ?? null,
+                    sourceId: storableText(r.sourceId),
+                    externalId: r.externalId === undefined ? null : storableText(r.externalId),
                     reason: r.reason,
                     field: r.field ?? null,
                   })),
@@ -1022,7 +1023,11 @@ export function createLocalKnowledgeImporterHost(
                       declared: sequenced.declared.has(page.sourceId),
                     })),
                     ...sequenced.accepted,
-                  ],
+                  ].map(r => ({
+                    ...r,
+                    sourceId: storableText(r.sourceId),
+                    externalId: r.externalId === null ? null : storableText(r.externalId),
+                  })),
                 });
               }
               const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
@@ -1033,8 +1038,8 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
                 refused: refused.map(({ sourceId, externalId, reason }) => ({
-                  sourceId,
-                  ...(externalId !== undefined ? { externalId } : {}),
+                  sourceId: storableText(sourceId),
+                  ...(externalId !== undefined ? { externalId: storableText(externalId) } : {}),
                   reason,
                 })),
                 pending: settled?.pending ?? false,
