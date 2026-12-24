@@ -54,15 +54,20 @@ export async function validateKnowledgePageRecord({
   try {
     return await pageRecord(storage, schemas, input, { current, parent, expectedVersion });
   } catch (error) {
-    if (error instanceof KnowledgeSequenceItemPropertiesError) {
-      const field = error.invalidType ? 'type' : `properties.${error.key}`;
-      throw new PageRecordInvalidError(field, `Invalid page field: ${field}.`);
-    }
-    if (error instanceof KnowledgeSequenceSchemaInvalidError) {
-      throw new PageRecordInvalidError(error.path === 'type' ? 'type' : 'schema', error.message);
-    }
-    throw error;
+    throw pageRecordError(error);
   }
+}
+
+/** A schema or value refusal as the page field it is about; any other error as it is. */
+export function pageRecordError(error: unknown): unknown {
+  if (error instanceof KnowledgeSequenceItemPropertiesError) {
+    const field = error.invalidType ? 'type' : `properties.${error.key}`;
+    return new PageRecordInvalidError(field, `Invalid page field: ${field}.`);
+  }
+  if (error instanceof KnowledgeSequenceSchemaInvalidError) {
+    return new PageRecordInvalidError(error.path === 'type' ? 'type' : 'schema', error.message);
+  }
+  return error;
 }
 
 export type PageFactsInput = Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties' | 'requireStrictPages'>;

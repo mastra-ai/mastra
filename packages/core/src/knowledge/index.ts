@@ -69,6 +69,8 @@ import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
+import { moveKnowledgePagesToRevision } from './page-revisions';
+import type { KnowledgeMovePagesToRevisionInput, KnowledgeMovePagesToRevisionResult } from './page-revisions';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
@@ -461,6 +463,20 @@ export class Knowledge extends MastraBase {
    */
   movePage(input: KnowledgeMovePageInput): Promise<KnowledgePage> {
     return moveKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Moves one batch of pages to the current revision of their property schema. Call it again with the
+   * returned `cursor` until there is none. Each page is checked against the new definition: one that
+   * doesn't fit stays on its earlier revision, editable, and is listed in `unfit`. Safe to stop and
+   * start over, because a page's own revision says whether it moved. First update every process that
+   * writes pages: one with the earlier config keeps creating pages on the earlier revision. Host-only,
+   * like {@link Knowledge.upsertPage}.
+   *
+   * @experimental
+   */
+  movePagesToRevision(input: KnowledgeMovePagesToRevisionInput): Promise<KnowledgeMovePagesToRevisionResult> {
+    return moveKnowledgePagesToRevision(this.#hostWriter(), input);
   }
 
   /**
@@ -1031,6 +1047,7 @@ export type {
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
 } from './host-writes';
+export type { KnowledgeMovePagesToRevisionInput, KnowledgeMovePagesToRevisionResult } from './page-revisions';
 export * from './importers';
 
 /** @experimental */
