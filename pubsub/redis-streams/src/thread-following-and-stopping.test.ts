@@ -169,6 +169,31 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
     180_000,
   );
 
+  it('stops the running reply and not a turn that was just refused the thread', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const owner = await d.server('owner');
+    const waiter = await d.server('waiter', { HOLD_HOLDER_READ: '1' });
+    d.hold('first');
+    const running = owner.next('done');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    d.hold('holder-read');
+    const waited = waiter.next('done');
+    waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
+    await until(() => waiter.all('holder-read-held')[0], 'the refused turn to read the holder');
+    const stopped = waiter.ask({ cmd: 'abort', ...d.thread }, 'abort');
+    // The stop is made in the same tick, so it lands before the refused turn knows whether it waits.
+    await until(() => waiter.all('aborting')[0], 'the stop to arrive');
+    d.release('holder-read');
+
+    expect(await stopped).toMatchObject({ aborted: true });
+    expect(await d.closed('first')).toMatchObject({ aborted: true });
+    expect((await running).reply).toBe('');
+    const second = await waited;
+    expect(second.error).toBeUndefined();
+    expect(second.reply).toMatch(/^name-known:/);
+  }, 180_000);
+
   // R18: a stop without a resource finds a turn without one, and only that.
   it('stops a turn without a resource, and none of a resource', async ctx => {
     const d = await startDeployment(ctx, engine);

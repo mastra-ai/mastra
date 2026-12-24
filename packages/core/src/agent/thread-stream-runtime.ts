@@ -982,6 +982,8 @@ type AgentThreadRuntimeState = {
   abortedRunIds: Set<string>;
   /** Durable runs started here that wait for the thread, with the run each waits for. A thread abort stops that one. */
   awaitedRunIds: Map<string, string>;
+  /** Durable runs started here that found their thread taken, until they hold it, each with the stops held for it. */
+  refusedRunIds: Map<string, Set<() => void>>;
   resumeFencedRunIds: Set<string>;
   startingQueuedRunIds: Set<string>;
   /** Run ids an idle `persist` signal holds while its storage write is pending. */
@@ -1395,6 +1397,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     resumeTailsByRunId: new Map(),
     abortedRunIds: new Set(),
     awaitedRunIds: new Map(),
+    refusedRunIds: new Map(),
     resumeFencedRunIds: new Set(),
     startingQueuedRunIds: new Set(),
     persistingIdleRunIds: new Set(),
@@ -1862,9 +1865,29 @@ export class AgentThreadStreamRuntime {
 
   /** @internal While `wait` lasts, a "stop" of the thread reaches `runId` instead of `waitingRunId`. */
   async whileAwaiting<T>({ pubsub }: HeldThread, waitingRunId: string, runId: string, wait: Promise<T>): Promise<T> {
-    const { awaitedRunIds } = this.#getState(pubsub);
+    const { awaitedRunIds, refusedRunIds } = this.#getState(pubsub);
     awaitedRunIds.set(waitingRunId, runId);
+    refusedRunIds.get(waitingRunId)?.forEach(release => release());
     return wait.finally(() => awaitedRunIds.delete(waitingRunId));
+  }
+
+  /**
+   * @internal Runs `enter`, which calls `onRefused` when another run has the thread. From then on, a "stop" of the
+   * thread is held until `runId` waits for that run, takes the thread or gives up: only then is it known which to stop.
+   */
+  async whileEntering<T>(
+    { pubsub }: HeldThread,
+    runId: string,
+    enter: (onRefused: () => void) => Promise<T>,
+  ): Promise<T> {
+    const { refusedRunIds } = this.#getState(pubsub);
+    try {
+      return await enter(() => refusedRunIds.set(runId, new Set()));
+    } finally {
+      const held = refusedRunIds.get(runId);
+      refusedRunIds.delete(runId);
+      held?.forEach(release => release());
+    }
   }
 
   /** @internal Wakes the runs that wait for a thread whose run failed before it registered. */
@@ -9611,6 +9634,14 @@ export class AgentThreadStreamRuntime {
     });
   }
 
+  /** Set while it is not known yet whether this process's run on the thread waits for another. Resolves once it is. */
+  untilRunToStopIsKnown(thread: AgentThreadIdentityOptions, pubsub?: PubSub): Promise<void> | undefined {
+    const runId = this.getActiveThreadRunId(thread, pubsub);
+    const { awaitedRunIds, refusedRunIds } = this.#getState(pubsub);
+    const held = runId === undefined || awaitedRunIds.has(runId) ? undefined : refusedRunIds.get(runId);
+    return held && new Promise(resolve => held.add(resolve));
+  }
+
   /** The run that this process's run on the thread waits for. */
   awaitedRunOn(thread: AgentThreadIdentityOptions, pubsub?: PubSub): string | undefined {
     const runId = this.getActiveThreadRunId(thread, pubsub);
@@ -11173,7 +11204,9 @@ export class AgentThreadStreamRuntime {
       abort: abortOptions => {
         const abort = { ...options, ...abortOptions };
         // The run to stop may be on another server, and only an agent reaches it there.
-        if (this.awaitedRunOn(abort, resolvedPubSub)) return agent.abortThreadStream(abort);
+        if (this.awaitedRunOn(abort, resolvedPubSub) || this.untilRunToStopIsKnown(abort, resolvedPubSub)) {
+          return agent.abortThreadStream(abort);
+        }
         const parked = this.#parkedRunToStop(abort, resolvedPubSub);
         if (parked) return parked.agent.abortThreadStream(abort);
 
