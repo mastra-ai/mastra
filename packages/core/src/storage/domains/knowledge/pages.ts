@@ -983,6 +983,24 @@ export interface KnowledgePageActivityInput {
   order?: 'desc' | 'asc';
   /** Events after this `position` from an earlier oldest-first read. Only with `order: 'asc'`. */
   after?: string;
+  /**
+   * Only events of this page and the pages under it, by where they are now. Only with
+   * `order: 'asc'`. A page moved in brings its earlier events, at their original positions; a page
+   * moved out takes its events with it, including the move. A deleted page keeps its place.
+   */
+  folderId?: string;
+}
+
+/** @experimental */
+export interface KnowledgePageActivityPage {
+  events: KnowledgePageActivityEvent[];
+  nextCursor?: string;
+  /**
+   * Oldest first without `until`, when no more events match: the last position the store checked.
+   * Every event from `after` up to it that isn't in `events` doesn't match the read and filters, so a
+   * reader can continue `after` it instead of checking those events again.
+   */
+  scannedTo?: string;
 }
 
 /** @experimental */
@@ -1268,9 +1286,7 @@ export interface KnowledgePageStore {
    * capability. A store can also refuse a position it no longer recognises (for example after its
    * feed was rebuilt by a database restore) with a `RangeError`; restart from `since` then.
    */
-  listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage>;
   /**
    * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
    * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.

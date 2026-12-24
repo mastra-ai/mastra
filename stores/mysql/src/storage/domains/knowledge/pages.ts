@@ -1877,7 +1877,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
     // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
-    if (input.order === 'asc' || input.after !== undefined) {
+    if (input.order === 'asc' || input.after !== undefined || input.folderId !== undefined) {
       throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
     }
     const core = await loadPagesCore();
