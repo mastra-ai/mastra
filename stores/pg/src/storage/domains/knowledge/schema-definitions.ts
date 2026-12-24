@@ -2,7 +2,6 @@ import { TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS } from '@internal/core/knowledge-com
 import type { KnowledgePropertySchema } from '@mastra/core/storage';
 
 import type { DbClient } from '../../client';
-import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 const table = (schemaName?: string) => `${schemaName ? `"${schemaName}".` : ''}"${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}"`;
 
@@ -16,7 +15,7 @@ export function pgKnowledgeSchemaDefinitionsDDL(schemaName?: string): string {
     )`;
 }
 
-/** Rows are only added, never changed. The table may be missing: startup doesn't add it to an existing database. */
+/** Rows are only added, never changed. The table may be missing: the app may not have permission to create it. */
 export class PgKnowledgeSchemaDefinitions {
   constructor(
     private readonly client: DbClient,
@@ -68,11 +67,4 @@ export class PgKnowledgeSchemaDefinitions {
   async clear(): Promise<void> {
     if (await this.#usable()) await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
   }
-}
-
-export async function createPgKnowledgeSchemaDefinitions(client: DbClient, schemaName?: string, timeoutMs?: number) {
-  await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
-    await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
-    await ddl(pgKnowledgeSchemaDefinitionsDDL(schemaName));
-  });
 }

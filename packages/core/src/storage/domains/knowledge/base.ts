@@ -682,7 +682,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
         if (!this.listSchemaDefinitions || !(await this.saveSchemaDefinition?.(definition))) {
           throw new KnowledgeSequenceSchemaInvalidError(
             `propertySchemas.${definition.name}`,
-            'can only change its revision in a database that stores schema definitions; run createSchemaDefinitionStorage() on the Knowledge store once.',
+            'can only change its revision in a database that stores schema definitions.',
           );
         }
         const stored = await this.listSchemaDefinitions({ name: definition.name });
@@ -698,8 +698,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
    * still leads to the definition it was first saved with after the schema changes. Later edits under
    * the same revision are checked against the current definition. A definition already saved under the
-   * same name and fingerprint stays as it is. Returns false, saving nothing, on a database without
-   * storage for definitions ({@link createSchemaDefinitionStorage}).
+   * same name and fingerprint stays as it is. Returns false on a database without definition storage.
    *
    * @experimental
    */
@@ -725,14 +724,6 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   listSchemaDefinitions?(input: {
     name: string;
   }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]>;
-
-  /**
-   * Adds storage for schema definitions to an existing database. A new database gets it from `init`,
-   * which never adds it to one that already holds Knowledge. Safe to run again.
-   *
-   * @experimental
-   */
-  createSchemaDefinitionStorage?(): Promise<void>;
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.

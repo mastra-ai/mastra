@@ -7,6 +7,7 @@ import {
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
@@ -18,6 +19,10 @@ import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from
 import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, MySQLKnowledgeSchemaDefinitions } from './schema-definitions';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  static getSchemaDefinitionsExportDDL(): string[] {
+    return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
+  }
+
   static getExportDDL(): string[] {
     return [...KNOWLEDGE_PAGE_DDL, KNOWLEDGE_SCHEMA_DEFINITIONS_DDL].map(statement => `${statement};`);
   }
@@ -132,9 +137,22 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       }
       const inspection = await this.#inspectPages(connection);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
-      for (const statement of KNOWLEDGE_PAGE_DDL) await connection.query(statement);
-      // An existing database gets this table only from `createSchemaDefinitionStorage`.
-      if (!before.tableNames.includes(TABLE_KNOWLEDGE_PAGES)) await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      // MySQL checks CREATE privileges even for IF NOT EXISTS on an existing table.
+      const current = await this.#pagesSnapshot(connection);
+      for (const statement of KNOWLEDGE_PAGE_DDL) {
+        const table = /^CREATE TABLE IF NOT EXISTS `?(\w+)`? /i.exec(statement)?.[1];
+        if (!table || !current.tableNames.includes(table)) await connection.query(statement);
+      }
+      if (!current.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        try {
+          await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+        } catch (error) {
+          if (!current.tableNames.includes(TABLE_KNOWLEDGE_PAGES)) throw error;
+          this.logger.warn(
+            `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run the SQL from KnowledgeMySQL.getSchemaDefinitionsExportDDL().`,
+          );
+        }
+      }
       await connection.query(
         `INSERT IGNORE INTO \`${TABLE_KNOWLEDGE_PAGES_STATE}\` (id, schemaVersion) VALUES ('knowledge', ?)`,
         [KNOWLEDGE_PAGES_SCHEMA_VERSION],
@@ -384,9 +402,5 @@ export class KnowledgeMySQL extends KnowledgeStorage {
 
   override listSchemaDefinitions(input: { name: string }) {
     return this.#definitions.list(input);
-  }
-
-  override async createSchemaDefinitionStorage(): Promise<void> {
-    await this.#pool.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
   }
 }

@@ -329,11 +329,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
   }
 
-  async createSchemaDefinitionStorage(): Promise<void> {
-    await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
-  }
-
-  async init(): Promise<void> {
+  async init(warn?: (message: string) => void): Promise<void> {
     // Knowledge before schema 4 was experimental and is not migrated: drop its collections, documents
     // included. Mongo has no DDL lock, so processes starting together may act on each other's
     // snapshots: the reused state collection is emptied of non-schema-4 rows rather than dropped, and
@@ -358,9 +354,16 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
-    // An existing database gets this collection only from `createSchemaDefinitionStorage`.
-    if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages))
-      await this.createSchemaDefinitionStorage();
+    if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      try {
+        await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
+      } catch (error) {
+        if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages) || !warn) throw error;
+        warn(
+          `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run db.${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}.createIndex({name: 1, fingerprint: 1}, {unique: true}).`,
+        );
+      }
+    }
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),

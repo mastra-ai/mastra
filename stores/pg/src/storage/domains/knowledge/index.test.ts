@@ -236,17 +236,18 @@ describe('KnowledgePG storage isolation', () => {
     }
   });
 
-  it('exports the schema definitions table on its own, because only new databases get it at startup', async () => {
+  it('exports schema definitions both with all tables and on their own', async () => {
     const schemaName = `knowledge_definitions_export_${process.pid}`;
     await pool.query(`CREATE SCHEMA "${schemaName}"`);
     try {
       const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
-      expect(ddl).not.toContain('mastra_knowledge_schema_definitions');
+      expect(ddl).toContain('mastra_knowledge_schema_definitions');
       await pool.query(ddl);
       const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
       const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
-      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(false);
+      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
+      await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
       for (let run = 0; run < 2; run++)
         await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
       expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
@@ -410,7 +411,7 @@ it('saves definitions only when the connected role can use the table another rol
     const save = async (store: KnowledgePG, path: string) => {
       const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
       const knowledge = new Knowledge({
-        storage: new MastraCompositeStore({ id: 'definitions-role', domains: { knowledge: store } }),
+        storage: new MastraCompositeStore({ id: 'definitions-role', disableInit: true, domains: { knowledge: store } }),
         scopes: { 'docs:$id': {} },
         propertySchemas: { books },
       });
@@ -427,7 +428,22 @@ it('saves definitions only when the connected role can use the table another rol
     };
     await open();
     await pool.query(`DROP TABLE ${definitions}`);
-    await new KnowledgePG({ pool, schemaName }).createSchemaDefinitionStorage();
+    await pool.query(`ALTER SCHEMA "${schemaName}" OWNER TO CURRENT_USER`);
+    await pool.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${schemaName}"`);
+    await pool.query(`REVOKE CREATE ON SCHEMA "${schemaName}" FROM "${schemaName}"`);
+    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+    try {
+      const restricted = await open();
+      expect(await save(restricted, 'without-table')).toBeNull();
+      expect(await save(restricted, 'still-without-table')).toBeNull();
+      expect(
+        warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
+      ).toHaveLength(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('getSchemaDefinitionsExportDDL'));
+    } finally {
+      warn.mockRestore();
+    }
+    await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
 
     const refused = await open();
     expect(await save(refused, 'one')).toBeNull();
