@@ -39,25 +39,31 @@ async function layout() {
   return rows.map(row => row.part as string);
 }
 
-it('opens a set-up database while a write to every Knowledge table is still uncommitted', async () => {
-  await open('first');
-  const before = await layout();
-  const writer = await pool.connect();
-  try {
-    await writer.query('BEGIN');
-    const { rows } = await writer.query(
-      `SELECT string_agg(format('%I.%I', schemaname, tablename), ', ') AS tables FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'mastra_knowledge_%'`,
-      [schemaName],
-    );
-    // The lock every insert, update and delete holds until it commits.
-    await writer.query(`LOCK TABLE ${rows[0].tables} IN ROW EXCLUSIVE MODE`);
-    await expect(open('second')).resolves.toBeDefined();
-  } finally {
-    await writer.query('ROLLBACK');
-    writer.release();
-  }
-  expect(await layout()).toEqual(before);
-});
+it.each([true, false])(
+  'opens during uncommitted writes to every Knowledge table (definitions present: %s)',
+  async present => {
+    await open('first');
+    const before = await layout();
+    if (!present) await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+    const writer = await pool.connect();
+    try {
+      await writer.query('BEGIN');
+      const { rows } = await writer.query(
+        `SELECT string_agg(format('%I.%I', schemaname, tablename), ', ') AS tables FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'mastra_knowledge_%'`,
+        [schemaName],
+      );
+      // The lock every insert, update and delete holds until it commits.
+      await writer.query(`LOCK TABLE ${rows[0].tables} IN ROW EXCLUSIVE MODE`);
+      for (const table of rows[0].tables.split(', ')) await writer.query(`DELETE FROM ${table} WHERE false`);
+      await Promise.all([open('second'), open('third')]);
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+    }
+    expect(await layout()).toEqual(before);
+  },
+);
 
 it('still adds what an older database is missing and removes what it no longer uses', async () => {
   await open('first');

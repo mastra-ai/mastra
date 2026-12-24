@@ -25,6 +25,7 @@ import {
   pgKnowledgeStateInsert,
   resetPgKnowledgePagesSchema,
 } from './pages-schema';
+import { PgKnowledgeSchemaDefinitions, pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
 import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 import { runKnowledgeSetup } from './setup';
 
@@ -192,9 +193,15 @@ export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
     return [
       ...pgKnowledgePagesDDL(schemaName),
+      pgKnowledgeSchemaDefinitionsDDL(schemaName),
       ...pgKnowledgeSequencesDDL(schemaName),
       pgKnowledgeStateInsert(schemaName),
     ].map(statement => `${statement};`);
+  }
+
+  /** Only the definitions table, for a database administrator provisioning an existing database. */
+  static getSchemaDefinitionsExportDDL(schemaName?: string): string[] {
+    return [`${pgKnowledgeSchemaDefinitionsDDL(schemaName)};`];
   }
 
   readonly #raw: DbClient;
@@ -202,6 +209,7 @@ export class KnowledgePG extends KnowledgeStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
+  readonly #definitions: PgKnowledgeSchemaDefinitions;
   readonly #importers?: PgKnowledgeImporters;
   readonly #sequences?: PgKnowledgeSequences;
 
@@ -220,6 +228,7 @@ export class KnowledgePG extends KnowledgeStorage {
     const client = raw instanceof TransactionDbClient ? raw : knowledgeClient(raw, schemaName);
     this.#client = client;
     this.#schemaName = schemaName;
+    this.#definitions = new PgKnowledgeSchemaDefinitions(client, schemaName);
     this.#build = config.knowledgeLinkIndexBuild;
     this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
     if (coreFeatures.has('knowledge-importers'))
@@ -289,6 +298,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       supportsPageRekey: true,
     } as const;
   }
@@ -452,7 +462,15 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll(this.#sequences?.clearTables);
+    await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), this.#definitions.clearTable]);
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#definitions.get(input);
   }
 
   /**

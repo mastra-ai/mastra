@@ -246,6 +246,9 @@ export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUE
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** An escape `jsonb` refuses. After an odd number of backslashes, `u0000` is ordinary text. */
+const REFUSED_ESCAPE = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
+
 /** A NUL, or in JSON a lone surrogate: what PostgreSQL refuses to store. `JSON.stringify` escapes both. */
 const UNSTORABLE = /\\u0000|\\ud[89a-f]/i;
 
@@ -1120,6 +1123,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
+    // `jsonb` can't hold such text, so no item has it.
+    if (input.properties && REFUSED_ESCAPE.test(JSON.stringify(input.properties))) return [];
     const params = new Params();
     // Visibility is filtered in the query, before the limit, so unreadable hits never crowd out readable ones.
     const filter = new ReadFilter(input.read, params, this.#t.pages);

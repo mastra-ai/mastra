@@ -12,7 +12,12 @@ import type { WorkItemSourceRow } from '@internal/factory-contract';
 import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '@mastra/core/processors';
 import { boardForWorkItem, pullRequestSourceNumber, selfReviewPhase, workItemPhaseSemantics } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { changeRequestReview, storedOutcomeCounts, storedOutcomeRecords } from '../boards/phase-outcomes.js';
+import {
+  changeRequestReview,
+  reportedPhaseOutcome,
+  storedOutcomeCounts,
+  storedOutcomeRecords,
+} from '../boards/phase-outcomes.js';
 import type { ChangeRequestReview, OutcomeRecord } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
@@ -166,7 +171,7 @@ export class FactoryWorkItemStateProcessor implements Processor<'factory-work-it
     if (!workItemPhaseSemantics(boards, item)) return;
     // Part of the key so a later run is sent the card again: the copy the session last saw says
     // its pass is complete, and a re-requested review changes nothing on the card.
-    const outcomeReportedThisRun = reportedOutcomeThisRun(args.steps);
+    const outcomeReportedThisRun = reportedOutcomeThisRun(args.steps, exitCallOf(item));
     const cacheKey = cacheKeyOf([
       item.id,
       item.revision,
@@ -215,13 +220,27 @@ function isFailedToolCallPart(part: RunStepPart): boolean {
 }
 
 /**
- * Whether the run in progress has already reported an outcome. Only the steps of this run
- * count: a later turn (a re-requested review, or a person disputing a finding) starts with none.
- * A step can reach here without its tool results, so the call counts too, unless it failed.
+ * The call of the phase's exit tool that reported the card's outcome on its current visit, when
+ * one did. A phase that ends with its exit tool (Work's Review ends with the review it publishes)
+ * records its outcome from that call, never through factory_report_outcome.
  */
-function reportedOutcomeThisRun(steps: RunStep[]): boolean {
+function exitCallOf(item: Card): string | undefined {
+  const reported = reportedPhaseOutcome(item, item.stages[0]!);
+  return reported?.exitTool !== undefined ? reported.toolCallId : undefined;
+}
+
+/**
+ * Whether the run in progress has already reported an outcome: a factory_report_outcome call, or
+ * the exit tool call the card recorded its outcome from. Only the steps of this run count: a later
+ * turn (a re-requested review, or a person disputing a finding) starts with none. A step can reach
+ * here without its tool results, so the call counts too, unless it failed.
+ */
+function reportedOutcomeThisRun(steps: RunStep[], exitCall: string | undefined): boolean {
+  const reports = (part: RunStepPart): part is Extract<RunStepPart, { toolName: string }> =>
+    isOutcomeToolPart(part) ||
+    ('toolName' in part && exitCall !== undefined && 'toolCallId' in part && part.toolCallId === exitCall);
   return steps.some(step => {
-    const parts = step.content.filter(isOutcomeToolPart);
+    const parts = step.content.filter(reports);
     const failed = new Set(parts.filter(isFailedToolCallPart).map(part => part.toolCallId));
     return parts.some(part => !failed.has(part.toolCallId));
   });
