@@ -86,7 +86,6 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_license_check',
-      'user-1',
       expect.objectContaining({
         license_valid: true,
         license_hash: expect.any(String),
@@ -98,8 +97,8 @@ describe('EE telemetry', () => {
     expect(JSON.stringify(captureEEEvent.mock.calls)).not.toContain('license-key-that-is-long-enough-for-tests');
     expect(JSON.stringify(captureEEEvent.mock.calls)).not.toContain('user@test.com');
     expect(JSON.stringify(captureEEEvent.mock.calls)).not.toContain('test-agent');
-    expect(captureEEEvent.mock.calls[0]?.[2]).not.toHaveProperty('ip');
-    expect(captureEEEvent.mock.calls[0]?.[2]).not.toHaveProperty('user_agent');
+    expect(captureEEEvent.mock.calls[0]?.[1]).not.toHaveProperty('ip');
+    expect(captureEEEvent.mock.calls[0]?.[1]).not.toHaveProperty('user_agent');
   });
 
   it('falls back to x-real-ip for license check events', async () => {
@@ -114,12 +113,11 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_license_check',
-      'user-1',
       expect.objectContaining({
         $ip: '198.51.100.2',
       }),
     );
-    expect(captureEEEvent.mock.calls[0]?.[2]).not.toHaveProperty('ip');
+    expect(captureEEEvent.mock.calls[0]?.[1]).not.toHaveProperty('ip');
   });
 
   it('emits RBAC feature usage when access is resolved', async () => {
@@ -136,7 +134,6 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      'user-1',
       expect.objectContaining({
         feature: 'rbac',
         role_count: 1,
@@ -159,7 +156,6 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      'user-2',
       expect.objectContaining({
         feature: 'fga',
         resource_type: 'agent',

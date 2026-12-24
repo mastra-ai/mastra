@@ -27,7 +27,12 @@ import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { timeout } from 'hono/timeout';
-import { escapeStudioHtmlValue, injectStudioHtmlConfig, normalizeStudioBase } from '../build/utils';
+import {
+  escapeStudioHtmlValue,
+  injectStudioHtmlConfig,
+  normalizeStudioBase,
+  studioTelemetryDisabled,
+} from '../build/utils';
 import { describeRoute } from './describe-route';
 import { agentLearningProxyHandler } from './handlers/agent-learning';
 import {
@@ -797,7 +802,7 @@ export async function createHonoServer(
         cloudApiEndpoint: `'${escapeStudioHtmlValue(cloudApiEndpoint)}'`,
         experimentalFeatures: `'${experimentalFeatures}'`,
         templates: `'${templatesEnabled}'`,
-        telemetryDisabled: `'${escapeStudioHtmlValue(process.env.MASTRA_TELEMETRY_DISABLED ?? '')}'`,
+        telemetryDisabled: `'${await studioTelemetryDisabled()}'`,
         requestContextPresets: `'${escapeStudioHtmlValue(requestContextPresets)}'`,
         experimentalUI: `'${experimentalUI}'`,
         agentSignals: `'${agentSignals}'`,

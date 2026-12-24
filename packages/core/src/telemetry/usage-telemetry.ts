@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Mastra } from '../mastra';
 import type { GetMetricBreakdownResponse, ObservabilityStorage } from '../storage/domains';
 import { getServerTelemetryContext } from './context';
-import { captureTelemetryEvent, isTelemetryEnabled } from './posthog';
+import { captureProductEvent, isTelemetryEnabled } from './posthog';
 
 const INPUT_TOKENS_METRIC = 'mastra_model_total_input_tokens';
 const OUTPUT_TOKENS_METRIC = 'mastra_model_total_output_tokens';
@@ -106,7 +106,7 @@ export async function syncUsageTelemetry(mastra: Mastra, options: SyncUsageTelem
       return;
     }
 
-    const { projectId, projectId2, distinctId, command, nodeEnv } = await getServerTelemetryContext();
+    const { projectId, projectId2, command, nodeEnv } = getServerTelemetryContext();
     const cursorPath = options.cursorPath ?? getDefaultCursorPath();
     const lastSyncedAt = readCursor(cursorPath, projectId);
     const now = options.now ?? new Date();
@@ -143,7 +143,7 @@ export async function syncUsageTelemetry(mastra: Mastra, options: SyncUsageTelem
       if (row.inputTokens <= 0 && row.outputTokens <= 0) {
         continue;
       }
-      captureTelemetryEvent(USAGE_TELEMETRY_EVENT, distinctId, {
+      captureProductEvent(USAGE_TELEMETRY_EVENT, {
         provider: row.provider,
         model: row.model,
         input_tokens: row.inputTokens,

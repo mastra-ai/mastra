@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { capture, captureImmediate, PostHog } = vi.hoisted(() => {
@@ -65,11 +68,15 @@ function reportedProperties() {
 
 describe('startModelUsageTelemetry', () => {
   const originalEnv = { ...process.env };
+  let home: string;
 
   beforeEach(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), 'mastra-model-usage-home-'));
+    process.env['HOME'] = home;
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
     vi.setSystemTime(new Date('2026-10-14T00:00:00.000Z'));
     delete process.env['MASTRA_TELEMETRY_DISABLED'];
+    vi.stubEnv('DO_NOT_TRACK', '');
     delete process.env['MASTRA_CLI_DISTINCT_ID'];
     process.env['MASTRA_PROJECT_ROOT'] = PROJECT_ROOT;
     process.env['MASTRA_PROJECT_ID'] = PLATFORM_PROJECT_ID;
@@ -80,7 +87,9 @@ describe('startModelUsageTelemetry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.useRealTimers();
+    rmSync(home, { recursive: true, force: true });
     process.env = { ...originalEnv };
     resetEETelemetryForTests();
   });

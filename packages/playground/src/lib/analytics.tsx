@@ -1,17 +1,8 @@
+import { parseTelemetryDisabled } from '@mastra/core/telemetry/opt-out';
 import { PostHogProvider as PHProvider } from '@posthog/react';
 import posthog from 'posthog-js';
 import type { ReactNode } from 'react';
 import { useEffect } from 'react';
-
-const TRUTHY_DISABLED_VALUES = ['1', 'true', 'yes'];
-
-function isTelemetryDisabled(): boolean {
-  const value = window.MASTRA_TELEMETRY_DISABLED;
-  if (!value) {
-    return false;
-  }
-  return TRUTHY_DISABLED_VALUES.includes(value.trim().toLowerCase());
-}
 
 export function PostHogProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
@@ -20,13 +11,16 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isTelemetryDisabled()) {
+    if (parseTelemetryDisabled(window.MASTRA_TELEMETRY_DISABLED)) {
       console.info('[Analytics]: Telemetry is disabled.');
       return;
     }
 
     posthog.init('phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT', {
       api_host: 'https://us.posthog.com',
+      // Clicked elements can show agent, workflow and user content.
+      mask_all_text: true,
+      mask_all_element_attributes: true,
     });
 
     posthog.register({

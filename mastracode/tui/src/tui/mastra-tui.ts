@@ -609,7 +609,6 @@ export class MastraTUI {
       this.clearStatusTimingTicker();
       this.state.analytics?.capture('mastracode_prompt_submitted', {
         threadId: this.state.session.thread.getId(),
-        resourceId: this.state.session.identity.getResourceId(),
         mode: this.state.session.mode.get(),
         hasImages: Boolean(images?.length),
         isFirstPromptInThread: pendingNewThread,
@@ -1147,7 +1146,6 @@ export class MastraTUI {
       analytics.capture('mastracode_thread_changed', {
         action: 'created',
         threadId: event.thread.id,
-        resourceId: event.thread.resourceId,
         mode: this.state.session.mode.get(),
         hasTitle: Boolean(event.thread.title),
       });
@@ -1159,7 +1157,6 @@ export class MastraTUI {
         action: 'switched',
         threadId: event.threadId,
         previousThreadId: event.previousThreadId,
-        resourceId: this.state.session.identity.getResourceId(),
         mode: this.state.session.mode.get(),
       });
       return;
@@ -1171,7 +1168,6 @@ export class MastraTUI {
         thinkingLevel: event.thinkingLevel,
         mode: this.state.session.mode.get(),
         threadId: this.state.session.thread.getId(),
-        resourceId: this.state.session.identity.getResourceId(),
       });
     }
   }

@@ -1026,7 +1026,7 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       authenticated: true,
-      telemetryEnabled: false,
+      telemetryEnabled: true,
       // No-org accounts are bootstrapped into a personal org during /auth/me.
       user: {
         userId: 'user_me',
@@ -1054,7 +1054,7 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       authenticated: true,
-      telemetryEnabled: false,
+      telemetryEnabled: true,
       user: { email: 'user@example.com', name: 'User', organizationId: 'org_a', userId: 'user_1', access: 'write' },
       provider: 'workos',
     });

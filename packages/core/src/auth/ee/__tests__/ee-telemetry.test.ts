@@ -59,11 +59,13 @@ describe('EE telemetry', () => {
     process.env['NODE_ENV'] = 'production';
     process.env['MASTRA_EE_LICENSE'] = 'license-key-that-is-long-enough-for-tests';
     delete process.env['MASTRA_TELEMETRY_DISABLED'];
+    vi.stubEnv('DO_NOT_TRACK', '');
     clearLicenseCache();
     captureEEEvent.mockClear();
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalNodeEnv !== undefined) process.env['NODE_ENV'] = originalNodeEnv;
     else delete process.env['NODE_ENV'];
     if (originalLicense !== undefined) process.env['MASTRA_EE_LICENSE'] = originalLicense;
@@ -90,7 +92,6 @@ describe('EE telemetry', () => {
     expect(fgaProvider.require).not.toHaveBeenCalled();
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      expect.any(String),
       expect.objectContaining({
         feature: 'fga',
         actor_kind: 'system',
@@ -124,7 +125,6 @@ describe('EE telemetry', () => {
 
     expect(captureEEEvent).toHaveBeenCalledWith(
       'ee_feature_used',
-      expect.any(String),
       expect.objectContaining({
         actor_kind: 'system',
         source_workflow: 'metadata-workflow',

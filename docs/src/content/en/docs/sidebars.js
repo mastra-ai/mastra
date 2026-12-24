@@ -812,6 +812,11 @@ const sidebars = {
             },
           ],
         },
+        {
+          type: 'doc',
+          id: 'telemetry',
+          label: 'Telemetry',
+        },
       ],
     },
   ],

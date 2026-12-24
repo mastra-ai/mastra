@@ -13,11 +13,7 @@ import type { CreateCommandOptions } from 'mastra/dist/commands/create/create.js
 import { getPackageVersion, getCreateVersionTag } from './utils.js';
 
 const version = await getPackageVersion();
-const analytics = new PosthogAnalytics({
-  apiKey: 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT',
-  host: 'https://us.posthog.com',
-  version,
-});
+const analytics = new PosthogAnalytics({ version });
 setAnalytics(analytics);
 
 const program = configureCreateCommand(new Command().name('create-mastra').version(`${version}`, '-v, --version'));

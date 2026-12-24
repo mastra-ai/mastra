@@ -14,11 +14,7 @@ const pkg = JSON.parse(
   readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
 ) as { version: string };
 
-const analytics = new PosthogAnalytics({
-  apiKey: 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT',
-  host: 'https://us.posthog.com',
-  version: pkg.version,
-});
+const analytics = new PosthogAnalytics({ version: pkg.version });
 setAnalytics(analytics);
 
 const program = new Command();

@@ -2680,7 +2680,7 @@ export class MastraFactory {
                 tools: factoryToolDeps,
               })
             : []),
-          ...new TelemetryRoutes({ auth: routeAuth, providerName: auth?.name, publicOrigin, allowedOrigins }).routes(),
+          ...new TelemetryRoutes({ auth: routeAuth, publicOrigin, allowedOrigins }).routes(),
           // Custom `/web/*` routes (fs / config / integrations / factory / audit).
           ...assembleFactoryApiRoutes({
             controllerId: CONTROLLER_ID,

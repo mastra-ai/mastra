@@ -137,7 +137,6 @@ export async function dispatchSlashCommand(
     ctx.analytics?.trackCommand(command, {
       action: 'attempted',
       threadId: state.session.thread.getId(),
-      resourceId: state.session.identity.getResourceId(),
       mode: state.session.mode.get(),
     });
   };

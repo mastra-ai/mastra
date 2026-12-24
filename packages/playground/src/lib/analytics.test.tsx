@@ -57,6 +57,8 @@ describe('PostHogProvider', () => {
     await waitFor(() => {
       expect(posthogMock.init).toHaveBeenCalledWith('phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT', {
         api_host: 'https://us.posthog.com',
+        mask_all_text: true,
+        mask_all_element_attributes: true,
       });
     });
     expect(posthogMock.register).toHaveBeenCalledWith({ mastraSource: 'playground' });
@@ -80,8 +82,24 @@ describe('PostHogProvider', () => {
     }
   });
 
-  it('does not initialize PostHog when telemetry is disabled', async () => {
-    window.MASTRA_TELEMETRY_DISABLED = 'true';
+  it.each(['1', 'true', 'yes', 'on', ' YES '])(
+    'does not initialize PostHog when telemetry is disabled with %s',
+    async value => {
+      window.MASTRA_TELEMETRY_DISABLED = value;
+
+      render(
+        <PostHogProvider>
+          <div>Playground</div>
+        </PostHogProvider>,
+      );
+
+      await waitFor(() => expect(posthogMock.init).not.toHaveBeenCalled());
+      expect(posthogMock.register).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps telemetry enabled for values outside the shared opt-out list', async () => {
+    window.MASTRA_TELEMETRY_DISABLED = 'off';
 
     render(
       <PostHogProvider>
@@ -89,8 +107,7 @@ describe('PostHogProvider', () => {
       </PostHogProvider>,
     );
 
-    await waitFor(() => expect(posthogMock.init).not.toHaveBeenCalled());
-    expect(posthogMock.register).not.toHaveBeenCalled();
+    await waitFor(() => expect(posthogMock.init).toHaveBeenCalledTimes(1));
   });
 
   it('does not initialize PostHog in Brave', async () => {

@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
+import {
+  __setTelemetryTransportForTests,
+  resetTelemetryIdentityForTests,
+  shutdownTelemetry,
+} from '@mastra/core/telemetry';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { initProject } from '../../commands/actions/init-project';
@@ -44,7 +49,7 @@ vi.mock('../../commands/utils', async importOriginal => ({
 let received: string[] = [];
 let server: Server;
 let analytics: PosthogAnalytics;
-let configDir: string;
+let home: string;
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -62,28 +67,24 @@ beforeAll(async () => {
 afterAll(() => new Promise(resolve => server.close(resolve)));
 
 beforeEach(() => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'mastra-cli-analytics-home-'));
+  vi.stubEnv('HOME', home);
   vi.stubEnv('MASTRA_TELEMETRY_DISABLED', '');
   received = [];
-  configDir = mkdtempSync(path.join(os.tmpdir(), 'mastra-cli-analytics-'));
-  const prototype = PosthogAnalytics.prototype as unknown as {
-    getOrCreateAnalyticsConfig: (configPath?: string) => unknown;
-  };
-  const getConfig = prototype.getOrCreateAnalyticsConfig;
-  vi.spyOn(prototype, 'getOrCreateAnalyticsConfig').mockImplementation(function (this: unknown) {
-    return getConfig.call(this as typeof prototype, path.join(configDir, 'analytics.json'));
-  });
-  analytics = new PosthogAnalytics({
-    version: 'test-version',
-    apiKey: 'test-project',
-    host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-  });
+  const { port } = server.address() as AddressInfo;
+  __setTelemetryTransportForTests({ host: `http://127.0.0.1:${port}` });
+  resetTelemetryIdentityForTests();
+  analytics = new PosthogAnalytics({ version: 'test-version' });
   mocks.analytics = analytics;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await shutdownTelemetry(1000);
+  __setTelemetryTransportForTests();
+  resetTelemetryIdentityForTests();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(configDir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 });
 
 async function commandEvents() {
@@ -129,7 +130,7 @@ describe('command analytics', () => {
 
     expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ customArgs: [`--token=${API_KEY}`] }));
     const events = await commandEvents();
-    expect(events[0]!.args).toEqual({ dir: 'out' });
+    expect(events[0]!.args).toEqual({ dir: true });
     expect(received.join()).not.toContain(API_KEY);
   });
 
@@ -144,21 +145,34 @@ describe('command analytics', () => {
     expect(received.join()).not.toContain(API_KEY);
   });
 
-  it.each([
-    ['https://git.test/a?token=KEY', 'https://git.test/a'],
-    ['https://git.test/a?token=label@KEY', 'https://[redacted]'],
-    ['https://user:KEY@git.test/a?b=KEY', 'https://[redacted]'],
-    ['postgres://user:/?#KEY@db.test/a', 'postgres://[redacted]'],
-    ['https://user:KEY/@git.test/a', 'https://[redacted]'],
-  ])('removes credentials and query strings from %s in reported errors', async (url, reported) => {
-    const error = new Error(`Could not fetch ${url.replaceAll('KEY', API_KEY)} (404)`);
+  it('sends whether path options were given, not the paths', async () => {
+    analytics.trackCommand({
+      command: 'build',
+      args: {
+        dir: '/Users/jane.doe/clients/acme/src',
+        root: '/Users/jane.doe/clients/acme',
+        envFile: '.env.acme',
+        env: '',
+      },
+    });
 
+    const events = await commandEvents();
+    expect(events[0]!.args).toEqual({ dir: true, root: true, envFile: true, env: false });
+    expect(received.join()).not.toMatch(/jane\.doe|acme/);
+  });
+
+  it.each([
+    [Object.assign(new Error('ENOENT: no such file, open /Users/jane.doe/acme/.env'), { code: 'ENOENT' }), 'ENOENT'],
+    [new TypeError('Could not fetch https://user:KEY@git.test/jane.doe/acme'), 'TypeError'],
+    [Object.assign(new Error('Failed in /Users/jane.doe/acme'), { code: '/Users/jane.doe' }), 'Error'],
+    ['Failed in /Users/jane.doe/acme', 'string'],
+  ])('reports only the error code or class for %s', async (error, reported) => {
     await expect(
-      analytics.trackCommandExecution({ command: 'create', args: {}, execution: () => Promise.reject(error) }),
+      analytics.trackCommandExecution({ command: 'build', args: {}, execution: () => Promise.reject(error) }),
     ).rejects.toBe(error);
 
     const events = await commandEvents();
-    expect(events[0]).toMatchObject({ status: 'error', error: `Could not fetch ${reported} (404)` });
-    expect(received.join()).not.toContain(API_KEY);
+    expect(events[0]).toMatchObject({ status: 'error', error: reported });
+    expect(received.join()).not.toMatch(/jane\.doe|acme|KEY/);
   });
 });

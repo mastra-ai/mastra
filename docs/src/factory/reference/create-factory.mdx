@@ -160,7 +160,7 @@ These variables configure the CLI process, rather than the generated Factory Ser
     {
       name: 'MASTRA_TELEMETRY_DISABLED',
       type: 'string',
-      description: 'Set to 1, true, or yes to disable CLI telemetry. Values are case-insensitive.',
+      description: 'Set to 1, true, or yes to disable telemetry. DO_NOT_TRACK also works.',
       isOptional: true,
     },
   ]}
@@ -168,10 +168,10 @@ These variables configure the CLI process, rather than the generated Factory Ser
 
 ## Telemetry
 
-The CLI collects usage information, including the package manager and whether platform provisioning succeeds. Command telemetry records the template choice, `--no-platform`, region, version tag, and whether you supplied an organization. Sensitive argument values are redacted from failure telemetry.
-
-To opt out:
+`create-factory` sends anonymous usage telemetry, such as the package manager and whether platform provisioning succeeds. Opt out with `MASTRA_TELEMETRY_DISABLED=1` or `DO_NOT_TRACK=1`:
 
 ```bash npm2yarn
 MASTRA_TELEMETRY_DISABLED=1 npx create-factory@latest my-mastra-factory --no-platform
 ```
+
+See [Telemetry: what Mastra tracks and why](https://mastra.ai/docs/telemetry) for what's sent.

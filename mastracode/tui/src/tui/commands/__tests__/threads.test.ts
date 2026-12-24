@@ -241,7 +241,6 @@ describe('handleThreadsCommand thread listing', () => {
 
     expect(trackInteractivePrompt).toHaveBeenCalledWith('thread_lock_prompt', {
       threadId: 'thread-locked',
-      resourceId: 'resource-1',
       mode: 'build',
     });
   });

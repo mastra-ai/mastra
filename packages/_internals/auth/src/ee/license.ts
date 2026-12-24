@@ -17,7 +17,7 @@
  * supported legacy alias.
  */
 
-import { hashTelemetryValue } from './telemetry';
+import { createHash } from 'node:crypto';
 
 interface IMastraLogger {
   warn(message: string): void;
@@ -461,7 +461,7 @@ export function getLicenseInfo(): LicenseInfo | null {
 export function getSafeLicenseSummary(): SafeLicenseSummary {
   const key = getLicenseKey();
   const info = validateLicense(key);
-  const licenseHash = key ? hashTelemetryValue(key) : undefined;
+  const licenseHash = key ? createHash('sha256').update(key).digest('hex') : undefined;
 
   return {
     valid: info.valid,

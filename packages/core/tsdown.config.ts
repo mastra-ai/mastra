@@ -82,6 +82,8 @@ const browserSafeEntries = [
   'llm/reasoning/index.cjs',
   'memory/om-events/index.js',
   'memory/om-events/index.cjs',
+  'telemetry/opt-out.js',
+  'telemetry/opt-out.cjs',
 ];
 
 function findBrowserUnsafeImports(distDir: string, entry: string): string[] {
@@ -114,6 +116,7 @@ export default defineConfig({
     'src/utils.ts',
     '!src/action/index.ts',
     'src/*/index.ts',
+    'src/telemetry/opt-out.ts',
     'src/observability/context-storage.ts',
     'src/tools/is-vercel-tool.ts',
     'src/workflows/constants.ts',

@@ -7,7 +7,7 @@
 import type { ActorSignal, FGACheckContext, IFGAProvider } from './interfaces/fga';
 import type { MastraFGAPermissionInput } from './interfaces/permissions.generated';
 import { getSafeLicenseSummary } from './license';
-import { captureEEEvent, getEETelemetryFallbackDistinctId } from './telemetry';
+import { captureEEEvent } from './telemetry';
 
 export type { ActorSignal };
 
@@ -136,7 +136,7 @@ export async function requireFGA(options: RequireFGAOptions): Promise<void> {
     }
 
     try {
-      captureEEEvent('ee_feature_used', license.anonymousId || getEETelemetryFallbackDistinctId(), {
+      captureEEEvent('ee_feature_used', {
         feature: 'fga',
         actor_kind: 'system',
         actor_authorized_by: providerEnforced ? 'provider' : 'bypass',
@@ -166,7 +166,7 @@ export async function requireFGA(options: RequireFGAOptions): Promise<void> {
   );
 
   try {
-    captureEEEvent('ee_feature_used', user?.id || license.anonymousId || getEETelemetryFallbackDistinctId(), {
+    captureEEEvent('ee_feature_used', {
       feature: 'fga',
       actor_kind: 'user',
       resource_type: resource.type,

@@ -1,7 +1,7 @@
 import type { Mastra } from '../mastra';
 import type { MetricEvent, ObservabilityExporter } from '../observability';
 import { getServerTelemetryContext } from './context';
-import { captureTelemetryEventImmediate, isTelemetryEnabled } from './posthog';
+import { captureProductEventImmediate, isTelemetryEnabled } from './posthog';
 
 const INPUT_TOKENS_METRIC = 'mastra_model_total_input_tokens';
 const OUTPUT_TOKENS_METRIC = 'mastra_model_total_output_tokens';
@@ -116,10 +116,10 @@ class ModelUsageMeter implements ObservabilityExporter {
 
 async function sendReport(rows: ModelUsage[], windowStart: Date, windowEnd: Date, reason: ReportReason): Promise<void> {
   try {
-    const { projectId, projectId2, distinctId, command, nodeEnv } = await getServerTelemetryContext();
+    const { projectId, projectId2, command, nodeEnv } = getServerTelemetryContext();
     await Promise.all(
       rows.map(row =>
-        captureTelemetryEventImmediate(MODEL_USAGE_TELEMETRY_EVENT, distinctId, {
+        captureProductEventImmediate(MODEL_USAGE_TELEMETRY_EVENT, {
           provider: row.provider,
           model: row.model,
           input_tokens: row.inputTokens,

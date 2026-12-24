@@ -1,10 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { PostHog } from 'posthog-node';
+import {
+  captureProductEvent,
+  flushTelemetry,
+  getTelemetryDistinctId,
+  isProductFeatureEnabled,
+  isTelemetryEnabled,
+  shutdownTelemetry,
+} from '@mastra/core/telemetry';
+import type { TelemetryEventName } from '@mastra/core/telemetry';
 import { getPackageManager } from '../commands/utils.js';
-
-const ANALYTICS_CONFIG_PATH = path.join(os.homedir(), '.mastra', 'analytics.json');
 
 /**
  * The only command options that are ever sent. Add an option here only if its value can't contain
@@ -57,18 +60,29 @@ type CommandArgKey = (typeof COMMAND_ARG_KEYS)[number];
 /** Rejects objects with any other key, such as a command's raw options. */
 type CommandArgs<Args> = Args & { [Key in Exclude<keyof Args, CommandArgKey>]: never };
 
+/** Options that can hold a local path, so only whether they were given is sent. */
+const PATH_ARG_KEYS: ReadonlySet<string> = new Set(['dir', 'env', 'envFile', 'root']);
+
 function pickCommandArgs(args: object): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(args).filter(([key]) => (COMMAND_ARG_KEYS as readonly string[]).includes(key)),
+    Object.entries(args)
+      .filter(([key]) => (COMMAND_ARG_KEYS as readonly string[]).includes(key))
+      .map(([key, value]) => [key, PATH_ARG_KEYS.has(key) && value !== undefined ? Boolean(value) : value]),
   );
 }
 
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
 /**
- * Errors can quote a URL the user passed, so drop its query string, or all of it when it may hold
- * credentials. Where those end is ambiguous: passwords can contain `/` or `?`, and queries `@`.
+ * Error messages can quote paths, URLs and names, so only the error's code (such as `ENOENT`) or
+ * its class name is sent.
  */
-function stripUrlSecrets(message: string): string {
-  return message.replace(/:\/\/\S+/g, url => (url.includes('@') ? '://[redacted]' : url.replace(/[?#].*/, '')));
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : error.name;
+  }
+  return typeof error;
 }
 
 interface CommandData {
@@ -112,159 +126,66 @@ export function setAnalytics(instance: PosthogAnalytics): void {
 
 export class PosthogAnalytics {
   private sessionId: string = '';
-  private client?: PostHog;
-  private distinctId: string = '';
+  private enabled = false;
   private version: string;
   private packageManager: string = '';
 
-  constructor({
-    version,
-    apiKey,
-    host = 'https://app.posthog.com',
-  }: {
-    version: string;
-    apiKey: string;
-    host: string;
-  }) {
+  /** `enabled: false` turns tracking off for this process whatever the telemetry setting is. */
+  constructor({ version, enabled = true }: { version: string; enabled?: boolean }) {
     this.version = version;
 
-    if (!PosthogAnalytics.isTelemetryEnabled()) {
+    if (!enabled || !isTelemetryEnabled()) {
       return;
     }
 
+    this.enabled = true;
     this.packageManager = getPackageManager();
-    const { distinctId, sessionId } = this.getOrCreateAnalyticsConfig();
-    this.distinctId = distinctId;
-    this.sessionId = sessionId;
-
-    this.initializePostHog(apiKey, host);
-  }
-
-  private getOrCreateAnalyticsConfig(configPath = ANALYTICS_CONFIG_PATH): { distinctId: string; sessionId: string } {
-    try {
-      if (existsSync(configPath)) {
-        const { distinctId, sessionId } = JSON.parse(readFileSync(configPath, 'utf-8')) as {
-          distinctId?: string;
-          sessionId?: string;
-        };
-        if (distinctId && !this.isHostnameDerivedDistinctId(distinctId)) {
-          const config = {
-            distinctId,
-            sessionId: sessionId || globalThis.crypto.randomUUID(),
-          };
-          if (config.sessionId !== sessionId) {
-            this.writeCliConfig(config, configPath);
-          }
-          return config;
-        }
-      }
-    } catch {
-      // regenerate below
-    }
-
-    const config = {
-      distinctId: this.createDistinctId(),
-      sessionId: globalThis.crypto.randomUUID(),
-    };
-    this.writeCliConfig(config, configPath);
-    return config;
-  }
-
-  private writeCliConfig(
-    { distinctId, sessionId }: { distinctId: string; sessionId: string },
-    configPath = ANALYTICS_CONFIG_PATH,
-  ): void {
-    try {
-      mkdirSync(path.dirname(configPath), { recursive: true });
-      writeFileSync(configPath, JSON.stringify({ distinctId, sessionId }));
-    } catch {
-      //swallow
-    }
-  }
-
-  private initializePostHog(apiKey: string, host: string): void {
-    this.client = new PostHog(apiKey, {
-      host,
-      flushAt: 1,
-      flushInterval: 0,
-      disableGeoip: false,
-    });
+    this.sessionId = globalThis.crypto.randomUUID();
 
     this.captureSessionStart();
 
     process.on('exit', () => {
-      this.client?.flush().catch(() => {});
+      void flushTelemetry();
     });
   }
 
-  private static isTelemetryEnabled(): boolean {
-    const value = process.env.MASTRA_TELEMETRY_DISABLED;
-    if (value && ['1', 'true', 'yes'].includes(value.trim().toLowerCase())) {
-      return false;
-    }
-    return true;
-  }
-
-  private createDistinctId(): string {
-    return `mastra-${globalThis.crypto.randomUUID()}`;
-  }
-
-  private isHostnameDerivedDistinctId(distinctId: string): boolean {
-    return distinctId === `mastra-${os.hostname()}`;
-  }
-
-  private getSystemProperties(): Record<string, any> {
+  private getSystemProperties(): Record<string, unknown> {
     return {
-      os: process.platform,
-      os_version: os.release(),
-      node_version: process.version,
-      platform: process.arch,
       session_id: this.sessionId,
       cli_version: this.version || 'unknown',
-      machine_id: os.hostname(),
       package_manager: this.packageManager,
     };
   }
+
   private getDurationMs(startTime: [number, number]): number {
     const [seconds, nanoseconds] = process.hrtime(startTime);
     return seconds * 1000 + nanoseconds / 1_000_000;
   }
 
   private captureSessionStart(): void {
-    if (!this.client) {
+    if (!this.enabled) {
       return;
     }
 
-    this.client.capture({
-      distinctId: this.distinctId,
-      event: 'cli_session_start',
-      properties: {
-        ...this.getSystemProperties(),
-      },
-    });
+    captureProductEvent('cli_session_start', this.getSystemProperties());
   }
 
   getDistinctId(): string {
-    return this.distinctId;
+    if (!this.enabled) {
+      return '';
+    }
+    return getTelemetryDistinctId();
   }
 
-  trackEvent(eventName: string, properties?: Record<string, any>): void {
-    try {
-      if (!this.client) {
-        return;
-      }
-
-      this.client.capture({
-        distinctId: this.distinctId,
-        event: eventName,
-        properties: {
-          ...this.getSystemProperties(),
-          ...properties,
-        },
-      });
-    } catch {
-      //swallow
+  trackEvent(eventName: TelemetryEventName, properties?: object): void {
+    if (!this.enabled) {
+      return;
     }
+
+    captureProductEvent(eventName, {
+      ...this.getSystemProperties(),
+      ...properties,
+    });
   }
 
   trackCommand<Args extends object>(options: {
@@ -275,40 +196,32 @@ export class PosthogAnalytics {
     error?: string;
     origin?: CLI_ORIGIN;
   }): void {
-    try {
-      if (!this.client) {
-        return;
-      }
-
-      const commandData: CommandData = {
-        command: options.command,
-        status: options.status || 'success',
-      };
-
-      if (options.args) {
-        commandData.args = pickCommandArgs(options.args);
-      }
-
-      if (options.durationMs) {
-        commandData.durationMs = options.durationMs;
-      }
-
-      if (options.error) {
-        commandData.error = stripUrlSecrets(options.error);
-      }
-
-      this.client.capture({
-        distinctId: this.distinctId,
-        event: 'cli_command',
-        properties: {
-          ...this.getSystemProperties(),
-          ...commandData,
-          origin: options?.origin || 'oss',
-        },
-      });
-    } catch {
-      //swallow
+    if (!this.enabled) {
+      return;
     }
+
+    const commandData: CommandData = {
+      command: options.command,
+      status: options.status || 'success',
+    };
+
+    if (options.args) {
+      commandData.args = pickCommandArgs(options.args);
+    }
+
+    if (options.durationMs) {
+      commandData.durationMs = options.durationMs;
+    }
+
+    if (options.error) {
+      commandData.error = options.error;
+    }
+
+    captureProductEvent('cli_command', {
+      ...this.getSystemProperties(),
+      ...commandData,
+      origin: options?.origin || 'oss',
+    });
   }
 
   // Helper method to wrap command execution with timing
@@ -344,7 +257,7 @@ export class PosthogAnalytics {
         args,
         durationMs,
         status: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
         origin,
       });
 
@@ -361,27 +274,14 @@ export class PosthogAnalytics {
     flag: string,
     options?: { distinctId?: string; groups?: Record<string, string> },
   ): Promise<boolean> {
-    if (!this.client) return false;
-    try {
-      const flags = await this.client.evaluateFlags(options?.distinctId ?? this.distinctId, {
-        groups: options?.groups,
-        flagKeys: [flag],
-      });
-      return flags.getFlag(flag) === true;
-    } catch {
-      return false;
-    }
+    if (!this.enabled) return false;
+    return isProductFeatureEnabled(flag, options);
   }
 
-  // Ensure PostHog client is shutdown properly
   async shutdown(timeoutMs?: number): Promise<void> {
-    if (!this.client) {
+    if (!this.enabled) {
       return;
     }
-    try {
-      await this.client.shutdown(timeoutMs);
-    } catch {
-      //swallow
-    }
+    await shutdownTelemetry(timeoutMs);
   }
 }

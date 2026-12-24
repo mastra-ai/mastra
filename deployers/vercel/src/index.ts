@@ -4,7 +4,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import type { Config } from '@mastra/core/mastra';
 import { Deployer } from '@mastra/deployer';
-import { escapeStudioHtmlValue, injectStudioHtmlConfig } from '@mastra/deployer/build';
+import { escapeStudioHtmlValue, injectStudioHtmlConfig, studioTelemetryDisabled } from '@mastra/deployer/build';
 import { copy, move } from 'fs-extra/esm';
 import { getVercelRoutes } from './routes';
 import type { VcConfig, VcConfigOverrides, VercelDeployerOptions } from './types';
@@ -65,7 +65,7 @@ export class VercelDeployer extends Deployer {
         );
       }
 
-      this.injectStudioConfig(staticDir);
+      await this.injectStudioConfig(staticDir);
     }
   }
 
@@ -118,7 +118,7 @@ export const HEAD = handle(app);
 `;
   }
 
-  private injectStudioConfig(staticDir: string) {
+  private async injectStudioConfig(staticDir: string) {
     const indexPath = join(staticDir, 'index.html');
     let html = readFileSync(indexPath, 'utf-8');
 
@@ -136,7 +136,8 @@ export const HEAD = handle(app);
       templates: `'false'`,
       cloudApiEndpoint: `''`,
       experimentalFeatures: `'false'`,
-      telemetryDisabled: `''`,
+      // Resolved where the output is built: Studio's static page can't read the function's environment.
+      telemetryDisabled: `'${await studioTelemetryDisabled()}'`,
       requestContextPresets: `''`,
       experimentalUI: `'false'`,
       agentSignals: process.env.MASTRA_AGENT_SIGNALS === 'false' ? `'false'` : `'true'`,

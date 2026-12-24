@@ -24,6 +24,7 @@ import { registerMemoryCommand } from './commands/memory/memory.js';
 import { defineProjectRenameCommand } from './commands/project/rename.js';
 import { registerProjectsCommand } from './commands/projects/projects.js';
 import { registerSandboxesCommand } from './commands/sandboxes/sandboxes.js';
+import { registerTelemetryCommand } from './commands/telemetry/telemetry.js';
 
 import { configureTraceImportCommand } from './commands/traces/import/command.js';
 import { lazyAction, parseComponents, parseLlmProvider, parseMcp } from './commands/utils';
@@ -32,9 +33,9 @@ const mastraPkg = pkgJson as PackageJson;
 export const version = mastraPkg.version;
 
 export const analytics = new PosthogAnalytics({
-  apiKey: 'phc_SBLpZVAB6jmHOct9CABq3PF0Yn5FU3G2FgT4xUr2XrT',
-  host: 'https://us.posthog.com',
   version: version!,
+  // `mastra telemetry` changes the opt-out itself, so it never reports anything.
+  enabled: process.argv[2] !== 'telemetry',
 });
 
 setAnalytics(analytics);
@@ -98,6 +99,7 @@ registerSandboxesCommand(program);
 registerBrowsersCommand(program);
 registerGatewayCommand(program);
 registerDatasetsCommand(program);
+registerTelemetryCommand(program);
 
 const tracesCommand = program.command('traces').description('Manage observability traces');
 const traceImportCommand = tracesCommand.command('import');

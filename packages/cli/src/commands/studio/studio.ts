@@ -3,6 +3,7 @@ import http from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { isTelemetryEnabled } from '@mastra/core/telemetry';
 import { escapeStudioHtmlValue } from '@mastra/deployer/build';
 import { config } from 'dotenv';
 import handler from 'serve-handler';
@@ -124,9 +125,7 @@ export const createServer = (builtStudioPath: string, options: StudioOptions, re
     .replaceAll('%%MASTRA_TEMPLATES%%', templatesEnabled)
     .replaceAll('%%MASTRA_CLOUD_API_ENDPOINT%%', '')
     .replaceAll('%%MASTRA_HIDE_CLOUD_CTA%%', '')
-    .replaceAll('%%MASTRA_TELEMETRY_DISABLED%%', () =>
-      escapeStudioHtmlValue(process.env.MASTRA_TELEMETRY_DISABLED ?? ''),
-    )
+    .replaceAll('%%MASTRA_TELEMETRY_DISABLED%%', isTelemetryEnabled() ? '' : '1')
     .replaceAll('%%MASTRA_REQUEST_CONTEXT_PRESETS%%', () => escapeStudioHtmlValue(requestContextPresetsJson))
     .replaceAll('%%MASTRA_EXPERIMENTAL_UI%%', experimentalUI)
     .replaceAll('%%MASTRA_AGENT_SIGNALS%%', agentSignals)

@@ -15,7 +15,7 @@ import {
   getSafeLicenseSummary,
   warnIfDevEENeedsLicense,
 } from './license';
-import { captureEEEvent, getEETelemetryFallbackDistinctId } from './telemetry';
+import { captureEEEvent } from './telemetry';
 
 /**
  * Public capabilities response (no authentication required).
@@ -176,7 +176,7 @@ function captureLicenseCheck({
 
   try {
     const ip = getRequestIp(request);
-    captureEEEvent('ee_license_check', user?.id || license.anonymousId || getEETelemetryFallbackDistinctId(), {
+    captureEEEvent('ee_license_check', {
       license_valid: hasLicense,
       license_hash: license.licenseHash,
       is_dev_environment: isDev,
@@ -359,7 +359,7 @@ export async function buildCapabilities(
       const license = getSafeLicenseSummary();
       try {
         const ip = getRequestIp(request);
-        captureEEEvent('ee_feature_used', user.id || license.anonymousId || getEETelemetryFallbackDistinctId(), {
+        captureEEEvent('ee_feature_used', {
           feature: 'rbac',
           user_id: user.id,
           organization_membership_id: user.metadata?.['organizationMembershipId'],

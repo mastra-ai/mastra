@@ -285,7 +285,6 @@ export async function dispatchEvent(
         // The producer's thread id, not the session's: they only differ if the
         // call belongs to a detached thread, which the routing guard drops.
         threadId: event.threadId ?? state.session.thread.getId(),
-        resourceId: state.session.identity.getResourceId(),
       });
       handleToolApprovalRequired(ectx, event.toolCallId, event.toolName, event.args);
       break;
@@ -309,7 +308,6 @@ export async function dispatchEvent(
         trackInteractivePrompt(ectx, event.toolName, {
           toolName: event.toolName,
           threadId: state.session.thread.getId(),
-          resourceId: state.session.identity.getResourceId(),
         });
       }
       markGenerationStart(state, event.messageId, false);

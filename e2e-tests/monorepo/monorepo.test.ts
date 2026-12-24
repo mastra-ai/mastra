@@ -402,6 +402,9 @@ export const environmentRoute = registerApiRoute('/environment', {
             OPENAI_API_KEY: process.env.OPENAI_API_KEY,
             MASTRA_PORT: port.toString(),
             SHARED: 'shell',
+            // Studio must take its analytics opt-out from core, which honors DO_NOT_TRACK.
+            DO_NOT_TRACK: '1',
+            MASTRA_TELEMETRY_DISABLED: '',
           },
         });
 
@@ -522,6 +525,14 @@ export const environmentRoute = registerApiRoute('/environment', {
         expect(missing.status).toBe(404);
         expect(missing.headers.get('content-type') ?? '').not.toContain('text/html');
       }
+    });
+
+    it('turns off Studio browser analytics when DO_NOT_TRACK is set', async () => {
+      const shell = await fetch(`http://localhost:${port}/agents`);
+      expect(shell.status).toBe(200);
+      const html = await shell.text();
+      expect(html).toContain("window.MASTRA_TELEMETRY_DISABLED = '1'");
+      expect(html).not.toContain('%%MASTRA_TELEMETRY_DISABLED%%');
     });
 
     it('layers development dotenv files without overriding the shell environment', async () => {
