@@ -389,6 +389,27 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+it('keeps pages if clearing definitions fails', async () => {
+  const schemaName = `definitions_clear_${process.pid}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+    await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
