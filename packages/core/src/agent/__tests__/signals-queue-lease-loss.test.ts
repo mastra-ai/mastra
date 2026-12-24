@@ -5,6 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RequestContext } from '../../request-context';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import type { Agent } from '../agent';
@@ -89,6 +90,39 @@ describe('Agent signals: queueSignal across processes', () => {
     finish();
     await waitForCondition(() => stream.mock.calls.length > 0);
     expect(stream).toHaveBeenCalledTimes(1);
+  });
+
+  // The holder's own run options would give the sender's turn the request context of whoever started that run. (#32782)
+  it('runs a queued forward as its sender, not as the run it waited for', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const stream = vi.fn().mockRejectedValue(new Error('next turn started'));
+    const agent = { id: 'queue-sender-agent', stream } as unknown as Agent<any, any, any, any>;
+    const contextOf = (user: string) => new RequestContext([['user', user]]);
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => (finish = resolve));
+    pubsub.owners.set(key, 'owner-run');
+    new AgentThreadStreamRuntime().registerRun(
+      agent,
+      createFakeThreadRun('owner-run', finished),
+      { memory: { resource: resourceId, thread: threadId }, requestContext: contextOf('alice') } as any,
+      pubsub,
+    );
+    await pubsub.flush();
+
+    const queued = new AgentThreadStreamRuntime().queueSignal(
+      agent,
+      { type: 'user-message', contents: 'from bob' },
+      { resourceId, threadId, ifIdle: { streamOptions: { requestContext: contextOf('bob') } } },
+      pubsub,
+    );
+    await queued.accepted;
+    await pubsub.flush();
+    await nextTick();
+    expect(stream).not.toHaveBeenCalled();
+
+    finish();
+    await waitForCondition(() => stream.mock.calls.length > 0);
+    expect(stream.mock.calls[0]![1].requestContext.get('user')).toBe('bob');
   });
 
   it('leaves a queued forward the sender stored to the store instead of queueing it again', async () => {

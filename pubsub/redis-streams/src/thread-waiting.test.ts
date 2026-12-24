@@ -143,13 +143,13 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
       await d.opened('first');
       waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
       expect(await d.waitedOrWent('second')).toBe('waited');
-      const answered = waiter.next('done');
+      const [ended, answered] = [owner.next('done'), waiter.next('done')];
       if (how === 'fails') d.release('first');
       else owner.send({ cmd: 'abort', ...d.thread });
 
       const done = await answered;
       expect(done.error).toBeUndefined();
-      expect((await d.opened('second')).at - (await d.closed('first')).at).toBeLessThan(5_000);
+      expect((await d.opened('second')).at - (await ended).at).toBeLessThan(5_000);
     },
     180_000,
   );
@@ -175,7 +175,8 @@ describe.concurrent.each(TWO_ENGINES)('%s: a waiting turn runs as soon as the th
     const [winnerClose, loserOpen] = [await d.closed('second'), await d.opened('Q')];
     expect(loserOpen.replies).toContain(second.reply);
     expect(loserOpen.at).toBeGreaterThan(winnerClose.at);
-    expect(loserOpen.at - winnerClose.at).toBeLessThan(5_000);
+    // From the end of the turn, not of its model call: the turn still has its last steps to run after that.
+    expect(loserOpen.at - second.at).toBeLessThan(5_000);
   }, 180_000);
 });
 
@@ -226,8 +227,11 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn that fails before it starts', 
         expect(await one.ask({ cmd: 'cancel', ids: [id] }, 'cancelled')).toMatchObject({ ids: [id] });
       }
       expect((await two.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).error).toBeUndefined();
-      const asked = d.events('model-open').filter(call => call.asked.includes('queued: and then?'));
-      expect(asked).toHaveLength(then === 'cancelled' ? 0 : 1);
+      // That turn's end starts the message's own.
+      if (then !== 'cancelled') {
+        await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
+      }
+      expect(d.events('model-open', 'Q')).toHaveLength(then === 'cancelled' ? 0 : 1);
       expect(await d.pendingSignals()).toEqual([]);
     },
     180_000,

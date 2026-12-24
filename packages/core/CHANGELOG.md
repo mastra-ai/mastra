@@ -1,5 +1,62 @@
 # @mastra/core
 
+## 1.92.0-alpha.17
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43))
+
+- Added `processorId` to the AgentController `error` event. When `finishReason` is `'tripwire'`, it names the processor that stopped the run. ([#34432](https://github.com/mastra-ai/mastra/pull/34432))
+
+  ```ts
+  session.subscribe(event => {
+    if (event.type === 'error' && event.finishReason === 'tripwire') {
+      console.log(`Stopped by ${event.processorId}`);
+    }
+  });
+  ```
+
+- Fixed messages that arrive on a memory thread while a reply is being finished. ([#34385](https://github.com/mastra-ai/mastra/pull/34385))
+
+  - A `stream()` or `generate()` call that arrives while the previous reply is being saved now waits for it. Before, it started at once and the model didn't see that reply.
+  - A message sent while `structuredOutput` with `useAgent: true` is making the object is now answered and saved. Before, it was reported as delivered and then lost.
+
+## 1.92.0-alpha.16
+
+### Minor Changes
+
+- Added `runOnPublicRoutes` to server middleware entries. Middleware skips routes declared with `requiresAuth: false` by default, so logging, rate limits and IP checks never saw those requests. Set the option to run a middleware there too ([#33476](https://github.com/mastra-ai/mastra/issues/33476)). ([#34401](https://github.com/mastra-ai/mastra/pull/34401))
+
+  ```ts
+  new Mastra({
+    server: {
+      middleware: [{ path: '*', runOnPublicRoutes: true, handler: rateLimit }],
+    },
+  });
+  ```
+
+  This includes built-in public routes such as Studio sign-in, so a middleware that rejects unauthenticated requests should use a narrower `path`.
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225))
+
+- Fixed channel approval cards for sub-agents. When a sub-agent asked for a second approval, a late or repeated click on an earlier card could approve the second tool. The default cards now ignore a click once the sub-agent is waiting on a different approval. ([#34411](https://github.com/mastra-ai/mastra/pull/34411))
+
+  Cards built by a custom `toolDisplay` function are not checked this way. Their approval events now include `delegatedToolCallId`, the sub-agent's own tool call, so you can tell the approvals apart.
+
+- Reduced the memory durable agents hold after a run finishes. The run's output and its last model step are now released right away instead of after `cleanupTimeoutMs`. Calling `observe()` on a finished run still replays it. ([#34409](https://github.com/mastra-ai/mastra/pull/34409))
+
+- Fixed a hang on the next turn after a signal was saved to a memory thread while another turn was running. ([#34369](https://github.com/mastra-ai/mastra/pull/34369))
+
+- Fixed AgentController lookups returning an inherited function for names like `toString`. `mastra.getAgentController()` and `getAgentControllerById()` now return `undefined` for keys that are not registered, so the HTTP routes respond with 404 instead of a 500 error. ([#34433](https://github.com/mastra-ai/mastra/pull/34433))
+
+- Fixed Knowledge importer runs failing after the importer added an optional property to a type it already declares in `propertySchemas`. The next run now saves the new definition, with or without a `revision`. Saved items and pages are checked when they are next written, so one record that doesn't fit no longer stops the run. ([#34418](https://github.com/mastra-ai/mastra/pull/34418))
+
+  An older version of the importer can still run afterwards. Optional properties it leaves out stay in the saved schema. A type saved as `sensitive` also stays sensitive. Other changes to an existing type, such as a new required property, still make the run fail before it imports anything.
+
+  Update every process that runs the importer to this version before you add a property. Older versions of `@mastra/core` refuse the saved schema.
+
 ## 1.92.0-alpha.15
 
 ### Minor Changes

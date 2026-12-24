@@ -378,6 +378,14 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pageStore.saveSchemaDefinition(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#pageStore.getSchemaDefinition(input);
+  }
+
   async lockEmbeddingSource() {
     // The storage transaction already serializes writers.
   }
@@ -395,6 +403,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       pageRecordsV1: true,
       supportsBatchedPageRecords: true,
       supportsPageRekey: true,
