@@ -270,7 +270,7 @@ describe.concurrent('default-auto: a server that dies mid-reply', () => {
 
 describe.concurrent('evented: a server that dies mid-reply', () => {
   /** `owner` runs a turn and is killed while its model call is open, after the turn's loop saved its checkpoint. */
-  const killedMidReply = async (d: Deployment, owner: Server) => {
+  const killedMidReply = async (d: Deployment, owner: Server, holdNextCall = false) => {
     d.hold('first');
     const { runId } = await owner.ask({ cmd: 'stream', text: 'name: my name is Arthur' }, 'started');
     await d.opened('first');
@@ -280,7 +280,8 @@ describe.concurrent('evented: a server that dies mid-reply', () => {
     expect(claim?.live).toBe(true);
     await owner.kill();
     // The owner's call took the hold when it opened. The release keeps any later call of that turn from waiting.
-    d.release('first');
+    if (holdNextCall) d.hold('first');
+    else d.release('first');
     return { runId: runId as string, generation: claim!.generation };
   };
 
@@ -349,6 +350,38 @@ describe.concurrent('evented: a server that dies mid-reply', () => {
     expect(countIn(stored, 'assistant', 'noted')).toBe(1);
     expect(countIn(stored, 'user', 'ask: what is my name?')).toBe(1);
   }, 180_000);
+
+  it.for([['is about to be recovered', true] as const, ['is recovered', false] as const])(
+    'with recovery on, a stop while that reply %s ends it, and the turn waiting for it runs',
+    async ([, early], ctx) => {
+      const d = await startDeployment(ctx, 'evented');
+      const auto = { RECOVERY_AUTO: '1' };
+      await killedMidReply(d, await d.server('owner', auto), true);
+      const survivor = await d.server('survivor', auto);
+      if (early) d.hold('recovery-claim');
+
+      const waited = survivor.next('done', 60_000);
+      survivor.send({ cmd: 'stream', text: 'ask: what is my name?' });
+      const recovering = () =>
+        early
+          ? survivor.all('recovery-claim-held').length > 0
+          : d.events('model-open', 'first').some(call => call.server === 'survivor');
+      await until(recovering, 'the recovery', 60_000);
+      const stopped = survivor.ask({ cmd: 'abort', ...d.thread }, 'abort');
+      await until(() => survivor.all('aborting')[0], 'the stop to arrive');
+      if (early) d.release('recovery-claim');
+      expect(await stopped).toMatchObject({ aborted: true });
+
+      const done = await waited;
+      expect(done.error).toBeUndefined();
+      expect(done.reply).toMatch(/^name-known:/);
+      // A stop that lands before the reply is recovered can end it before it calls the model again.
+      const recovered = d.events('model-close', 'first');
+      expect(recovered.every(call => call.aborted)).toBe(true);
+      if (!early) expect(recovered.map(call => call.server)).toEqual(['survivor']);
+    },
+    180_000,
+  );
 
   // Turns started together on two servers both find the dead holder: one takes the thread over, the other waits for
   // that one and answers after it.

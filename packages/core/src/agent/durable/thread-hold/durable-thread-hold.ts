@@ -146,6 +146,9 @@ export class DurableThreadHold implements ThreadHold {
       mastra,
       agentId: agent.id,
       recoversCrashedHolders,
+      // Lasts as long as the recovered reply, so a stop meanwhile is meant for that reply.
+      recoverHolder: (holderRunId, agentId) =>
+        runtime.whileAwaiting(thread, runId, holderRunId, run.recoverHolder(holderRunId, agentId)),
       waitForHolder: (holderRunId, holderIsLive) => {
         const { abortSignal } = run;
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };

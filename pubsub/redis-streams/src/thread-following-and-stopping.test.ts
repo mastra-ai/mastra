@@ -182,8 +182,8 @@ describe.concurrent.each(TWO_ENGINES)('%s: a client on another server', engine =
     waiter.send({ cmd: 'stream', text: 'ask: what is my name?' });
     await until(() => waiter.all('holder-read-held')[0], 'the refused turn to read the holder');
     const stopped = waiter.ask({ cmd: 'abort', ...d.thread }, 'abort');
-    // Answered once the turn knows that it waits. Without that, the stop has ended the refused turn by now.
-    await new Promise(resolve => setTimeout(resolve, 500));
+    // The stop is made in the same tick, so it lands before the refused turn knows whether it waits.
+    await until(() => waiter.all('aborting')[0], 'the stop to arrive');
     d.release('holder-read');
 
     expect(await stopped).toMatchObject({ aborted: true });

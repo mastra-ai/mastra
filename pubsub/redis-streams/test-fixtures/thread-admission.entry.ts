@@ -657,6 +657,7 @@ workflowsStore.claimRunOwnership = async args => {
     emit('recovery-claim-failed', { runId: args.runId });
     throw Object.assign(new Error('the claim failed'), { code: env.RECOVERY_CLAIM_ERROR });
   }
+  if (!args.force && args.expectedGeneration) await heldOnce('recovery-claim', 'recovery-claim-held', args.runId);
   return claimRun(args);
 };
 
@@ -772,6 +773,7 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
       emit('abort', { aborted: followed!.abort() });
       return;
     }
+    emit('aborting');
     emit('abort', {
       aborted: await agent.__abortThreadStreamAcrossProcesses({
         resourceId: cmd.resourceId,
