@@ -140,8 +140,32 @@ export type KnowledgeImporterSequenceOp =
   /** Only on a positive signal from the source (deleted); never because an item was missing. */
   | { op: 'removeSequenceItem'; sequence: string; externalId: string };
 
+/** The first text of a page declared with `ctx.items.bodies.declare`. @experimental */
+export interface KnowledgeImportBodyFill {
+  /** From `ctx.items.bodies.list`. It names the page, and only this binding can use it. */
+  ticket: string;
+  /** As {@link KnowledgeImportItem.body}. An empty string means the source has no text. */
+  body: string;
+  links?: KnowledgeImportLink[];
+  /** As {@link KnowledgeImportItem.fingerprint}. */
+  fingerprint?: string;
+}
+
+/**
+ * A buffered `ctx.items.bodies` call. Only hosts whose run start advertises `capabilities.bodies`
+ * take these; any other refuses the whole flush.
+ * @experimental
+ */
+export type KnowledgeImporterBodyOp =
+  | { op: 'declareBody'; item: KnowledgeImportDeclaration }
+  | ({ op: 'fillBody' } & KnowledgeImportBodyFill);
+
 /** A buffered importer call, as sent in a flush. */
-export type KnowledgeImporterOp = KnowledgeImporterPageOp | KnowledgeImporterSequenceOp;
+export type KnowledgeImporterOp = KnowledgeImporterPageOp | KnowledgeImporterSequenceOp | KnowledgeImporterBodyOp;
+
+export function isKnowledgeImporterBodyOp(op: KnowledgeImporterOp): op is KnowledgeImporterBodyOp {
+  return op.op === 'declareBody' || op.op === 'fillBody';
+}
 
 export function isKnowledgeImporterSequenceOp(op: KnowledgeImporterOp): op is KnowledgeImporterSequenceOp {
   return op.op === 'sequenceItem' || op.op === 'removeSequenceItem';
@@ -180,6 +204,15 @@ export interface KnowledgeImportItemCounts {
   refused: number;
 }
 
+/** What a flush did with the text of pages saved before it. @experimental */
+export interface KnowledgeImportBodyCounts {
+  filled: number;
+  /** Pages left alone because someone saved their text first, each counted once. */
+  skippedEdited: number;
+  /** Fills whose page no longer waits: removed, replaced, or filled before. */
+  stale: number;
+}
+
 export interface KnowledgeImportCounts {
   created: number;
   updated: number;
@@ -192,6 +225,8 @@ export interface KnowledgeImportCounts {
   refused: number;
   /** Sequence items, present once a flush has sent any. */
   items?: KnowledgeImportItemCounts;
+  /** Text of pages saved before it, present once a flush filled or skipped any. @experimental */
+  bodies?: KnowledgeImportBodyCounts;
 }
 
 /** What a host applied for one flush. A replay of the same flush returns the stored receipt. */
