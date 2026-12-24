@@ -365,8 +365,9 @@ export function shareRepeatedSchemas(document: any): void {
     const visitedPaths = sharedPaths.map(([path, item]) => {
       const visited = Object.create(null);
       for (const [method, operation] of Object.entries<any>(item)) {
-        // A path also holds its `servers` list.
-        visited[method] = Array.isArray(operation) ? operation : mapOperationSchemas(operation, visit);
+        // A path also holds lists and text, such as `servers` and `summary`.
+        const isOperation = operation && typeof operation === 'object' && !Array.isArray(operation);
+        visited[method] = isOperation ? mapOperationSchemas(operation, visit) : operation;
       }
       return [path, visited] as const;
     });

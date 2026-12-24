@@ -153,11 +153,12 @@ describe('shared OpenAPI schemas (#33659)', () => {
     expect(responseSchemaOf(paths, '/orders/{id}').properties.billing.properties.city.type).toBe('string');
   });
 
-  it('keeps the servers of a path', () => {
+  it('keeps what a path holds besides its operations', () => {
     const document = documentOf([], [rawRoute('/orders', order())]);
-    document.paths['/orders'].servers = [{ url: '/' }];
+    const fields = { servers: [{ url: '/' }], summary: 'Orders', description: 'All orders' };
+    Object.assign(document.paths['/orders'], fields);
     shareRepeatedSchemas(document);
-    expect(document.paths['/orders'].servers).toEqual([{ url: '/' }]);
+    expect(document.paths['/orders']).toMatchObject(fields);
   });
 
   it('keeps schemas under an $id inline', () => {

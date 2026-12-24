@@ -109,24 +109,23 @@ export function getMastraOpenAPIDoc(
     openApiSpec.paths = { ...openApiSpec.paths, ...customPaths };
   }
 
-  shareRepeatedSchemas(openApiSpec);
-
-  let paths = openApiSpec.paths || {};
-
   // Apply prefix transformation if configured
   const prefix = (server as any).prefix;
   if (prefix && prefix !== '/') {
-    const prefixedPaths: Record<string, any> = {};
-    for (const [path, pathItem] of Object.entries(paths)) {
+    const prefixedPaths: Record<string, any> = Object.create(null);
+    for (const [path, pathItem] of Object.entries(openApiSpec.paths ?? {})) {
       // Combine prefix with path, ensuring no double slashes
       const prefixedPath = `${prefix}${path}`.replace(/\/+/g, '/');
       prefixedPaths[prefixedPath] = pathItem;
     }
-    paths = prefixedPaths;
+    openApiSpec.paths = prefixedPaths;
   }
 
+  // Last, so refs that name a final path are recognized.
+  shareRepeatedSchemas(openApiSpec);
+
   const result = {
-    paths,
+    paths: openApiSpec.paths ?? {},
     components: openApiSpec.components,
     info: openApiSpec.info,
   };
