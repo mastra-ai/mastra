@@ -181,6 +181,29 @@ describe('shared OpenAPI schemas (#33659)', () => {
     expect(inline(ref, document.components.schemas).properties.shipping.properties.city.type).toBe('string');
   });
 
+  it('keeps the dialect of the schema a shared one was taken from', () => {
+    const draft07 = 'http://json-schema.org/draft-07/schema#';
+    const tuple = () => ({
+      type: 'array',
+      items: [{ type: 'string' }],
+      description: 'A pair of labels, written as a draft-07 tuple. '.repeat(5),
+    });
+    const draft07Pair = { $schema: draft07, type: 'object', properties: { first: tuple(), second: tuple() } };
+    const document = documentOf(
+      [],
+      [rawRoute('/pairs', draft07Pair), rawRoute('/a', tuple()), rawRoute('/b', tuple())],
+    );
+
+    const shared = responseSchemaOf(document.paths, '/pairs').properties.first;
+    expect(shared).toEqual(responseSchemaOf(document.paths, '/pairs').properties.second);
+    expect(inline(shared, document.components.schemas)).toEqual({ $schema: draft07, ...tuple() });
+    // The same body under the document's own dialect gets a component of its own.
+    const plain = responseSchemaOf(document.paths, '/a');
+    expect(plain).toEqual(responseSchemaOf(document.paths, '/b'));
+    expect(plain).not.toEqual(shared);
+    expect(inline(plain, document.components.schemas)).toEqual(tuple());
+  });
+
   describe('component names', () => {
     const post = (operationId: string, body: unknown) => ({
       post: {
