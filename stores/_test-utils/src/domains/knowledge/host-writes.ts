@@ -46,6 +46,86 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       };
     };
 
+    describe('text with a NUL character, on a store that cannot save it', () => {
+      const text = 'a\u0000b';
+      const provenance = { author: 'ana' };
+      const refused = (field: string) => ({ message: expect.stringMatching(new RegExp(`${field}.*NUL character`)) });
+
+      it.each(['name', 'description', 'body'])('refuses a new page and an edit with it in %s', async field => {
+        expect(store.getCapabilities().cannotSaveNulText).toBe(true);
+        await expect(knowledge.upsertPage({ ...faq, [field]: text })).rejects.toMatchObject(refused(field));
+
+        const { page, status } = await knowledge.upsertPage({ ...faq, description: 'before', body: 'before' });
+        expect(status).toBe('created');
+        await expect(knowledge.upsertPage({ ...faq, [field]: text })).rejects.toMatchObject(refused(field));
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+          version: 1,
+          name: faq.name,
+          description: 'before',
+          body: 'before',
+        });
+      });
+
+      it('refuses it in a key, for a new page and a move', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        const parentId = page.parentId!;
+        await expect(store.createPage({ parentId, key: text, name: 'Odd', provenance })).rejects.toMatchObject(
+          refused('key'),
+        );
+        await expect(
+          store.movePage({ id: page.id, expectedVersion: 1, parentId, key: text, provenance }),
+        ).rejects.toMatchObject(refused('key'));
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ key: 'faq', version: 1 });
+      });
+
+      it('refuses it in a note', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        await expect(
+          store.addNote({ pageId: page.id, text, stampScopeIds: [page.scopeId], mentions: [], provenance }),
+        ).rejects.toMatchObject(refused('text'));
+        expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toEqual([]);
+      });
+
+      it('refuses it in a new scope', async () => {
+        const scope = { address: 'org:odd', declaration: 'org:$orgId', name: 'Odd', provenance };
+        await expect(store.materializeScope({ ...scope, address: `org:${text}` })).rejects.toMatchObject(
+          refused('address'),
+        );
+        await expect(store.materializeScope({ ...scope, pages: [{ key: 'home', name: text }] })).rejects.toMatchObject(
+          refused('pages'),
+        );
+      });
+
+      it('refuses a batch that holds it, and writes none of it', async () => {
+        const { page } = await knowledge.upsertPage({ ...faq, body: 'before' });
+        const { scopeId } = page;
+        const update = { op: 'update' as const, id: page.id, scopeId, expectedVersion: 1, provenance };
+        const note = { op: 'add-note' as const, id: 'note-1', pageId: page.id, scopeId, mentions: [], provenance };
+        for (const [field, write] of [
+          ['body', { ...update, body: text }],
+          ['name', { ...update, name: text }],
+          ['text', { ...note, text, stampScopeIds: [scopeId] }],
+        ] as const) {
+          await expect(
+            store.applyPageWrites!({
+              writes: [{ ...note, id: 'note-0', text: 'fine', stampScopeIds: [scopeId] }, write],
+            }),
+          ).rejects.toMatchObject(refused(field));
+        }
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ body: 'before', version: 1 });
+        expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toEqual([]);
+      });
+
+      it.each(['title', 'body', 'externalId'])('names the field of a sequence item with it in %s', async field => {
+        const { page } = await knowledge.upsertPage(faq);
+        await store.sequences!.markSequence({ pageId: page.id });
+        const item = { externalId: 'one', occurredAt: new Date(), body: 'x', writtenBy: 'ana', resolvedSchema: null };
+        await expect(
+          store.sequences!.upsertItem({ sequenceId: page.id, ...item, [field]: text }),
+        ).rejects.toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field });
+      });
+    });
+
     it('fills the page it read, and refuses once someone else has written it', async () => {
       const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
 
