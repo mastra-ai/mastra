@@ -900,8 +900,8 @@ export class PlatformKnowledge extends Knowledge {
     const refuse = required.knowledge_page!.execute!;
     const allow = optional.knowledge_page!.execute!;
     own(page, 'execute', async (...args: Parameters<typeof allow>) => {
-      // A failed load fails the call itself, with its own error.
-      await this.resolveScopeDeclarations().catch(() => {});
+      // A failed load must fail the call: without the setting, an edit could skip the check.
+      await this.resolveScopeDeclarations();
       return (remote.requireExpectedVersion ? refuse : allow)(...args);
     });
     return tools;
