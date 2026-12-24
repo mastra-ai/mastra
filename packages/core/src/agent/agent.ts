@@ -11080,6 +11080,19 @@ export class Agent<
     const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
     if (parked) return { stopped: true, pending: this.#stopParkedThread(parked, options) };
 
+    // The run here found the thread taken. Whether it waits, and so isn't the one to stop, is known in a moment.
+    const known =
+      options.localOnly || options.expectedRunId
+        ? undefined
+        : agentThreadStreamRuntime.untilRunToStopIsKnown(options, pubsub);
+    if (known) {
+      const pending = known.then(() => {
+        const { stopped, pending } = this.#stopThread(options);
+        return pending ?? stopped;
+      });
+      return { stopped: true, pending };
+    }
+
     // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
     const expectedRunId = options.expectedRunId ?? agentThreadStreamRuntime.awaitedRunOn(options, pubsub);
     const stopped = this.#abortThreadStreamLocally(options);

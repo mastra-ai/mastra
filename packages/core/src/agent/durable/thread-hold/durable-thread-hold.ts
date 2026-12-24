@@ -161,7 +161,7 @@ export class DurableThreadHold implements ThreadHold {
 
     return {
       hold: this,
-      enter: () => turn.take(),
+      enter: () => runtime.whileEntering(thread, runId, onRefused => turn.take(onRefused)),
       leave: async () => {
         if (!turn.holdsThread) return;
         // Nothing was consumed, so a stored message this run took waits again.

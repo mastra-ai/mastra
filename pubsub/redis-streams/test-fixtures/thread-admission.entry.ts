@@ -48,6 +48,8 @@
  * memory is a function of the request context that throws unless the context names the `tenant` and that agent, as
  * every command and HTTP request to it does. With AUTO_RESUME, the agents' default options
  * set `autoResumeSuspendedTools`. With NEST_READONLY, the turn the `nest` tool starts has `readOnly` memory.
+ * With HOLD_HOLDER_READ, while `hold-holder-read` exists, the first read of a run's claim after a turn was refused the
+ * thread is reported as holder-read-held and waits for `release-holder-read`.
  * With WORKFLOWS_IN_MEMORY, only the agents' memory is in Postgres: Mastra gets no `storage`, so each server keeps its
  * own workflows in memory.
  * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
@@ -608,6 +610,7 @@ for (const [method, name] of [
   };
 }
 const admit = memoryStore.tryAdmitSignalRun?.bind(memoryStore);
+let wasRefused = false;
 if (env.NOT_ADMITTED) {
   // Without it the agent is not admitted: its runs take the thread lease, as on a store without admission.
   Object.defineProperty(memoryStore, 'tryAdmitSignalRun', { value: undefined });
@@ -626,6 +629,7 @@ if (env.NOT_ADMITTED) {
     }
     if (env.HOLD_ADMIT) await heldOnce('admit', 'admitting', args[0]?.fence?.runId);
     const result = await admit(...args);
+    if (!result?.acquired) wasRefused = true;
     if (result?.inputGone) emit('input-gone', { runId: args[0]?.fence?.runId });
     else if (!result?.acquired)
       emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
@@ -638,6 +642,13 @@ if (env.NOT_ADMITTED) {
 
 // With RECOVERY_CLAIM_ERROR, the first claim of a run another server left behind fails, as when the database drops out.
 const workflowsStore = (await storage.getStore('workflows'))!;
+if (env.HOLD_HOLDER_READ) {
+  const readClaim = workflowsStore.getRunOwnership.bind(workflowsStore);
+  workflowsStore.getRunOwnership = async args => {
+    if (wasRefused) await heldOnce('holder-read', 'holder-read-held', args.runId);
+    return readClaim(args);
+  };
+}
 const claimRun = workflowsStore.claimRunOwnership.bind(workflowsStore);
 let failsRecoveryClaim = !!env.RECOVERY_CLAIM_ERROR;
 workflowsStore.claimRunOwnership = async args => {

@@ -64,12 +64,14 @@ export class ThreadTurn {
 
   /**
    * Resolves once the run holds the thread. An aborted run still gets a free thread, but never takes one over. Rejects
-   * when a run it waited for took its wake signal, sent again meanwhile.
+   * when a run it waited for took its wake signal, sent again meanwhile. Calls `onRefused` when another run has the
+   * thread, before it reads whether to wait for that run.
    */
-  async take(): Promise<void> {
+  async take(onRefused?: () => void): Promise<void> {
     const { abortSignal, mastra, agentId, fence } = this.options;
     let result = await this.#tryTake();
     this.holdsThread = result.acquired;
+    if (!result.acquired) onRefused?.();
 
     while (!result.acquired) {
       abortSignal?.throwIfAborted();
