@@ -13,7 +13,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
+import { hasKnowledgePageFills, KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -216,11 +216,14 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
   readonly #provisioned: { importerNodeColumns: boolean };
 
+  readonly #warn?: (message: string) => void;
   constructor(config: {
+    warn?: (message: string) => void;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean };
   }) {
+    this.#warn = config.warn;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
@@ -240,10 +243,35 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
 
   async init(): Promise<void> {
     await this.#transaction(async tx => {
-      const existing = await tx.execute(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${T.bindings}'`);
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      // An existing database gets this table only from an explicit upgrade.
-      if (existing.rows.length === 0) for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+      const existing = await tx.execute(
+        `SELECT 1 FROM sqlite_master WHERE name = '${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}' COLLATE NOCASE`,
+      );
+      if (existing.rows.length === 0) {
+        // A role can have row access without permission to create tables. Roll back the group, not the existing importer setup.
+        await tx.execute('SAVEPOINT page_fills');
+        try {
+          for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+        } catch (error) {
+          if (
+            !(
+              error instanceof Error &&
+              'code' in error &&
+              (error.code === 'SQLITE_AUTH' || error.code === 'SQLITE_READONLY')
+            )
+          )
+            throw error;
+          await tx.execute('ROLLBACK TO page_fills');
+          this.#warn?.(
+            `Page fills disabled: cannot create ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
+          );
+        }
+        await tx.execute('RELEASE page_fills');
+      } else if (!(await hasKnowledgePageFills(tx))) {
+        this.#warn?.(
+          `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} has a different layout. See KnowledgeLibSQL.getPageFillsExportDDL().`,
+        );
+      }
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
       for (const column of OPTIONAL_NODE_COLUMNS) {
@@ -262,7 +290,10 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`,
       args: [T.refusals, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE],
     });
-    return found.rows.map(row => String(row.name));
+    const names = found.rows.map(row => String(row.name));
+    return (await hasKnowledgePageFills(read))
+      ? names
+      : names.filter(name => name !== LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE);
   }
 
   async dangerouslyClearAll(): Promise<void> {

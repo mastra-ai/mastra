@@ -6,8 +6,6 @@ interface Executor {
 
 /**
  * Pages an importer saved before their text: one row per page, from the save until its text arrives.
- * Separate from the other importer tables because an existing database gets it only through
- * `KnowledgeLibSQL.migrateKnowledgePageFills()`, never because a store opened.
  */
 export const LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE = 'mastra_knowledge_importer_page_fills';
 const TABLE = LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE;
@@ -38,19 +36,26 @@ export interface PageFillsLayout {
 }
 
 export async function inspectKnowledgePageFills(db: Executor): Promise<PageFillsLayout> {
-  const columns = await db.execute(`SELECT name, pk FROM pragma_table_info('${TABLE}')`);
-  const indexes = await db.execute(`SELECT name, "unique" AS isUnique FROM pragma_index_list('${TABLE}')`);
-  const primaryKey = columns.rows.some(row => row.name === 'pageId' && Number(row.pk) === 1);
+  const { rows } = await db.execute(
+    `SELECT name, pk, upper(type)='TEXT' AND "notnull"=1 AS valid, NULL AS isUnique FROM pragma_table_info('${TABLE}')
+     UNION ALL SELECT name, NULL, NULL, "unique" FROM pragma_index_list('${TABLE}')`,
+  );
+  const columns = rows.filter(row => row.pk !== null);
+  const indexes = rows.filter(row => row.isUnique !== null);
+  const primaryKey = columns.some(row => row.name === 'pageId' && Number(row.pk) === 1);
   return {
-    exists: columns.rows.length > 0,
-    missingColumns: COLUMNS.filter(column => !columns.rows.some(row => row.name === column)),
+    exists: columns.length > 0,
+    missingColumns: COLUMNS.filter(column => !columns.some(row => row.name === column && Number(row.valid))),
     missingIndexes: [
       ...(primaryKey ? [] : ['primary key']),
       ...Object.entries(INDEXES)
-        .filter(
-          ([name, unique]) => !indexes.rows.some(row => row.name === name && Boolean(Number(row.isUnique)) === unique),
-        )
+        .filter(([name, unique]) => !indexes.some(row => row.name === name && Boolean(Number(row.isUnique)) === unique))
         .map(([name]) => name),
     ],
   };
+}
+
+export async function hasKnowledgePageFills(db: Executor): Promise<boolean> {
+  const layout = await inspectKnowledgePageFills(db);
+  return !layout.missingColumns.length && !layout.missingIndexes.length;
 }
