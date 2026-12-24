@@ -655,6 +655,27 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return { saved };
   }
 
+  /**
+   * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
+   * still leads to the definition it was first saved with after the schema changes. Later edits under
+   * the same revision are checked against the current definition. A definition already saved under the
+   * same name and fingerprint stays as it is.
+   *
+   * @experimental
+   */
+  saveSchemaDefinition?(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<void>;
+
+  /**
+   * The definition saved under a name and fingerprint, or null when there is none.
+   *
+   * @experimental
+   */
+  getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
+
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
   materializeScope(
