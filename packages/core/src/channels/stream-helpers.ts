@@ -25,6 +25,8 @@ export interface PendingApprovalRecord {
   argsSummary: string;
   startedAt: number;
   runId?: string;
+  /** The sub-agent's own tool call, when the approval came from one. */
+  delegatedToolCallId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
@@ -491,7 +493,8 @@ export function renderBuiltInToolEvent(event: ToolDisplayEvent, mode: 'cards' | 
   }
   // Approval: always cards (need Approve/Deny buttons). `useCards: false`
   // falls back to a plain "reply approve/deny" hint.
-  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true);
+  const delegatedToolCallId = event.kind === 'approval' ? event.delegatedToolCallId : undefined;
+  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true, delegatedToolCallId);
 }
 
 /**

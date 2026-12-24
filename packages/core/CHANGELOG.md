@@ -1,5 +1,79 @@
 # @mastra/core
 
+## 1.92.0-alpha.15
+
+### Minor Changes
+
+- Changed how Knowledge treats pages after you edit the property schema they use. Pages now stay editable, movable and restorable as long as their values fit the current schema, so you can add an optional property without creating a new schema. ([#34320](https://github.com/mastra-ai/mastra/pull/34320))
+
+  ```ts
+  new Knowledge({
+    storage,
+    scopes,
+    propertySchemas: {
+      tickets: {
+        strict: true,
+        revision: 'v1',
+        types: {
+          issue: {
+            propertiesSchema: {
+              type: 'object',
+              properties: { count: { type: 'number' }, note: { type: 'string' } }, // `note` is new
+              required: ['count'],
+            },
+          },
+        },
+      },
+    },
+  });
+  ```
+
+  A page whose values don't fit is refused until you replace its properties. Changing `revision` or `strict` still blocks changes to existing pages. Schemas that an importer declares keep their stricter registration rules.
+
+### Patch Changes
+
+- Knowledge importers now keep the note that holds a person's text when their page is left out of a source and then included again. Before, the importer's own earlier text replaced it. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Checking who edited the returning pages takes one query per save on PostgreSQL and LibSQL, through the new optional storage method `getPagesWrittenOnlyBy`. Storage adapters without it read each page's history instead.
+
+- Fixed stale models on `AgentController` sessions when several servers share storage. `getSession()` and `createSession()` now pick up a model switch made on another server. ([#34407](https://github.com/mastra-ai/mastra/pull/34407))
+
+  `setThreadModel()` also accepts `thinkingLevel` and `metadata`, so you can save a full model selection on a thread that has no live session:
+
+  ```ts
+  await controller.setThreadModel({
+    resourceId,
+    threadId,
+    modelId: 'openai/gpt-5.5',
+    thinkingLevel: 'high',
+    metadata: { source: 'settings' },
+  });
+  ```
+
+  Fixes [#33154](https://github.com/mastra-ai/mastra/issues/33154).
+
+- Fixed slow Knowledge re-embedding of long pages. A request now holds as many tokens as the embedding model says it accepts, instead of always stopping at 8,192. Models that state no limit keep the 8,192 limit. ([#34406](https://github.com/mastra-ai/mastra/pull/34406))
+
+  ```ts
+  const embedder = Object.assign(openai.embedding('text-embedding-3-small'), {
+    [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]: 300_000,
+  });
+  ```
+
+- Fixed agents processing the same signal twice when it was sent again after a delivery timeout. A thread's owner now recognises a signal its live run already has and returns that run's ID. With Observational Memory on, the repeat could stop the run with `Generated message persistence requires every input message ID to be present exactly once.` ([#34348](https://github.com/mastra-ai/mastra/pull/34348))
+
+  Durable agents that share PostgreSQL or LibSQL storage no longer answer a repeated signal twice when the woken run had to wait for another server's run.
+
+  A message with `messageId` and `sourcePeerId` attributes can also be sent again after its run failed during preparation. The retry now starts a new run instead of returning the first failure.
+
+- Fixed `ToolSearchProcessor` failing with `ToolNotFoundError` on evented agents when a tool call ran in a different worker process than the model step that made it. `search_tools`, `load_tool` and the tools they load now work across workers, with both `storage: 'context'` and `storage: 'in-memory'`. ([#34357](https://github.com/mastra-ai/mastra/pull/34357))
+
+- Fixed Knowledge imports that slowed down or timed out when pages have a type or properties. One such page made Core save its whole batch one item at a time. These pages are now saved in the same batched write as plain pages. The speedup needs both the updated `@mastra/core` and the updated store package; with only one of them, imports save as before. ([#34395](https://github.com/mastra-ai/mastra/pull/34395))
+
+- Fixed Knowledge importers treating their own pages as someone else's when a source was left out and then included again. The importer now takes back pages it created that nobody else has edited, so earlier text no longer returns when the source deletes the item. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Also fixed runs that failed every time an importer took over a page whose text was too long to keep in a note. Only that item is refused now, with reason `occupied`, and the rest of the run is saved.
+
 ## 1.92.0-alpha.14
 
 ### Minor Changes

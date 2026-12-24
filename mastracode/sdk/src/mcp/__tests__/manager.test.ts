@@ -1328,6 +1328,8 @@ describe('createMcpManager', () => {
       expect(options.clientMetadataUrl).toBe('https://code.mastra.ai/.well-known/oauth-client/mastracode.json');
       expect(options.clientMetadata.client_id).toBe('https://code.mastra.ai/.well-known/oauth-client/mastracode.json');
       expect(options.clientMetadata.client_name).toBe('Mastra Code');
+      // Dynamic registration must create a public client, not one with a secret.
+      expect(options.clientMetadata.token_endpoint_auth_method).toBe('none');
 
       // The provider is attached to the live server def so the client sees it
       const serverDef = (MockedMCPClient.mock.calls[0]![0]! as any).servers['api'];
