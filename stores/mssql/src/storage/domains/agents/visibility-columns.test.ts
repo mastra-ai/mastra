@@ -65,15 +65,32 @@ describe('AgentsMSSQL on a table created before visibility existed', () => {
     const store = db.openStore();
     await store.init();
     const agents = (await store.getStore('agents'))!;
+    for (const [id, visibility] of [
+      ['listed-public', 'public'],
+      ['listed-private', 'private'],
+    ] as const) {
+      await agents.create({
+        agent: {
+          id,
+          name: id,
+          instructions: 'Help.',
+          model: { provider: 'openai', name: 'gpt-5' },
+          authorId: 'lister',
+          visibility,
+        },
+      });
+    }
 
-    const listed = await agents.list({ visibility: 'public' });
-    expect(listed.agents.map(agent => agent.id).sort()).toEqual(['new-1', 'new-2']);
-    expect(listed.total).toBe(2);
+    const listed = await agents.list({ visibility: 'public', authorId: 'lister' });
+    expect(listed.agents.map(agent => agent.id)).toEqual(['listed-public']);
+    expect(listed.total).toBe(1);
   });
 
   it.each([2, 6])('lets %i servers start at once on a table without the columns', async servers => {
     const pool = await db.openStore().pool.connect();
-    await pool.request().query(`ALTER TABLE [dbo].[mastra_agents] DROP COLUMN [visibility], [favoriteCount]`);
+    await pool
+      .request()
+      .query(`ALTER TABLE [dbo].[mastra_agents] DROP COLUMN IF EXISTS [visibility], COLUMN IF EXISTS [favoriteCount]`);
     const domains = await Promise.all(
       Array.from({ length: servers }, async () => {
         const store = db.openStore();

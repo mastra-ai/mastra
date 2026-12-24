@@ -13,7 +13,12 @@ export async function createTestDatabase(prefix: string) {
   const options = { encrypt: true, trustServerCertificate: true };
   const database = `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const admin = await new sql.ConnectionPool({ ...SERVER, database: 'master', options }).connect();
-  await admin.request().query(`CREATE DATABASE [${database}]`);
+  try {
+    await admin.request().query(`CREATE DATABASE [${database}]`);
+  } catch (error) {
+    await admin.close();
+    throw error;
+  }
   const stores: MSSQLStore[] = [];
   return {
     /** A store with its own pool, not initialized yet. */
@@ -24,10 +29,13 @@ export async function createTestDatabase(prefix: string) {
     },
     async drop() {
       await Promise.all(stores.map(store => store.close().catch(() => {})));
-      await admin
-        .request()
-        .query(`ALTER DATABASE [${database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${database}]`);
-      await admin.close();
+      try {
+        await admin
+          .request()
+          .query(`ALTER DATABASE [${database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${database}]`);
+      } finally {
+        await admin.close();
+      }
     },
   };
 }
