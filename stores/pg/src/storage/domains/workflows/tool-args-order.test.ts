@@ -229,6 +229,63 @@ describe('tool call arguments in saved workflow runs', () => {
     expect(v2.value.output).toStrictEqual(output);
   });
 
+  describe.each([1, 2] as const)('reading whole runs from storage version %i', storageVersion => {
+    const save = async (output: unknown[]) => {
+      const runId = randomUUID();
+      if (storageVersion === 1) {
+        await workflows.persistWorkflowSnapshot({
+          workflowName,
+          runId,
+          snapshot: { ...snapshot(runId, { llm: step(output) }), value: { output } },
+        });
+      } else {
+        await workflows.writeWorkflowRunCheckpoint({
+          workflowName,
+          runId,
+          header: header(runId),
+          steps: { llm: step(output) },
+          state: { output },
+        });
+      }
+      return runId;
+    };
+    const reads = {
+      getWorkflowRunById: (runId: string) => workflows.getWorkflowRunById({ workflowName, runId }),
+      listWorkflowRuns: async (runId: string) =>
+        (await workflows.listWorkflowRuns({ workflowName })).runs.find(run => run.runId === runId),
+    };
+    const names = ['getWorkflowRunById', 'listWorkflowRuns'] as const;
+
+    it.each(names)("%s keeps a tool call's own field that looks like the saved key order", async name => {
+      const output = [
+        { ...call('a'), __argsKeys: { keys: null } },
+        { ...call('b'), __argsKeys: { keys: ['city', 'zip'] } },
+        { ...call('c'), __argsKeys: { keys: null, own: 'mine' } },
+        call('d', { toolCallId: 'inner', args: { b: 1, a: 2 }, __argsKeys: { keys: ['a', 'b'] } }),
+      ];
+      const { context, value } = (await reads[name](await save(output)))!.snapshot as any;
+      expect(context.llm.output).toStrictEqual(output);
+      expect(value.output).toStrictEqual(output);
+      expect(text(context.llm.output.map((c: any) => c.args))).toBe(text(output.map(c => c.args)));
+    });
+
+    it.each(names)('%s loads runs saved without the key order', async name => {
+      const runId = await save([call('a')]);
+      const [table, column, path] =
+        storageVersion === 1
+          ? ['mastra_workflow_snapshot', 'snapshot', '{context,llm,output,0,__argsKeys}']
+          : ['mastra_workflow_run_entries', 'payload', '{output,0,__argsKeys}'];
+      const { rowCount } = await store.db.query(
+        `UPDATE "${schemaName}".${table} SET ${column} = ${column} #- $2::text[]
+         WHERE run_id = $1 AND ${column} #> $2::text[] IS NOT NULL`,
+        [runId, path],
+      );
+      expect(rowCount).toBeGreaterThan(0);
+      const run = (await reads[name](runId))!.snapshot as any;
+      expect(run.context.llm.output).toStrictEqual([call('a')]);
+    });
+  });
+
   it('loads rows saved without the key order, and rows another version edited since', async () => {
     const table = `"${schemaName}".mastra_workflow_snapshot`;
     const save = async (calls: unknown[]) => {
