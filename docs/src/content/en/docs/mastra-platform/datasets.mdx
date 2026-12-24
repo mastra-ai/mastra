@@ -114,7 +114,7 @@ const { experimentId } = await dataset.createExperiment({
 for (const item of items) {
   const startedAt = new Date()
   const { text } = await agent.generate(String(item.input))
-  await dataset.submitExperimentResult({
+  const { scoreFailures } = await dataset.submitExperimentResult({
     experimentId,
     itemId: item.id,
     input: item.input,
@@ -124,6 +124,8 @@ for (const item of items) {
     completedAt: new Date(),
     scores: [{ scorerId: 'exact-match', score: text.trim() === item.groundTruth ? 1 : 0 }],
   })
+  if (scoreFailures.length > 0)
+    console.warn(`Scores not confirmed for item ${item.id}`, scoreFailures)
 }
 
 const experiment = await dataset.finalizeExperiment({ experimentId })
@@ -132,7 +134,7 @@ console.log(experiment.status, experiment.succeededCount, experiment.failedCount
 
 `createExperiment()` refuses `targetType`, `targetId`, and `scorers`. Record what ran in `metadata` or `provenance` instead. Send a failed item as a result with `error: { message }`. `finalizeExperiment()` marks the experiment `completed` and counts its successes and failures.
 
-Submitted scores go to the project's observability, so set up observability on the project first. Each result takes at most 50 scores, and `completedAt` is required with scores. Scores can take a few seconds to show up, so a comparison run right after `finalizeExperiment()` can miss the last ones.
+Submitted scores go to the project's observability, so set up observability on the project first. Each result takes at most 50 scores, and `completedAt` is required with scores. If the project saves a result but can't confirm its scores, `submitExperimentResult()` still resolves and lists them in `scoreFailures`. Some of them may have been stored. Scores can take a few seconds to show up, so a comparison run right after `finalizeExperiment()` can miss the last ones.
 
 To compare 2 to 10 experiments item by item, with the first as the baseline:
 
