@@ -48,7 +48,7 @@ export class KnowledgeSchemaRuntime {
   /** Store entries already warned about, by name and reason, so a bad entry warns once, not every read. */
   readonly #warned: Set<string>;
   /** Definitions the root store holds, or null when it has no storage for them; asked again after a short window. */
-  #definitions: { readAt: number; saved: Set<string> | null } = { readAt: -Infinity, saved: null };
+  #definitions = { readAt: -Infinity, saved: new Set<string>() };
 
   constructor(
     config: Record<string, KnowledgePropertySchema>,
@@ -178,19 +178,16 @@ export class KnowledgeSchemaRuntime {
     if (now < this.#definitions.readAt || now - this.#definitions.readAt >= KNOWLEDGE_STORE_SCHEMAS_TTL_MS) {
       this.#definitions = { readAt: now, saved: new Set() };
     }
-    const known = root ? this.#definitions : { readAt: now, saved: new Set<string>() };
-    if (!known.saved) return;
+    const saved = root ? this.#definitions.saved : new Set<string>();
     // Sorted, so two transactions saving the same definitions never wait for each other in a circle.
     for (const name of [...definitions.keys()].sort()) {
       const definition = definitions.get(name)!;
       const fingerprint = knowledgeSchemaFingerprint(definition);
       const key = `${name}\0${fingerprint}`;
-      if (known.saved.has(key)) continue;
-      if (!(await storage.saveSchemaDefinition({ name, fingerprint, definition }))) {
-        known.saved = null;
-        return;
-      }
-      known.saved.add(key);
+      if (saved.has(key)) continue;
+      // Not remembered when the database has no storage for them: it can be added at any moment.
+      if (!(await storage.saveSchemaDefinition({ name, fingerprint, definition }))) return;
+      saved.add(key);
     }
   }
 

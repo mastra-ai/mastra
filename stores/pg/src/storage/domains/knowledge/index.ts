@@ -197,10 +197,17 @@ export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
     return [
       ...pgKnowledgePagesDDL(schemaName),
-      pgKnowledgeSchemaDefinitionsDDL(schemaName),
       ...pgKnowledgeSequencesDDL(schemaName),
       pgKnowledgeStateInsert(schemaName),
     ].map(statement => `${statement};`);
+  }
+
+  /**
+   * The schema definitions table, which `createSchemaDefinitionStorage()` adds to an existing database.
+   * Not part of `getExportDDL()`: that lists what startup makes sure every database has.
+   */
+  static getSchemaDefinitionsExportDDL(schemaName?: string): string[] {
+    return [`${pgKnowledgeSchemaDefinitionsDDL(schemaName)};`];
   }
 
   readonly #raw: DbClient;
