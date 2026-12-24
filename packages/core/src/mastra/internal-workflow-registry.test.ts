@@ -68,6 +68,21 @@ describe('internal workflow registry', () => {
   });
 
   describe('run-scoped registration', () => {
+    it('keeps pairs apart when ids contain the delimiter', () => {
+      const m = makeMastra();
+      const wf = makeWorkflow('a:b');
+      m.__registerInternalWorkflow(wf, 'c');
+      const scope = m.__getRunScope('c');
+      expect(scope).toBeDefined();
+
+      expect(m.__hasInternalWorkflow('a', 'b:c')).toBe(false);
+      expect(m.__hasInternalWorkflow('a:b:c')).toBe(false);
+      m.__unregisterInternalWorkflow('a', 'b:c');
+
+      expect(m.__getInternalWorkflow('a:b', 'c')).toBe(wf);
+      expect(m.__getRunScope('c')).toBe(scope);
+    });
+
     it('registers and retrieves a workflow by id+runId', () => {
       const m = makeMastra();
       const wf = makeWorkflow('agentic-loop');

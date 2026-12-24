@@ -1038,6 +1038,11 @@ interface RecoveryPass {
 type RecoveryVerdict = { restart: true } | { restart: false; live: boolean; dueAt: number };
 
 /** Identifies a run across the workflows of one recovery pass. */
+/** Encodes both parts, so ids that contain ':' can't produce another pair's key. */
+function runScopedWorkflowKey(workflowId: string, runId: string): string {
+  return JSON.stringify([workflowId, runId]);
+}
+
 function recoveryRunKey(workflowName: string, runId: string): string {
   return JSON.stringify([workflowName, runId]);
 }
@@ -1354,6 +1359,8 @@ export class Mastra<
     [topic: string]: ((event: Event) => Promise<void> | void)[];
   } = {};
   #internalMastraWorkflows: Record<string, AnyWorkflow> = {};
+  // Run-scoped internal workflows, keyed by `runScopedWorkflowKey(id, runId)`.
+  #runScopedInternalWorkflows = new Map<string, AnyWorkflow>();
   // Unscoped internal workflow ids that every process registers identically
   // (e.g. the evented durable-agent loop), so any process's workers can run
   // them. The pubsub proxy never tags their events `localOnly`.
@@ -4351,7 +4358,7 @@ export class Mastra<
    * - Without `runId`: stored at the bare `${id}` slot. Used by single-instance
    *   internal workflows (background tasks, score-traces) that are looked up
    *   without a runId.
-   * - With `runId`: stored *only* at `${id}:${runId}`. Concurrent or nested
+   * - With `runId`: stored *only* under the (id, runId) pair. Concurrent or nested
    *   invocations that share a workflow id (e.g. a parent and a sub-agent both
    *   registering their `agentic-loop`) each get their own closure-bound
    *   instance keyed by run, and the bare `${id}` slot is never overwritten by
@@ -4370,9 +4377,9 @@ export class Mastra<
       logger: this.getLogger(),
     });
     if (runId) {
-      const key = `${workflow.id}:${runId}`;
-      const isNewRegistration = !this.#internalMastraWorkflows[key];
-      this.#internalMastraWorkflows[key] = workflow;
+      const key = runScopedWorkflowKey(workflow.id, runId);
+      const isNewRegistration = !this.#runScopedInternalWorkflows.has(key);
+      this.#runScopedInternalWorkflows.set(key, workflow);
       this.#runScopedWorkflowTimestamps.set(key, { lastActivityAt: Date.now(), runId });
       // Pair the registration with a runScope. Multiple workflows can share a
       // runId (parent + nested); we refcount so the scope outlives the first
@@ -4402,9 +4409,8 @@ export class Mastra<
    * count hits zero the scope is dropped along with every reference it held.
    */
   __unregisterInternalWorkflow(id: string, runId: string) {
-    const key = `${id}:${runId}`;
-    const wasRegistered = !!this.#internalMastraWorkflows[key];
-    delete this.#internalMastraWorkflows[key];
+    const key = runScopedWorkflowKey(id, runId);
+    const wasRegistered = this.#runScopedInternalWorkflows.delete(key);
     this.#runScopedWorkflowTimestamps.delete(key);
     if (wasRegistered) {
       this.#releaseRunScope(runId);
@@ -4515,8 +4521,8 @@ export class Mastra<
   __hasInternalWorkflow(id: string, runId?: string): boolean {
     if (runId) {
       // Only the exact run-scoped entry or the genuinely-unscoped slot — never
-      // another run's `${id}:${otherRunId}` registration.
-      if (this.#internalMastraWorkflows[`${id}:${runId}`]) {
+      // another run's registration.
+      if (this.#runScopedInternalWorkflows.has(runScopedWorkflowKey(id, runId))) {
         this.#touchRunScopedWorkflow(id, runId);
         return true;
       }
@@ -4536,7 +4542,7 @@ export class Mastra<
    */
   #isProcessLocalInternalWorkflow(id: string, runId: string, topic: string, guarded: boolean): boolean {
     if (!this.__hasInternalWorkflow(id, runId)) return false;
-    if (this.#internalMastraWorkflows[`${id}:${runId}`]) return true;
+    if (this.#runScopedInternalWorkflows.has(runScopedWorkflowKey(id, runId))) return true;
     if (!this.#distributedInternalWorkflowIds.has(id)) return true;
     return topic === 'workflows' && !guarded && this.__hasLocalWorkflowExecution();
   }
@@ -4544,12 +4550,12 @@ export class Mastra<
   /**
    * Mark a run-scoped registration as active so the lazy TTL sweep measures
    * idle time rather than total run duration. Only refreshes an entry that
-   * already exists at the exact `${id}:${runId}` key — resolving the bare
+   * already exists at the exact (id, runId) key — resolving the bare
    * unscoped `${id}` slot says nothing about a run's liveness, and this must
    * never create an entry.
    */
   #touchRunScopedWorkflow(id: string, runId: string) {
-    const entry = this.#runScopedWorkflowTimestamps.get(`${id}:${runId}`);
+    const entry = this.#runScopedWorkflowTimestamps.get(runScopedWorkflowKey(id, runId));
     if (entry) {
       entry.lastActivityAt = Date.now();
     }
@@ -4595,7 +4601,7 @@ export class Mastra<
   __getInternalWorkflow(id: string, runId?: string): AnyWorkflow {
     let workflow: AnyWorkflow | undefined;
     if (runId) {
-      workflow = this.#internalMastraWorkflows[`${id}:${runId}`];
+      workflow = this.#runScopedInternalWorkflows.get(runScopedWorkflowKey(id, runId));
       if (workflow) {
         this.#touchRunScopedWorkflow(id, runId);
       } else {
@@ -4658,7 +4664,7 @@ export class Mastra<
     const now = Date.now();
     for (const [key, entry] of this.#runScopedWorkflowTimestamps) {
       if (now - entry.lastActivityAt > Mastra.INTERNAL_WORKFLOW_TTL_MS) {
-        delete this.#internalMastraWorkflows[key];
+        this.#runScopedInternalWorkflows.delete(key);
         this.#runScopedWorkflowTimestamps.delete(key);
         // Release the matching scope using the runId we stored at registration
         // time — never parse it back out of the composite key, since callers
