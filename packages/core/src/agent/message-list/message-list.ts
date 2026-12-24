@@ -620,6 +620,7 @@ export class MessageList {
       providerOptions: signal.providerOptions,
       createdAt,
       acceptedAt,
+      queuedRunId: signal.queuedRunId,
     };
     const signalForTranscript =
       signal.type === 'state'

@@ -2926,6 +2926,8 @@ async function handleAgentMessageRoute({
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
       ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
       ...(ifActive ? { ifActive } : {}),
+      // Queued input never joins the run it names. It gets a turn of its own, which runs as this caller.
+      ...(methodName === 'sendMessage' ? {} : ifIdleWithContext),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
     rejectBlockedSignal(settled);

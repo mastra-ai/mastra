@@ -52,6 +52,7 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
+import type { KnowledgePropertySchema } from './schemas';
 import { checkKnowledgeSearchProperties } from './sequences';
 
 type Store = KnowledgePageStore;
@@ -111,6 +112,7 @@ export interface InMemoryKnowledgePageSnapshot {
   pins: Map<string, KnowledgePin>;
   activity: KnowledgePageActivityEvent[];
   bodyLinks: Map<string, KnowledgePageBodyLink[]>;
+  definitions: Map<string, KnowledgePropertySchema>;
 }
 
 /** How the page store tells the sequences a child page arrived, moved, was renamed, merged or deleted. */
@@ -136,6 +138,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #pins = new Map<string, KnowledgePin>();
   #activity: KnowledgePageActivityEvent[] = [];
   #bodyLinks = new Map<string, KnowledgePageBodyLink[]>();
+  /** By JSON of [name, fingerprint]. */
+  #definitions = new Map<string, KnowledgePropertySchema>();
   #clock = 0;
   /** Insertion counter behind each event's `position`; never reset, so a held position can't be reused. */
   #activitySeq = 0;
@@ -148,6 +152,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       pins: this.#pins,
       activity: this.#activity,
       bodyLinks: this.#bodyLinks,
+      definitions: this.#definitions,
     });
   }
 
@@ -159,6 +164,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#pins = copy.pins;
     this.#activity = copy.activity;
     this.#bodyLinks = copy.bodyLinks;
+    this.#definitions = copy.definitions;
     // A snapshot where any event lacks a position (taken before positions existed) gets every event
     // renumbered in stored order, past every position issued so far: a held position then rereads
     // events instead of skipping them, and the feed's order matches the stored order.
@@ -178,7 +184,21 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#notes.clear();
     this.#pins.clear();
     this.#bodyLinks.clear();
+    this.#definitions.clear();
     this.#activity = [];
+  }
+
+  async saveSchemaDefinition(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<void> {
+    const key = JSON.stringify([input.name, input.fingerprint]);
+    if (!this.#definitions.has(key)) this.#definitions.set(key, structuredClone(input.definition));
+  }
+
+  async getSchemaDefinition(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
+    return structuredClone(this.#definitions.get(JSON.stringify([input.name, input.fingerprint])) ?? null);
   }
 
   /** Strictly increasing timestamps keep newest-first orderings deterministic within one millisecond. */
@@ -1338,6 +1358,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const ascending = input.order === 'asc';
     if (ascending) {
       // Writes here are synchronous, so insertion order is commit order.
@@ -1351,10 +1374,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       );
       const items = matched.slice(0, size);
       const last = items[items.length - 1];
-      return {
-        events: items.map(clone),
-        ...(matched.length > size && last ? { nextCursor: last.position! } : {}),
-      };
+      if (matched.length > size && last) return { events: items.map(clone), nextCursor: last.position! };
+      const checked = this.#activity[this.#activity.length - 1];
+      const scannedTo =
+        input.until === undefined && checked && (after === undefined || Number(checked.position) > after)
+          ? checked.position!
+          : undefined;
+      return { events: items.map(clone), ...(scannedTo ? { scannedTo } : {}) };
     }
     const events = this.#activity
       .filter(
@@ -1369,11 +1395,23 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     };
   }
 
+  /** The page is `folderId` or under it, deleted pages included. */
+  #isUnder(page: KnowledgePage, folderId: string): boolean {
+    let at: KnowledgePage | undefined = page;
+    for (let depth = 0; at && depth <= EXTENDED_KNOWLEDGE_LIMITS.pageDepth; depth++) {
+      if (at.id === folderId) return true;
+      if (at.isScope) break;
+      at = at.parentId ? this.#pages.get(at.parentId) : undefined;
+    }
+    return false;
+  }
+
   #activityMatches(event: KnowledgePageActivityEvent, input: Parameters<Store['listPageActivity']>[0]): boolean {
     const page = this.#pages.get(event.pageId);
     if (!page || !this.#pageReadable(page, input.read)) return false;
     if (input.pageId !== undefined && event.pageId !== input.pageId) return false;
     if (input.scopeId !== undefined && page.scopeId !== input.scopeId) return false;
+    if (input.folderId !== undefined && !this.#isUnder(page, input.folderId)) return false;
     if (event.noteId !== undefined) {
       const note = this.#notes.get(event.noteId);
       if (!note || !this.#noteVisible(note, input.read)) return false;

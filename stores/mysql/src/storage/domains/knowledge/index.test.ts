@@ -3,6 +3,7 @@ import {
   createKnowledgeKeepApartTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
@@ -38,6 +39,27 @@ function afterSnapshot(count: number, resume: () => Promise<unknown>) {
     });
   }
 }
+
+it('keeps pages if clearing definitions fails', async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  const { scope } = await store.materializeScope({
+    address: 'docs:acme',
+    name: 'Acme',
+    declaration: 'docs:$id',
+    provenance: { author: 'host' },
+  });
+  const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+  await pool.query('DROP TABLE mastra_knowledge_schema_definitions');
+  try {
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    await store.init();
+  }
+});
+
+createKnowledgeSchemaDefinitionTests(createStore, () => pool.query('DROP TABLE mastra_knowledge_schema_definitions'));
 
 createKnowledgeTypedPageTests(
   async () => {
@@ -122,6 +144,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_schema_definitions',
         ]),
       );
     },

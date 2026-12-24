@@ -183,6 +183,7 @@ describe('KnowledgePageExplorer', () => {
       />,
     );
     const tree = screen.getByRole('tree', { name: 'Knowledge pages' });
+    fireEvent.click(within(tree).getByRole('button', { name: 'Expand Acme' }));
     const pinned = within(tree)
       .getAllByRole('treeitem')
       .filter(row => within(row).queryByLabelText('Pinned'));
@@ -201,7 +202,9 @@ describe('KnowledgePageExplorer', () => {
     it('opens the page selected in the tree', () => {
       renderWithProviders(<Host />);
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
-      fireEvent.click(within(screen.getByRole('tree', { name: 'Knowledge pages' })).getByText('Refunds'));
+      const tree = within(screen.getByRole('tree', { name: 'Knowledge pages' }));
+      fireEvent.click(tree.getByRole('button', { name: 'Expand Acme' }));
+      fireEvent.click(tree.getByText('Refunds'));
       const detail = screen.getByRole('region', { name: 'Selected page' });
       expect(within(detail).getByText('Refunds take 5 days')).toBeTruthy();
     });
