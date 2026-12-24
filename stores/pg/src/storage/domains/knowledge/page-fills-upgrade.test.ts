@@ -177,7 +177,13 @@ it('opens a database with other columns, and changes nothing in it', async () =>
   await pool.query(`ALTER TABLE "${schemaName}"."${TABLE}" DROP COLUMN body_hash`);
   const before = await layout();
   await expect(knowledge.verifyPageFills()).rejects.toThrow('body_hash');
-  await open();
+  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
+  try {
+    await knowledge.importers!.init();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('body_hash'));
+  } finally {
+    warn.mockRestore();
+  }
   expect(await layout()).toEqual(before);
 });
 
