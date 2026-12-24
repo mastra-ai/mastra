@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { TxClient } from '../../client';
 
 type Queryable = Pick<TxClient, 'one' | 'any'>;
@@ -61,11 +62,24 @@ export async function inspectPgKnowledgePageFills(db: Queryable, schemaName?: st
   };
 }
 
-/** Whether the connected role can use the table: exported SQL run by another role grants it nothing. */
+/**
+ * Whether the table is there with every column and the connected role can use it: exported SQL run by
+ * another role grants it nothing.
+ */
 export async function canUsePgKnowledgePageFills(db: Queryable, schemaName?: string): Promise<boolean> {
   const row = await db.one(
-    `SELECT bool_and(has_table_privilege($1, privilege)) AS allowed FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS privilege`,
-    [pgKnowledgePageFillsTable(schemaName)],
+    `SELECT (SELECT bool_and(has_table_privilege(to_regclass($1)::oid, privilege)) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS privilege)
+       AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = ANY ($2::text[]) AND NOT attisdropped) = cardinality($2::text[]) AS usable`,
+    [pgKnowledgePageFillsTable(schemaName), COLUMNS],
   );
-  return row.allowed;
+  return row.usable === true;
 }
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+export const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');
+
+export const PAGE_FILLS_UNAVAILABLE =
+  "This database can't save imported pages before their text. KnowledgePG.verifyPageFills() says what to run.";

@@ -237,7 +237,13 @@ export class KnowledgePG extends KnowledgeStorage {
     this.#build = config.knowledgeLinkIndexBuild;
     this.#autoMigrate = config.autoMigrateKnowledgeLinkIndexes;
     if (coreFeatures.has('knowledge-importers'))
-      this.#importers = new PgKnowledgeImporters({ client, schemaName, setupLockTimeoutMs: this.#setupLockTimeoutMs });
+      this.#importers = new PgKnowledgeImporters({
+        client,
+        schemaName,
+        setupLockTimeoutMs: this.#setupLockTimeoutMs,
+        // Outside a transaction view the page would be written on another connection.
+        updatePage: client instanceof TransactionDbClient ? input => this.#pages.updatePage(input) : undefined,
+      });
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
@@ -252,6 +258,7 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      fills: this.#importers,
       pagesPlaced: {
         table: tx => this.#sequences?.sequencesTable(tx) ?? Promise.resolve(null),
       },
@@ -479,6 +486,7 @@ export class KnowledgePG extends KnowledgeStorage {
             storageIsolationKey: this.getStorageIsolationKey(),
           });
           if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
+          if (this.#importers) view.#importers?.sharesTablesWith(this.#importers);
           view.#pages.pageDepth = this.#pages.pageDepth;
           transactionClients.set(view, tx);
           return operation(view);

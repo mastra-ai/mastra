@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
 
 interface Executor {
@@ -54,3 +55,18 @@ export async function inspectKnowledgePageFills(db: Executor): Promise<PageFills
     ],
   };
 }
+
+/** Whether the table is there with every column. */
+export async function hasKnowledgePageFills(db: Executor): Promise<boolean> {
+  const found = await db.execute(`SELECT name FROM pragma_table_info('${TABLE}')`);
+  return COLUMNS.every(column => found.rows.some(row => String(row.name) === column));
+}
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+export const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');
+
+export const PAGE_FILLS_UNAVAILABLE =
+  "This database can't save imported pages before their text. KnowledgeLibSQL.verifyPageFills() says what to run.";

@@ -121,10 +121,12 @@ describe('KnowledgePG batch writes', () => {
   });
 
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
+    // The first save looks for the page fills table; later ones know it is there.
+    await store.importers!.listPageFills!({ owner: 'core', bindingId: 'none' });
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));
-    // Insert, update, note pages and stamps locked, notes, stamps, mentions, link delete, link insert, activity.
-    expect(five).toBe(9);
+    // Insert, update, waiting pages whose text was saved, note pages and stamps locked, notes, stamps, mentions, link delete, link insert, activity.
+    expect(five).toBe(10);
     expect(twenty).toBe(five);
     const deepest = await store.getPageByPath({
       scopeId,
@@ -169,9 +171,9 @@ describe('KnowledgePG batch writes', () => {
       edit(d, 2),
       move(d, 3, 3),
     ];
-    // 9 as above, one statement per move, a second update round, and one updatedBy fix-up for the
+    // 10 as above, one statement per move, a second update round, and one updatedBy fix-up for the
     // pages moved then edited (PG runs updates before moves).
-    expect(await statementsFor(() => store.applyPageWrites({ writes: mixed }))).toBe(9 + 4 + 1 + 1);
+    expect(await statementsFor(() => store.applyPageWrites({ writes: mixed }))).toBe(10 + 4 + 1 + 1);
     expect(await store.getPage({ id: a, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'editor' } });
     expect(await store.getPage({ id: d, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'mover' } });
   });

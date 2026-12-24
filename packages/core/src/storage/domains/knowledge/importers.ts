@@ -169,7 +169,7 @@ export interface KnowledgeImporterPage<T> {
 
 /** Whose waiting pages an operation covers. */
 export interface KnowledgePageFillQueue {
-  /** Who keeps the queue, so hosts with their own importers can share the table. */
+  /** Who keeps the queue: `'core'` for bindings registered in this store, or a host's own name. */
   owner: string;
   bindingId: string;
 }
@@ -426,7 +426,7 @@ export abstract class KnowledgeImportersStorage {
    * @experimental
    */
   fillPage?(
-    input: KnowledgePageFillQueue & { token: string; body: string; provenance: KnowledgeProvenance },
+    input: KnowledgePageFillQueue & { pageId: string; token: string; body: string; provenance: KnowledgeProvenance },
   ): Promise<KnowledgePageFillResult>;
   /**
    * Pages still waiting, in source ID order. Deleted pages are left out.

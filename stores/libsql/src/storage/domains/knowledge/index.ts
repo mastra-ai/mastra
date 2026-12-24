@@ -114,10 +114,16 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
 }
 
 /** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
-const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
-function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
+interface Provisioned {
+  sequences: boolean;
+  importerNodeColumns: boolean;
+  pageFills: boolean;
+}
+const provisionedByClient = new WeakMap<object, Provisioned>();
+function sequenceTables(client: object): Provisioned {
   let state = provisionedByClient.get(client);
-  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
+  if (!state)
+    provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false, pageFills: false }));
   return state;
 }
 
@@ -216,6 +222,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      fills: {
+        textSaved: async (tx, pageIds) => this.#importers?.textSaved(tx, pageIds),
+        pagesDeleted: async (tx, pageIds) => this.#importers?.pagesDeleted(tx, pageIds),
+      },
       pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
@@ -240,8 +250,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
                 return shared.importerNodeColumns;
               },
               set importerNodeColumns(_value: boolean) {},
+              get pageFills() {
+                return shared.pageFills;
+              },
+              set pageFills(_value: boolean) {},
             }
           : shared,
+        // Outside a transaction view the page would be written in another transaction.
+        updatePage: this.#inTransaction ? input => this.#pages.updatePage(input) : undefined,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
