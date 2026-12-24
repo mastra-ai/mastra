@@ -351,6 +351,78 @@ it('lets a source item wait again after a version that does not know the table d
   expect(await fill(again.id, 'two')).toMatchObject({ status: 'filled' });
 });
 
+it('retires a binding while a batch saves the text of its waiting pages', async () => {
+  const knowledge = await open();
+  const who = { author: 'ada' };
+  const { scope } = await knowledge.materializeScope({
+    address: 'docs:acme',
+    declaration: 'docs:$orgId',
+    name: 'Docs',
+    provenance: who,
+  });
+  const queue = { owner: 'core', bindingId: 'b1' };
+  const pages = await knowledge.transaction(async tx => {
+    const made = [];
+    for (const name of ['one', 'two', 'three'])
+      made.push(await tx.createPage({ parentId: scope.id, name, body: '', provenance: who }));
+    made.sort((a, b) => (a.id < b.id ? -1 : 1));
+    // Stored last to first, so a table scan meets the rows in the opposite order to the primary key.
+    for (const page of [...made].reverse())
+      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: page.name, token: page.name });
+    return made;
+  });
+
+  // The save goes through the primary key, as it would on a large table. The retirement notices a
+  // deadlock first, because a batch save retries one and would hide it.
+  const connect = (name: string, options: string) =>
+    new Pool({ connectionString, application_name: `${schemaName}_${name}`, options });
+  const saving = connect('save', '-c enable_seqscan=off -c enable_bitmapscan=off -c deadlock_timeout=20s');
+  const retiring = connect('retire', '-c deadlock_timeout=100ms');
+  const blocker = await pool.connect();
+  const waits = (name: string) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await pool.query(
+          `SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`,
+          [`${schemaName}_${name}`],
+        );
+        expect(rows).toHaveLength(1);
+      },
+      { timeout: 10_000, interval: 20 },
+    );
+  try {
+    const saver = new KnowledgePG({ pool: saving, schemaName });
+    const retirer = new KnowledgePG({ pool: retiring, schemaName });
+    await blocker.query('BEGIN');
+    await blocker.query(`SELECT 1 FROM "${schemaName}"."${TABLE}" WHERE page_id = $1 FOR UPDATE`, [pages[1]!.id]);
+    const retired = retirer.importers!.retireBinding('b1');
+    retired.catch(() => {});
+    await waits('retire');
+    const saved = saver.applyPageWrites({
+      writes: pages.map(page => ({
+        op: 'update' as const,
+        id: page.id,
+        scopeId: page.scopeId,
+        expectedVersion: page.version,
+        body: 'Saved.',
+        provenance: who,
+      })),
+    });
+    saved.catch(() => {});
+    await waits('save');
+    await blocker.query('COMMIT');
+    await Promise.allSettled([retired, saved]);
+    await retired;
+    await saved;
+    for (const page of pages) expect((await knowledge.getPage({ id: page.id, read: 'all' }))!.body).toBe('Saved.');
+    expect((await pool.query(`SELECT 1 FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([]);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await Promise.all([saving.end(), retiring.end()]);
+  }
+});
+
 it('saves and deletes pages as before on a database without the table', async () => {
   await openExisting();
   const knowledge = await open();
