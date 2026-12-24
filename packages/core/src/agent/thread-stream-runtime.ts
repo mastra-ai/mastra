@@ -7901,6 +7901,9 @@ export class AgentThreadStreamRuntime {
       if (!record.hold.usesLease) {
         // Its wake took the lease if storage failed then.
         record.hold.giveBack(output.runId);
+      } else if (record.leavesThread) {
+        // The turn after the reply can need the lease while this run is still working.
+        record.leaseNotAcquired = true;
       } else if (takesLeaseFrom) {
         // Starts the renewal under the owner it took the lease with.
         const taken = await this.acquireOrTransferThreadLease(resolvedPubSub, key, output.runId, takesLeaseFrom);

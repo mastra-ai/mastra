@@ -2,6 +2,7 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { PubSub } from '../../events/pubsub';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -11,6 +12,7 @@ import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent, createEventedAgent } from '../durable';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { agentThreadStreamKey } from '../thread-stream-topic';
 import { AsyncCallbackPubSub, waitForCondition, withTimeout } from './signals-test-utils';
 import { LeasePubSub, nextTicks } from './thread-stream-test-utils';
 
@@ -195,21 +197,29 @@ function supportAgent({
     if (args.messages.some(message => message.role === 'assistant')) await saveReply?.();
     return saveMessages(args);
   };
-  const support = new Agent({
-    id: 'support',
-    name: 'support',
-    instructions: 'Help the customer.',
-    model,
-    memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
-    outputProcessors: outputProcessors as any,
-    ...(engine === 'regular' ? {} : { durable: { executionEngine: engine } }),
+  const agentNamed = (id: string, options: object = {}) =>
+    new Agent({
+      id,
+      name: id,
+      instructions: 'Help the customer.',
+      model,
+      memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+      outputProcessors: outputProcessors as any,
+      ...options,
+    });
+  const support = agentNamed('support', engine === 'regular' ? {} : { durable: { executionEngine: engine } });
+  const plainHelper = agentNamed('plainHelper');
+  const mastra = new Mastra({
+    agents: { support, plainHelper },
+    storage,
+    logger: false,
+    ...(pubsub ? { pubsub } : {}),
   });
-  const mastra = new Mastra({ agents: { support }, storage, logger: false, ...(pubsub ? { pubsub } : {}) });
   const savedMessages = async () => {
     const { messages } = await store.listMessages({ threadId: thread.threadId, perPage: false });
     return JSON.stringify(messages);
   };
-  return { agent: mastra.getAgent('support') as Agent, savedMessages };
+  return { agent: mastra.getAgent('support') as Agent, plainHelper: mastra.getAgent('plainHelper'), savedMessages };
 }
 
 describe('a message that arrives while a reply is being saved', () => {
@@ -414,6 +424,44 @@ describe('a message that arrives while a read-only run works beside the reply', 
     await readOnly.consumeStream();
     client.unsubscribe();
   });
+
+  // A durable reply holds its thread through storage, so the thread's lease is free for the plain agent's run.
+  it.each(['read-only run', 'reply'] as const)(
+    'is answered once after the reply when the %s ends first and only the read-only run could take a lease',
+    async endsFirst => {
+      const held = { reply: gate(), readOnly: gate() };
+      const { model, prompts } = replyingModel(call => [held.reply, held.readOnly][call - 1]?.opened);
+      const pubsub = new EventEmitterPubSub();
+      const leaseKey = agentThreadStreamKey(thread.resourceId, thread.threadId);
+      const { agent, plainHelper } = supportAgent({ model, engine: 'default', pubsub });
+      const reply = await agent.stream('first question', { memory });
+      const replyDone = reply.consumeStream();
+      await waitForCondition(() => prompts.length === 1, 2000);
+      const readOnly = await plainHelper.stream('summarize', { memory: { ...memory, options: { readOnly: true } } });
+      await waitForCondition(() => prompts.length === 2, 2000);
+      await plainHelper.queueMessage('second question', thread).accepted;
+
+      if (endsFirst === 'read-only run') {
+        held.readOnly.open();
+        await readOnly.consumeStream();
+        await nextTicks(20);
+        expect(prompts).toHaveLength(2);
+        expect(await pubsub.getLeaseOwner(leaseKey)).toBeUndefined();
+      }
+      held.reply.open();
+      await replyDone;
+
+      await waitForCondition(() => prompts.length === 3, 2000);
+      expect(prompts[2]).toContain('second question');
+      expect(prompts[2]).toContain('reply 1');
+      held.readOnly.open();
+      await readOnly.consumeStream();
+      await waitForCondition(() => agent.getActiveThreadRunId(thread) === undefined, 2000);
+      await nextTicks(20);
+      expect(prompts).toHaveLength(3);
+      expect(await pubsub.getLeaseOwner(leaseKey)).toBeUndefined();
+    },
+  );
 
   it('still goes to a read-only run that is alone on its thread', async () => {
     const held = gate();
