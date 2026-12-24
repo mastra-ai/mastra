@@ -1,6 +1,7 @@
 import { reachesOtherProcesses } from '../../../events/reach';
 import type { WorkflowRunStatus } from '../../../workflows/types';
 import { AGENT_LEASE_RENEW_INTERVAL_MS } from '../../run-ownership';
+import type { ThreadSignalsStore } from '../../stored-signals';
 import { resumesWithNextMessage } from '../../suspended-run-snapshot';
 import type {
   AnnouncedRun,
@@ -28,6 +29,12 @@ export class DurableThreadHold implements ThreadHold {
   readonly usesLease = false;
 
   constructor(private readonly options: DurableThreadHoldOptions) {}
+
+  get signalsStore(): ThreadSignalsStore | undefined {
+    const { store, thread } = this.options;
+    const { threadId, resourceId } = thread;
+    return resourceId ? { store, threadId, resourceId } : undefined;
+  }
 
   async activeRun(): Promise<string | undefined> {
     const holder = await this.options.runtime.withinGrace(this.#readHolder(), AGENT_LEASE_RENEW_INTERVAL_MS, undefined);
@@ -82,7 +89,7 @@ export class DurableThreadHold implements ThreadHold {
   async sendToHolder(message: ThreadMessage): Promise<HolderAnswer | undefined> {
     const { runtime, thread, agent, store } = this.options;
     const { signal, queued, scopes, onlyRunId, ifActive } = message;
-    const holderRunId = message.holderRunId ?? (await this.#runForNextMessage());
+    const holderRunId = message.holderRunId ?? (await this.runAhead());
     if (!holderRunId) return undefined;
 
     if (onlyRunId && onlyRunId !== holderRunId) return { holderRunId, accepted: { action: 'discard' } };
@@ -106,7 +113,7 @@ export class DurableThreadHold implements ThreadHold {
   }
 
   /** A run parked until the next message is not one: a new turn answers it, and its process may be gone. */
-  async #runForNextMessage(): Promise<string | undefined> {
+  async runAhead(): Promise<string | undefined> {
     const holder = await this.#readHolder();
     if (holder?.status !== 'suspended') return holder?.runId;
 
@@ -146,6 +153,8 @@ export class DurableThreadHold implements ThreadHold {
       mastra,
       agentId: agent.id,
       recoversCrashedHolders,
+      // A failed read counts as an approval, which must not be displaced.
+      waitsForNextMessage: holderRunId => resumesWithNextMessage(agent, holderRunId).catch(() => false),
       waitForHolder: (holderRunId, holderIsLive) => {
         const { abortSignal } = run;
         const target = { runId: holderRunId, store, refused: { holderIsLive }, abortSignal };

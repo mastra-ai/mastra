@@ -1,0 +1,233 @@
+/**
+ * Queued messages on a thread that several servers or agents use: each is answered once, in order, as its sender
+ * (#32782). The servers share one storage and one event bus, as replicas on Postgres and Redis do.
+ */
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import type { PubSub } from '../../../events/pubsub';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
+import { InMemoryStore } from '../../../storage/mock';
+import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
+import { Agent } from '../../agent';
+import { createSignal } from '../../signals';
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+const memory = { thread: 'shared-thread', resource: 'team' };
+const target = { threadId: memory.thread, resourceId: memory.resource };
+const contextOf = (user: string) => new RequestContext([['user', user]]);
+const asUser = (user: string) => ({ ...target, ifIdle: { streamOptions: { requestContext: contextOf(user) } } });
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const instances: Mastra[] = [];
+afterEach(async () => {
+  for (const mastra of instances.splice(0)) await mastra.shutdown().catch(() => {});
+});
+
+/** Shared by the servers of a test. */
+class ReplicaBus extends EventEmitterPubSub {
+  readonly failedRuns: string[] = [];
+
+  override get deliversAcrossProcesses() {
+    return true;
+  }
+
+  override async publish(...args: Parameters<EventEmitterPubSub['publish']>) {
+    const data = args[1].data as { type?: string; runId?: string } | undefined;
+    if (data?.type === 'run-failed') this.failedRuns.push(data.runId!);
+    return super.publish(...args);
+  }
+}
+
+function sharedStorage() {
+  const storage = new InMemoryStore();
+  Object.defineProperty(storage.stores.memory, '__inMemoryDb', { value: undefined });
+  Object.defineProperty(storage.stores.memory, 'pendingSignalsSharedAcrossProcesses', { value: true });
+  Object.defineProperty(storage.stores.workflows, '__inMemoryDb', { value: undefined });
+  return storage;
+}
+
+/** Holds the model's answer to messages "from <name>" until released. */
+class Holds {
+  readonly #gates = new Map<string, { opened: Promise<void>; open: () => void }>();
+
+  hold(name: string) {
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => (open = resolve));
+    this.#gates.set(name, { opened, open });
+    return open;
+  }
+
+  wait(name: string | undefined) {
+    return this.#gates.get(name ?? '')?.opened;
+  }
+}
+
+/** `calls` lists each model call as "<server>/<agent> as <user>: <who asked last>". */
+function startServer(label: string, storage: InMemoryStore, pubsub: PubSub, calls: string[], holds: Holds) {
+  const agentNamed = (id: string, isDurable: boolean) =>
+    new Agent({
+      id,
+      name: id,
+      instructions: ({ requestContext }) => `USER=${requestContext.get('user')}`,
+      model: new MastraLanguageModelV2Mock({
+        doStream: async ({ prompt }: { prompt: unknown }) => {
+          const seen = JSON.stringify(prompt);
+          const asked = [...seen.matchAll(/from (\w+)/g)].at(-1)?.[1];
+          calls.push(`${label}/${id} as ${seen.match(/USER=(\w+)/)?.[1]}: ${asked}`);
+          await holds.wait(asked);
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'stream-start', warnings: [] },
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: `reply to ${asked}` },
+                { type: 'text-end', id: 't' },
+                { type: 'finish', finishReason: 'stop', usage },
+              ],
+            }),
+          };
+        },
+      } as never),
+      memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+      ...(isDurable ? { durable: { executionEngine: 'default' as const } } : {}),
+    });
+  const agents = { support: agentNamed('support', true), plain: agentNamed('plain', false) };
+  const mastra = new Mastra({ logger: false, agents, storage, pubsub });
+  instances.push(mastra);
+  return { support: mastra.getAgent('support'), plain: mastra.getAgent('plain') };
+}
+
+async function twoServers() {
+  const storage = sharedStorage();
+  const events = new EventEmitter();
+  const [busA, busB] = [new ReplicaBus(events), new ReplicaBus(events)];
+  const calls: string[] = [];
+  const holds = new Holds();
+  const finishAlice = holds.hold('alice');
+  const a = startServer('A', storage, busA, calls, holds);
+  const b = startServer('B', storage, busB, calls, holds);
+  const store = (await storage.getStore('memory'))!;
+  const aliceRuns = async () => {
+    const alice = await a.support.stream('from alice', { memory, requestContext: contextOf('alice') });
+    void Promise.resolve(alice.consumeStream()).catch(() => {});
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+  };
+  const waiting = () => store.listPendingSignals({ threadId: memory.thread });
+  return { a, b, busA, busB, calls, holds, store, finishAlice, aliceRuns, waiting };
+}
+
+describe('a queued message on a thread of several servers', () => {
+  // Both servers know of it: the one where the run before it ends, and the one that queued it. The one that starts it
+  // second must not end the other's run, whose answer takes longer than a server waits for a run claim.
+  it('is answered once, and a client on the server that queued it reads the whole answer', async () => {
+    const d = await twoServers();
+    const finishBob = d.holds.hold('bob');
+    const followed = await d.b.support.subscribeToThread(target);
+    const seen: string[] = [];
+    void (async () => {
+      for await (const chunk of followed.stream) {
+        if (chunk.type === 'text-delta') seen.push(chunk.payload.text);
+        if (chunk.type === 'error') seen.push('error');
+      }
+    })();
+    await d.aliceRuns();
+    await d.b.support.queueMessage('from bob', asUser('bob')).accepted;
+    d.finishAlice();
+    await expect.poll(() => d.calls.length, { timeout: 10_000 }).toBe(2);
+    await pause(8_000);
+    finishBob();
+
+    await expect.poll(() => seen, { timeout: 10_000 }).toEqual(['reply to alice', 'reply to bob']);
+    followed.unsubscribe();
+    expect(d.calls.map(call => call.slice(2))).toEqual(['support as alice: alice', 'support as bob: bob']);
+    expect([...d.busA.failedRuns, ...d.busB.failedRuns]).toEqual([]);
+  }, 40_000);
+
+  // The server of the run ends without starting the next turn, as when it dies.
+  it('is answered by the server that queued it when no other server starts it', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    await d.b.support.queueMessage('from bob', asUser('bob')).accepted;
+    const runId = (await d.store.getSignalRun({ threadId: memory.thread }))!;
+    await d.store.closeSignalRun({ threadId: memory.thread, runId, consumedIds: [] });
+
+    await expect.poll(() => d.calls[1], { timeout: 20_000 }).toBe('B/support as bob: bob');
+    d.finishAlice();
+  }, 40_000);
+
+  it('goes before one that is queued later, also when the thread is free by then', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    await d.b.support.queueMessage('from bob', asUser('bob')).accepted;
+    const runId = (await d.store.getSignalRun({ threadId: memory.thread }))!;
+    await d.store.closeSignalRun({ threadId: memory.thread, runId, consumedIds: [] });
+    await d.b.support.queueMessage('from carol', asUser('carol')).accepted;
+
+    await expect.poll(() => d.calls.length, { timeout: 20_000 }).toBe(3);
+    expect(d.calls.slice(1)).toEqual(['B/support as bob: bob', 'B/support as carol: carol']);
+    d.finishAlice();
+  }, 40_000);
+
+  it('is counted and cancelled by its owner group on a server that never saw the run', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const counts: number[] = [];
+    const stop = d.b.support.subscribeThreadEvents(target, event => counts.push(event.count));
+    const queued = d.b.support.queueMessage('from bob', { ...asUser('bob'), queueOwnerId: 'bob' });
+    await queued.accepted;
+    expect(await d.b.support.cancelQueuedMessages({ ...target, queueOwnerId: 'bob' })).toEqual({
+      cancelledSignalIds: [queued.signal.id],
+    });
+    stop();
+    expect(counts).toEqual([0, 1, 0]);
+    expect(await d.waiting()).toEqual([]);
+    d.finishAlice();
+  }, 30_000);
+});
+
+describe('a queued message behind other input', () => {
+  it('is answered after the run of an agent that holds the thread with a lease', async () => {
+    const storage = new InMemoryStore();
+    const calls: string[] = [];
+    const holds = new Holds();
+    const finishAlice = holds.hold('alice');
+    const server = startServer('A', storage, new EventEmitterPubSub(), calls, holds);
+    const alice = await server.plain.stream('from alice', { memory, requestContext: contextOf('alice') });
+    const done = alice.consumeStream();
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    await server.support.queueMessage('from bob', asUser('bob')).accepted;
+    finishAlice();
+    await done;
+    // Well before the server would look for messages that nobody started.
+    await expect.poll(() => calls[1], { timeout: 3_000 }).toBe('A/support as bob: bob');
+  }, 30_000);
+
+  // An ordinary message that the run no longer read continues as that run. After Bob's turn it would run as Bob.
+  it('does not lend its sender to a message sent to the run before it', async () => {
+    const storage = new InMemoryStore();
+    const calls: string[] = [];
+    const holds = new Holds();
+    const finishAlice = holds.hold('alice');
+    const server = startServer('A', storage, new EventEmitterPubSub(), calls, holds);
+    const store = (await storage.getStore('memory'))!;
+    const alice = await server.support.stream('from alice', { memory, requestContext: contextOf('alice') });
+    void Promise.resolve(alice.consumeStream()).catch(() => {});
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(1);
+    await server.support.queueMessage('from bob', asUser('bob')).accepted;
+
+    const close = store.closeSignalRun.bind(store);
+    vi.spyOn(store, 'closeSignalRun').mockImplementationOnce(async args => {
+      const late = createSignal({ type: 'user-message', contents: 'from alicelater' });
+      await store.enqueuePendingSignal({ message: late.toDBMessage(target), toRunId: args.runId });
+      return close(args);
+    });
+    finishAlice();
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBe(3);
+    expect(calls).toEqual(['A/support as alice: alice', 'A/support as alice: alicelater', 'A/support as bob: bob']);
+  }, 30_000);
+});

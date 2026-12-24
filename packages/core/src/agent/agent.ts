@@ -347,6 +347,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { hasSignedInUser, lookUpQueuedUser, queuedUserOf } from './queued-user';
 import { isRunStateKey, restoreRequestContext } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
@@ -9428,6 +9429,36 @@ export class Agent<
         runId,
         executionResourceId,
       },
+    });
+  }
+
+  /**
+   * With FGA, rejects a queued message whose turn would be refused later, while its sender can still be told. A turn
+   * that may start on another server (`startsHere: false`) needs a user that server can look up.
+   * @internal
+   */
+  async __authorizeQueuedTurn(
+    options: Pick<AgentExecutionOptionsBase<any>, 'requestContext' | 'memory' | 'actor'> = {},
+    { startsHere }: { startsHere: boolean },
+  ): Promise<void> {
+    if (!this.#mastra?.getServer()?.fga) return;
+
+    const { requestContext, memory, actor } = options;
+    await this.requireAgentExecutionFGA({ requestContext, memory, actor });
+    if (startsHere) return;
+
+    // An `actor` is never stored. A user the app itself keeps in the request context is, with the rest of it.
+    const user = queuedUserOf(this.#mastra, requestContext);
+    const isKnownThere = user
+      ? (await lookUpQueuedUser(this.#mastra, user)) !== undefined
+      : !hasSignedInUser(requestContext);
+    if (!actor && isKnownThere) return;
+    throw new MastraError({
+      id: 'AGENT_QUEUED_USER_LOOKUP_FAILED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `A message for agent "${this.name}" can't wait for a run on another server: with FGA, that server must look up the sender through \`getUser()\` of the auth provider, which didn't return them. Send the message again once the thread is idle.`,
+      details: { agentName: this.name },
     });
   }
 
