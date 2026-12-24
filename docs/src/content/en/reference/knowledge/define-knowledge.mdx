@@ -68,7 +68,52 @@ export const knowledge = new Knowledge({ id: 'acme', ...definition })
 
 Required fields and enum choices come back sorted, so listing them in another order isn't a schema change. A scope can refer to one that isn't declared here, such as `org:$orgId`. `new Knowledge()` or hosted Knowledge checks that it exists.
 
-To use the definition on hosted Knowledge, see [Declare scopes in code](/docs/mastra-platform/knowledge#declare-scopes-in-code).
+## Apply to hosted Knowledge
+
+Hosted Knowledge on Mastra platform doesn't read the definition when your app starts. Export it as `knowledge` from its own file:
+
+```typescript title="src/mastra/knowledge.scopes.ts"
+import { defineKnowledge } from '@mastra/core/knowledge'
+import { ticket } from './ticket'
+
+export const knowledge = defineKnowledge({
+  scopes: {
+    'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] },
+  },
+  propertySchemas: {
+    support: { strict: true, types: { ticket } },
+  },
+})
+```
+
+Then run [`mastra knowledge scopes apply`](/reference/cli/mastra#mastra-knowledge-scopes-apply). It shows what would change on the instance and asks before it applies anything:
+
+```bash
+mastra knowledge scopes apply --app support --instance <instanceId>
+```
+
+Leave `knowledgeMemoryScopes()` out of this file. Hosted Knowledge already provides the `org`, `resource`, `thread` and `agent` scopes and refuses them here. If you also run your own Knowledge, add them there:
+
+```typescript
+new Knowledge({
+  id: 'support',
+  ...knowledge,
+  scopes: { ...knowledgeMemoryScopes(), ...knowledge.scopes },
+})
+```
+
+### When to apply
+
+Apply before you start servers that need the new scopes, except when a grant is safe only with new code. Then deploy the code first, and apply the grant once the old servers are gone.
+
+Before you go back to code that's unsafe with a grant, remove the grant.
+
+### What an apply can change
+
+- A property schema can't change after you apply it. Give the changed schema a new name.
+- Scopes made in Studio or by another tool stay as they are. Code can't take them over.
+- Removing a scope from the file doesn't revoke access. It keeps its rules and pages and becomes editable outside code. To revoke access, narrow its rules and apply that first.
+- Requests and runs that are already going may keep their earlier access until they finish.
 
 ## Supported Zod schemas
 

@@ -118,51 +118,7 @@ Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the sco
 
 ## Declare scopes in code
 
-Keep your app's scopes and property schemas in one TypeScript file, next to the Zod objects the app already uses:
-
-```typescript title="src/mastra/knowledge.scopes.ts"
-import { defineKnowledge } from '@mastra/core/knowledge'
-import { z } from 'zod'
-
-export const ticket = z.strictObject({
-  subject: z.string(),
-  priority: z.enum(['normal', 'high']),
-})
-
-export const knowledge = defineKnowledge({
-  scopes: {
-    'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] },
-  },
-  propertySchemas: {
-    support: { strict: true, types: { ticket } },
-  },
-})
-```
-
-Then apply it to the instance with [`mastra knowledge scopes apply`](/reference/cli/mastra#mastra-knowledge-scopes-apply):
-
-```bash
-mastra knowledge scopes apply --app support --instance <instanceId>
-```
-
-The command shows what would change and asks before it applies anything. Your servers never send these definitions, so starting an app can't change who has access.
-
-Leave `knowledgeMemoryScopes()` out of this file. Hosted Knowledge already provides the `org`, `resource`, `thread` and `agent` scopes and refuses them here. If you also run your own Knowledge, add them there:
-
-```typescript
-new Knowledge({
-  id: 'support',
-  ...knowledge,
-  scopes: { ...knowledgeMemoryScopes(), ...knowledge.scopes },
-})
-```
-
-A few rules apply:
-
-- A property schema can't change after you apply it. Give the changed schema a new name.
-- Scopes made in Studio or by another tool stay as they are. Code can't take them over.
-- Removing a scope from the file doesn't revoke access. It keeps its rules and pages and becomes editable outside code. To revoke access, narrow its rules and apply that first.
-- Requests and runs that are already going may keep their earlier access until they finish.
+Declare your app's scopes and property schemas with `defineKnowledge()`, then apply them to the instance with `mastra knowledge scopes apply`. Starting a server never changes who has access. See [Apply to hosted Knowledge](/reference/knowledge/define-knowledge#apply-to-hosted-knowledge).
 
 ## Environment variables
 
