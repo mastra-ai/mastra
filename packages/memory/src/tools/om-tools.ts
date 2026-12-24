@@ -1744,7 +1744,6 @@ export const recallTool = (
               },
               threadId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Browse a different thread, or "current" for the active thread. Use mode="threads" first to discover thread IDs.',
               },
@@ -1780,12 +1779,10 @@ export const recallTool = (
                 : {}),
               query: {
                 type: 'string',
-                minLength: 1,
                 description: 'Search query for mode="search". Finds messages semantically similar to this text.',
               },
               groupId: {
                 type: 'string',
-                minLength: 1,
                 description:
                   'Observation group ID to page around, for mode="observations". Copy it exactly from the "observation group:" line of a search result or a continuation call.',
               },
@@ -1799,7 +1796,6 @@ export const recallTool = (
           : {}),
         cursor: {
           type: 'string',
-          minLength: 1,
           description:
             'A message ID to use as the pagination cursor. For mode="messages", omit both cursor and threadId to browse the current thread. If only cursor is provided, it must belong to the current thread. Extract it from the start or end of an observation group range.',
         },
@@ -1837,7 +1833,6 @@ export const recallTool = (
         },
         toolName: {
           type: 'string',
-          minLength: 1,
           description:
             'Filter results to only include tool-call and tool-result parts matching this tool name. Only applies to mode="messages".',
         },
