@@ -37,7 +37,7 @@
     "deepseek-ai/DeepSeek-V4.1-Flash-1214"
   ],
   "reasoning": {
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
       {
         "type": "toggle"
       },
@@ -55,13 +55,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "ZhipuAI/GLM-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -77,7 +86,23 @@
         "max": 262144
       }
     ],
+    "Qwen/Qwen3.5-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
     "Qwen/Qwen3.5-35B-A3B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "Qwen/Qwen3.5-397B-A17B": [
       {
         "type": "toggle"
       },
@@ -96,22 +121,6 @@
       {
         "type": "budget_tokens",
         "max": 262144
-      }
-    ],
-    "Qwen/Qwen3.5-397B-A17B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "Qwen/Qwen3.5-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
       }
     ],
     "Qwen/Qwen4-35B-A3B": [
@@ -133,15 +142,6 @@
       },
       {
         "type": "budget_tokens"
-      }
-    ],
-    "ZhipuAI/GLM-5.2": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ]
   }

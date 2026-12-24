@@ -178,3 +178,16 @@ export async function listFactorySessionThreads(
   for (const thread of [...owned, ...legacy]) threads.set(thread.id, thread);
   return [...threads.values()];
 }
+
+/**
+ * The session's threads that are safe to act on. A session id is chosen by its creator, so threads
+ * found only because their resource matches it may be someone else's: only the session's own thread,
+ * or one stamped with its id, counts.
+ */
+export async function listOwnFactorySessionThreads(
+  ...[controller, session, runs]: Parameters<typeof listFactorySessionThreads>
+): Promise<AgentControllerThread[]> {
+  return (await listFactorySessionThreads(controller, session, runs)).filter(
+    thread => thread.id === session.sessionId || thread.metadata?.factorySessionId === session.sessionId,
+  );
+}

@@ -7841,6 +7841,7 @@ export type GetWorkflowsWorkflowIdRuns_PathParams = GetWorkflowsWorkflowId_PathP
 
 export type GetWorkflowsWorkflowIdRuns_QueryParams = {
   page?: number | undefined;
+  /** Runs per page, up to 100. Defaults to 100. */
   perPage?: number | undefined;
   offset?: number | undefined;
   limit?: number | undefined;

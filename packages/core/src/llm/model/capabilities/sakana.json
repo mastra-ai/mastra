@@ -3,9 +3,16 @@
   "temperature": ["sakana-namazu"],
   "structuredOutput": ["fugu", "fugu-max", "fugu-max-v2.0", "fugu-ultra", "fugu-ultra-20260615", "sakana-namazu"],
   "reasoning": {
-    "sakana-namazu": [
+    "fugu-ultra-20260615": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "xhigh"]
+      }
+    ],
+    "fugu-max": [
+      {
+        "type": "effort",
+        "values": ["high", "xhigh"]
       }
     ],
     "fugu-max-v2.0": [
@@ -20,16 +27,9 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "fugu-max": [
+    "sakana-namazu": [
       {
-        "type": "effort",
-        "values": ["high", "xhigh"]
-      }
-    ],
-    "fugu-ultra-20260615": [
-      {
-        "type": "effort",
-        "values": ["high", "xhigh"]
+        "type": "toggle"
       }
     ],
     "fugu-ultra": [

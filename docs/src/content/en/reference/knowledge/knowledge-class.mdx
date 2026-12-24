@@ -357,7 +357,11 @@ Creates or updates the page at `path` (keys joined by `/`, such as `guides/insta
 
 Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
 
-On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and writes whose original schema definition changed or disappeared.
+On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and values that don't fit the current schema definition.
+
+You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. To stop writes to existing pages when a property's meaning changes but its shape doesn't, change the schema's `revision`. Knowledge also refuses to change existing pages when the schema's `strict` setting changes or its definition is removed.
+
+This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: you can only add types and optional properties, with or without a `revision`. See [change a declared schema](/docs/knowledge/importers#change-a-declared-schema).
 
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
@@ -635,6 +639,16 @@ Embeds pages, notes and sequence items that already exist, without changing them
 - `rateLimited`: `true` when the embedder kept rate limiting, so the call stopped early. Wait before you resume from `nextCursor`, or the next call is rate limited too.
 - `paused`: `true` when the experimental `pauseOnError` predicate returns `true` for an embedding error. HTTP 429 bypasses the predicate and keeps the `rateLimited` behavior.
 - `nextCursor`: save it and pass it as `cursor` to the next call with the same scope and predicate. It's absent when the run finishes.
+
+Page chunks and notes share requests of up to 8,192 tokens. If your provider accepts more in one request, state its limit on the model. Long pages then need fewer requests, which makes a large first run faster:
+
+```typescript
+const embedder = Object.assign(openai.embedding('text-embedding-3-small'), {
+  [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]: 300_000,
+})
+```
+
+A request also never holds more than 100 inputs, or more than the model's `maxEmbeddingsPerCall`.
 
 `pauseOnError(error, batch?)` checks each embedding error before the SDK retries it. For page chunks and notes, `batch.inputCount` is the number of inputs in the request, not the number of pages. Dimension checks and sequence items omit `batch`. Returning `true` pauses the run before Knowledge splits a request or calls `onRejectedInput`. A paused run won't activate a replacement index.
 

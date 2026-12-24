@@ -84,6 +84,7 @@ import type {
   AgentControllerSessionCreatedListener,
   AgentControllerSessionCreatedOptions,
   AgentControllerSessionDeletedListener,
+  AgentControllerThinkingLevel,
   AgentControllerThread,
   ModelAuthStatus,
   TokenUsage,
@@ -837,7 +838,9 @@ export class AgentController<TState = {}> {
         } else if (createInitialThread && !resumeOnly && session.thread.getId() === null) {
           await session.thread.create({ requestContext });
         }
-        // A deletion may have started during the thread-rebinding awaits.
+        // Another replica may have switched the thread's model since this session was cached.
+        await session.model.syncFromPersisted();
+        // A deletion may have started during the awaits above.
         pendingDeletion = this.#deletionsInProgress.get(registryKey);
         if (pendingDeletion) {
           await pendingDeletion;
@@ -1103,6 +1106,8 @@ export class AgentController<TState = {}> {
       resourceId: session?.identity.getResourceId(),
       sessionId,
     });
+    // Another replica may have switched the thread's model since this session was cached.
+    await session?.model.syncFromPersisted();
     return session;
   }
 
@@ -1995,29 +2000,37 @@ export class AgentController<TState = {}> {
    * it is persisted and applies when a session next loads the thread. Either way
    * it applies from the thread's next run: a run in progress finishes on the model
    * it started with. Returns whether the switch reached a live session.
+   *
+   * `metadata` is saved in the same write as the selection, and an `undefined` value removes its key.
    */
   async setThreadModel({
     resourceId,
     threadId,
     modelId,
+    thinkingLevel,
+    metadata,
   }: {
     resourceId: string;
     threadId: string;
     modelId: string;
+    thinkingLevel?: AgentControllerThinkingLevel;
+    metadata?: Record<string, unknown>;
   }): Promise<{ live: boolean }> {
     const thread = await this.queryThreadById({ threadId });
     if (!thread || thread.resourceId !== resourceId) throw new Error('Thread not found for session.');
     for (const pending of this.#sessionsById.values()) {
       const live = await pending.catch(() => undefined);
       if (live?.identity.getResourceId() === resourceId && live.thread.getId() === threadId) {
-        await live.model.switch(modelId);
+        await live.model.switch(modelId, { thinkingLevel, metadata });
         return { live: true };
       }
     }
     await runModelPersistenceOperation(threadId, () =>
       this.writeThreadMetadataValues(threadId, {
+        ...metadata,
         currentModelId: modelId,
         [MODEL_PERSISTENCE_VERSION_KEY]: MODEL_PERSISTENCE_VERSION,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       }),
     );
     return { live: false };
