@@ -6,6 +6,18 @@ import { z } from 'zod/v4';
 import { InMemoryStore } from '../../storage/mock';
 import { defineKnowledge, Knowledge, knowledgeMemoryScopes } from '../index';
 
+/** Refuses lowercase text from its class alone: nothing in its settings says so. */
+const ShoutingString: any = z.core.$constructor('ShoutingString', (inst: any, def: any) => {
+  z.ZodString.init(inst, def);
+  const parse = inst._zod.parse;
+  inst._zod.parse = (payload: any, ctx: any) => {
+    const result = parse(payload, ctx);
+    if (result.value !== String(result.value).toUpperCase())
+      result.issues.push({ code: 'custom', input: result.value, inst });
+    return result;
+  };
+});
+
 const scopes = { 'team:$teamId': { access: [{ principal: 'self', role: 'viewer' as const }] } };
 const ticket = z
   .strictObject({
@@ -100,6 +112,7 @@ describe('defineKnowledge', () => {
         .refine(() => true),
     ],
     ['exactOptional()', z.exactOptional(z.string())],
+    ['a custom class with its own rule', new ShoutingString({ type: 'string' })],
     ['metadata Knowledge has no place for', z.string().meta({ title: 'Subject' })],
     ['a Zod Mini field', mini.string()],
     ['a Zod 3 field', z3.string()],
