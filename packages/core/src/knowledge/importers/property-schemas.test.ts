@@ -334,16 +334,18 @@ describe('changes to a saved importer schema', () => {
       await store.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: from } });
       const original = await store.getSchemas();
       const result = store.saveImporterSchemas({ importer: 'feed', propertySchemas: { slack: to } });
+      const runtime = () =>
+        new KnowledgeSchemaRuntime(
+          {},
+          async () => store,
+          () => {},
+        );
       return {
         result,
         original,
         stored: () => store.getSchemas(),
-        resolved: () =>
-          new KnowledgeSchemaRuntime(
-            {},
-            async () => store,
-            () => {},
-          ).schema('feed/slack'),
+        resolved: () => runtime().schema('feed/slack'),
+        sensitive: () => runtime().sensitiveItemTypes(),
       };
     }
 
@@ -371,6 +373,26 @@ describe('changes to a saved importer schema', () => {
         }
       },
     );
+
+    it('keeps a type sensitive when a later declaration leaves the mark out', async () => {
+      const deploy = (sensitive: boolean, propertiesSchema: Fields): Schema => ({
+        types: { deploy: { propertiesSchema, ...(sensitive && { sensitive: true }) } },
+        ...flags[flag],
+      });
+      const older = await save(deploy(true, fields), deploy(false, fields));
+      await older.result;
+      expect(await older.stored()).toEqual(older.original);
+      expect(await older.sensitive()).toEqual(['deploy']);
+
+      const grown = await save(deploy(true, fields), deploy(false, added));
+      await grown.result;
+      expect(await grown.resolved()).toEqual(deploy(true, added));
+      expect(await grown.sensitive()).toEqual(['deploy']);
+
+      const marked = await save(deploy(false, fields), deploy(true, fields));
+      await marked.result;
+      expect(await marked.sensitive()).toEqual(['deploy']);
+    });
 
     it.each(['type', 'untyped items'] as const)('refuses any other change and saves nothing: %s', async place => {
       const { env, note } = fields.properties;
