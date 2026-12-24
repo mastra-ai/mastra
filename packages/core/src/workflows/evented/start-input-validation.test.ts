@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 /**
  * #29424: evented `start()` and `startAsync()` replaced omitted or null `inputData` with `{}`

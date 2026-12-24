@@ -15,6 +15,7 @@ export function isToolResultError(payload: {
   const modelOutput = getRecord(mastra?.modelOutput);
   return (
     payload.isError === true ||
+    getRecord(payload.result)?.isError === true ||
     isValidationError(payload.result) ||
     modelOutput?.type === 'error-json' ||
     modelOutput?.type === 'error-text'

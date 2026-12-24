@@ -155,7 +155,7 @@ export class MastraAuthWorkos
     });
 
     // Create WorkOS client
-    this.workos = new WorkOS(apiKey, { clientId });
+    this.workos = new WorkOS(apiKey, { ...options?.clientOptions, clientId });
 
     // Create AuthKit config
     this.config = {
@@ -339,10 +339,16 @@ export class MastraAuthWorkos
    */
   async getUser(userId: string): Promise<WorkOSUser | null> {
     try {
-      const user = await this.workos.userManagement.getUser(userId);
+      // Always with the memberships: without a session, only they tell which organizations the user belongs to.
+      const [user, memberships] = await Promise.all([
+        this.workos.userManagement.getUser(userId),
+        this.getMemberships(userId).catch(() => undefined),
+      ]);
       return {
         ...mapWorkOSUserToEEUser(user),
         workosId: user.id,
+        organizationId: this.getSingleMembershipOrganizationId(memberships),
+        memberships,
       };
     } catch {
       return null;

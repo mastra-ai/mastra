@@ -9,8 +9,9 @@
  * `null` means the caller may not use the Factory at all.
  *
  * A Platform API key gets what its scope grants: `factory:read` reads,
- * `factory:write` is a master key. A key whose scope grants neither, or that has
- * no scope, is refused.
+ * `factory:write` writes, `factory:manage` administers. A key without a scope
+ * writes, like the member the Platform treats it as. A key whose scope grants
+ * none of them is refused.
  *
  * A person gets what their role in the org they act in allows: `viewer` reads,
  * `admin` and `owner` administer, any other role writes. When the sign-in
@@ -35,9 +36,8 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
 export function factoryAccess(subject: FactoryAccessSubject): FactoryAccess | null {
   const key = subject.apiKeyPermissions;
   if (key) {
-    // A key can't do more than the person who made it: `factory:write` administers only for an admin.
-    if (grantsAny(key, ['factory:write']))
-      return subject.roles?.some(role => ADMIN_ROLES.has(role)) ? 'admin' : 'write';
+    if (grantsAny(key, ['factory:manage'])) return 'admin';
+    if (grantsAny(key, ['factory:write'])) return 'write';
     if (grantsAny(key, ['factory:read'])) return 'read';
     return null;
   }

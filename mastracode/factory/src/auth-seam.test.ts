@@ -405,15 +405,15 @@ describe('Factory route auth admin checks', () => {
     };
   }
 
-  it("makes an admin's factory:write key an admin, a member's one only when the provider says so, and a factory:read key never", async () => {
+  it('makes a factory:manage key an admin and no other key, without asking the provider', async () => {
     const key = (permissions: string[], role = 'member') => ({
       id: 'key_1',
       organizationId: 'org_1',
       role,
       apiKey: { id: 'key_1', scope: { permissions } },
     });
-    expect(await isAdmin(key(['factory:write'], 'admin'), false)).toEqual({ admin: true, askedProvider: false });
-    expect(await isAdmin(key(['factory:write']), false)).toEqual({ admin: false, askedProvider: true });
+    expect(await isAdmin(key(['factory:manage']), false)).toEqual({ admin: true, askedProvider: false });
+    expect(await isAdmin(key(['factory:write'], 'admin'))).toEqual({ admin: false, askedProvider: false });
     expect(await isAdmin(key(['factory:read'], 'admin'))).toEqual({ admin: false, askedProvider: false });
   });
 

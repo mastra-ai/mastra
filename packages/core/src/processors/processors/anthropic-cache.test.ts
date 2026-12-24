@@ -384,6 +384,24 @@ describe('AnthropicCacheProcessor', () => {
     });
   });
 
+  it("marks only the system prompt with scope 'system', leaving the latest message unmarked", async () => {
+    const out = await run(new AnthropicCacheProcessor({ ttl: '5m', scope: 'system' }), plainPrompt());
+
+    expect(markedIndexes(out)).toEqual([1]);
+    expect(out![1]!.providerOptions).toEqual(fiveMinutes);
+  });
+
+  it("keeps memory's marks with scope 'system', which are system messages", async () => {
+    const { prompt, messageList } = memoryRequest('new');
+    const out = await run(new AnthropicCacheProcessor({ scope: 'system' }), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([1, 4, 5]);
+  });
+
+  it('rejects a scope it does not know', () => {
+    expect(() => new AnthropicCacheProcessor({ scope: 'latest' as never })).toThrow(/scope/);
+  });
+
   it('rejects a TTL Anthropic does not accept', () => {
     expect(() => new AnthropicCacheProcessor({ ttl: '10m' as never })).toThrow(/ttl/);
   });

@@ -12,7 +12,7 @@ import { makeStep, errorMessage, requireTools, runReadBatch, probeTool } from '.
  * harness cannot bootstrap.
  */
 export const twitterScenario: Scenario = {
-  integrationId: 'twitter-v2',
+  integrationId: 'x',
   summary: 'tweet + like + bookmark + list lifecycle (self-cleanup)',
   async run({ tools, runId, call, log }) {
     const steps: ScenarioStep[] = [];

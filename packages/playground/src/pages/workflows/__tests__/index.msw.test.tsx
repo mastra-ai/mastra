@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import WorkflowsPage from '..';
+import WorkflowsPage from '../index';
 import { listedWorkflows, noWorkflows, runCounts } from './fixtures/workflows';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';

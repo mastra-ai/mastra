@@ -180,6 +180,8 @@ describe('durable tool call in a newer run segment on a controller worker', () =
       id: 'controller',
       storage,
       agent,
+      // Auto-approve keeps this about the toolset rebuild: the worker applies the session's approval policy.
+      initialState: { yolo: true },
       modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-4o-mini' }],
     });
     const mastra = new Mastra({ agents: { agent }, agentControllers: { controller }, storage, logger: false });

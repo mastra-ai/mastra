@@ -1,7 +1,15 @@
 {
-  "attachment": ["deepseek-ocr-2", "glm-5.3-flash", "glm-flash-latest", "voxtral-mini-3b", "whisper-large-v3"],
+  "attachment": [
+    "deepseek-ocr-2",
+    "deepseek-v4.1-flash",
+    "glm-5.3-flash",
+    "glm-flash-latest",
+    "voxtral-mini-3b",
+    "whisper-large-v3"
+  ],
   "temperature": [
     "deepseek-ocr-2",
+    "deepseek-v4.1-flash",
     "glm-5.3",
     "glm-5.3-flash",
     "glm-flash-latest",
@@ -10,8 +18,21 @@
     "voxtral-mini-3b",
     "whisper-large-v3"
   ],
-  "structuredOutput": ["glm-5.3", "glm-5.3-flash", "glm-flash-latest", "glm-latest", "gpt-oss-120b"],
+  "structuredOutput": [
+    "deepseek-v4.1-flash",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-flash-latest",
+    "glm-latest",
+    "gpt-oss-120b"
+  ],
   "reasoning": {
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "glm-latest": [
       {
         "type": "effort",
@@ -30,10 +51,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "gpt-oss-120b": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "glm-flash-latest": [

@@ -1012,6 +1012,8 @@ pre code {
   border: none !important;
   padding: 0;
   color: var(--mastra-text-muted);
+  position: static;
+  bottom: auto;
 }
 
 [data-theme='dark'] pre code {
@@ -1333,6 +1335,25 @@ html.plugin-id-integrations.docs-doc-id-index {
 
   [data-theme='dark'] button[class*='copyButton']:hover {
     background: var(--mastra-surface-4);
+  }
+
+  div[class*='codeBlockContent'] > div[class*='buttonGroup'] {
+    right: calc(1rem + 1px);
+    top: 1rem;
+  }
+
+  div[class*='codeBlockContent'][data-single-line='true'] > div[class*='buttonGroup'] {
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  div[class*='buttonGroup'] button[class*='copyButton'] {
+    padding: 0.375rem;
+  }
+
+  div[class*='buttonGroup'] [class*='copyButtonIcons'] {
+    width: 0.875rem;
+    height: 0.875rem;
   }
 
   pre code > span,

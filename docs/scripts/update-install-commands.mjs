@@ -3,12 +3,13 @@
 /**
  * Script to update Mastra package install commands in the documentation. You can configure the search and replace npm tags.
  *
- * Reads package names from .changeset/pre.json and replaces occurrences of
+ * Reads the published workspace package names and replaces occurrences of
  * `[package-name]@[TAG_FROM]` with `[package-name]@[TAG_TO]` in all .mdx files under the configured directory to search.
  *
  * Usage: node scripts/update-install-commands.mjs
  */
 
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -44,11 +45,15 @@ function escapeRegex(string) {
 }
 
 function main() {
-  // 1. Read pre.json and extract package names
-  const preJsonPath = path.join(rootDir, '.changeset', 'pre.json')
-  const preJson = JSON.parse(fs.readFileSync(preJsonPath, 'utf8'))
-
-  const packageNames = Object.keys(preJson.initialVersions).filter(name => !name.startsWith('@internal/'))
+  // 1. List published workspace packages
+  const output = execFileSync('pnpm', ['m', 'ls', '--depth', '-1', '--json'], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const packageNames = JSON.parse(output)
+    .filter(pkg => pkg.name && !pkg.private)
+    .map(pkg => pkg.name)
 
   console.log(`Found ${packageNames.length} packages to check for @${TAG_FROM}`)
 

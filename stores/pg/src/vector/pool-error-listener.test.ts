@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 // Points at a dead port — this test needs no live database. The pool only
 // opens sockets on first checkout, and PgVector's cache warmup failure is

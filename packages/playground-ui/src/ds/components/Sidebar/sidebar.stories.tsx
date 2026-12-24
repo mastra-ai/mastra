@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useRef, useState } from 'react';
-import { Sidebar, useSidebar } from '.';
+import { useId, useRef, useState } from 'react';
+import { Sidebar, useSidebar, useSidebarSectionOpen } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import {
   Dialog,
@@ -18,15 +18,19 @@ import { TooltipProvider } from '@/ds/components/Tooltip';
 import { LogsIcon, MetricsIcon, TraceIcon } from '@/ds/icons';
 import { IconAgents } from '@/ds/icons/central/IconAgents';
 import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBlocks } from '@/ds/icons/central/IconBlocks';
 import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconCloud } from '@/ds/icons/central/IconCloud';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconHome } from '@/ds/icons/central/IconHome';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 import { IconLab } from '@/ds/icons/central/IconLab';
 import { IconLayoutGrid1 } from '@/ds/icons/central/IconLayoutGrid1';
+import { IconLibrary } from '@/ds/icons/central/IconLibrary';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { IconTodos } from '@/ds/icons/central/IconTodos';
@@ -428,6 +432,191 @@ export const ShowMore: Story = {
       description: {
         story:
           'NavShowMore folds a long nav list to its first rows. It hides itself when the sidebar collapses to its rail and when nothing is folded.',
+      },
+    },
+  },
+};
+
+const AGENTS = ['Researcher', 'Planner', 'Writer', 'Reviewer', 'Deployer', 'Support', 'Analyst', 'Scheduler'];
+const SHOWN_AGENTS = 5;
+
+function CollapsibleSectionStory() {
+  const [open, setOpen] = useSidebarSectionOpen('story-agents', { defaultOpen: true });
+  const [all, setAll] = useState(false);
+  const id = useId();
+  // The agent you're on stays listed when it's past the first five, and in sight while the section is closed.
+  const current = 'Analyst';
+  const folded = AGENTS.filter((name, index) => index < SHOWN_AGENTS || name === current);
+  const shown = all ? AGENTS : folded;
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
+              <Sidebar.NavLink link={{ name: 'Traces', url: '#', icon: <TraceIcon /> }} />
+              <Sidebar.NavLink link={{ name: 'Logs', url: '#', icon: <LogsIcon /> }} />
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+          <Sidebar.NavSection aria-label="Agents">
+            <Sidebar.NavHeader
+              open={open}
+              onOpenChange={setOpen}
+              controls={id}
+              action={
+                <Sidebar.NavAction aria-label="New agent">
+                  <IconPlusMedium />
+                </Sidebar.NavAction>
+              }
+            >
+              Agents
+            </Sidebar.NavHeader>
+            <Sidebar.NavFoldAround
+              id={id}
+              open={open}
+              rows={shown.map(name => ({
+                key: name,
+                isActive: name === current,
+                row: <Sidebar.NavLink link={{ name, url: '#', icon: <IconAgents /> }} isActive={name === current} />,
+              }))}
+            />
+            {open ? (
+              <Sidebar.NavShowMore
+                variant="row"
+                controls={id}
+                foldedCount={AGENTS.length - folded.length}
+                expanded={all}
+                onExpandedChange={setAll}
+              />
+            ) : null}
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const CollapsibleSection: Story = {
+  render: () => <CollapsibleSectionStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavHeader given `open` and `onOpenChange` becomes a toggle with a chevron, and its rows sit in a NavFold that opens and closes in place. NavFoldAround keeps the current agent (Analyst) in sight while closed, and useSidebarSectionOpen keeps the choice in this browser.',
+      },
+    },
+  },
+};
+
+function ShowMoreRowStory() {
+  const [expanded, setExpanded] = useState(false);
+  const visibleThreads = expanded ? RECENT_THREADS : RECENT_THREADS.slice(0, FOLDED_THREAD_COUNT);
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavHeader>Recent threads</Sidebar.NavHeader>
+          <Sidebar.NavList>
+            {visibleThreads.map(name => (
+              <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconTodos /> }} />
+            ))}
+            <li>
+              <Sidebar.NavShowMore
+                variant="row"
+                foldedCount={RECENT_THREADS.length - FOLDED_THREAD_COUNT}
+                expanded={expanded}
+                onExpandedChange={setExpanded}
+              />
+            </li>
+          </Sidebar.NavList>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const ShowMoreRow: Story = {
+  render: () => <ShowMoreRowStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'The `row` variant of NavShowMore is a quiet nav row: a small ellipsis in the icon slot, so "Show N more" lines up with the labels above it.',
+      },
+    },
+  },
+};
+
+const GROUPS = [
+  {
+    key: 'resources',
+    title: 'Resources',
+    icon: <IconBlocks />,
+    links: [
+      { name: 'Knowledge', url: '#knowledge', icon: <IconLibrary /> },
+      { name: 'Connect', url: '#connect', icon: <IconPlugin1 /> },
+    ],
+  },
+  {
+    key: 'observability',
+    title: 'Observability',
+    icon: <MetricsIcon />,
+    links: [
+      { name: 'Traces', url: '#traces', icon: <TraceIcon /> },
+      { name: 'Logs', url: '#logs', icon: <LogsIcon /> },
+    ],
+  },
+  {
+    key: 'infrastructure',
+    title: 'Infrastructure',
+    icon: <IconCloud />,
+    links: [
+      { name: 'Deploys', url: '#deploys', icon: <IconBox /> },
+      { name: 'Settings', url: '#settings', icon: <IconSettingsGear5 /> },
+    ],
+  },
+];
+
+function NavGroupStory() {
+  const [open, setOpen] = useState<Record<string, boolean>>({ observability: true });
+  const current = '#logs';
+  return (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Project">
+            <Sidebar.NavList>
+              <Sidebar.NavLink link={{ name: 'Overview', url: '#', icon: <IconHome /> }} />
+              {GROUPS.map(group => (
+                <Sidebar.NavGroup
+                  key={group.key}
+                  title={group.title}
+                  icon={group.icon}
+                  open={open[group.key] ?? false}
+                  onOpenChange={next => setOpen(prev => ({ ...prev, [group.key]: next }))}
+                  isActive={group.links.some(link => link.url === current)}
+                >
+                  {group.links.map(link => (
+                    <Sidebar.NavLink key={link.url} link={link} isActive={link.url === current} />
+                  ))}
+                </Sidebar.NavGroup>
+              ))}
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  );
+}
+
+export const NavGroup: Story = {
+  render: () => <NavGroupStory />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A NavGroup is a row that unfolds its pages in place under it, along a thin line under its icon. Closed, it lights up when one of its pages is the current one.',
       },
     },
   },

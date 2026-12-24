@@ -1,5 +1,29 @@
 # @mastra/vercel
 
+## 1.6.6-alpha.2
+
+### Patch Changes
+
+- Fixed `kill()` and spawn timeouts in `VercelSandbox` leaving child processes running. Stopping a command such as `sleep 30 | cat` now also stops the processes it started. ([#34434](https://github.com/mastra-ai/mastra/pull/34434))
+- Updated dependencies [[`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225), [`21bc8fb`](https://github.com/mastra-ai/mastra/commit/21bc8fb3dcf11ff5c8d06990cad08f9ed4fbd45e), [`f3ec86c`](https://github.com/mastra-ai/mastra/commit/f3ec86ca8183704e44e2e25b8e8c19a942a6eb7c), [`bf34c71`](https://github.com/mastra-ai/mastra/commit/bf34c718777118786b5e986248c79f62d002d183), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`8bd3046`](https://github.com/mastra-ai/mastra/commit/8bd3046aa893ef801dbe00097c1021ba551f9ec6), [`b006b9a`](https://github.com/mastra-ai/mastra/commit/b006b9a7ed0a2cee14c387f14bbec1e0d01b2e4a)]:
+  - @mastra/core@1.92.0-alpha.16
+
+## 1.6.6-alpha.1
+
+### Patch Changes
+
+- Fixed `handle.wait()` hanging after a timeout or `handle.kill()` when a child process (for example `sleep 30 | cat`) still held stdout/stderr open. `wait()` now returns within about a second of the kill with the output collected so far. ([#34100](https://github.com/mastra-ai/mastra/pull/34100))
+- Updated dependencies [[`0476b34`](https://github.com/mastra-ai/mastra/commit/0476b34f2a02e878ca9bffefc0a2e587c3da07cb), [`89c1c35`](https://github.com/mastra-ai/mastra/commit/89c1c35f175a77e782af0bb13e9117bc188637d5), [`1191a39`](https://github.com/mastra-ai/mastra/commit/1191a39690676e4fd0df9c2179a7f13a02a822ed), [`73b5127`](https://github.com/mastra-ai/mastra/commit/73b5127192192bbd847324955e8a755f911eaedd), [`cdbed79`](https://github.com/mastra-ai/mastra/commit/cdbed79a244648988a10184dec4b88b34883a284)]:
+  - @mastra/core@1.92.0-alpha.9
+
+## 1.6.6-alpha.0
+
+### Patch Changes
+
+- Fixed `VercelSandbox.executeCommand(command)` failing when called without `args` or with an empty `args` array. The string is now run through a shell (`sh -c`), as the workspace sandbox contract documents, so commands like `executeCommand('echo hello && pwd')` work. Calls with an empty `args` array also use the shell; only non-empty `args` run the binary directly. ([#34002](https://github.com/mastra-ai/mastra/pull/34002))
+- Updated dependencies [[`a1ead48`](https://github.com/mastra-ai/mastra/commit/a1ead487f053cd59b82f494082b21b2e25179d6c), [`13b529c`](https://github.com/mastra-ai/mastra/commit/13b529c8e3d53546a483927831f6a20f71c1d161), [`bff3caf`](https://github.com/mastra-ai/mastra/commit/bff3cafb9fd454c9492e4b79e480bda84afb6036), [`3406d56`](https://github.com/mastra-ai/mastra/commit/3406d5652f8cbfbdd0cceeca6c5edcecc7ce442a), [`1920a8c`](https://github.com/mastra-ai/mastra/commit/1920a8cd5c38d1d293c3f84d452901dad43b86fb), [`6745d20`](https://github.com/mastra-ai/mastra/commit/6745d20b23b363cba6a690d94abe25523cb1057b), [`440c5be`](https://github.com/mastra-ai/mastra/commit/440c5be411bd813cc24918cda448a1df51d39132), [`b28c443`](https://github.com/mastra-ai/mastra/commit/b28c443d3ee9b34e2e3a6e18ce2a40b261e6bdd9), [`7bd94e0`](https://github.com/mastra-ai/mastra/commit/7bd94e0e5733ec8fbc8043832043c8a280afc30e)]:
+  - @mastra/core@1.92.0-alpha.4
+
 ## 1.6.5
 
 ### Patch Changes

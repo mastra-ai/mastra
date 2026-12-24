@@ -13,8 +13,6 @@ import { ProviderAuthRequiredError, rejectUnauthorizedResponse } from '../auth/p
 import { AuthStorage } from '../auth/storage.js';
 import type { CredentialStore } from '../auth/types.js';
 import { runCatalogThinkingLevel } from '../thinking-catalog.js';
-import { ANTHROPIC_PROMPT_CACHE_TTL } from './anthropic-prompt-cache.js';
-import type { AnthropicPromptCacheScope } from './anthropic-prompt-cache.js';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking.js';
 import type { ThinkingLevel } from './openai-codex.js';
 
@@ -78,116 +76,6 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
     };
   },
 };
-
-const cacheControlOf = (providerOptions: any) =>
-  providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control;
-
-const hasCacheMark = (providerOptions: any) => Boolean(cacheControlOf(providerOptions));
-
-// Anthropic reads a mark without a TTL as 5m.
-const ttlOf = (providerOptions: any): '5m' | '1h' => (cacheControlOf(providerOptions)?.ttl === '1h' ? '1h' : '5m');
-
-const isCacheMarked = (message: any) =>
-  hasCacheMark(message.providerOptions) ||
-  (Array.isArray(message.content) && hasCacheMark(message.content.at(-1)?.providerOptions));
-
-const MAX_ANTHROPIC_CACHE_MARKS = 4;
-
-// A mark's place on the wire (tools at -1, then prompt messages, request-level caching last) and its TTL.
-type CacheMark = { message: number; ttl: '5m' | '1h' };
-
-// Finds marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
-const promptMarks = (prompt: any[]) =>
-  prompt.flatMap((message, index): CacheMark[] => {
-    if (!Array.isArray(message.content)) {
-      return hasCacheMark(message.providerOptions) ? [{ message: index, ttl: ttlOf(message.providerOptions) }] : [];
-    }
-    const marks = message.content
-      .filter((part: any) => hasCacheMark(part.providerOptions))
-      .map((part: any): CacheMark => ({ message: index, ttl: ttlOf(part.providerOptions) }));
-    if (!hasCacheMark(message.content.at(-1)?.providerOptions) && hasCacheMark(message.providerOptions)) {
-      marks.push({ message: index, ttl: ttlOf(message.providerOptions) });
-    }
-    return marks;
-  });
-
-/**
- * Prompt caching middleware for Anthropic, for model calls that run without the main agent's
- * `AnthropicCacheProcessor` (subagents, the goal judge, observer, reflector, thread titles).
- *
- * Marks the last system message and, in `conversation` scope, the latest message. A message
- * the processor already marked keeps its mark, so the main agent's marks and TTL are unchanged.
- * Anthropic allows four marks per request, counting marks on the prompt, on tools and request-level
- * caching (`providerOptions.anthropic.cacheControl`); a mark that would make a fifth is left out.
- * Anthropic rejects a 1h mark after a 5m one, so a mark after an existing 5m mark is written as 5m, and a 5m mark
- * before an existing 1h mark is left out. Request-level caching marks the last block itself, and Anthropic rejects a
- * different TTL there, so with it on the latest message is left to it.
- */
-export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
-  specificationVersion: 'v4',
-  transformParams: async ({ params }) => {
-    const prompt = [...params.prompt];
-
-    // Marks a string message itself, or the last part of an array message.
-    const addCacheToMessage = (msg: any, ttl: '5m' | '1h') => {
-      const cacheControl = { type: 'ephemeral' as const, ttl };
-
-      if (typeof msg.content === 'string') {
-        return {
-          ...msg,
-          providerOptions: {
-            ...msg.providerOptions,
-            anthropic: { ...msg.providerOptions?.anthropic, cacheControl },
-          },
-        };
-      }
-
-      if (Array.isArray(msg.content) && msg.content.length > 0) {
-        const content = [...msg.content];
-        const lastPart = content[content.length - 1];
-        content[content.length - 1] = {
-          ...lastPart,
-          providerOptions: {
-            ...lastPart.providerOptions,
-            anthropic: { ...lastPart.providerOptions?.anthropic, cacheControl },
-          },
-        };
-        return { ...msg, content };
-      }
-
-      return msg;
-    };
-
-    const marks: CacheMark[] = [
-      ...(params.tools ?? [])
-        .filter((tool: any) => hasCacheMark(tool.providerOptions))
-        .map((tool: any): CacheMark => ({ message: -1, ttl: ttlOf(tool.providerOptions) })),
-      ...promptMarks(prompt),
-      ...(hasCacheMark(params.providerOptions)
-        ? [{ message: Number.MAX_SAFE_INTEGER, ttl: ttlOf(params.providerOptions) }]
-        : []),
-    ];
-    const markAt = (index: number) => {
-      if (marks.length >= MAX_ANTHROPIC_CACHE_MARKS || isCacheMarked(prompt[index])) return;
-      // Anthropic rejects a 1h mark after a 5m one: after a 5m mark write 5m, and leave out a 5m mark before a 1h one.
-      let ttl: '5m' | '1h' = scope === 'conversation' ? ANTHROPIC_PROMPT_CACHE_TTL : '5m';
-      if (marks.some(mark => mark.ttl === '5m' && mark.message <= index)) ttl = '5m';
-      if (ttl === '5m' && marks.some(mark => mark.ttl === '1h' && mark.message > index)) return;
-      prompt[index] = addCacheToMessage(prompt[index], ttl);
-      marks.push({ message: index, ttl });
-    };
-
-    const lastSystemIdx = prompt.findLastIndex((message: any) => message.role === 'system');
-    if (lastSystemIdx >= 0) markAt(lastSystemIdx);
-
-    const lastIdx = prompt.length - 1;
-    // Request-level caching marks the last block itself, and Anthropic rejects a mark there with a different TTL.
-    const automaticCaching = hasCacheMark(params.providerOptions);
-    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx && !automaticCaching) markAt(lastIdx);
-
-    return { ...params, prompt };
-  },
-});
 
 function runAnthropicRequestLevel(modelId: string, level: ThinkingLevel): ThinkingLevel {
   return runCatalogThinkingLevel(`anthropic/${modelId}`, level);
@@ -301,16 +189,11 @@ export function opencodeClaudeMaxProvider(
     headers?: Record<string, string>;
     authStorage?: CredentialStore;
     thinkingLevel?: ThinkingLevel;
-    promptCacheScope?: AnthropicPromptCacheScope;
   },
 ): MastraModelConfig {
   const headers = options?.headers;
   const thinkingMiddleware = createAnthropicThinkingMiddleware(modelId, options?.thinkingLevel);
-  const middleware = [
-    claudeCodeMiddleware,
-    createPromptCacheMiddleware(options?.promptCacheScope ?? 'conversation'),
-    ...(thinkingMiddleware ? [thinkingMiddleware] : []),
-  ];
+  const middleware = [claudeCodeMiddleware, ...(thinkingMiddleware ? [thinkingMiddleware] : [])];
 
   // Test environment: use API key
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {

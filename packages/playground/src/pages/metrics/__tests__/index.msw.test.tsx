@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
-import Metrics from '..';
+import Metrics from '../index';
 import {
   aggregate,
   aggregateStorage,

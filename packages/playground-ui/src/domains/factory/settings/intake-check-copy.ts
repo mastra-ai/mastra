@@ -1,5 +1,5 @@
 import type { IntakeDryRunResponse, IntakeTestResponse } from '@mastra/client-js';
-import { fieldLabel } from '..';
+import { fieldLabel } from '../index';
 
 type DryRunBoard = IntakeDryRunResponse['boards'][number];
 type DryRunRule = DryRunBoard['rules'][number];

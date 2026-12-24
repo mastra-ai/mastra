@@ -326,7 +326,7 @@ describe('Board card with a proposed run', () => {
     expect(within(card).getByText('Session')).toBeInTheDocument();
     await waitFor(() => expect(runStateReads).toBeGreaterThan(0));
     await waitForMutationsIdle(client);
-    expect(within(card).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Run this phase again' })).not.toBeInTheDocument();
 
     await user.click(release);
 

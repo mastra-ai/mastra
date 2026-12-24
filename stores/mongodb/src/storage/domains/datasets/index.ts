@@ -579,7 +579,20 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): Promise<boolean> {
+    return this.#connector.probeTransactions();
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
+    if (args.expectedItemVersion !== undefined && typeof this.assertItemVersion !== 'function') {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
+
     try {
       const hasChanges =
         args.input !== undefined ||
@@ -608,6 +621,9 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             category: ErrorCategory.USER,
             details: { itemId: args.id, expectedDatasetId: args.datasetId, actualDatasetId: existing.datasetId },
           });
+        }
+        if (args.expectedItemVersion !== undefined) {
+          this.assertItemVersion(args, existing.datasetVersion);
         }
         return existing;
       }
@@ -646,6 +662,10 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             details: { datasetId: args.datasetId, itemId: args.id },
             text: `Purged dataset item cannot be updated: ${args.id}`,
           });
+        }
+
+        if (args.expectedItemVersion !== undefined) {
+          this.assertItemVersion(args, existing.datasetVersion);
         }
 
         const result = await datasetsCollection.findOneAndUpdate(

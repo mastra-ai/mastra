@@ -3,7 +3,7 @@ import type { RecordedTransfers } from '@internal/storage-test-utils';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString, TEST_CONFIG } from '../../test-utils';
 
 // COR-1469: independent workers must not replace a committed occurrence with a stale delivery.

@@ -5,7 +5,7 @@ import { requestKey, sendRequest } from '@mastra/react/hooks/dashboards';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { olderServerCapabilities } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
 import { renderInMetrics, seedMetrics, serveCapabilities } from '../../metrics/components/__tests__/metrics-msw';
 import type { MetricsScope } from '../../metrics/hooks/use-metrics';
@@ -13,6 +13,7 @@ import { DashboardGridCell } from '../components/dashboard-grid';
 import { DashboardRenderer } from '../components/dashboard-renderer';
 import { StatelessWidget } from '../components/stateless-widget';
 import { BUILT_IN_WIDGET_KINDS } from '../kinds';
+import type { OnDashboardDrilldown, OnDashboardRangeSelect } from '../lib/definition';
 import type { DashboardEnvironment } from '../lib/gate';
 import { planWidget } from '../lib/plan-widget';
 import type { ReadyPreparedWidget } from '../lib/plan-widget';
@@ -35,6 +36,7 @@ import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
 import { useAggregateDashboardEnvironment } from './fixtures/use-aggregate-dashboard-environment';
 import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
+import { useFixedChartSize } from '@/test/chart-size';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
 
@@ -344,18 +346,22 @@ describe('StatelessWidget on its own', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  // Every kind keeps the host's slot, whichever view is open, e.g. so a pinned widget can always be unpinned.
   it.each([
-    ['a chart', metricsWidget('agent-runs')],
-    ['the KPI group', kpisWidget],
-  ])("shows the host's actions on %s", (_, definition) => {
+    ['a bar chart', metricsWidget('agent-runs'), {}],
+    ['a line chart', metricsWidget('agent-runs'), { view: 1 }],
+    ['a scores chart', scoresWidget, {}],
+    ['a table', metricsWidget('breakdown'), {}],
+    ['the KPI group', kpisWidget, {}],
+  ])("shows the host's actions on %s", (_, definition, state: WidgetState) => {
     const widget = prepared(definition, undefined);
-    const plan = planWidget(widget, env, {});
+    const plan = planWidget(widget, env, state);
     if (plan.status !== 'ready') throw new Error('not ready');
     render(
       <StatelessWidget
         prepared={widget}
         env={env}
-        state={{}}
+        state={state}
         onStateChange={() => {}}
         results={results(plan.requests.length, { isLoading: true, isRefetching: false, isError: false })}
         onRetry={() => {}}
@@ -369,6 +375,38 @@ describe('StatelessWidget on its own', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Share it' })).toBeDefined();
+  });
+
+  describe('when the aggregates a widget needs wait on capabilities', () => {
+    const waiting: DashboardEnvironment = {
+      ...env,
+      gates: { trace: { status: 'loading' }, span: { status: 'loading' } },
+    };
+
+    it.each([
+      ['a chart', metricsWidget('distinct-ids')],
+      ['a table', metricsWidget('breakdown')],
+    ])("keeps the host's actions on %s's loading card", (_, definition) => {
+      const widget = prepared(definition, undefined);
+      expect(planWidget(widget, waiting, {}).status).toBe('pending');
+      render(
+        <StatelessWidget
+          prepared={widget}
+          env={waiting}
+          state={{}}
+          onStateChange={() => {}}
+          onRetry={() => {}}
+          scope="project"
+          actions={
+            <MetricsCard.Action label="Share it" className={onCardHover}>
+              <span />
+            </MetricsCard.Action>
+          }
+        />,
+      );
+
+      expect(screen.getByRole('button', { name: 'Share it' })).toBeDefined();
+    });
   });
 
   describe("a table's column actions", () => {
@@ -638,6 +676,191 @@ describe('a widget whose views read different sources', () => {
       expect(recorder.sent).toContain(CAPABILITIES);
       expect(recorder.sent.some(r => r.includes('/traces/aggregate'))).toBe(true);
       expect(within(find(container, '[data-widget-id="mixed"]')).getByText('Resources')).toBeDefined();
+    });
+  });
+});
+
+describe('StatelessWidget range selection', () => {
+  // Charts draw, so their buckets can be dragged across: the plot spans the 1200px card.
+  useFixedChartSize(1200, 400);
+  beforeAll(() => {
+    // Base UI ScrollArea calls getAnimations once a ResizeObserver exists; jsdom has no Web Animations API.
+    Element.prototype.getAnimations ??= () => [];
+  });
+
+  /** A bucket in the middle of the 24h page, and the last one, which ends past now. */
+  const MIDDLE = { clientX: 600, clientY: 100 };
+  const LAST = { clientX: 1199, clientY: 100 };
+
+  /** Recharts applies pointer moves on the next animation frame. */
+  const moveTo = async (chart: Element, at: typeof MIDDLE) => {
+    fireEvent.mouseMove(chart, at);
+    await act(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))));
+  };
+  const band = (root: HTMLElement) => root.querySelector('[data-slot="chart-drag-selection"]');
+
+  /**
+   * A widget as Platform shows it: `DashboardRenderer` hands it to the host's `renderWidget`, which
+   * adds its range handler and renders `StatelessWidget` with the answers, sent through the real
+   * client. `view` picks one of its views first.
+   */
+  async function renderWidget(
+    definition: DashboardWidget,
+    {
+      view,
+      onRangeSelect,
+      onDrilldown,
+    }: { view?: string; onRangeSelect?: OnDashboardRangeSelect; onDrilldown?: OnDashboardDrilldown },
+  ) {
+    const recorder = recordRequests();
+    const { container } = renderInMetrics(
+      <DashboardRenderer
+        renderWidget={widget => <DashboardHostWidget {...widget} onRangeSelect={onRangeSelect} />}
+        definition={{ schemaVersion: 1, rows: [{ widgets: [definition] }] }}
+        scope="project"
+        onDrilldown={onDrilldown}
+      />,
+    );
+    await settle(recorder);
+    const root = find(container, `[data-widget-id="${definition.id}"]`);
+    if (view) {
+      pickIn(root, view);
+      await settle(recorder);
+    }
+    recorder.stop();
+    const chart = find(root, '.recharts-wrapper');
+    const drag = async (from: typeof MIDDLE, to: typeof MIDDLE) => {
+      await moveTo(chart, from);
+      fireEvent.mouseDown(chart, from);
+      await moveTo(chart, to);
+    };
+    const click = async (at: typeof MIDDLE) => {
+      await moveTo(chart, at);
+      fireEvent.mouseDown(chart, at);
+      fireEvent.mouseUp(chart, at);
+      fireEvent.click(chart, at);
+    };
+    return { root, chart, drag, click };
+  }
+  const renderAgentRuns = (view: string, handlers: Parameters<typeof renderWidget>[1]) =>
+    renderWidget(metricsWidget('agent-runs'), { ...handlers, view });
+
+  describe.each([
+    ['bars', 'Agent runs'],
+    ['a line', 'Failure rate'],
+  ])('when the chart draws %s', (_chart, view) => {
+    describe('when the host passes onRangeSelect', () => {
+      describe('when the user drags from a bucket to the last one', () => {
+        it('reports the range from the start of the bucket the drag started on', async () => {
+          const onRangeSelect = vi.fn<OnDashboardRangeSelect>();
+          const onDrilldown = vi.fn<OnDashboardDrilldown>();
+          const { drag, click } = await renderAgentRuns(view, { onRangeSelect, onDrilldown });
+          // A click opens the bucket under the pointer, over that bucket's window.
+          await click(MIDDLE);
+          const clicked = onDrilldown.mock.calls[0]?.[1].window;
+          if (!clicked) throw new Error('the click opened no bucket');
+
+          await drag(MIDDLE, LAST);
+          fireEvent.mouseUp(window);
+
+          expect(onRangeSelect.mock.calls[0]?.[0].from).toEqual(clicked.from);
+        });
+
+        it("ends the range at the end of the page's window, not past now", async () => {
+          const onRangeSelect = vi.fn<OnDashboardRangeSelect>();
+          const { drag } = await renderAgentRuns(view, { onRangeSelect });
+
+          await drag(MIDDLE, LAST);
+          fireEvent.mouseUp(window);
+
+          expect(onRangeSelect.mock.calls[0]?.[0].to).toEqual(new Date(TEST_NOW));
+        });
+
+        it('shades the dragged buckets until the release', async () => {
+          const { root, drag } = await renderAgentRuns(view, { onRangeSelect: vi.fn() });
+
+          await drag(MIDDLE, LAST);
+          const shaded = band(root);
+          fireEvent.mouseUp(window);
+          await act(() => new Promise(requestAnimationFrame));
+
+          expect(shaded).not.toBeNull();
+          expect(band(root)).toBeNull();
+        });
+
+        it('does not open the bucket the drag ends on', async () => {
+          const onDrilldown = vi.fn<OnDashboardDrilldown>();
+          const { chart, drag } = await renderAgentRuns(view, { onRangeSelect: vi.fn(), onDrilldown });
+
+          await drag(MIDDLE, LAST);
+          fireEvent.mouseUp(chart, LAST);
+          fireEvent.click(chart, LAST);
+
+          expect(onDrilldown).not.toHaveBeenCalled();
+        });
+      });
+
+      describe('when the user clicks one bucket', () => {
+        it('opens it and reports no range', async () => {
+          const onRangeSelect = vi.fn<OnDashboardRangeSelect>();
+          const onDrilldown = vi.fn<OnDashboardDrilldown>();
+          const { click } = await renderAgentRuns(view, { onRangeSelect, onDrilldown });
+
+          await click(MIDDLE);
+
+          expect(onDrilldown).toHaveBeenCalledTimes(1);
+          expect(onRangeSelect).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe('when the host passes no onRangeSelect', () => {
+      it('shows no selection while the user drags', async () => {
+        const { root, drag } = await renderAgentRuns(view, {});
+
+        await drag(MIDDLE, LAST);
+
+        expect(band(root)).toBeNull();
+      });
+    });
+  });
+
+  describe('when the chart draws scores', () => {
+    describe('when the host passes onRangeSelect', () => {
+      describe('when the user drags from a bucket to the last one', () => {
+        it("reports the range up to the end of the page's window", async () => {
+          const onRangeSelect = vi.fn<OnDashboardRangeSelect>();
+          const { drag } = await renderWidget(scoresWidget, { onRangeSelect });
+
+          await drag(MIDDLE, LAST);
+          fireEvent.mouseUp(window);
+
+          expect(onRangeSelect.mock.calls[0]?.[0].to).toEqual(new Date(TEST_NOW));
+        });
+
+        it('starts the range on the hour a bucket starts, inside the window', async () => {
+          const onRangeSelect = vi.fn<OnDashboardRangeSelect>();
+          const { drag } = await renderWidget(scoresWidget, { onRangeSelect });
+
+          await drag(MIDDLE, LAST);
+          fireEvent.mouseUp(window);
+
+          const from = onRangeSelect.mock.calls[0]?.[0].from;
+          // The 24h page's hourly buckets: the middle one starts around midnight, on the hour.
+          expect(from?.toISOString()).toMatch(/^2026-10-2[78]T\d{2}:00:00\.000Z$/);
+          expect(from && from > new Date('2026-10-27T12:00:00Z')).toBe(true);
+        });
+      });
+    });
+
+    describe('when the host passes no onRangeSelect', () => {
+      it('shows no selection while the user drags', async () => {
+        const { root, drag } = await renderWidget(scoresWidget, {});
+
+        await drag(MIDDLE, LAST);
+
+        expect(band(root)).toBeNull();
+      });
     });
   });
 });

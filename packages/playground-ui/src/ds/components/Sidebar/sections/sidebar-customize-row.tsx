@@ -58,7 +58,7 @@ export function SidebarCustomizeRow({
           aria-label={`Move ${link.name}`}
           tooltip="Drag, or press ↑ ↓"
           grip
-          className="-ml-1.5 shrink-0"
+          className="-mr-1 -ml-1.5 shrink-0"
           {...gripProps}
           onKeyDown={event => {
             const move = { ArrowUp: moves.up, ArrowDown: moves.down }[event.key];

@@ -218,6 +218,17 @@ describe('parseCreatedPullRequest', () => {
       parseCreatedPullRequest({ toolName: 'source_control_create_change_request', input: {}, ...context }),
     ).toBeUndefined();
   });
+  it('subscribes to a pull request a hand-off opened, never to one it only commented on', () => {
+    const output = { url: 'https://github.com/mastra-ai/mastra/pull/123', changeRequestId: '123' };
+    const handOff = (handedOff: string) =>
+      parseCreatedPullRequest({
+        toolName: 'source_control_hand_off_change_request',
+        input: {},
+        output: { ...output, handedOff },
+      });
+    expect(handOff('opened')).toBe('https://github.com/mastra-ai/mastra/pull/123');
+    expect(handOff('commented')).toBeUndefined();
+  });
 });
 
 describe('GitHub subscription entry points', () => {

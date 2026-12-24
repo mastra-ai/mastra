@@ -71,6 +71,40 @@ describe('boardParts review loop', () => {
     expect(parts).toMatchObject({ triage: 'think', build: 'make', selfReview: 'self', pullRequestReview: 'pr' });
   });
 
+  it('keeps self-review on the phase ending with factory_self_review when an earlier review phase grants the tool too', () => {
+    const parts = boardParts(
+      board(
+        phase('todo', 'resting'),
+        working('make', 'work', moves('qa')),
+        working('qa', 'review', { ...moves('self'), tools: ['source_control_create_change_request'] }),
+        working('self', 'review', {
+          ...moves('make', 'done'),
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'factory_self_review', autoApprove: true },
+        }),
+        phase('done', 'terminal'),
+      ),
+    );
+    expect(parts.selfReview).toBe('self');
+  });
+
+  it('keeps self-review on the phase ending by opening the change request when an earlier review phase grants it too', () => {
+    const parts = boardParts(
+      board(
+        phase('todo', 'resting'),
+        working('make', 'work', moves('qa')),
+        working('qa', 'review', { ...moves('self'), tools: ['source_control_create_change_request'] }),
+        working('self', 'review', {
+          ...moves('make', 'done'),
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'source_control_create_change_request', autoApprove: true },
+        }),
+        phase('done', 'terminal'),
+      ),
+    );
+    expect(parts.selfReview).toBe('self');
+  });
+
   it('never takes a review step without an outcome that stays for the pull request review', () => {
     const parts = boardParts(
       board(

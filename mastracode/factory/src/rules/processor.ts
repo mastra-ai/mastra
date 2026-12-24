@@ -93,6 +93,14 @@ type CompletedToolResult = {
 
 const STAMP_ATTEMPTS = 3;
 
+/** The phase the card was in at `at`, by its stage history; undefined when the history doesn't say. */
+function phaseAt(item: Card, at: Date): string | undefined {
+  const time = at.getTime();
+  return item.stageHistory?.findLast(
+    entry => Date.parse(entry.enteredAt) <= time && (entry.exitedAt === undefined || Date.parse(entry.exitedAt) > time),
+  )?.stage;
+}
+
 /** When the card's current visit to `stage` began, if it is in `stage` alone. */
 function openEntry(item: Card, stage: string): string | undefined {
   if (item.stages.length !== 1 || item.stages[0] !== stage) return undefined;
@@ -298,12 +306,16 @@ async function phaseCacheKey(
   outcomes: readonly BoardPhaseOutcome<string>[],
   changeRequest: unknown,
   exitTool: { id: string; approved?: string; refused?: string } | undefined,
+  grants: readonly (readonly [string, readonly string[]])[],
+  grantingPhases: readonly (readonly [string, string | null, string | null])[],
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
     ...(changeRequest ? { changeRequest } : {}),
     // A board edit can change how the phase ends, and what its exit tool's results report.
     ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
+    // A board edit can grant tools to other phases, which this phase then loses.
+    ...(grants.length ? { grants, grantingPhases } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -354,7 +366,11 @@ export function reportMemorySettingsUnavailable(
   requestContext: NonNullable<ProcessInputArgs['requestContext']>,
   reason: string,
 ): void {
-  requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  // Kept when it already records this failure, so a repeated failed load leaves the context unchanged.
+  const current = requestContext.get('mastra__factoryMemorySettings') as { status?: unknown; reason?: unknown } | null;
+  if (current?.status !== 'unavailable' || current.reason !== reason) {
+    requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  }
   console.warn('[Factory Memory Settings] Failed to load settings for run', { error: reason });
   if (reportedUnavailableMemorySettings.has(requestContext)) return;
   reportedUnavailableMemorySettings.add(requestContext);
@@ -370,6 +386,8 @@ export function reportMemorySettingsUnavailable(
     retryable: false,
   });
 }
+
+export type FactoryPhaseStateProcessorOptions = ConstructorParameters<typeof FactoryPhaseStateProcessor>[0];
 
 export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
   readonly id = STATE_ID;
@@ -577,7 +595,17 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     // Source sync can fill a change request's facts without bumping the card's revision.
     const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
     const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
-    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool);
+    const grants = definition
+      ? Object.entries(definition.phases).flatMap(([key, candidate]) =>
+          candidate.kind === 'working' && candidate.tools?.length ? [[key, candidate.tools] as const] : [],
+        )
+      : [];
+    // The signal names each granting phase with its context, so renaming one or changing who works it rewrites it too.
+    const grantingPhases = grants.map(([key]) => {
+      const candidate = definition?.phases[key];
+      return [key, candidate?.name ?? null, candidate?.kind === 'working' ? candidate.runner.context : null] as const;
+    });
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants, grantingPhases);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -659,6 +687,25 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
             others.length ? `, and so does ${others.map(target).join('; ')}` : ''
           }.\n`
         : `Opening change requests: only ${granting.map(target).join('; ')} opens them; Factory refuses ${CREATE_CHANGE_REQUEST_TOOL} from this phase unless the card already has a change request or it targets another repository.\n`;
+    // Every other tool a phase grants: only the sessions working its granting phases may call it.
+    const scoped = new Map<string, string[]>();
+    for (const [key, tools] of grants) {
+      for (const tool of tools) {
+        if (tool === CREATE_CHANGE_REQUEST_TOOL || tool === exitTool?.id) continue;
+        scoped.set(tool, [...(scoped.get(tool) ?? []), key]);
+      }
+    }
+    const grantedHere = [...scoped].filter(([, keys]) => keys.includes(stage)).map(([tool]) => escapeText(tool));
+    const refusedHere = [...scoped].filter(([, keys]) => !keys.includes(stage));
+    const toolsText =
+      (grantedHere.length
+        ? `Phase tools: this phase grants ${grantedHere.join(', ')}; Factory refuses them to sessions working phases that don't.\n`
+        : '') +
+      (refusedHere.length
+        ? `Tools Factory refuses in this phase: ${refusedHere
+            .map(([tool, keys]) => `${escapeText(tool)} (only ${keys.map(target).join('; ')})`)
+            .join(', ')}.\n`
+        : '');
     // The card moved to a phase another context works; this session's tools for it are gone.
     const handedOnText =
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
@@ -679,6 +726,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : '') +
       nextText +
       gateText +
+      toolsText +
       changeRequestText +
       outcomeText +
       exitText +
@@ -993,6 +1041,11 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         }
       }
     }
+    // Roles can share a session thread, so a binding reads the results other roles' runs left there.
+    // A result made while a role's phase worked the card is that role's binding's to act on, even
+    // once the card moved on (a done card's final reconcile reads every binding's thread).
+    const made = phaseAt(item, toolResult.messageCreatedAt) ?? item.stages[0]!;
+    if (definition?.phases[made]?.kind === 'working' && !roleWorksPhase(definition, made, binding.role)) return;
     const rule = resolveBoardToolRule(boards, board, toolResult.toolName);
     if (!rule) return;
     const ingressId = JSON.stringify([
@@ -1007,6 +1060,21 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       ingressId,
     );
     if (prior) return;
+    // One call is acted on once: a binding sharing the thread may already have acted on it, as the
+    // final reconcile of a done card reads every binding's thread.
+    const sharing = (
+      await this.options.storage.listRunBindings(binding.orgId, binding.factoryProjectId, item.id)
+    ).filter(other => other.id !== binding.id && other.threadId === binding.threadId);
+    for (const other of sharing) {
+      const theirs = JSON.stringify([other.id, other.threadId, toolResult.assistantMessageId, toolResult.toolCallId]);
+      const recorded = await this.options.storage.getTransitionResultByIngress(
+        binding.orgId,
+        binding.factoryProjectId,
+        theirs,
+      );
+      // A binding that read the call and decided nothing leaves it to this one.
+      if (Array.isArray(recorded?.decisions) && recorded.decisions.length > 0) return;
+    }
     const context: FactoryToolResultRuleContext = {
       tenant: { orgId: binding.orgId, projectId: binding.factoryProjectId },
       actor: { type: 'agent', bindingId: binding.id, role: binding.role },
@@ -1064,6 +1132,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       factoryProjectId: binding.factoryProjectId,
       workItemId: item.id,
       ingress: { identity: ingressId },
+      // Bindings sharing the thread read the same call: only one of them acts on it.
+      claim: JSON.stringify(['toolCall', binding.threadId, toolResult.assistantMessageId, toolResult.toolCallId]),
       expectedRevision: item.revision,
       actor: { ...context.actor },
       outcome,

@@ -71,10 +71,30 @@ describe('getDynamicInstructions', () => {
       },
     });
 
-    expect(prompt).toContain('Git branch: feature/from-git');
     expect(prompt).toContain(
       'Include `Co-Authored-By: mastra-platform[bot] <284800079+mastra-platform[bot]@users.noreply.github.com>` in the message body.',
     );
+  });
+
+  it('stays the same when the checkout appears or changes branch mid-session (#29427)', async () => {
+    const { getCurrentGitBranchAsync } = await import('../../utils/project.js');
+    const requestContext = {
+      get: (key: string) =>
+        key === 'controller'
+          ? {
+              getState: () => ({ projectPath: '/tmp/project', projectName: 'test-project' }),
+              session: { modeId: 'build' },
+            }
+          : undefined,
+    };
+
+    vi.mocked(getCurrentGitBranchAsync).mockResolvedValueOnce(undefined);
+    const beforeClone = await getDynamicInstructions({ requestContext });
+    const afterClone = await getDynamicInstructions({ requestContext });
+
+    expect(afterClone).toBe(beforeClone);
+    expect(beforeClone).not.toContain('Not a git repository');
+    expect(beforeClone).not.toContain('Git branch:');
   });
 
   it('uses a configured co-author identity', async () => {

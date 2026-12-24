@@ -3,7 +3,8 @@ import { SettingsContainer, SettingsSkeleton } from '@mastra/playground-ui/new/s
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
 import { reconnectProvider } from '../../factory/services/platformConnect';
-import { GithubConnectButton, GithubManageButton } from './GithubConnectionControls';
+import { GithubAppsSwitchRows } from './GithubAppsSwitch';
+import { GithubConnectButton, GithubManageButton, GithubPlatformManageLink } from './GithubConnectionControls';
 import { IntegrationItem } from './IntegrationItem';
 import {
   AddPlatformAccountButton,
@@ -21,6 +22,7 @@ export function SourceControlConnections() {
     <SettingsSubsection scope="org" title="Source control">
       <SettingsContainer>
         <GithubConnectionRow />
+        <GithubAppsSwitchRows />
         <GitLabConnectionRows />
       </SettingsContainer>
     </SettingsSubsection>
@@ -43,7 +45,8 @@ function GithubConnectionRow() {
       />
     );
   }
-  if (!status) return null;
+  // An org that hasn't switched sets GitHub up on the GitHub app (GithubAppsSwitchRows); the legacy app isn't shown.
+  if (!status || status.mode === 'legacy') return null;
   const access = accessDescription(
     status.authRequired ? 'auth_required' : status.organizationRequired ? 'organization_required' : status.reason,
     'GitHub',
@@ -66,7 +69,7 @@ function GithubConnectionRow() {
           .join(', ') || undefined
       }
     >
-      <GithubManageButton />
+      {status.mode === 'connect' ? <GithubPlatformManageLink status={status} /> : <GithubManageButton />}
     </IntegrationItem>
   );
 }

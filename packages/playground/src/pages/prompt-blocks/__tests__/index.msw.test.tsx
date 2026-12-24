@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import PromptBlocksPage from '..';
+import PromptBlocksPage from '../index';
 import { fewPromptBlocks, noPromptBlocks, pagedPromptBlocks, systemPackages } from './fixtures/prompt-blocks';
 import { Link } from '@/lib/link';
 import { stubLinkPaths, TestLinkProvider } from '@/test/link-provider';

@@ -46,24 +46,28 @@ export async function warnOnProjectNameMismatch(input: {
   configFile?: string;
   fetchProjectList?: (token: string, orgId: string, signal: AbortSignal) => Promise<Project[]>;
   timeoutMs?: number;
+  /** Reuse a prior lookup; null means it found no name, undefined means it has not run. */
+  platformName?: string | null;
 }): Promise<string | undefined> {
   const { projectConfig } = input;
   if (projectConfig?.projectId !== input.projectId || !projectConfig.projectName) return undefined;
 
-  let platformName: string | undefined;
-  try {
-    // The deadline covers the whole lookup, response body included; on expiry the deploy keeps its name.
-    const signal = AbortSignal.timeout(input.timeoutMs ?? NAME_LOOKUP_TIMEOUT_MS);
-    const expired = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-    const projects = await Promise.race([
-      (input.fetchProjectList ?? fetchProjects)(input.token, input.orgId, signal),
-      expired,
-    ]);
-    platformName = projects.find(project => project.id === input.projectId)?.name;
-  } catch {
-    return undefined;
+  let platformName = input.platformName;
+  if (platformName === undefined) {
+    try {
+      // The deadline covers the whole lookup, response body included; on expiry the deploy keeps its name.
+      const signal = AbortSignal.timeout(input.timeoutMs ?? NAME_LOOKUP_TIMEOUT_MS);
+      const expired = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      const projects = await Promise.race([
+        (input.fetchProjectList ?? fetchProjects)(input.token, input.orgId, signal),
+        expired,
+      ]);
+      platformName = projects.find(project => project.id === input.projectId)?.name;
+    } catch {
+      return undefined;
+    }
   }
   if (!platformName) return undefined;
 

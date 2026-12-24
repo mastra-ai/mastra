@@ -19,11 +19,15 @@ export function thinkingLevelOptionsForModel(
 export type ThinkingDefaultOrigin = 'personal' | 'factory' | 'built-in';
 export type ThinkingLevelOrigin = 'session' | ThinkingDefaultOrigin;
 
-export const DEFAULT_SOURCE_LABELS: Record<ThinkingDefaultOrigin, string> = {
+export const DEFAULT_SOURCE_LABELS: Record<ThinkingDefaultOrigin | AgentThinkingDefault['origin'], string> = {
   personal: 'Personal default',
   factory: 'Factory default',
   'built-in': 'Built-in default',
+  agent: 'Agent default',
 };
+
+/** What a session with no level of its own shows: it sends none, so it runs on what the agent decides. */
+export const UNSET_THINKING_LEVEL_LABEL = 'Default';
 
 export interface ThinkingDefault {
   level: ThinkingLevelSetting;
@@ -34,6 +38,14 @@ export interface EffectiveThinkingLevel {
   level: ThinkingLevelSetting;
   origin: ThinkingLevelOrigin;
 }
+
+/** No level is sent, so the agent's own settings decide how much its model thinks. */
+export interface AgentThinkingDefault {
+  level: undefined;
+  origin: 'agent';
+}
+
+export const AGENT_THINKING_DEFAULT: AgentThinkingDefault = { level: undefined, origin: 'agent' };
 
 /** Undefined while loading; null when unset. */
 export type PersonalThinkingDefault = ThinkingLevelSetting | null | undefined;

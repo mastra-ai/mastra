@@ -9,7 +9,7 @@ import { DEFAULT_OBS_THRESHOLD, DEFAULT_REF_THRESHOLD, MIN_OBSERVATION_THRESHOLD
 import { LOCAL_KNOWLEDGE_ORG_ID } from '../knowledge-scope.js';
 import { MASTRACODE_AUTO_OM_MODELS, resolveAutoOMModelId } from '../onboarding/packs.js';
 import { loadSettings } from '../onboarding/settings.js';
-import { ANTHROPIC_PROMPT_CACHE_TTL } from '../providers/anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL, createAnthropicCacheProcessor } from '../providers/anthropic-prompt-cache.js';
 import type { MastraCodeState } from '../schema.js';
 import { getOmScope } from '../utils/project.js';
 import { embedInSubprocess } from './fastembed-subprocess.js';
@@ -117,7 +117,7 @@ function resolveOmRoleModelForRequest(
 ): 'auto' | ReturnType<typeof resolveModel> | MemoryModelRouteEntry[] {
   const controller = requestContext.get('controller') as AgentControllerRequestContext<MastraCodeState> | undefined;
   const state = controller?.getState() as MastraCodeState | undefined;
-  const resolveOptions = { remapForCodexOAuth: true, requestContext, anthropicPromptCacheScope: 'system' } as const;
+  const resolveOptions = { remapForCodexOAuth: true, requestContext } as const;
   const factorySettingsContext = getFactoryMemorySettingsContext(requestContext);
   const isFactory = typeof state?.factoryProjectId === 'string';
 
@@ -278,7 +278,9 @@ export function getDynamicMemory(
   // Routes the concrete model Memory's `'auto'` picks through Mastra Code's
   // credential-aware resolver, like every other Mastra Code model.
   const resolveMemoryModel = (modelId: string, { requestContext }: { requestContext?: RequestContext }) =>
-    resolveModel(modelId, { remapForCodexOAuth: true, requestContext, anthropicPromptCacheScope: 'system' });
+    resolveModel(modelId, { remapForCodexOAuth: true, requestContext });
+  // The observer and reflector send different content each call, so they cache their instructions only.
+  const omCacheProcessor = createAnthropicCacheProcessor({ scope: 'system' });
 
   const resolveMemory = ({ requestContext }: { requestContext: RequestContext }) => {
     const controller = requestContext.get('controller') as AgentControllerRequestContext<MastraCodeState> | undefined;
@@ -398,6 +400,7 @@ export function getDynamicMemory(
                   observeAttachments,
                   // Reasoning read as user text in the Observer's history; Mastra Code leaves it out.
                   observeReasoning: false,
+                  ...(omCacheProcessor && { inputProcessors: [omCacheProcessor] }),
                 },
                 reflection: {
                   bufferActivation: isResourceScope ? undefined : 1 / 2,
@@ -405,6 +408,7 @@ export function getDynamicMemory(
                   model: getReflectorModel,
                   observationTokens: refThreshold,
                   instruction: reflectionInstruction,
+                  ...(omCacheProcessor && { inputProcessors: [omCacheProcessor] }),
                 },
               },
       },

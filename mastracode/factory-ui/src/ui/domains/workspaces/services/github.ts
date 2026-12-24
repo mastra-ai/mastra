@@ -36,6 +36,8 @@ export interface GithubInstallation {
   installationId: number;
   accountLogin: string | null;
   accountType: string | null;
+  /** The account's Connect connection in the Factory's Platform project, once the org has switched to the GitHub app. */
+  connectionId?: string;
 }
 
 /**
@@ -69,6 +71,13 @@ export interface GithubFeatureDiagnostics {
 
 export interface GithubStatus {
   enabled: boolean;
+  /**
+   * Which GitHub app serves the org: the legacy GitHub App, or the GitHub app
+   * on Mastra Connect once an admin has switched. Absent on servers without the switch.
+   */
+  mode?: 'legacy' | 'connect';
+  /** The Factory's Platform project, whose Connect page holds the GitHub app's connections. Only once switched. */
+  platformProjectId?: string;
   sandboxEnabled?: boolean;
   connected: boolean;
   installations: GithubInstallation[];

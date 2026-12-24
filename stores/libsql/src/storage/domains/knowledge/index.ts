@@ -11,7 +11,7 @@ import {
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -28,6 +28,8 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgeNoteRecord,
+  upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
 import {
@@ -95,7 +97,18 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
   return tx;
 }
 
+/** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
+const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
+function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
+  let state = provisionedByClient.get(client);
+  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
+  return state;
+}
+
 export class KnowledgeLibSQL extends KnowledgeStorage {
+  override get knowledgeLimits() {
+    return coreFeatures.has('knowledge-page-limits') ? { pageDepth: 100, linkRefLength: 8192 } : undefined;
+  }
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
@@ -122,10 +135,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       getLogger: () => this.logger,
     });
     this.#pages = new LibSQLKnowledgePages({
+      pageDepth: this.knowledgeLimits?.pageDepth,
       read: this.#inTransaction ?? this.#client,
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
@@ -137,15 +152,27 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
+      const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        // A view's schema changes commit only with the enclosing transaction, so a view reads the
+        // shared column flag but never sets it: an outer rollback would leave it claiming columns gone.
+        provisioned: this.#inTransaction
+          ? {
+              get importerNodeColumns() {
+                return shared.importerNodeColumns;
+              },
+              set importerNodeColumns(_value: boolean) {},
+            }
+          : shared,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new LibSQLKnowledgeSequences({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        provisioned: sequenceTables(this.#client),
       });
     }
   }
@@ -160,15 +187,33 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#importers;
   }
 
+  override readIndexRecords(input: Parameters<KnowledgeStorage['readIndexRecords']>[0]) {
+    return this.#pages.readIndexRecords(input);
+  }
+  override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
+    return this.#pages.listIndexRecords(input);
+  }
+  override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
+    return this.#pages.commitIndexRecords(input);
+  }
+  async lockEmbeddingSource() {
+    // The storage transaction already serializes writers.
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
       schemaVersion: KNOWLEDGE_STORAGE_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsBatchedPageRecords: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
+      supportsItemSearchOptions: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,
@@ -243,11 +288,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
       });
       await upgradeKnowledgeActivityFeed(tx);
+      await upgradeKnowledgePageTimes(tx);
+      await upgradeKnowledgeNoteRecord(tx);
     });
   }
 
   override async dangerouslyReset(): Promise<void> {
     await withClientWriteLock(this.#client, async () => {
+      sequenceTables(this.#client).sequences = false;
       // Pages and importer rows go together, in one batch: no node map outlives its pages.
       const importerStatements = this.#importers ? await LibSQLKnowledgeImporters.resetStatements(this.#client) : [];
       await this.#client.batch(
@@ -352,6 +400,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#pages.getPageSubtrees(input);
   }
 
+  override getPagesWrittenOnlyBy(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>> {
+    return this.#pages.getPagesWrittenOnlyBy(input);
+  }
+
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
@@ -408,6 +462,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['mergePages']>[0],
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pages.mergePages(input);
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
   }
 
   override deletePage(

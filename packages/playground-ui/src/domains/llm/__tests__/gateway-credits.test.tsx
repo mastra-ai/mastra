@@ -22,7 +22,7 @@ describe('gatewayCreditsPickerNotice', () => {
         {notice?.action}
       </>,
     );
-    expect(screen.getByText('No Gateway credits left')).toBeTruthy();
+    expect(screen.getByText('No credits left')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Add credits' }).getAttribute('href')).toBe(ADD_CREDITS_URL);
   });
 
@@ -47,7 +47,7 @@ describe('gatewayCreditsPickerNotice', () => {
 
   it('points a viewer who cannot buy credits to an admin', () => {
     const notice = gatewayCreditsPickerNotice({ ...empty, canAddCredits: false });
-    expect(notice?.action).toBe(ASK_ADMIN_FOR_CREDITS);
+    expect(notice?.action).toBe('Ask an admin');
   });
 });
 
@@ -59,7 +59,7 @@ describe('withGatewayCreditsNotice', () => {
 
   it('puts the out-of-credits notice on the Mastra Gateway only', () => {
     const [gateway, openai] = withGatewayCreditsNotice(providers, empty);
-    expect(gateway?.notice?.message).toBe('No Gateway credits left');
+    expect(gateway?.notice?.message).toBe('No credits left');
     expect(openai?.notice).toBe(undefined);
   });
 

@@ -2867,3 +2867,64 @@ describe('anthropicStripEmptySignedReasoningContent (reactive)', () => {
     expect(signatures(args.messageList)).toEqual([['LEGACY']]);
   });
 });
+
+describe('strip-foreign-provider-executed-tools reasoning-only turns (#33760)', () => {
+  const reasoning = {
+    type: 'reasoning' as const,
+    text: '',
+    providerOptions: { openai: { itemId: 'rs_1', reasoningEncryptedContent: 'enc' } },
+  };
+  const prompt = [
+    { role: 'user', content: [{ type: 'text', text: 'what is new?' }] },
+    {
+      role: 'assistant',
+      content: [
+        reasoning,
+        {
+          type: 'tool-call',
+          toolCallId: 'ws_1',
+          toolName: 'web_search',
+          input: {},
+          providerExecuted: true,
+          providerOptions: { openai: { itemId: 'ws_1' } },
+        },
+        { type: 'tool-result', toolCallId: 'ws_1', toolName: 'web_search', output: { type: 'json', value: [] } },
+      ],
+    },
+    { role: 'assistant', content: [reasoning, { type: 'text', text: 'Here it is.' }] },
+    { role: 'user', content: [{ type: 'text', text: 'and now on Gemini?' }] },
+  ] as any;
+
+  it('drops a step left with only reasoning after its foreign hosted tool is stripped', () => {
+    const out = new ProviderHistoryCompat().processLLMRequest({
+      prompt,
+      model: { provider: 'google.vertex.chat', modelId: 'gemini-2.5-pro' },
+    } as any) as any;
+    const roles = out.prompt.map((m: any) => [m.role, m.content.map((p: any) => p.type)]);
+    expect(roles).toEqual([
+      ['user', ['text']],
+      ['assistant', ['reasoning', 'text']],
+      ['user', ['text']],
+    ]);
+  });
+
+  it('keeps a step whose surviving reasoning is signed by the destination provider', () => {
+    const signed = { type: 'reasoning', text: 'thinking', providerOptions: { google: { thoughtSignature: 'sig' } } };
+    const mixed = [prompt[0], { ...prompt[1], content: [signed, ...prompt[1].content.slice(1)] }, prompt[3]] as any;
+    const out = new ProviderHistoryCompat().processLLMRequest({
+      prompt: mixed,
+      model: { provider: 'google.vertex.chat', modelId: 'gemini-2.5-pro' },
+    } as any) as any;
+    expect(out.prompt[1]).toMatchObject({ role: 'assistant', content: [signed] });
+  });
+
+  it('drops a step whose surviving Google reasoning is empty, since Google sends it as no part', () => {
+    const signed = { type: 'reasoning', text: '', providerOptions: { google: { thoughtSignature: 'sig' } } };
+    const mixed = [prompt[0], { ...prompt[1], content: [signed, ...prompt[1].content.slice(1)] }, prompt[3]] as any;
+    const out = new ProviderHistoryCompat().processLLMRequest({
+      prompt: mixed,
+      model: { provider: 'google.vertex.chat', modelId: 'gemini-2.5-pro' },
+    } as any) as any;
+    expect(out.prompt.map((m: any) => m.role)).toEqual(['user', 'user']);
+  });
+});

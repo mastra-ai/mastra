@@ -110,6 +110,11 @@ export type AvailableModelOption = ModelCatalogEntry;
 
 export interface AvailableModelsTarget extends AvailableModelsFilter {
   enabled?: boolean;
+  /**
+   * The session a draft just became: until its own catalog arrives, it keeps the settings catalog the draft showed.
+   * No other session's catalog ever stands in.
+   */
+  startedFromDraft?: boolean;
 }
 
 export interface SessionModelCatalogTarget
@@ -181,10 +186,19 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
   const queryKey = session
     ? sessionModelCatalogQueryOptions(web, session).queryKey
     : availableModelsQueryOptions(web, target).queryKey;
-  return useQuery<SettingsModelCatalog | SessionModelCatalog, Error, AvailableModelOption[]>({
+  return useQuery<
+    SettingsModelCatalog | SessionModelCatalog,
+    Error,
+    AvailableModelOption[],
+    ReturnType<typeof factoryWebKeys.availableModels>
+  >({
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
+    // A draft that gains its session moves from the settings catalog to the session's, which a host can take
+    // seconds to answer; its picker keeps the draft's models until then. Another session's models never stand in.
+    placeholderData: (previous, previousQuery) =>
+      session && target?.startedFromDraft && !previousQuery?.queryKey[1]?.sessionId ? previous : undefined,
     select: catalog => catalog.models,
   });
 }

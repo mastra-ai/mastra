@@ -166,7 +166,7 @@ const TOOL_STYLES: Record<string, ToolStyle> = {
     detailKeys: ['sessionId'],
   },
   factory_answer_approval: { pose: 'asking', label: 'Answer approval', detailKeys: ['sessionId'] },
-  factory_recreate_sandbox: { pose: 'stopping', label: 'Recreate sandbox' },
+  restart_sandbox: { pose: 'stopping', label: 'Restart sandbox' },
   factory_sandbox_port_url: {
     pose: 'connecting',
     label: 'Open sandbox port',

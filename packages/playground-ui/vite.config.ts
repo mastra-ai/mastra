@@ -81,6 +81,11 @@ const runTsc = (args: string[]) =>
 const sideEffectImportRE = /^import ['"][^'"]+['"];\r?\n/gm;
 const aliasImportRE = /(from |import\()(['"])@\/([^'"]+)\2/g;
 
+// Internal packages are bundled into the JS but not installed for consumers, so their declarations ship
+// inside `dist` and imports of them are made relative.
+const bundledDeclarations = { '@internal/icons': 'internal-icons.d.ts' };
+const bundledImportRE = /(from |import\()(['"])(@internal\/icons)\2/g;
+
 const finishDeclaration = async (file: string) => {
   const content = await readFile(file, 'utf8');
   const next = content
@@ -89,7 +94,11 @@ const finishDeclaration = async (file: string) => {
       aliasImportRE,
       (_, prefix, quote, path) =>
         `${prefix}${quote}${toImportPath(toPosix(relative(dirname(file), resolve(dtsSrcDir, path))))}${quote}`,
-    );
+    )
+    .replace(bundledImportRE, (_, prefix, quote, name: keyof typeof bundledDeclarations) => {
+      const declaration = resolve(dtsSrcDir, bundledDeclarations[name]).replace(/\.d\.ts$/, '');
+      return `${prefix}${quote}${toImportPath(toPosix(relative(dirname(file), declaration)))}${quote}`;
+    });
   if (next !== content) await writeFile(file, next);
 };
 
@@ -137,6 +146,12 @@ const typeDeclarations = (): Plugin => {
       const declarations: string[] = [];
       forEachDeclaration(dtsSrcDir, file => declarations.push(file));
       await Promise.all(declarations.map(finishDeclaration));
+      await Promise.all(
+        Object.entries(bundledDeclarations).map(async ([name, file]) => {
+          const declaration = await readFile(resolve(__dirname, 'node_modules', name, 'dist/index.d.ts'), 'utf8');
+          await writeFile(resolve(dtsSrcDir, file), declaration.replace(/\n\/\/# sourceMappingURL=.*$/, '\n'));
+        }),
+      );
 
       // Each lib entry gets a declaration next to its JS that re-exports the emitted source declaration.
       await Promise.all(

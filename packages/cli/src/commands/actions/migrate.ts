@@ -1,4 +1,4 @@
-import { analytics, origin } from '../..';
+import { analytics, origin } from '../../index';
 import { migrate as runMigrate } from '../migrate/migrate';
 
 export const migrate = async (args: { dir?: string; root?: string; env?: string; debug?: boolean; yes?: boolean }) => {

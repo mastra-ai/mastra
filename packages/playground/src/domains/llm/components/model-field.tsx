@@ -60,7 +60,6 @@ export function ModelField({
       reset={reset}
       busy={isLoading}
       unavailableReason={readOnly ? 'Read-only' : undefined}
-      openOnSelectedProvider
     />
   );
 }

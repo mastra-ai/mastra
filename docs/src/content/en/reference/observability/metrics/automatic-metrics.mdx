@@ -34,7 +34,7 @@ Duration metrics record execution time in milliseconds, calculated from the span
 | `mastra_tool_duration_ms` | `TOOL_CALL`, `MCP_TOOL_CALL`, `PROVIDER_TOOL_CALL` | Execution time of a tool call, including MCP and provider-executed tool calls |
 | `mastra_workflow_duration_ms` | `WORKFLOW_RUN` | Execution time of a workflow run |
 | `mastra_model_duration_ms` | `MODEL_GENERATION` | Execution time of a model generation |
-| `mastra_processor_duration_ms` | `PROCESSOR_RUN` | Execution time of a processor run |
+| `mastra_processor_duration_ms` | `PROCESSOR_RUN` with a processor entity type | Execution time of a processor run |
 
 ## Token usage metrics
 
@@ -94,7 +94,7 @@ To use only the bundled snapshot, set `MASTRA_AUTO_REFRESH_PRICING=false`. Setti
 | Field | Description |
 | - | - |
 | `provider` | Provider name (e.g. `openai`, `anthropic`) |
-| `model` | Model identifier (e.g. `gpt-4o`, `claude-sonnet-4-20250514`) |
+| `model` | Model identifier (e.g. `__AI_SDK_OPENAI_MODEL__`, `__AI_SDK_ANTHROPIC_MODEL_SONNET__`) |
 | `estimatedCost` | Estimated cost from token count and pricing tier, or a total reported by the provider |
 | `costUnit` | Currency unit (e.g. `USD`) |
 | `costMetadata` | Additional pricing context, including tier information, error details, and provider-reported cost source and scope |

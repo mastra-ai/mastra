@@ -81,6 +81,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
 }: WorkspaceViewerPanelProps) {
   const session = useUserSessionQuery(sessionId);
   const canRecreateSandbox = session.data?.capabilities?.recreateSandbox === true;
+  const canRestartSandbox = session.data?.capabilities?.restartSandbox === true;
   const [view, setView] = useState<WorkspacePanelView>({ type: 'overview' });
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
@@ -149,6 +150,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
         canRecreateSandbox && sessionId ? (
           <RecreateSandboxAction
             target={{ sessionId, factoryId: factoryProjectId, workspacePath }}
+            canRestart={canRestartSandbox}
             changes={changes.data}
             changesLoading={changes.isLoading}
             changesError={changes.error ?? undefined}

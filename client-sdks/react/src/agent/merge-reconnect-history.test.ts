@@ -64,7 +64,7 @@ describe('reconnecting mid-run', () => {
   });
 
   it('keeps the saved steps of one message when only its tail is re-sent', () => {
-    const saved = apply([start('A'), ...step('A', 'x1', 'first')], [user]);
+    const saved = apply([start('A'), ...step('A', 'x1', 'first'), c('step-finish')], [user]);
     const live = apply(step('A', 'x2', 'sec'), saved);
     const after = reconnect(live, saved, [start('A'), ...step('A', 'x2', 'second')]);
     expect(shape(after)).toEqual(['user-1:go', 'A:r|first|r|second']);

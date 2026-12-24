@@ -2,13 +2,15 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { MCPClient } from '@mastra/mcp';
+import { MastraAuthStudio } from '@mastra/auth-studio';
+import { MCPClient, MCPServer } from '@mastra/mcp';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { CryptoKey, JWTPayload } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { withPersonalOrgOwnership } from '../auth.js';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
@@ -18,7 +20,7 @@ import { createSourceControlSessionLookup } from '../session/factory-session.js'
 import { AuditDomain } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryToolDependencies } from '../tools/index.js';
-import { createWorkosMcpCallerResolver } from './caller.js';
+import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './caller.js';
 import type { McpCallerResolver } from './caller.js';
 import { ACTIVITY_SETTLE_MS } from './events.js';
 import {
@@ -294,6 +296,8 @@ const clients: MCPClient[] = [];
 /** Ends responses a hanging authorization server is holding open, so its server can close. */
 const hangingResponses: Array<() => void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   hangingResponses.splice(0).forEach(end => end());
   await Promise.all(clients.splice(0).map(client => client.disconnect()));
   await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
@@ -308,11 +312,17 @@ async function serve(app: Hono): Promise<string> {
     for (const [key, value] of Object.entries(req.headers)) {
       if (typeof value === 'string') headers.set(key, value);
     }
+    // Abort the request when the client hangs up, as @hono/node-server does in production.
+    const disconnected = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) disconnected.abort();
+    });
     const response = await app.fetch(
       new Request(`http://${req.headers.host}${req.url}`, {
         method: req.method,
         headers,
         body: chunks.length ? Buffer.concat(chunks) : undefined,
+        signal: disconnected.signal,
       }),
     );
     res.writeHead(response.status, Object.fromEntries(response.headers));
@@ -350,10 +360,12 @@ async function claudeRequest(
   method: string,
   params: Record<string, unknown> = {},
   token?: string,
+  signal?: AbortSignal,
 ): Promise<{ status: number; headers: Headers; body: { result?: any; error?: any } | null }> {
   const name = method === 'tools/call' ? (params.name as string) : undefined;
   const response = await fetch(url, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
@@ -401,7 +413,11 @@ function toolText(result: { content: Array<{ type: string; text: string }> }): a
  * user's active memberships. `members` is mutable so a test can remove someone,
  * and `down` makes users or memberships lookups fail with a 500.
  */
-function workosDirectory(members: Record<string, string[]>, down = { users: false, memberships: false }) {
+function workosDirectory(
+  members: Record<string, string[]>,
+  down = { users: false, memberships: false },
+  options: Parameters<typeof createWorkosMcpCallerResolver>[1] = {},
+) {
   const people: Record<string, { firstName: string; lastName: string; email: string }> = {
     alice: { firstName: 'Alice', lastName: 'Liddell', email: 'alice@example.com' },
     bob: { firstName: 'Bob', lastName: 'Builder', email: 'bob@example.com' },
@@ -424,8 +440,37 @@ function workosDirectory(members: Record<string, string[]>, down = { users: fals
   };
   return createWorkosMcpCallerResolver(
     userManagement as unknown as Parameters<typeof createWorkosMcpCallerResolver>[0],
+    options,
   );
 }
+
+describe('WorkOS MCP callers', () => {
+  it('administer their own personal org, as they do when signed in to the UI', async () => {
+    const personalOrg = `org-personal-${Date.now()}`;
+    // WorkOS as the sign-in asks it: alice's personal org names her, and she is a plain member of it.
+    const workos = {
+      getWorkOS: () => ({
+        organizations: {
+          getOrganization: async (id: string) => ({
+            id,
+            externalId: 'alice',
+            metadata: { mastraPersonalOrg: 'true' },
+          }),
+        },
+      }),
+    } as unknown as Parameters<typeof withPersonalOrgOwnership>[0];
+    const members = { alice: [personalOrg], bob: [personalOrg] };
+    const resolve = workosDirectory(members, undefined, {
+      withOwnership: (userId, orgId, roles) => withPersonalOrgOwnership(workos, userId, orgId, roles),
+    });
+
+    expect((await resolve({ userId: 'alice', orgId: personalOrg }))?.access).toBe('admin');
+    // Someone else's membership there stays as it is.
+    expect((await resolve({ userId: 'bob', orgId: personalOrg }))?.access).toBe('write');
+    // Without the sign-in's lift, membership alone makes her a member.
+    expect((await workosDirectory(members)({ userId: 'alice', orgId: personalOrg }))?.access).toBe('write');
+  });
+});
 
 describe('Factory MCP server', () => {
   it('Claude’s connector is sent to sign in for this endpoint', async () => {
@@ -730,6 +775,89 @@ describe('Factory MCP server', () => {
     expect((await claudeRequest(url, 'server/discover', {}, 'token-mallory')).status).toBe(401);
   });
 
+  it('on Platform auth, an OAuth caller acts with the role they have in the UI, checked every minute', async () => {
+    // AuthKit's OAuth tokens name the org but carry no role, so it comes from Platform's member list.
+    const roles: Record<string, string> = { alice: 'viewer', bob: 'admin' };
+    let membersDown = false;
+    const platform = new Hono();
+    platform.get('/v1/org/members', c => {
+      if (membersDown) return c.json({ error: 'unavailable' }, 503);
+      if (c.req.header('Authorization') !== 'Bearer platform-key' || c.req.header('x-organization-id') !== 'org-1') {
+        return c.json({ error: 'unauthorized' }, 401);
+      }
+      return c.json({
+        members: Object.entries(roles).map(([userId, role]) => ({
+          userId,
+          email: `${userId}@example.com`,
+          firstName: userId,
+          lastName: null,
+          profilePictureUrl: null,
+          role,
+        })),
+      });
+    });
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-key');
+    const studio = new MastraAuthStudio({ sharedApiUrl: `${await serve(platform)}/v1`, organizationId: 'org-1' });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
+    const token = (sub: string, orgId = 'org-1') => authServer.sign({ sub, org_id: orgId });
+    const tools = async (bearerToken: string) => {
+      const response = await claudeRequest(url, 'tools/list', {}, bearerToken);
+      return {
+        status: response.status,
+        names: (response.body?.result?.tools ?? []).map((tool: { name: string }) => tool.name),
+      };
+    };
+    const [alice, bob] = [await token('alice'), await token('bob')];
+
+    const viewer = await tools(alice);
+    expect(viewer.status).toBe(200);
+    expect(viewer.names).toContain('factory_list_work_items');
+    expect(viewer.names).not.toContain('factory_update_work_item');
+    expect((await tools(bob)).names).toContain('factory_update_work_item');
+    // Not a member of the org, or signed in to another org: refused.
+    expect((await tools(await token('mallory'))).status).toBe(401);
+    const otherOrg = await claudeRequest(url, 'tools/list', {}, await token('bob', 'org-2'));
+    expect(otherOrg.status).toBe(403);
+    expect(otherOrg.body).toEqual({ error: 'organization_forbidden' });
+
+    // With the list cached, a demotion and a removal count within a minute.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    roles.bob = 'viewer';
+    delete roles.alice;
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await tools(bob)).names).not.toContain('factory_update_work_item');
+    expect((await tools(alice)).status).toBe(401);
+
+    // A member list that can't be fetched is an outage, not a bad sign-in.
+    membersDown = true;
+    vi.setSystemTime(Date.now() + 60_000);
+    const outage = await claudeRequest(url, 'tools/list', {}, bob);
+    expect(outage.status).toBe(500);
+    expect(outage.headers.get('WWW-Authenticate')).toBeNull();
+  });
+
+  it('on Platform auth without a Platform credential, OAuth callers get no access rather than an error', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', '');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', '');
+    const studio = new MastraAuthStudio({ sharedApiUrl: 'http://127.0.0.1:9/v1', organizationId: 'org-1' });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
+
+    const response = await claudeRequest(
+      url,
+      'tools/list',
+      {},
+      await authServer.sign({ sub: 'alice', org_id: 'org-1' }),
+    );
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ error: 'forbidden' });
+  });
+
   it('the audit trail names who made a change from Claude', async () => {
     const { url, item, project, audit } = await setup({ resolveCaller: workosDirectory({ alice: ['org-1'] }) });
 
@@ -829,6 +957,56 @@ describe('Factory MCP server', () => {
       metadata: { factoryProjectId: project.id },
     });
     expect(JSON.parse(document.text).item).toMatchObject({ id: item.id, title: 'Fix the login page' });
+  });
+
+  it('a tool call stops when Claude disconnects before it answers', async () => {
+    // #32968: fetch-to-node ignores Request.signal, so without forwarding the abort to the
+    // MCP transport a disconnected client left its tool call running to completion.
+    const { url } = await setup();
+    const runTool = (MCPServer.prototype as any).runTool as (...args: any[]) => Promise<unknown>;
+    let started!: () => void;
+    const toolStarted = new Promise<void>(resolve => (started = resolve));
+    let settled!: (outcome: string) => void;
+    const outcome = new Promise<string>(resolve => (settled = resolve));
+    // A slow tool that honors its abort signal, as long-running tools do.
+    const slowTool = vi.spyOn(MCPServer.prototype as any, 'runTool').mockImplementation(async function (
+      this: unknown,
+      ...args: any[]
+    ) {
+      const signal: AbortSignal = args[3].abortSignal ?? args[3].mcp.extra.signal;
+      started();
+      const aborted = await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => resolve(false), 2_000);
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve(true);
+          },
+          { once: true },
+        );
+      });
+      settled(aborted ? 'aborted' : 'ran to completion');
+      if (aborted) throw signal.reason;
+      return runTool.apply(this, args);
+    });
+    try {
+      const client = new AbortController();
+      const request = claudeRequest(
+        url,
+        'tools/call',
+        { name: 'search', arguments: { query: 'login' } },
+        'token-alice',
+        client.signal,
+      ).catch(() => undefined);
+      await toolStarted;
+      client.abort();
+      await request;
+
+      expect(await outcome).toBe('aborted');
+    } finally {
+      slowTool.mockRestore();
+    }
   });
 
   it('a write from Claude lands on the caller’s connector session', async () => {

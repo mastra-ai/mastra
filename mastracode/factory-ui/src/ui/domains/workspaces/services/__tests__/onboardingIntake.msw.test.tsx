@@ -58,7 +58,7 @@ function stubIntake(initial: Record<string, unknown> = {}) {
 }
 
 const route = (repository: SourceControlRepository) =>
-  applyCodeHostIntake(TEST_BASE_URL, { factoryProjectId: 'factory-1', repository });
+  applyCodeHostIntake(TEST_BASE_URL, { factoryProjectId: 'factory-1', repositories: [repository] });
 
 describe('Code-host intake at the end of onboarding', () => {
   it('selects a GitHub repository as an issue source without routing it', async () => {
@@ -87,5 +87,32 @@ describe('Code-host intake at the end of onboarding', () => {
     await route(githubRepo);
 
     expect(intake.savedConfigs).toEqual([]);
+  });
+
+  it('selects every picked repository in one write, keeping sources already selected', async () => {
+    const intake = stubIntake({ github: { enabled: true, sourceIds: ['acme/other'] } });
+
+    await applyCodeHostIntake(TEST_BASE_URL, {
+      factoryProjectId: 'factory-1',
+      repositories: [githubRepo, { ...githubRepo, id: 43, fullName: 'acme/api', name: 'api' }],
+    });
+
+    expect(intake.savedConfigs).toEqual([
+      { github: { enabled: true, sourceIds: ['acme/other', 'acme/widgets', 'acme/api'] } },
+    ]);
+  });
+
+  it('routes each picked GitLab project to the new Factory', async () => {
+    const intake = stubIntake();
+
+    await applyCodeHostIntake(TEST_BASE_URL, {
+      factoryProjectId: 'factory-1',
+      repositories: [gitlabProject, { ...gitlabProject, id: 'gitlab-source-2', externalId: '4712' }],
+    });
+
+    expect(intake.savedBindings.map(binding => binding.sourceId)).toEqual(['gitlab-source-1', 'gitlab-source-2']);
+    expect(intake.savedConfigs).toEqual([
+      { gitlab: { enabled: true, sourceIds: ['gitlab-source-1', 'gitlab-source-2'] } },
+    ]);
   });
 });

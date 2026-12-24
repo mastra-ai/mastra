@@ -21,7 +21,7 @@ export const renderMcpAgent = new Agent({
   name: 'Render agent',
   instructions:
     'You help people create services and datastores, update environment variables, read logs and metrics, and query Postgres databases in Render.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['render-mcp'] }),
 })
 ```

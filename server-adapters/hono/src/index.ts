@@ -61,7 +61,8 @@ export { MASTRA_FRAMEWORK_PUBLIC_KEY } from '@mastra/server/server-adapter';
  *
  * Adapters that expose user-provided middleware — for example `serverMiddleware`
  * on the Mastra instance or `server.middleware` in Mastra config — MUST wrap
- * those handlers with this before registering them. This is the framework's
+ * those handlers with this before registering them, unless the entry sets
+ * `runOnPublicRoutes: true`. This is the framework's
  * guarantee that user middleware cannot accidentally (or intentionally) 401
  * routes the framework needs to keep reachable (e.g. Studio sign-in endpoints).
  *
@@ -469,6 +470,10 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     }
 
     if (route.responseType === 'json') {
+      // Hono 5's c.json() throws for undefined; keep Hono 4's empty JSON response.
+      if (result === undefined) {
+        return response.body(null, 200, { 'Content-Type': 'application/json' });
+      }
       return response.json(result as any, 200);
     } else if (route.responseType === 'stream') {
       return this.stream(route, response, result as { fullStream: ReadableStream });
@@ -621,13 +626,8 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
 
         // Return 400 Bad Request if body parsing failed (e.g., malformed JSON)
         if (params.bodyParseError) {
-          return c.json(
-            {
-              error: 'Invalid request body',
-              issues: [{ field: 'body', message: params.bodyParseError.message }],
-            },
-            400,
-          );
+          const { status, body } = this.resolveBodyParseError(route, params.bodyParseError);
+          return c.json(body as any, status as any);
         }
 
         if (params.queryParams) {
@@ -659,7 +659,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
               error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
             });
             if (isZodError(error)) {
-              const { status, body } = this.resolveValidationError(route, error, 'body');
+              const { status, body } = this.resolveValidationError(route, error, 'body', params.body);
               return c.json(body as any, status as any);
             }
             return c.json(
@@ -933,7 +933,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     // Middleware added at runtime via `mastra.setServerMiddleware()` — already
     // normalized to `{ path, handler }` entries by core.
     for (const m of this.mastra.getServerMiddleware?.() ?? []) {
-      this.app.use(m.path, skipIfFrameworkPublic(m.handler));
+      this.app.use(m.path, m.runOnPublicRoutes ? m.handler : skipIfFrameworkPublic(m.handler));
     }
 
     const configMiddleware = this.mastra.getServer()?.middleware;
@@ -943,11 +943,14 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
 
     const normalizedMiddlewares = Array.isArray(configMiddleware) ? configMiddleware : [configMiddleware];
     for (const middleware of normalizedMiddlewares) {
-      const { path, handler } = typeof middleware === 'function' ? { path: '*', handler: middleware } : middleware;
+      const { path, handler, runOnPublicRoutes } =
+        typeof middleware === 'function' ? { path: '*', handler: middleware, runOnPublicRoutes: false } : middleware;
+      const honoHandler = handler as unknown as MiddlewareHandler;
       // Wrap with skipIfFrameworkPublic so user middleware cannot 401 routes
       // the framework declared public via `requiresAuth: false`
-      // (e.g. Studio sign-in endpoints like /api/auth/capabilities).
-      this.app.use(path, skipIfFrameworkPublic(handler as unknown as MiddlewareHandler));
+      // (e.g. Studio sign-in endpoints like /api/auth/capabilities),
+      // unless the entry opts in with `runOnPublicRoutes`.
+      this.app.use(path, runOnPublicRoutes ? honoHandler : skipIfFrameworkPublic(honoHandler));
     }
   }
 

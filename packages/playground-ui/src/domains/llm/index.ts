@@ -8,9 +8,11 @@ export { ModelPicker } from './model-picker';
 export type { ModelPickerProps } from './model-picker';
 export { catalogModelPickerValue, findCatalogModel, modelPickerProviders } from './model-picker-catalog';
 export type { ModelPickerCatalogModel } from './model-picker-catalog';
-export { MissingProviderKeyNotice, ModelNotice } from './model-notice';
+export { FEATURED_MODELS } from './model-picker-labs';
+export { MissingProviderKeyNotice, ModelNotice, ModelNoticeLink } from './model-notice';
 export type {
   ModelPickerAddProvider,
+  ModelPickerFeatured,
   ModelPickerModel,
   ModelPickerNotice,
   ModelPickerProvider,

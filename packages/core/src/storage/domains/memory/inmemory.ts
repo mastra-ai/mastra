@@ -41,7 +41,7 @@ import {
 } from '../../utils';
 import type { InMemoryDB } from '../inmemory-db';
 import { MemoryStorage } from './base';
-import type { PendingSignalEnqueueResult } from './base';
+import type { PendingSignalEnqueueResult, TryAdmitSignalRunArgs, TryAdmitSignalRunResult } from './base';
 import {
   assertActiveObservationsApplied,
   compareObservationalMemoryHeadOrder,
@@ -91,6 +91,11 @@ export class InMemoryMemory extends MemoryStorage {
     this.db = db;
   }
 
+  /** @internal Tells core whether a memory and a workflows store share one database. */
+  get __inMemoryDb(): InMemoryDB {
+    return this.db;
+  }
+
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return false;
   }
@@ -119,18 +124,33 @@ export class InMemoryMemory extends MemoryStorage {
   }
 
   async raiseRunFence(fence: RunFence): Promise<boolean> {
-    const current = this.db.runFences.get(fence.runId);
-    if (!current || current.generation < fence.generation) {
-      this.db.runFences.set(fence.runId, { generation: fence.generation, ownerId: fence.ownerId });
-      return true;
-    }
-    return matchesRunFence(current, fence);
+    return this.raiseFence(fence);
   }
 
-  // This store has no retention, so there is no `retiredAt` to set; retiring
-  // only reports whether `fence` is still current.
+  /** {@link raiseRunFence} without a promise, for use inside a synchronous step. */
+  private raiseFence(fence: RunFence): boolean {
+    if (!this.canRaiseFence(fence)) return false;
+
+    // Every write un-retires the fence.
+    this.db.runFences.set(fence.runId, { generation: fence.generation, ownerId: fence.ownerId });
+    return true;
+  }
+
+  /** Whether the run has no fence yet, an older one, or `fence` itself. */
+  private canRaiseFence(fence: RunFence): boolean {
+    const current = this.db.runFences.get(fence.runId);
+    if (!current) return true;
+
+    return current.generation < fence.generation || matchesRunFence(current, fence);
+  }
+
+  // Only `tryAdmitSignalRun` reads the mark: this store never prunes fences.
   async retireRunFence(fence: RunFence): Promise<boolean> {
-    return matchesRunFence(this.db.runFences.get(fence.runId), fence);
+    const current = this.db.runFences.get(fence.runId);
+    if (!current || !matchesRunFence(current, fence)) return false;
+
+    current.retired = true;
+    return true;
   }
 
   async getThreadById({
@@ -870,6 +890,93 @@ export class InMemoryMemory extends MemoryStorage {
     return this.db.signalRunIds.get(threadId) ?? null;
   }
 
+  // Every check comes before the first write and nothing is awaited, so a refusal changes nothing.
+  async tryAdmitSignalRun({
+    threadId,
+    resourceId,
+    fence,
+    predecessor,
+    resume,
+    inputIds = [],
+  }: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new Error('A run cannot be its own predecessor');
+    }
+
+    const currentFence = this.db.runFences.get(fence.runId);
+    if (currentFence?.retired || !matchesRunFence(currentFence, fence)) {
+      throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+    }
+
+    const thread = this.db.threads.get(threadId);
+    const notFound = () => new Error(`Thread ${threadId} not found for resource ${resourceId}`);
+    if (!thread) throw notFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    const holder = this.db.signalRunIds.get(threadId) ?? null;
+    if (holder === fence.runId) return { acquired: true };
+
+    if (thread.resourceId !== resourceId) throw notFound();
+
+    const expectedHolder = predecessor ? predecessor.fence.runId : null;
+    if (holder !== expectedHolder) return { acquired: false, holder };
+
+    if (predecessor && !this.canRaiseFence(predecessor.fence)) return { acquired: false, holder };
+
+    const hasInput = inputIds.every(id => this.isInputWaiting(threadId, id, predecessor?.consumedIds));
+    if (!hasInput) return { acquired: false, holder, inputGone: true };
+
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+
+    if (predecessor) {
+      this.raiseFence(predecessor.fence);
+      for (const id of predecessor.consumedIds) {
+        if (this.db.messages.get(id)?.thread_id === takenId) this.db.messages.delete(id);
+      }
+      this.moveSignalRows({ from: takenId, to: pendingId });
+    }
+
+    this.releaseQueuedRows(threadId);
+    this.db.signalRunIds.set(threadId, fence.runId);
+
+    if (resume) {
+      this.moveSignalRows({ from: pendingId, to: queuedQueueThreadId(threadId) });
+    }
+
+    for (const id of inputIds) {
+      this.db.messages.get(id)!.thread_id = takenId;
+    }
+
+    return { acquired: true };
+  }
+
+  private moveSignalRows({ from, to }: { from: string; to: string }): void {
+    for (const row of this.db.messages.values()) {
+      if (row.thread_id === from) row.thread_id = to;
+    }
+  }
+
+  /** Also true for a taken row that replacing the predecessor would return to pending. */
+  private isInputWaiting(threadId: string, id: string, predecessorConsumedIds: string[] | undefined): boolean {
+    const storedUnder = this.db.messages.get(id)?.thread_id;
+    if (storedUnder === pendingQueueThreadId(threadId)) return true;
+    if (storedUnder === queuedQueueThreadId(threadId)) return true;
+    if (storedUnder !== takenQueueThreadId(threadId)) return false;
+
+    return predecessorConsumedIds !== undefined && !predecessorConsumedIds.includes(id);
+  }
+
+  /** Rejects a claim or close that carries `fence` unless it is `runId`'s current memory fence. */
+  private assertSignalRunFence(fence: RunFence | undefined, runId: string, operation: string): void {
+    if (!fence) return;
+    if (fence.runId !== runId || !matchesRunFence(this.db.runFences.get(runId), fence)) {
+      throw new RunFenceConflictError(fence, operation);
+    }
+  }
+
   async enqueuePendingSignal({
     message,
     toRunId,
@@ -905,17 +1012,18 @@ export class InMemoryMemory extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    this.assertSignalRunFence(fence, runId, 'claimPendingSignals');
     if (!this.db.threads.has(threadId) || this.db.signalRunIds.get(threadId) !== runId) return [];
 
-    // Taken rows belong to the thread, not to a run. A second live run taking on this thread is a
-    // bug outside storage; this does not guard against it. Rows of a run that ended without its
-    // close come back here, consumed ones included, instead of staying out of reach.
+    // Includes rows of a run that ended without its close, consumed ones too: taken rows belong to the thread.
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);
@@ -931,17 +1039,21 @@ export class InMemoryMemory extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<void> {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
-    // Taken rows belong to the thread. Only its signal run gives them back to pending; a later
-    // close of an earlier run deletes what that run consumed. A second live run taking on this
-    // thread is a bug outside storage; this does not guard against it. The delete goes by id;
-    // ids are assumed unique.
+    this.assertSignalRunFence(fence, runId, 'closeSignalRun');
     const current = this.db.signalRunIds.get(threadId) === runId;
+
+    // The run that replaced this one settled its rows, and a row still taken belongs to that run.
+    // Without a fence, a late close still deletes what its run consumed.
+    if (fence && !current) return;
+
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
     const consumed = new Set(consumedIds);

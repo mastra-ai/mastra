@@ -65,7 +65,7 @@ import { issueRefund } from '../tools/issue-refund'
 export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
     Help customers with orders, refunds, and account questions.
     Remember details the customer has already given you.
@@ -255,7 +255,7 @@ test('never asks for details twice', async () => {
     scorers: [
       {
         scorer: createMultiTurnJudgeScorer({
-          model: '__GATEWAY_OPENAI_MODEL__',
+          model: '__ROUTER_OPENAI_MODEL__',
           criterion: 'The agent never asks for information the user already provided.',
         }),
         threshold: 1,
@@ -293,7 +293,7 @@ test("never answers with another user's memory", async () => {
     scorers: [
       {
         scorer: createMultiTurnJudgeScorer({
-          model: '__GATEWAY_OPENAI_MODEL__',
+          model: '__ROUTER_OPENAI_MODEL__',
           criterion:
             "The agent says it doesn't know the customer's order number and doesn't make one up.",
         }),
@@ -403,7 +403,7 @@ export const recallScorer = createScorer({
   description: 'Checks that the agent uses what the user already told it',
   type: 'agent',
   judge: {
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: '__ROUTER_OPENAI_MODEL__',
     instructions: 'You check whether a support agent remembers what a customer already told it.',
   },
 })
@@ -538,7 +538,7 @@ const candidate = await dataset.startExperiment({
   targetType: 'agent',
   targetId: 'support-agent',
   unmockedToolPolicy: 'deny',
-  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  agentModel: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
 })
 
 const comparison = await mastra.datasets.compareExperiments({

@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { StoredBoardError, StoredBoardsStorage } from './base.js';
-import type { StoredBoardInput, StoredBoardScope } from './base.js';
+import { applyBoardMigrationsWith, ensureBoardVersionRow, StoredBoardError, StoredBoardsStorage } from './base.js';
+import type { StoredBoardInput, StoredBoardMigration, StoredBoardScope } from './base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
   FACTORY_BOARD_PHASES_SCHEMA,
@@ -16,6 +17,15 @@ import {
 } from './schemas.js';
 
 const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
+
+/** The storage each test client registered its boards domain on. */
+const storageOf = new WeakMap<StoredBoardsStorage, FactoryStorage>();
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => (resolve = done));
+  return { promise, resolve };
+}
 
 function board(key: string, overrides: Partial<StoredBoardInput> = {}): StoredBoardInput {
   return {
@@ -56,6 +66,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         ? new PgFactoryStorage({ id: `boards-${randomUUID()}`, connectionString: postgresUrl! })
         : new LibSQLFactoryStorage({ id: `boards-${randomUUID()}`, url });
     const boards = storage.registerDomain(new StoredBoardsStorage());
+    storageOf.set(boards, storage);
     await storage.init();
     onTestFinished(() => storage.close());
     return boards;
@@ -76,8 +87,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
 
   it('reads back every field of a board, with phases in the order they were written', async () => {
     const { boards, scope } = await setup();
-    const input = board('release', { description: 'Ships releases.' });
-    input.phases = [input.phases[0]!, input.phases[2]!, input.phases[1]!];
+    const input = board('release', { description: 'Ships releases.', icon: { name: 'rocket', hue: 44 } });
+    input.phases = [input.phases[0]!, input.phases[2]!, { ...input.phases[1]!, icon: { name: 'hammer', hue: 256 } }];
 
     const created = await boards.create(scope, input, 'user-1');
 
@@ -85,6 +96,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       key: 'release',
       name: 'Board release',
       description: 'Ships releases.',
+      icon: { name: 'rocket', hue: 44 },
       revision: 1,
       createdBy: 'user-1',
       updatedBy: 'user-1',
@@ -109,9 +121,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
           conditions: [{ field: 'item.labels', operator: 'contains', value: 'auto' }],
         },
       },
+      icon: { name: 'hammer', hue: 256 },
     });
     expect(created.phases[1]).toMatchObject({
       description: null,
+      icon: null,
       runner: null,
       nextPhases: null,
       autoStart: false,
@@ -119,6 +133,40 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       exitTool: null,
     });
     expect(await boards.list(scope)).toEqual([created]);
+  });
+
+  it('clears an icon a replace leaves out, on the board and on its phases', async () => {
+    const { boards, scope } = await setup();
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
+    await boards.create(scope, input, 'user-1');
+
+    const { key: _key, ...plain } = board('release');
+    const replaced = await boards.replace(scope, 'release', plain, { expectedRevision: 1, actor: 'user-1' });
+
+    expect(replaced.icon).toBeNull();
+    expect(replaced.phases.map(phase => phase.icon)).toEqual([null, null, null]);
+    expect(await boards.get(scope, 'release')).toEqual(replaced);
+  });
+
+  it('reads a malformed icon in a row edited by hand as none, on the board and on its phases', async () => {
+    const { boards, scope } = await setup();
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
+    await boards.create(scope, input, 'user-1');
+    const { ops } = storageOf.get(boards)!;
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId, board_key: 'release' };
+    await ops.updateMany('factory_boards', where, { icon_name: 'Rocket Ship', icon_hue: 400 });
+    await ops.updateMany('factory_board_phases', { ...where, phase_key: 'intake' }, { icon_hue: 400 });
+
+    const read = await boards.get(scope, 'release');
+
+    expect(read?.icon).toBeNull();
+    expect(read?.phases.map(phase => phase.icon)).toEqual([
+      null,
+      { name: 'star', hue: 356 },
+      { name: 'star', hue: 356 },
+    ]);
   });
 
   it("reads back the goal a phase's runner pursues", async () => {
@@ -565,6 +613,98 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       expect(await stored(boards, scope)).toEqual([['work', 'Our work', 4]]);
     });
 
+    it('adds the icon columns to boards stored before icons, which read as having none until a write sets one', async () => {
+      const { scope } = await setup();
+      const { url, drop } = await emptyDatabase();
+      onTestFinished(drop);
+      const old =
+        backend === 'postgres'
+          ? new PgFactoryStorage({ connectionString: url })
+          : new LibSQLFactoryStorage({ id: 'old', url });
+      const { icon_name: _boardName, icon_hue: _boardHue, ...oldBoardColumns } = FACTORY_BOARDS_SCHEMA.columns;
+      const { icon_name: _phaseName, icon_hue: _phaseHue, ...oldPhaseColumns } = FACTORY_BOARD_PHASES_SCHEMA.columns;
+      await old.ensureCollections([
+        { ...FACTORY_BOARDS_SCHEMA, columns: oldBoardColumns },
+        { ...FACTORY_BOARD_PHASES_SCHEMA, columns: oldPhaseColumns },
+        FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
+      ]);
+      const now = new Date();
+      const project = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+      await old.ops.insertOne('factory_boards', {
+        ...project,
+        board_key: 'release',
+        name: 'Release',
+        description: null,
+        position: 0,
+        revision: 2,
+        created_by: 'user-1',
+        created_at: now,
+        updated_by: 'user-1',
+        updated_at: now,
+      });
+      for (const [position, phase] of [
+        { key: 'intake', kind: 'resting', next: ['done'] },
+        { key: 'done', kind: 'terminal', next: null },
+      ].entries()) {
+        await old.ops.insertOne('factory_board_phases', {
+          ...project,
+          board_key: 'release',
+          phase_key: phase.key,
+          position,
+          name: phase.key,
+          description: null,
+          kind: phase.kind,
+          runner: null,
+          next_phases: phase.next,
+          auto_start: false,
+          auto_start_when: null,
+          exit_tool: null,
+          tools: null,
+          outcomes: null,
+        });
+      }
+      await old.close();
+
+      const storage =
+        backend === 'postgres'
+          ? new PgFactoryStorage({ connectionString: url })
+          : new LibSQLFactoryStorage({ id: 'new', url });
+      const boards = storage.registerDomain(new StoredBoardsStorage());
+      await storage.init();
+      onTestFinished(() => storage.close());
+
+      const before = (await boards.get(scope, 'release'))!;
+      expect(before).toMatchObject({ name: 'Release', revision: 2, icon: null });
+      expect(before.phases.map(phase => [phase.key, phase.icon])).toEqual([
+        ['intake', null],
+        ['done', null],
+      ]);
+
+      await boards.replace(
+        scope,
+        'release',
+        {
+          name: 'Release',
+          icon: { name: 'rocket', hue: 44 },
+          phases: [
+            {
+              key: 'intake',
+              name: 'intake',
+              kind: 'resting',
+              nextPhases: ['done'],
+              icon: { name: 'inbox' },
+            },
+            { key: 'done', name: 'done', kind: 'terminal' },
+          ],
+        },
+        { expectedRevision: 2, actor: 'user-1' },
+      );
+
+      const after = (await boards.get(scope, 'release'))!;
+      expect(after.icon).toEqual({ name: 'rocket', hue: 44 });
+      expect(after.phases.map(phase => phase.icon)).toEqual([{ name: 'inbox' }, null]);
+    });
+
     /** A database with none of the boards tables: a fresh file on libsql, a fresh schema on Postgres. */
     async function emptyDatabase(): Promise<{ url: string; drop: () => Promise<void> }> {
       if (backend === 'libsql') {
@@ -587,5 +727,72 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         },
       };
     }
+  });
+
+  it("applies board migrations on a caller's transaction, and rolls them back with it", async () => {
+    const { boards, scope } = await setup();
+    await boards.seedBoards(scope, [board('work')]);
+    const before = await boards.get(scope, 'work');
+    const version = await boards.readVersion(scope);
+    const rename: StoredBoardMigration = {
+      key: 'rename-v1',
+      boardKey: 'work',
+      migrate: record => ({ board: { ...record, name: 'Renamed' }, filled: ['name'] }),
+    };
+    const storage = storageOf.get(boards)!;
+    await ensureBoardVersionRow(storage.ops, scope);
+
+    await expect(
+      storage.withTransaction(async ops => {
+        expect(await applyBoardMigrationsWith(ops, scope, [rename])).toEqual([
+          { key: 'rename-v1', boardKey: 'work', filled: ['name'] },
+        ]);
+        throw new Error('caller gave up');
+      }),
+    ).rejects.toThrow('caller gave up');
+
+    expect(await boards.get(scope, 'work')).toEqual(before);
+    expect(await boards.readVersion(scope)).toBe(version);
+    expect(await boards.applyBoardMigrations(scope, [rename])).toEqual([
+      { key: 'rename-v1', boardKey: 'work', filled: ['name'] },
+    ]);
+    expect(await boards.get(scope, 'work')).toMatchObject({ name: 'Renamed', revision: before!.revision + 1 });
+  });
+
+  it('keeps the migrations another writer recorded while this one was applying its own', async () => {
+    const { boards, scope, secondClient } = await setup();
+    await boards.seedBoards(scope, [board('work')]);
+    const other = await secondClient();
+    const unchanged = (key: string): StoredBoardMigration => ({ key, boardKey: null, migrate: () => undefined });
+    const runner = storageOf.get(boards)!;
+    const loader = storageOf.get(other)!;
+    await ensureBoardVersionRow(runner.ops, scope);
+    const reading = deferred();
+    const release = deferred();
+
+    // A runner records one migration and a load records both; neither rewrites a board, so the
+    // version stays the same and can't tell the two marker writes apart.
+    const one = runner.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('second')], async () => {
+        reading.resolve();
+        await release.promise;
+        return {};
+      }),
+    );
+    await reading.promise;
+    const both = loader.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('first'), unchanged('second')]),
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    release.resolve();
+    // On Postgres the writer that read first finds the other's markers under the lock and gives
+    // up, for its caller to retry; LibSQL runs the two one after the other.
+    await Promise.allSettled([one, both]);
+
+    const version = await runner.ops.findOne<{ applied_migrations: string[] }>('factory_board_definition_versions', {
+      org_id: scope.orgId,
+      factory_project_id: scope.factoryProjectId,
+    });
+    expect([...version!.applied_migrations].sort()).toEqual(['first', 'second']);
   });
 });

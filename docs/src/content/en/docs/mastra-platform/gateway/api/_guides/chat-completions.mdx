@@ -5,7 +5,7 @@ curl https://gateway-api.mastra.ai/v1/chat/completions \
   -H "Authorization: Bearer $MASTRA_GATEWAY_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "__MASTRA_GATEWAY_ANTHROPIC_MODEL_HAIKU__",
+    "model": "__GATEWAY_API_ANTHROPIC_MODEL_HAIKU__",
     "messages": [
       { "role": "system", "content": "Answer in one sentence." },
       { "role": "user", "content": "What is a gateway?" }
@@ -27,7 +27,7 @@ const client = new OpenAI({
 })
 
 const stream = await client.chat.completions.create({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__GATEWAY_API_OPENAI_MODEL__',
   messages: [{ role: 'user', content: 'Count to five.' }],
   stream: true,
   stream_options: { include_usage: true },

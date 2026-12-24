@@ -23,7 +23,7 @@ import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 
 type Engine = 'durable' | 'evented';
-type AgentOverrides = Pick<AgentConfig, 'tools' | 'inputProcessors'>;
+type AgentOverrides = Pick<AgentConfig, 'tools' | 'inputProcessors' | 'hooks'>;
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const pubsubs: EventEmitterPubSub[] = [];
@@ -190,6 +190,46 @@ describe.each(['durable', 'evented'] as const)(
       ).rejects.toThrow(FGADeniedError);
     });
 
+    it.each(
+      (['warm', 'cold'] as const).flatMap(mode =>
+        (['unknown tool call', 'invalid data', 'denied'] as const).map(reason => ({ mode, reason })),
+      ),
+    )(
+      "$mode, $reason: a rejected resume leaves the caller's request context as it was (#32663)",
+      async ({ mode, reason }) => {
+        const run = await suspendIn(mode, engine, true);
+        const callerMemory = { resourceId: 'caller' };
+        const requestContext = new RequestContext<unknown>([
+          ['user', { id: reason === 'denied' ? 'denied' : 'allowed' }],
+          ['caller', 'value'],
+          ['MastraMemory', callerMemory],
+        ]);
+        const before = [...requestContext.entries()];
+
+        await expect(
+          run.agent.resume(
+            run.runId,
+            { confirmed: reason === 'invalid data' ? 'yes' : true },
+            { requestContext, toolCallId: reason === 'unknown tool call' ? 'call-unknown' : 'call-1' },
+          ),
+        ).rejects.toThrow();
+
+        expect([...requestContext.entries()]).toEqual(before);
+        expect(requestContext.get('MastraMemory')).toBe(callerMemory);
+
+        const retried = await run.agent.resumeStream(
+          { confirmed: true },
+          {
+            runId: run.runId,
+            toolCallId: 'call-1',
+            requestContext: new RequestContext<unknown>([['user', { id: 'allowed' }]]),
+          },
+        );
+        expect(await drain(retried)).toBe('done');
+        expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
+      },
+    );
+
     it('cold untilIdle: leaves a resume whose re-entry rebuilds the tool to the tool-call step', async () => {
       const run = await suspend(engine);
       globalRunRegistry.clear();
@@ -318,6 +358,49 @@ describe.each(['durable', 'evented'] as const)(
         expect(await drain(await run.agent.resumeStream({ confirmed: true }, { runId: run.runId }))).toBe('done');
         expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
       });
+    });
+  },
+);
+
+describe.each(['durable', 'evented'] as const)(
+  '%s agent: a hook suspending with its own resumeSchema (#33166)',
+  engine => {
+    it('validates the reply against the hook schema, not the tool schema', async () => {
+      const run = await suspend(engine, () => ({
+        tools: {
+          confirm: createTool({
+            id: 'confirm',
+            description: 'Asks the user to confirm',
+            inputSchema: z.object({}),
+            resumeSchema: z.object({ confirmed: z.boolean() }),
+            execute: async () => ({ ok: true }),
+          }),
+        },
+        hooks: {
+          beforeToolCall: ({ context }: any) => {
+            const decision = context?.resumeData?.decision;
+            if (decision) return { proceed: false as const, output: { shown: decision === 'show' } };
+          },
+          afterToolCall: async ({ context }: any) => {
+            if (context?.resumeData) return;
+            await context.suspend(
+              { question: 'Show it?' },
+              {
+                resumeSchema: {
+                  type: 'object',
+                  properties: { decision: { type: 'string', enum: ['show', 'hide'] } },
+                  required: ['decision'],
+                },
+              },
+            );
+          },
+        } as any,
+      }));
+
+      await expect(run.agent.resume(run.runId, { confirmed: true, decision: 'other' })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_INVALID_DATA',
+      });
+      expect(await drain(await run.agent.resumeStream({ decision: 'show' }, { runId: run.runId }))).toBe('done');
     });
   },
 );

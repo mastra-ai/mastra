@@ -28,7 +28,7 @@ import { RegisteredLogger } from '../../logger/constants';
 import type { WorkspaceFilesystem } from '../filesystem/filesystem';
 import type { MountResult } from '../filesystem/mount';
 import type { ProviderStatus, SandboxStartOutcome, SandboxStartResult } from '../lifecycle';
-import { SandboxNotReadyError } from './errors';
+import { SandboxError, SandboxNotReadyError } from './errors';
 import { MountManager } from './mount-manager';
 import type { SandboxProcessManager } from './process-manager';
 import { DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES } from './process-manager/process-handle';
@@ -51,7 +51,7 @@ const DESTROYED_STATUSES: readonly ProviderStatus[] = ['destroying', 'destroyed'
  * coded `not_found` (or uncoded). A 404 with another code may be a routing
  * error, not proof the environment is gone.
  */
-function isEnvironmentGoneError(error: unknown): boolean {
+export function isEnvironmentGoneError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { status, code } = error as { status?: unknown; code?: unknown };
   if (status === 410) return true;
@@ -557,9 +557,12 @@ export abstract class MastraSandbox<THandle = unknown> extends MastraBase implem
       await this._onStart?.({ sandbox: this, outcome });
     } catch (error) {
       this.status = 'error';
-      throw new Error(`Sandbox '${this.id}' onStart hook failed: ${error instanceof Error ? error.message : error}`, {
-        cause: error,
-      });
+      const failure = new SandboxError(
+        `Sandbox '${this.id}' onStart hook failed: ${error instanceof Error ? error.message : error}`,
+        'START_FAILED',
+      );
+      failure.cause = error;
+      throw failure;
     }
 
     // Process any pending mounts after successful start

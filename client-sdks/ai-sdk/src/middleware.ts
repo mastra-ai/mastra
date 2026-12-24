@@ -498,6 +498,7 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
               messages: messageList.get.input.db(),
               systemMessages: messageList.getSystemMessages(),
               messageList,
+              durableState: {},
               requestContext,
               abort: (reason?: string): never => {
                 throw new TripWire(reason || 'Aborted by processor');
@@ -607,6 +608,7 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
               messages: messageList.get.all.db(),
               messageList,
               state: {},
+              durableState: {},
               result: {
                 text: '',
                 usage: result.usage,
@@ -661,7 +663,10 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
       // Transform stream through output processors
       const outputResultProcessors = outputProcessors.filter(processor => processor.processOutputResult);
       const streamAccumulator = outputResultProcessors.length ? new StreamOutputAccumulator() : null;
-      const processorStates = new Map<string, { streamParts: ChunkType[]; customState: Record<string, unknown> }>();
+      const processorStates = new Map<
+        string,
+        { streamParts: ChunkType[]; customState: Record<string, unknown>; durableState: Record<string, unknown> }
+      >();
       const runId = crypto.randomUUID();
       let streamAborted = false;
       let sawFinish = false;
@@ -685,7 +690,7 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
               if (processor.processOutputStream && mastraChunk) {
                 let state = processorStates.get(processor.id);
                 if (!state) {
-                  state = { streamParts: [], customState: {} };
+                  state = { streamParts: [], customState: {}, durableState: {} };
                   processorStates.set(processor.id, state);
                 }
                 state.streamParts.push(mastraChunk);
@@ -695,6 +700,7 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
                     part: mastraChunk,
                     streamParts: state.streamParts,
                     state: state.customState,
+                    durableState: state.durableState,
                     requestContext,
                     abort: (reason?: string): never => {
                       throw new TripWire(reason || 'Aborted by processor');
@@ -793,6 +799,7 @@ export function createProcessorMiddleware(options: ProcessorMiddlewareOptions): 
                   messages: messageList.get.all.db(),
                   messageList,
                   state: procState?.customState ?? {},
+                  durableState: procState?.durableState ?? {},
                   result: outputResult,
                   retryCount: 0,
                   requestContext,

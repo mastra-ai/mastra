@@ -1,4 +1,7 @@
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+import type { MastraError } from '../error';
+import { INDEX_MANIFEST } from './manifest';
+export * from './manifest';
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 const TABLE_KNOWLEDGE_NODES = 'mastra_knowledge_nodes';
@@ -85,7 +88,12 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 
 /** Every Knowledge table any schema version created. Reset drops these and nothing else. */
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
-  ...new Set<string>([...KNOWLEDGE_PAGES_TABLE_NAMES, ...KNOWLEDGE_TABLE_NAMES, ...RETIRED_KNOWLEDGE_TABLE_NAMES]),
+  ...new Set<string>([
+    INDEX_MANIFEST,
+    ...KNOWLEDGE_PAGES_TABLE_NAMES,
+    ...KNOWLEDGE_TABLE_NAMES,
+    ...RETIRED_KNOWLEDGE_TABLE_NAMES,
+  ]),
 ];
 
 /** Schema-1/2 tables whose presence means the store needs a reset before schema 4 can run. */
@@ -272,7 +280,7 @@ export interface KnowledgePagesCore {
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT: number;
   MAX_KNOWLEDGE_PAGE_LINKS: number;
   KnowledgeMoveTooLargeError: new (pageId: string, pages: number) => Error;
-  KnowledgePageDepthError: new (pageId: string) => Error;
+  KnowledgePageDepthError: new (pageId: string, limit?: number) => Error;
   KnowledgePageHasChildrenError: new (pageId: string) => Error;
   KnowledgePageKeyConflictError: new (key: string, parentId: string) => Error;
 }
@@ -495,6 +503,30 @@ export function knowledgePageKeyProblem(key: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The error class for refused Knowledge input: `id` is stable, `message` is for the calling tool.
+ * The serialized forms carry the id in place of the message, which can quote references and submitted
+ * text. Takes the caller's `MastraError`, so an adapter that bundles this module still throws errors
+ * that are `instanceof` the one from `@mastra/core/error`.
+ */
+export function createKnowledgeInputErrorClass(
+  Base: typeof MastraError,
+): new (id: `KNOWLEDGE_${Uppercase<string>}`, text: string) => MastraError {
+  return class extends Base {
+    constructor(id: `KNOWLEDGE_${Uppercase<string>}`, text: string) {
+      super({ id, domain: 'TOOL', category: 'USER', text });
+    }
+
+    override toJSON() {
+      return { ...super.toJSON(), message: this.id };
+    }
+
+    override toJSONDetails() {
+      return { ...super.toJSONDetails(), message: this.id };
+    }
+  };
+}
+
 /** The fields of a batch page write (core's `KnowledgePageWrite`) the helpers below read. */
 type KnowledgeBatchWrite = {
   op: 'create' | 'update' | 'move' | 'delete' | 'add-note' | 'remove-note' | 'replace-links';
@@ -591,6 +623,41 @@ export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
   return [...last(writes)]
     .filter(([id, write]) => ran.get(id) !== write)
     .map(([id, write]) => ({ id, provenance: write.provenance! }));
+}
+
+/**
+ * The pages a batch writes whose sequence page items the single writes would place, once each in
+ * input order: created, moved, deleted, and updated with a new name or time. A moved page comes with
+ * `from`, its parent before the batch from `formerParents`; the rest with null.
+ */
+export function knowledgePageWritePlacements(
+  writes: readonly (KnowledgeBatchWrite & { name?: string; occurredAt?: Date | null })[],
+  formerParents: ReadonlyMap<string, string | null>,
+): { pageId: string; from: string | null }[] {
+  const placements = new Map<string, string | null>();
+  for (const write of writes) {
+    const places =
+      write.op === 'create' ||
+      write.op === 'move' ||
+      write.op === 'delete' ||
+      (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
+    if (!places) continue;
+    const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
+    placements.set(write.id!, placements.get(write.id!) ?? from);
+  }
+  return [...placements].map(([pageId, from]) => ({ pageId, from }));
+}
+
+/**
+ * Thrown by a store's page batch that would change a sequence's page items. Batches don't place
+ * pages on a timeline yet, so the batch is rolled back and its caller writes the pages one at a time,
+ * which places them.
+ */
+export class KnowledgePageBatchPlacementError extends Error {
+  constructor() {
+    super('A page batch that changes a sequence page item is written one page at a time');
+    this.name = 'KnowledgePageBatchPlacementError';
+  }
 }
 
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */
@@ -691,5 +758,61 @@ export function compareKnowledgeItemLinkEnds(
   return (
     byCodePoint(a.pageId, b.pageId) ||
     (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
+}
+
+// Keep the adapter-side guard structural so older cores can still read ordinary pages.
+interface StoredPageFacts {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
+  requireStrictPages?: boolean;
+  schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
+}
+/** True for a record a collection that requires strict pages takes. */
+export function isStrictPageRecord(record: StoredPageFacts | undefined): boolean {
+  return !!(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type);
+}
+export function checkPageRecordPlacement(
+  record: StoredPageFacts | undefined,
+  parent?: StoredPageFacts,
+  current?: StoredPageFacts,
+) {
+  if (
+    current &&
+    ((current.schemaBinding && !record) ||
+      (record &&
+        (record.requireStrictPages !== current.requireStrictPages ||
+          record.schema !== current.schema ||
+          record.type !== current.type ||
+          record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
+  )
+    throw new Error('Page record must preserve the validated binding and collection policy.');
+  if (parent?.requireStrictPages && !isStrictPageRecord(record))
+    throw new Error('This collection requires a strict page schema with a reviewed revision.');
+}
+export function checkPageRecordMerge(...pages: StoredPageFacts[]) {
+  if (
+    pages.some(
+      page =>
+        page.schema !== undefined ||
+        page.type !== undefined ||
+        page.properties !== undefined ||
+        page.requireStrictPages !== undefined,
+    )
+  )
+    throw new Error('Cannot merge structured pages or strict collections.');
+}
+
+/** Match literal keys, without treating absent properties as JSON null. */
+export function matchesKnowledgeProperties(
+  properties: Record<string, unknown> | null | undefined,
+  filter: Record<string, string | number | boolean | null> | undefined,
+) {
+  return (
+    !filter ||
+    Object.keys(filter).every(
+      key => properties != null && Object.hasOwn(properties, key) && properties[key] === filter[key],
+    )
   );
 }

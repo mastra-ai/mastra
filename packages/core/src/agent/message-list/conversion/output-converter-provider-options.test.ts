@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { MastraDBMessage } from '../';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 import type { AIV5Type } from '../types';
 

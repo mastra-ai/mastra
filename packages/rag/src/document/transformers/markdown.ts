@@ -54,7 +54,11 @@ export class MarkdownHeaderTransformer {
 
     for (const line of lines) {
       const lastLine = aggregatedChunks[aggregatedChunks.length - 1]?.content?.split('\n')?.slice(-1)[0]?.trim();
-      const lastChunkIsHeader = lastLine ? this.headersToSplitOn.some(([sep]) => lastLine.startsWith(sep)) : false;
+      const lastChunkIsHeader = lastLine
+        ? this.headersToSplitOn.some(
+            ([sep]) => lastLine.startsWith(sep) && (lastLine.length === sep.length || lastLine[sep.length] === ' '),
+          )
+        : false;
       if (
         aggregatedChunks.length > 0 &&
         JSON.stringify(aggregatedChunks?.[aggregatedChunks.length - 1]!.metadata) === JSON.stringify(line.metadata)
@@ -170,7 +174,7 @@ export class MarkdownHeaderTransformer {
           if (!this.stripHeaders) {
             linesWithMetadata.push({
               content: line,
-              metadata: { ...currentMetadata, ...initialMetadata },
+              metadata: { ...initialMetadata },
             });
           }
           break;
@@ -190,17 +194,8 @@ export class MarkdownHeaderTransformer {
           inTable = false;
         }
 
-        if (strippedLine || this.returnEachLine) {
+        if (strippedLine) {
           currentContent.push(line);
-
-          if (this.returnEachLine) {
-            // In returnEachLine mode, flush each non-header line immediately
-            linesWithMetadata.push({
-              content: line,
-              metadata: { ...currentMetadata },
-            });
-            currentContent = [];
-          }
         } else if (currentContent.length > 0) {
           linesWithMetadata.push({
             content: currentContent.join('\n'),

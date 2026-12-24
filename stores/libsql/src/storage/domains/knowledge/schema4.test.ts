@@ -1,3 +1,4 @@
+import { checkKnowledgeRecordUpgrade } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
 import { describe, expect, it } from 'vitest';
 import { KnowledgeLibSQL } from './index';
@@ -11,6 +12,35 @@ async function makeStore() {
 }
 
 describe('KnowledgeLibSQL schema 4 wiring', () => {
+  it('adds nullable record columns without changing existing pages or notes', async () => {
+    const client = createClient({ url: ':memory:' });
+    const records = [
+      ['pages', 'pageRecord'],
+      ['notes', 'noteRecord'],
+    ];
+    try {
+      await checkKnowledgeRecordUpgrade(
+        () => new KnowledgeLibSQL({ client }),
+        async () => {
+          for (const [table, column] of records) {
+            const { rows } = await client.execute(`PRAGMA table_info(mastra_knowledge_${table})`);
+            expect(rows.find(row => row.name === column)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null });
+          }
+        },
+        async () => {
+          for (const [table, column] of records)
+            await client.execute(`ALTER TABLE mastra_knowledge_${table} DROP COLUMN ${column}`);
+        },
+      );
+      for (const [table, column] of records)
+        expect(
+          (await client.execute(`SELECT 1 FROM mastra_knowledge_${table} WHERE ${column} IS NOT NULL`)).rows,
+        ).toEqual([]);
+    } finally {
+      client.close();
+    }
+  });
+
   it('keeps pins from before pin kinds as page pins and then takes a list pin on the same page', async () => {
     const client = createClient({ url: ':memory:' });
     const store = new KnowledgeLibSQL({ client });

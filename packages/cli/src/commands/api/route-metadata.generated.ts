@@ -15,6 +15,18 @@ export const API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "GET /agents/list/light": {
+    "method": "GET",
+    "path": "/agents/list/light",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "record"
+    }
+  },
   "GET /agents/providers": {
     "method": "GET",
     "path": "/agents/providers",
@@ -2250,6 +2262,40 @@ export const API_ROUTE_METADATA = {
       "paginationProperty": "pagination"
     }
   },
+  "GET /observability/traces/:traceId/scores": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores",
+    "pathParams": [
+      "traceId"
+    ],
+    "queryParams": [
+      "page",
+      "perPage"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "scores",
+      "paginationProperty": "pagination"
+    }
+  },
+  "GET /observability/traces/:traceId/scores/:scoreId": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores/:scoreId",
+    "pathParams": [
+      "traceId",
+      "scoreId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /observability/traces/query": {
     "method": "POST",
     "path": "/observability/traces/query",
@@ -2267,7 +2313,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2288,7 +2334,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2310,7 +2356,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2329,7 +2375,7 @@ export const API_ROUTE_METADATA = {
       "traces",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2348,7 +2394,7 @@ export const API_ROUTE_METADATA = {
       "timeRange",
       "where"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2367,7 +2413,7 @@ export const API_ROUTE_METADATA = {
       "search",
       "timeRange"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2385,7 +2431,7 @@ export const API_ROUTE_METADATA = {
       "search",
       "timeRange"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2601,7 +2647,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2619,7 +2665,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2639,7 +2685,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2658,7 +2704,7 @@ export const API_ROUTE_METADATA = {
       "scoreSource",
       "scorerId"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2806,7 +2852,7 @@ export const API_ROUTE_METADATA = {
       "feedbackType",
       "filters"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2824,7 +2870,7 @@ export const API_ROUTE_METADATA = {
       "filters",
       "groupBy"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2844,7 +2890,7 @@ export const API_ROUTE_METADATA = {
       "groupBy",
       "interval"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2863,7 +2909,7 @@ export const API_ROUTE_METADATA = {
       "interval",
       "percentiles"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2882,7 +2928,7 @@ export const API_ROUTE_METADATA = {
       "filters",
       "name"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "single"
@@ -2902,7 +2948,7 @@ export const API_ROUTE_METADATA = {
       "name",
       "orderDirection"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2922,7 +2968,7 @@ export const API_ROUTE_METADATA = {
       "interval",
       "name"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -2940,7 +2986,7 @@ export const API_ROUTE_METADATA = {
       "name",
       "percentiles"
     ],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": true,
     "responseShape": {
       "kind": "object-property",
@@ -3310,7 +3356,7 @@ export const API_ROUTE_METADATA = {
     "hasQuery": true,
     "hasBody": false,
     "responseShape": {
-      "kind": "record"
+      "kind": "single"
     }
   },
   "GET /knowledge/:knowledgeKey/graph": {
@@ -5901,6 +5947,7 @@ export const API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
+      "expectedItemVersion",
       "expectedTrajectory",
       "groundTruth",
       "input",
@@ -7691,6 +7738,23 @@ export const API_ROUTE_METADATA = {
     "hasBody": true,
     "responseShape": {
       "kind": "single"
+    }
+  },
+  "POST /vault/requests/submit": {
+    "method": "POST",
+    "path": "/vault/requests/submit",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "hosts",
+      "ticket",
+      "values"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "hosts"
     }
   }
 } as const;

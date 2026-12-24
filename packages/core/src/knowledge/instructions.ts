@@ -17,7 +17,7 @@ export const KNOWLEDGE_READ_INSTRUCTIONS = readInstructions(true);
 
 /** How the write instructions and the write tools tell an agent to link pages; one sentence so they can't disagree. */
 export const KNOWLEDGE_LINK_INSTRUCTION =
-  'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]]; never invent a scope address or write a bare [[a/b]] path.';
+  'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]] or [[org:acme#policies/refund|refund policy]] with a display label; never invent a scope address or write a bare [[a/b]] path.';
 
 export const KNOWLEDGE_WRITE_INSTRUCTIONS = `When you write to Knowledge, add one durable fact per note with knowledge_note, on the page it is about. Add notes to an existing page before creating a new one. To nest a new page, put a path in \`name\` (\`runbooks/deploy\`): its parents are reused or created. ${KNOWLEDGE_LINK_INSTRUCTION} Put long-form text such as specs and runbooks in a page body with knowledge_page. A body write replaces the whole body. When a read returns only part of a body (numbered lines from a long page, a section, or matches), each part comes with its range: to edit those lines, write the new text, without the line numbers, with that range (or a smaller one inside it) and the version you read, and only those lines are replaced. Never write a partial body back without its range. Write page bodies in markdown (headings, lists, links); notes may use inline markdown such as links and code. Record a change as a new dated note rather than rewriting an old one, and remove only notes that are wrong.`;
 

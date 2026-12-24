@@ -1,5 +1,6 @@
 import type { ProcessInputStepArgs, Processor } from '../processors';
 import type { RequestContext } from '../request-context';
+import type { MemoryStorage } from '../storage/domains/memory/base';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChannelReplyGuidanceProcessor } from './reply-guidance-processor';
 import type { ChannelReplyGuidanceOptions } from './reply-guidance-processor';
@@ -99,6 +100,8 @@ interface ChannelReplyModeDeps {
   /** Adapter settings for a platform. */
   adapter: (platform: string) => ChannelReplyModeAdapter | undefined;
   now?: () => number;
+  /** Where the run's memory thread keeps the reply reminder's clock, shared by every process of the run. */
+  memoryStore?: () => Promise<MemoryStorage | undefined>;
 }
 
 /**
@@ -148,9 +151,11 @@ export class ChannelReplyModeProcessor implements Processor {
         };
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
-    await new ChannelReplyReminderProcessor({ afterMs: config.reminderAfterMs, now: this.#deps.now }).processInputStep(
-      withTools,
-    );
+    await new ChannelReplyReminderProcessor({
+      afterMs: config.reminderAfterMs,
+      now: this.#deps.now,
+      memoryStore: this.#deps.memoryStore,
+    }).processInputStep(withTools);
     // A run that narrows its tools must still be able to post its reply.
     const activeTools =
       args.activeTools && !args.activeTools.includes(REPLY_TOOL_NAME)

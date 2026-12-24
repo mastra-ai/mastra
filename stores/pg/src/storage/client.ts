@@ -73,6 +73,13 @@ export interface DbClient {
    * Automatically handles BEGIN, COMMIT, and ROLLBACK.
    */
   tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T>;
+
+  /**
+   * Run a statement that can't be in a transaction (`CREATE INDEX CONCURRENTLY`),
+   * giving up with SQLSTATE 55P03 when it waits on one lock longer than `lockTimeoutMs`.
+   * Behind a transaction pooler the statement runs without the limit.
+   */
+  noneWithLockTimeout?(query: string, lockTimeoutMs: number): Promise<null>;
 }
 
 /** @experimental */
@@ -225,6 +232,8 @@ async function connectBy(pool: Pool, deadlineAt: number | undefined): Promise<Po
  * Transaction client interface for executing queries within a transaction.
  */
 export interface TxClient {
+  /** Application statements dispatched, including failures but excluding internal transaction control and timeout settings. */
+  readonly statementCount?: number;
   none(query: string, values?: QueryValues): Promise<null>;
   one<T = any>(query: string, values?: QueryValues): Promise<T>;
   oneOrNone<T = any>(query: string, values?: QueryValues): Promise<T | null>;
@@ -376,6 +385,38 @@ function truncateQuery(query: string, maxLength = 100): string {
 }
 
 /**
+ * Runs `query` with a session `lock_timeout`, then restores the previous value.
+ * `SET LOCAL` needs a transaction, which `CREATE INDEX CONCURRENTLY` rejects.
+ * A transaction pooler may run each statement on a different backend, so a session
+ * setting would leak to other clients; poolers report a made-up backend pid, and
+ * then the query runs without the limit.
+ */
+async function queryWithLockTimeout(
+  client: PoolClient,
+  query: string,
+  lockTimeoutMs: number,
+  onRestoreError: (error: unknown) => void,
+): Promise<void> {
+  const { rows } = await client.query<{ pid: number; lock_timeout: number }>(
+    `SELECT pg_backend_pid() AS pid, setting::int AS lock_timeout FROM pg_settings WHERE name = 'lock_timeout'`,
+  );
+  const session = rows[0];
+  const isDirect = session !== undefined && (client as PoolClient & { processID?: number }).processID === session.pid;
+  // A stricter limit set by the caller stays in force.
+  if (!isDirect || (session.lock_timeout > 0 && session.lock_timeout <= lockTimeoutMs)) {
+    await client.query(query);
+    return;
+  }
+  try {
+    // Inside the try: a client-side timeout can reject this after the server applied it.
+    await client.query(`SET lock_timeout = ${lockTimeoutMs}`);
+    await client.query(query);
+  } finally {
+    await client.query(`SET lock_timeout = ${session.lock_timeout}`).catch(onRestoreError);
+  }
+}
+
+/**
  * Adapter that wraps a pg.Pool to implement DbClient.
  */
 export class PoolAdapter implements DbClient {
@@ -490,6 +531,19 @@ export class PoolAdapter implements DbClient {
         }
         throw error;
       }
+    } finally {
+      client.release(destroyClient || undefined);
+    }
+  }
+
+  async noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    const client = await this.$pool.connect();
+    let destroyClient = false;
+    try {
+      await queryWithLockTimeout(client, query, lockTimeoutMs, () => {
+        destroyClient = true;
+      });
+      return null;
     } finally {
       client.release(destroyClient || undefined);
     }
@@ -615,6 +669,11 @@ export class TransactionClient implements TxClient {
   #flightCommit: Promise<CommitReply> | undefined;
   /** Savepoints open now; a commit flight would end the whole transaction under them. */
   #openSavepoints = 0;
+  #statementCount = 0;
+
+  get statementCount(): number {
+    return this.#statementCount;
+  }
 
   /**
    * `options.begin` is a `BEGIN` sent without waiting for its reply; every result of a statement sent
@@ -644,7 +703,7 @@ export class TransactionClient implements TxClient {
     const statement =
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
-        this.#statement(query, values, read, true);
+        this.#statement(query, values, read, 'trusted');
     const trusted = {
       none: statement(() => null),
       one: statement(oneRow),
@@ -674,12 +733,13 @@ export class TransactionClient implements TxClient {
   }
 
   /** One statement, bounded by what is left of the deadline (statement time and lock waits). */
-  async #run(query: string, values?: QueryValues, trusted = false): Promise<QueryResult> {
-    if (this.deadlineAt === undefined) return this.#send(query, values);
+  async #run(query: string, values?: QueryValues, kind: StatementKind = 'caller'): Promise<QueryResult> {
+    if (this.deadlineAt === undefined) return this.#send(query, values, kind);
     if (!this.#timeoutsReusable()) await this.#setTimeouts(this.deadlineAt);
     // Setting the timeouts is itself a round trip; don't send the statement if it used up the rest.
     this.assertWithinDeadline();
     try {
+      if (kind !== 'control') this.#statementCount++;
       return await this.client.query(query, values);
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
@@ -689,7 +749,7 @@ export class TransactionClient implements TxClient {
     } finally {
       // A caller's SQL may change the timeouts where no text shows it (a function, a `DO` block),
       // so only this package's own SQL reuses them, and not after its own rollback or reset.
-      if (!trusted || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
+      if (kind === 'caller' || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
     }
   }
 
@@ -699,8 +759,9 @@ export class TransactionClient implements TxClient {
    * arrives first, so the wait costs nothing. Once `BEGIN` failed, nothing more is sent: a statement
    * queued behind the first ones would run, and commit, outside any transaction.
    */
-  #send(query: string, values?: QueryValues): Promise<QueryResult> {
+  #send(query: string, values: QueryValues | undefined, kind: StatementKind): Promise<QueryResult> {
     if (this.#beginFailure) return Promise.reject(this.#beginFailure.error);
+    if (kind !== 'control') this.#statementCount++;
     const sent = this.client.query(query, values);
     const begin = this.#begin;
     if (!begin) return sent;
@@ -769,11 +830,11 @@ export class TransactionClient implements TxClient {
     this.#openSavepoints++;
     try {
       await this.drain();
-      await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
+      await this.#statement(`SAVEPOINT ${name}`, undefined, () => null, 'control');
       try {
         const result = await callback();
         await this.drain();
-        await trustedViews.get(this)!.none(`RELEASE SAVEPOINT ${name}`);
+        await this.#statement(`RELEASE SAVEPOINT ${name}`, undefined, () => null, 'control');
         return result;
       } catch (error) {
         await this.drain().catch(() => undefined);
@@ -800,7 +861,7 @@ export class TransactionClient implements TxClient {
     query: string,
     values: QueryValues | undefined,
     read: (result: QueryResult, query: string) => T,
-    trusted = false,
+    kind: StatementKind = 'caller',
   ): Promise<T> {
     if (this.#flightCommit) throw new Error('A commit flight ended this transaction; it takes no more statements.');
     const flight = this.#flight;
@@ -818,9 +879,9 @@ export class TransactionClient implements TxClient {
       values = checked.values;
     }
     let result: Promise<T>;
-    if (flight?.direct) result = this.#send(query, values).then(queryResult => read(queryResult, query));
-    else if (flight) result = this.#enqueue(() => this.#runFlightMember(flight, query, values, read, trusted));
-    else result = this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
+    if (flight?.direct) result = this.#send(query, values, kind).then(queryResult => read(queryResult, query));
+    else if (flight) result = this.#enqueue(() => this.#runFlightMember(flight, query, values, read, kind));
+    else result = this.#enqueue(async () => read(await this.#run(query, values, kind), query));
     flight?.statements.push(result);
     return result;
   }
@@ -835,11 +896,11 @@ export class TransactionClient implements TxClient {
     query: string,
     values: QueryValues | undefined,
     read: (result: QueryResult, query: string) => T,
-    trusted: boolean,
+    kind: StatementKind,
   ): Promise<T> {
     if (flight.failure) throw flight.failure.error;
     try {
-      return read(await this.#run(query, values, trusted), query);
+      return read(await this.#run(query, values, kind), query);
     } catch (error) {
       flight.failure ??= { error };
       throw error;
@@ -986,7 +1047,9 @@ export class TransactionClient implements TxClient {
 
   /** Sends a commit flight's `COMMIT` behind its statements; from then on the transaction takes no statement. */
   #sendCommit(): Promise<CommitReply> {
-    const sent = this.#direct ? this.#send('COMMIT') : this.#enqueue(() => this.#send('COMMIT'));
+    const sent = this.#direct
+      ? this.#send('COMMIT', undefined, 'control')
+      : this.#enqueue(() => this.#send('COMMIT', undefined, 'control'));
     const reply = sent.then(
       (result): CommitReply => ({ result }),
       (error: unknown): CommitReply => ({ error }),
@@ -995,6 +1058,8 @@ export class TransactionClient implements TxClient {
     return reply;
   }
 }
+
+type StatementKind = 'caller' | 'trusted' | 'control';
 
 /** A flight in progress: whether it still takes statements, how they are sent, and the ones it issued. */
 type Flight = {
@@ -1219,6 +1284,16 @@ export class PinnedClientAdapter implements DbClient {
       }
     });
   }
+
+  noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    // One queue entry, so no other domain's statement runs under the limit.
+    return this.#enqueue(async () => {
+      await queryWithLockTimeout(this.pinnedClient, query, lockTimeoutMs, error => {
+        this.#rollbackError = error;
+      });
+      return null;
+    });
+  }
 }
 
 /**
@@ -1312,5 +1387,10 @@ export class RoutingDbClient implements DbClient, SchemaSnapshotHost {
 
   tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T> {
     return this.active.tx<T>(callback, options);
+  }
+
+  noneWithLockTimeout(query: string, lockTimeoutMs: number): Promise<null> {
+    const { active } = this;
+    return active.noneWithLockTimeout?.(query, lockTimeoutMs) ?? active.none(query);
   }
 }

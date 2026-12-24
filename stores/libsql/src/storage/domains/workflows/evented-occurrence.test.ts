@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeOccurrenceReplayCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
 import { describeResumeOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
+import { LibSQLStore } from '../../index';
 
 describe.each([1, 2] as const)('LibSQL evented occurrence replay on storage v%i', storageVersion => {
   let dir: string;

@@ -121,9 +121,11 @@ describe('Knowledge results name pages by full ref', () => {
   it('names close matches by full ref when a guessed path is not found', async () => {
     const { read } = await nested();
     await expect(read('org:acme#logging')).rejects.toThrow(
-      'Knowledge page "org:acme#logging" not found. Close matches: org:acme#guides/observability/logging (Logging).',
+      'Knowledge page "org:acme#logging" not found or not readable. Check the reference and your held scopes and access. Close matches: org:acme#guides/observability/logging (Logging). Use knowledge_read without a page to list your held scopes and access.',
     );
-    await expect(read('org:acme#no-such-page')).rejects.toThrow('Knowledge page "org:acme#no-such-page" not found.');
+    await expect(read('org:acme#no-such-page')).rejects.toThrow(
+      'Knowledge page "org:acme#no-such-page" not found or not readable.',
+    );
   });
 
   it('lists an ambiguous name by full refs', async () => {

@@ -2,7 +2,7 @@ import type { ToolSet } from '@internal/ai-sdk-v5';
 
 import type { MastraDBMessage, MastraMessagePart } from '../../../agent/message-list';
 import { isSpanChunk, MessagePartSpans } from '../../../agent/message-list/message-part-spans';
-import { preserveResponseItemIdsOnMerge } from '../../../agent/message-list/utils/response-item-metadata';
+import { mergeToolResultProviderMetadata } from '../../../agent/message-list/utils/response-item-metadata';
 import { getErrorFromUnknown } from '../../../error';
 import type {
   FilePayload,
@@ -162,11 +162,7 @@ export function buildMessagesFromChunks({
               args: p.args,
               ...getToolResultInvocationState(result),
             },
-            providerMetadata: preserveResponseItemIdsOnMerge(
-              providerMetadata,
-              result.providerMetadata,
-              result.providerMetadata ?? providerMetadata,
-            ),
+            providerMetadata: mergeToolResultProviderMetadata(providerMetadata, result.providerMetadata),
             providerExecuted: resultProviderExecuted,
             title,
           } as MastraMessagePart);

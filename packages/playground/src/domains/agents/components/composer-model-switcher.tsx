@@ -9,7 +9,7 @@ import { useBuilderModelPolicy } from '@/domains/agent-builder';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { findProviderById } from '@/domains/llm';
 import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-providers';
-import { providerNotice, useOnMastraPlatform } from '@/domains/llm/model-setup';
+import { providerNotice } from '@/domains/llm/model-setup';
 
 export const ComposerModelSwitcher = () => {
   const selection = usePlaygroundModelOptional();
@@ -52,7 +52,6 @@ export const ComposerModelSwitcher = () => {
       onValueChange={({ provider, model }) => setModel(provider, model)}
       defaultModel={agentModel && { provider: resolveProviderId(agentModel.provider), model: agentModel.model }}
       reset={resetModel && { label: "Reset to the agent's model", onClick: resetModel }}
-      openOnSelectedProvider
       triggerClassName="max-w-48"
     />
   );
@@ -62,7 +61,6 @@ export const ComposerModelWarning = () => {
   const selection = usePlaygroundModelOptional();
   const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const { onPlatform } = useOnMastraPlatform();
   const {
     models: allowedModels,
     isLoading: allowedModelsLoading,
@@ -85,7 +83,7 @@ export const ComposerModelWarning = () => {
     !allowedModelsError &&
     !allowedModels.some(m => cleanProviderId(m.provider) === currentModelProvider && m.model === selectedModel);
 
-  const notice = currentProvider ? providerNotice(currentProvider, providers, onPlatform) : undefined;
+  const notice = currentProvider ? providerNotice(currentProvider, providers) : undefined;
 
   if (!modelWarning && !stale && !notice) return null;
 

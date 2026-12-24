@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PoolAdapter, TransactionDeadlineError, trustedTransactionClient } from './client';
 import type { TransactionClient, TxClient } from './client';
 import { connectionString, TEST_CONFIG } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore } from './index';
 
 /**
  * Timeout headroom against a real server: what Postgres has installed as `statement_timeout` and

@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { TurbopufferVectorFilter } from './filter';
-import { TurbopufferVector } from './';
+import { TurbopufferVector } from './index';
 
 dotenv.config();
 

@@ -58,6 +58,8 @@ export const mastra = new Mastra({
 })
 ```
 
+`server.auth` applies to every `/api` route that doesn't set `requiresAuth: false`, not only the worker endpoints. Paths in `auth.public` are also exempt, unless the route sets `requiresAuth: true` like the worker endpoints do. If the server previously had no auth provider, adding one for workers makes existing callers such as your frontend, the client SDK, or Studio get 401 errors until they send credentials the provider accepts. To keep your existing user auth and add worker tokens, combine both providers with [`CompositeAuth`](/docs/auth/composite-auth).
+
 ### Set the worker token
 
 On each worker container, set `MASTRA_WORKER_AUTH_TOKEN` to a token that the server's auth provider recognizes:

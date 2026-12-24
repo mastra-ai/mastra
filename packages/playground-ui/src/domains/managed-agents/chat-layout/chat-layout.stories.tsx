@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
+import { effectsReady } from '../../../../.storybook/tests/effects-ready';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
 import { ThreadsCard, updatedWithin } from '../threads-card';
@@ -209,7 +210,7 @@ function Conversation() {
         <ScrollAreaViewport fill>
           <div className="flex flex-1 flex-col justify-end gap-4">
             <div className="self-end rounded-2xl bg-fill px-4 py-2">
-              <Txt variant="body">Which deals close this week?</Txt>
+              <Txt variant="body-sm">Which deals close this week?</Txt>
             </div>
             <span className="flex items-center gap-2 self-start">
               <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
@@ -221,7 +222,7 @@ function Conversation() {
             </span>
             <MarkdownRenderer>{REPLY}</MarkdownRenderer>
             <div className="self-end rounded-2xl bg-fill px-4 py-2">
-              <Txt variant="body">Yes, keep it short and mention the pilot results.</Txt>
+              <Txt variant="body-sm">Yes, keep it short and mention the pilot results.</Txt>
             </div>
           </div>
         </ScrollAreaViewport>
@@ -411,7 +412,7 @@ function AgentChat({ initiallyOpen }: { initiallyOpen: boolean }) {
 }
 
 const meta = {
-  title: 'Managed agents/Chat',
+  title: 'Managed Agents/Chat',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -451,10 +452,12 @@ export const FilterThreads: Story = {
   },
 };
 
+/** Opens and closes both sides from the keyboard. */
 export const KeyboardShortcuts: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
     const panel = (slot: string) => canvasElement.querySelector(`[data-slot="${slot}"]`);
+    await effectsReady();
     await userEvent.keyboard('{{}');
     await waitFor(() => expect(panel('chat-layout-threads')).toHaveAttribute('data-open', 'false'));
     await userEvent.keyboard(']');
@@ -465,6 +468,7 @@ export const KeyboardShortcuts: Story = {
   },
 };
 
+/** Hides the details card, then brings it back. */
 export const ToggleDetails: Story = {
   render: () => <AgentChat initiallyOpen />,
   play: async ({ canvasElement }) => {
@@ -479,5 +483,27 @@ export const ToggleDetails: Story = {
 
     await userEvent.click(canvas.getByRole('button', { name: 'Details' }));
     await waitFor(() => expect(main.getBoundingClientRect().width).toBeLessThanOrEqual(openWidth + 1));
+  },
+};
+
+/** Below 1024px the threads open as a drawer from the left, over the chat. */
+export const ThreadsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Threads' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Threads' });
+    await expect(within(drawer).getAllByRole('link').length).toBeGreaterThan(0);
+  },
+};
+
+/** Details open as a drawer from the right. */
+export const DetailsDrawer: Story = {
+  globals: { viewport: { value: 'mobile2' } },
+  render: () => <AgentChat initiallyOpen={false} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Details' }));
+    const drawer = await within(document.body).findByRole('dialog', { name: 'Details' });
+    await expect(within(drawer).getByRole('heading', { name: 'Instructions' })).toBeInTheDocument();
   },
 };

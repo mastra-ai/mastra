@@ -1029,16 +1029,16 @@ describe('estimateModelCost', () => {
   });
 
   it('prices a result that OpenAI ran in the flex or fast tier at that tier price', () => {
-    const args = { provider: 'openai', model: 'gpt-5-mini', usage: { inputTokens: 1_000, outputTokens: 100 } };
+    const args = { provider: 'openai', model: 'gpt-5.4-mini', usage: { inputTokens: 1_000, outputTokens: 100 } };
     const standard = estimateModelCost(args)!;
     const inTier = (serviceTier: string) =>
       estimateModelCost({ ...args, providerMetadata: { openai: { serviceTier } } })!.totalCost;
 
-    // The bundled models.dev prices list GPT-5 mini flex at half the standard price, and fast at 1.8 times.
+    // The bundled models.dev prices list GPT-5.4 mini flex at half the standard price, and fast at two times.
     expect(inTier('flex')).toBeCloseTo(standard.totalCost / 2, 12);
-    expect(inTier('fast')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    expect(inTier('fast')).toBeCloseTo(standard.totalCost * 2, 12);
     // OpenAI renamed priority to fast. GPT-5 models still report `priority`.
-    expect(inTier('priority')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    expect(inTier('priority')).toBeCloseTo(standard.totalCost * 2, 12);
     expect(inTier('default')).toBeCloseTo(standard.totalCost, 12);
   });
 

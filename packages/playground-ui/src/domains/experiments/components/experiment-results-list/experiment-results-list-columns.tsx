@@ -2,6 +2,8 @@ import type { ClientScoreRowData } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { formatPayload } from '../../utils/format-payload';
 import { getResultErrorMessage, getResultOutputPreview } from '../../utils/result-output';
+import { scorerNamesById } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { ScoreReasonHoverCard } from '../comparison/score-reason-hover-card';
 import type { ExperimentResultsListColumn, ExperimentResultsListItem } from './experiment-results-list-types';
 import { ScorerHeader } from './scorer-header';
@@ -138,17 +140,15 @@ export const tokensColumn = (cell: (result: ExperimentResultsListItem) => ReactN
   cell,
 });
 
-type ScoresByItemId = Record<string, Array<Pick<ClientScoreRowData, 'scorerId' | 'score' | 'reason'>>>;
+type ScoresByItemId = Record<string, Array<ScorerOfScore & Pick<ClientScoreRowData, 'score' | 'reason'>>>;
 
 /** One column per scorer of the scores, sorted, each with the item's score and the scorer's reason. */
 export function scorerColumns(scoresByItemId: ScoresByItemId): ExperimentResultsListColumn[] {
-  const scorerIds = [
-    ...new Set(Object.values(scoresByItemId).flatMap(scores => scores.map(s => s.scorerId))),
-  ].toSorted();
-  return scorerIds.map(scorerId => ({
+  const scorerNames = scorerNamesById(Object.values(scoresByItemId).flat());
+  return [...scorerNames.keys()].toSorted().map(scorerId => ({
     key: `scorer:${scorerId}`,
     width: 'auto',
-    header: <ScorerHeader scorerId={scorerId} />,
+    header: <ScorerHeader scorerId={scorerId} scorerName={scorerNames.get(scorerId) ?? scorerId} />,
     cell: result => {
       const score = scoresByItemId[result.itemId]?.find(s => s.scorerId === scorerId);
       const reason = score?.reason?.trim();

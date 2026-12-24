@@ -16,8 +16,8 @@ import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } fro
 import type { StepResult } from '@mastra/core/workflows';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostgresStore } from '../..';
 import { runFencedFlight } from '../../db/run-fencing';
+import { PostgresStore } from '../../index';
 import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 
 const sizes = (trips: string[][]) => trips.map(trip => trip.length);

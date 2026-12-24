@@ -505,7 +505,10 @@ export async function prepareFactoryRuleBinding(
     const ownerUserId =
       existingSession?.userId ??
       (await phaseSessionOwner({ sourceControl, workItems: owner?.workItems, project, approver }));
-    if (isFactoryPrincipalId(ownerUserId)) await requireOrganizationModelKey(owner, project);
+    // A session the Factory owns outlives a switch to personal credentials, where organization keys don't apply.
+    if (isFactoryPrincipalId(ownerUserId) && effectiveModelScope(project.modelScope, 'run') === 'factory') {
+      await requireOrganizationModelKey(owner, project);
+    }
     const preparedSession =
       existingSession ??
       (await ensureFactorySourceSession({
@@ -873,6 +876,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           // A local sandbox's destroy keeps the session directory, so recreate
           // couldn't deliver the fresh checkout it promises there.
           sandboxRecreateSupported: deps.sandbox !== undefined && deps.sandbox.provider !== 'local',
+          // Only Platform sandboxes reboot in place today.
+          sandboxRestartSupported: deps.sandbox?.provider === 'platform',
           ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
           ...(deps.moveThread ? { moveThread: deps.moveThread } : {}),
           ...(deps.renameThread ? { renameThread: deps.renameThread } : {}),

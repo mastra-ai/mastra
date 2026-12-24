@@ -42,7 +42,7 @@ export function SessionChatSurface({
       preparing={threadPreparing || openingSession}
       tasks={transcript.tasks}
       loadMore={loadMore}
-      composer={<Composer variant="inline" statusLead={composerStatus} />}
+      composer={<Composer statusLead={composerStatus} />}
       composerLabel={composerLabel}
       secondaryBar={secondaryBar}
       contentOverlay={contentOverlay}

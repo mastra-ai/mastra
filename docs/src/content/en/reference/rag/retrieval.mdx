@@ -285,7 +285,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const vectorQueryTool = createVectorQueryTool({
   vectorStoreName: 'pgVector',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
 })
 ```
 
@@ -315,7 +315,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const pineconeQueryTool = createVectorQueryTool({
   vectorStoreName: 'pinecone',
   indexName: 'docs',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   databaseConfig: {
     pinecone: {
       namespace: 'production', // Isolate data by environment
@@ -327,7 +327,7 @@ const pineconeQueryTool = createVectorQueryTool({
 const pgVectorQueryTool = createVectorQueryTool({
   vectorStoreName: 'postgres',
   indexName: 'embeddings',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   databaseConfig: {
     pgvector: {
       minScore: 0.7, // Filter low-quality results
@@ -341,7 +341,7 @@ const pgVectorQueryTool = createVectorQueryTool({
 const chromaQueryTool = createVectorQueryTool({
   vectorStoreName: 'chroma',
   indexName: 'documents',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   databaseConfig: {
     chroma: {
       where: { category: 'technical' },
@@ -354,7 +354,7 @@ const chromaQueryTool = createVectorQueryTool({
 const lanceQueryTool = createVectorQueryTool({
   vectorStoreName: 'lance',
   indexName: 'documents',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   databaseConfig: {
     lance: {
       tableName: 'myVectors', // Specify which table to query
@@ -411,7 +411,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${MONGODB_PROMPT}
@@ -428,7 +428,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${PGVECTOR_PROMPT}
@@ -446,7 +446,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${PINECONE_PROMPT}
@@ -464,7 +464,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${QDRANT_PROMPT}
@@ -482,7 +482,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${CHROMA_PROMPT}
@@ -500,7 +500,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${ASTRA_PROMPT}
@@ -518,7 +518,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${LIBSQL_PROMPT}
@@ -536,7 +536,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${UPSTASH_PROMPT}
@@ -554,7 +554,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${VECTORIZE_PROMPT}
@@ -572,7 +572,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${OPENSEARCH_PROMPT}
@@ -590,7 +590,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${ORACLEDB_PROMPT}
@@ -608,7 +608,7 @@ When implementing filtering, these prompts are required in the agent's instructi
     export const ragAgent = new Agent({
       id: 'rag-agent',
       name: 'RAG Agent',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       instructions: `
       Process queries using the provided context. Structure responses to be concise and relevant.
       ${S3VECTORS_PROMPT}
@@ -642,7 +642,7 @@ const initialResults = await pgVector.query({
 // Create a relevance scorer
 const relevanceProvider = new MastraAgentRelevanceScorer(
   'relevance-scorer',
-  '__GATEWAY_OPENAI_MODEL__',
+  '__ROUTER_OPENAI_MODEL__',
 )
 
 // Re-rank the results

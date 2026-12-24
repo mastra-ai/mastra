@@ -21,10 +21,9 @@ import {
   stripMastraCodeCustomProviderPrefix,
 } from '../onboarding/settings.js';
 import { AMAZON_BEDROCK_GATEWAY_ID, createAmazonBedrockGateway } from '../providers/amazon-bedrock-gateway.js';
-import type { AnthropicPromptCacheScope } from '../providers/anthropic-prompt-cache.js';
 import { GOOGLE_VERTEX_GATEWAY_ID, createGoogleVertexGateway } from '../providers/google-vertex-gateway.js';
 import { findRouteModelIndex, normalizeLegacyModelId, parseCodexModelSelection } from '../providers/model-ids.js';
-import type { ModelRoute, ModelRouteEntry } from '../schema.js';
+import type { MastraCodeState, ModelRoute, ModelRouteEntry } from '../schema.js';
 import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
 import {
@@ -178,7 +177,6 @@ export function resolveModel(
     thinkingLevel?: ThinkingLevelSetting;
     remapForCodexOAuth?: boolean;
     requestContext?: RequestContext;
-    anthropicPromptCacheScope?: AnthropicPromptCacheScope;
   },
 ): ResolvedModel {
   if (!hasCredentialTenantResolver()) return resolveModelForRequest(modelId, options);
@@ -343,7 +341,6 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     mastraGatewayApiKey: mgApiKey,
     routeThroughMastraGateway: Boolean(mgApiKey && isMastraGatewayModel),
     thinkingLevel: options?.thinkingLevel,
-    anthropicPromptCacheScope: options?.anthropicPromptCacheScope,
     // A `mastra/...` model was chosen for the gateway. Without a gateway key it
     // falls back to the built-in provider, never to a custom endpoint that
     // happens to share the provider id.
@@ -361,8 +358,29 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
   if (!auth && credentialStore?.allowEnvironmentFallback === false) {
     // Scopes are exclusive, so name the one in effect: otherwise a user with a
     // personal sign-in can't tell why an organization-scoped Factory fails.
+    const factoryScope = resolveCredentialScope(options?.requestContext) === 'factory';
+    // Nobody chose this model, so naming it would only confuse.
+    const unchosenModel = isUnchosenModel(options?.requestContext, modelId);
+    // Connecting a provider can't help here, whoever does it: only the routing decides which credentials apply.
+    if (!factoryScope && resolveTenantFromRequestContext(options?.requestContext)?.noPersonalCredentials) {
+      const missing = unchosenModel
+        ? 'No model is set for this chat.'
+        : `No usable ${providerId} credential is available for ${normalizedModelId}.`;
+      // A chat that already started keeps its unset model when the routing changes.
+      const next = unchosenModel ? 'pick a model in this chat' : 'try again';
+      throw new ProviderAuthRequiredError(
+        `${missing} This session runs as the Factory, which has no personal credentials, but model routing sends it to personal ones. Switch model routing to Factory under Settings → Models, then ${next}.`,
+      );
+    }
+    if (unchosenModel) {
+      throw new ProviderAuthRequiredError(
+        factoryScope
+          ? 'No model is set for this chat, and the organization has no usable model provider. Add one under Settings → Models, then start a new chat or pick a model in this one.'
+          : 'No model is set for this chat, and its owner has no usable model provider. Connect one under Settings → Models, then start a new chat or pick a model in this one.',
+      );
+    }
     throw new ProviderAuthRequiredError(
-      resolveCredentialScope(options?.requestContext) === 'factory'
+      factoryScope
         ? `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses organization credentials only, so personal provider sign-ins don't apply. Add an organization credential, then try again.`
         : `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses personal credentials only, so organization credentials don't apply. Connect the provider, then try again.`,
     );
@@ -375,6 +393,12 @@ function resolveModelForRequest(modelId: string, options?: Parameters<typeof res
     headers,
     codexServiceTier,
   });
+}
+
+/** Whether the session started on this built-in model because nobody had chosen one. */
+function isUnchosenModel(requestContext: RequestContext | undefined, modelId: string): boolean {
+  const controller = requestContext?.get('controller') as { state?: Partial<MastraCodeState> } | undefined;
+  return controller?.state?.factoryUnchosenModelId === modelId;
 }
 
 /** A tenant's own gateway key wins over the server's, so each org is billed to its own Mastra account. */

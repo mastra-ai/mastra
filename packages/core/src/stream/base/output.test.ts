@@ -855,6 +855,43 @@ describe('MastraModelOutput', () => {
       expect(toolCalls[0]!.payload).toMatchObject({ toolCallId, toolName: 'my-tool', args: {} });
     });
 
+    it('records why streamed args could not be parsed instead of an empty-args call (#32385)', async () => {
+      const runId = 'test-run';
+      const toolCallId = 'tool-1';
+      const argsTextDelta = '{"query":"SELECT secret';
+      const output = new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream: createChunkStream([
+          {
+            type: 'tool-call-input-streaming-start',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName: 'my-tool' },
+          },
+          {
+            type: 'tool-call-delta',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName: 'my-tool', argsTextDelta },
+          },
+          { type: 'tool-call-input-streaming-end', runId, from: ChunkFrom.AGENT, payload: { toolCallId } },
+          createStepFinishChunk(runId),
+          createFinishChunk(runId),
+        ] as ChunkType[]),
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId },
+      });
+
+      await output.consumeStream();
+
+      const [toolCall] = await output.toolCalls;
+      expect(toolCall!.payload.args).toBeUndefined();
+      expect(toolCall!.payload.argsParseError).toBe(
+        `the JSON ended before it was complete, ${argsTextDelta.length} characters received`,
+      );
+    });
+
     it('records streamed args once at step end when no final tool-call arrives', async () => {
       const runId = 'test-run';
       const toolCallId = 'tool-1';
@@ -2729,6 +2766,52 @@ describe('MastraModelOutput', () => {
       const { seen } = await run([createTextDeltaChunk(runId, 'hello'), createToolCallsFinishChunk()], true);
 
       expect(seen).toEqual(['text-delta']);
+    });
+  });
+
+  describe('canceled text after state restoration (#32036)', () => {
+    const runId = 'test-run';
+
+    function createOutput(stream: ReadableStream<ChunkType>, initialState?: any) {
+      return new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream,
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: {
+          runId,
+          outputProcessors: [{ id: 'noop', name: 'Noop', processOutputResult: async ({ messages }) => messages }],
+        },
+        ...(initialState ? { initialState } : {}),
+      });
+    }
+
+    it('saves canceled text under the step message id announced before the state was saved', async () => {
+      const original = createOutput(
+        createChunkStream([
+          { type: 'step-start', runId, from: ChunkFrom.AGENT, payload: { messageId: 'step-msg-1' } } as ChunkType,
+          createTextDeltaChunk(runId, 'Partial reply'),
+        ]),
+      );
+      await original.consumeStream();
+
+      const restored = createOutput(
+        createChunkStream([
+          { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} } as ChunkType,
+          createFinishChunk(runId),
+        ]),
+        JSON.parse(JSON.stringify(original.serializeState())),
+      );
+      await restored.consumeStream();
+
+      const textMessages = restored.messageList.get.response
+        .db()
+        .filter(message => message.content.parts.some(part => part.type === 'text'));
+      expect(textMessages).toHaveLength(1);
+      expect(textMessages[0]!.id).toBe('step-msg-1');
+      expect(textMessages[0]!.content.parts).toContainEqual(
+        expect.objectContaining({ type: 'text', text: 'Partial reply' }),
+      );
     });
   });
 });

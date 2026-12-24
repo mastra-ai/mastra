@@ -1,12 +1,12 @@
 import * as p from '@clack/prompts';
 import type { MastraPlatform, MastraProject } from '@mastra/platform';
-import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { isInteractive } from '../../utils/interactive.js';
 import { MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
 import { loadProjectConfig } from '../studio/project-config.js';
+import { parseWholeNumber } from '../utils.js';
 
 export interface PlatformOptions {
   org?: string;
@@ -122,7 +122,4 @@ export function shellQuote(arg: string) {
 }
 
 /** Option parser for counts and durations: rejects anything but a whole number before the command runs. */
-export function wholeNumber(value: string): number {
-  if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Expected a whole number.');
-  return Number(value);
-}
+export const wholeNumber = parseWholeNumber;

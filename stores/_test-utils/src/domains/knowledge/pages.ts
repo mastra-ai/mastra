@@ -44,6 +44,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       await store.dangerouslyClearAll();
     });
 
+    createKnowledgeManifestTests(() => store);
+
     const scope = async (address: string, declaration: string, parentId?: string | null) =>
       (await store.materializeScope({ address, declaration, name: address, parentId, provenance: host })).scope;
     const page = (
@@ -51,6 +53,12 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       name: string,
       extra: Partial<{ key: string; description: string; body: string; position: string }> = {},
     ) => store.createPage({ parentId, name, provenance: alex, ...extra });
+    const move = (id: string, parentId: string) =>
+      store.movePage({ id, expectedVersion: 1, parentId, provenance: host });
+    const merge = (sourceId: string, targetId: string) =>
+      store.mergePages({ sourceId, targetId, sourceVersion: 1, provenance: host });
+    const note = (pageId: string, stampScopeIds: string[]) =>
+      store.addNote({ pageId, text: 'n', stampScopeIds, mentions: [], provenance: alex });
     /**
      * Seeds `count` children under `parent` (at `depth`) for the move-cap tests: in batches on stores
      * with `applyPageWrites`, else as concurrent creates with positions worked out up front.
@@ -148,6 +156,77 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(conflicting.parentConflict).toEqual({ existingParentId: acme.id, requestedParentId: globex.id });
         expect((await store.getScopesByAddress(['resource:u1']))[0]!.parentId).toBe(acme.id);
       });
+
+      it('accepts one concurrent first-parent placement and reports conflicts for the other writers', async () => {
+        const parents = await Promise.all(
+          Array.from({ length: 4 }, (_, index) => scope(`org:placement-${index}`, ORG)),
+        );
+        const resource = await scope('resource:u1', RESOURCE);
+        const results = await Promise.all(
+          parents.map((parent, index) =>
+            store.materializeScope({
+              address: 'resource:u1',
+              declaration: RESOURCE,
+              name: 'u1',
+              parentId: parent.id,
+              expectedParentId: parent.id,
+              pages: [{ key: `writer-${index}`, name: `Writer ${index}` }],
+              provenance: host,
+            }),
+          ),
+        );
+        const winners = results.filter(result => !result.parentConflict);
+        expect(winners).toHaveLength(1);
+        const winner = winners[0]!;
+        expect(results.filter(result => result.parentConflict)).toHaveLength(3);
+        for (const [index, result] of results.entries()) {
+          const written = await store.getPageByPath({ scopeId: resource.id, path: [`writer-${index}`], read: 'all' });
+          if (result.parentConflict) {
+            expect(result.parentConflict).toEqual({
+              existingParentId: winner.scope.parentId,
+              requestedParentId: parents[index]!.id,
+            });
+            expect(written).toBeNull();
+          } else {
+            expect(written).toMatchObject({ name: `Writer ${index}` });
+          }
+        }
+        expect((await store.getScopesByAddress(['resource:u1']))[0]).toMatchObject({
+          id: resource.id,
+          parentId: winner.scope.parentId,
+        });
+      });
+
+      it.each(['different', 'unlinked'] as const)(
+        'does not expand templates when the expected parent is %s',
+        async expected => {
+          const parent = await scope('org:acme', ORG);
+          const other = await scope('org:globex', ORG);
+          const account = await scope('account:acme:1', ACCOUNT, parent.id);
+          const expectedParentId = expected === 'unlinked' ? null : other.id;
+          const result = await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId,
+            children: [{ address: 'account:acme:1/internal', declaration: ACCOUNT_INTERNAL, name: 'internal' }],
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(result.parentConflict).toEqual({ existingParentId: parent.id, requestedParentId: expectedParentId });
+          expect(await store.getScopesByAddress(['account:acme:1/internal'])).toEqual([]);
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).toBeNull();
+          await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId: parent.id,
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).not.toBeNull();
+        },
+      );
 
       it('adds template children and keyed pages declared after the scope was created', async () => {
         const account = await scope('account:acme:1', ACCOUNT);
@@ -1646,7 +1725,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await expect(page(globex.id, 'two', { key: 'k' })).resolves.toMatchObject({ key: 'k' });
 
         let parent = acme.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH; depth++) parent = (await page(parent, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          parent = (await page(parent, `d${depth}`)).id;
         await rejectsNamed(page(parent, 'too deep'), 'KnowledgePageDepthError');
         await rejectsNamed(page(acme.id, 'long', { description: 'word '.repeat(200) }), /token limit/);
       });
@@ -1668,6 +1748,46 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           store.updatePage({ id: created.id, expectedVersion: 1, name: 'stale', provenance: host }),
           'KnowledgeConflictError',
         );
+      });
+
+      it.each<
+        [what: string, id: string, act: (f: Record<'acme' | 'globex' | 'parent' | 'child', string>) => Promise<unknown>]
+      >([
+        ['an empty key', 'PAGE_KEY_INVALID', f => page(f.acme, 'n', { key: '' })],
+        ['a key with a slash', 'PAGE_KEY_INVALID', f => page(f.acme, 'n', { key: 'private/key' })],
+        ['moving a page under itself', 'PAGE_MOVE_CYCLE', f => move(f.parent, f.parent)],
+        ['moving a page under its child', 'PAGE_MOVE_CYCLE', f => move(f.parent, f.child)],
+        ['moving a scope page', 'SCOPE_PAGE_FIXED', f => move(f.acme, f.globex)],
+        ['merging a page into itself', 'PAGE_MERGE_CYCLE', f => merge(f.parent, f.parent)],
+        ['merging a page into its child', 'PAGE_MERGE_CYCLE', f => merge(f.parent, f.child)],
+        ['merging a scope page', 'SCOPE_PAGE_FIXED', f => merge(f.acme, f.parent)],
+        [
+          'deleting a scope page',
+          'SCOPE_PAGE_FIXED',
+          f => store.deletePage({ id: f.acme, expectedVersion: 1, deletedBy: 'host' }),
+        ],
+        ['a note without stamps', 'NOTE_STAMP_REQUIRED', f => note(f.parent, [])],
+        ['a note stamped with a page', 'NOTE_STAMP_INVALID', f => note(f.parent, [f.child])],
+        [
+          'a restamp without stamps',
+          'NOTE_STAMP_REQUIRED',
+          async f => {
+            const { id, version } = await note(f.parent, [f.acme]);
+            return store.restampNote({ id, expectedVersion: version, stampScopeIds: [], provenance: host });
+          },
+        ],
+      ])('refuses %s with a stable ID and no submitted text in its logged form', async (_what, id, act) => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const parent = await page(acme.id, 'parent');
+        const child = await page(parent.id, 'child');
+        const error = await act({ acme: acme.id, globex: globex.id, parent: parent.id, child: child.id }).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        expect(error).toMatchObject({ id: `KNOWLEDGE_${id}` });
+        const logged = JSON.stringify([error, String(error)]);
+        for (const text of ['private', acme.id, parent.id, child.id]) expect(logged).not.toContain(text);
       });
 
       it('moves a subtree to another scope in one step', async () => {
@@ -1701,7 +1821,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         );
 
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // parent+child is two levels; under a page at depth 9 it would reach 11.
         await rejectsNamed(
           store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host }),
@@ -1769,7 +1890,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await store.deletePage({ id: grandchild.id, expectedVersion: 1, deletedBy: 'agent:alex' });
 
         let deep = globex.id;
-        for (let depth = 1; depth <= MAX_KNOWLEDGE_PAGE_DEPTH - 2; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth <= (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH) - 2; depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // Live parent+child land at depths 9 and 10; the deleted grandchild would be 11 and doesn't count.
         await store.movePage({ id: parent.id, expectedVersion: 1, parentId: deep, provenance: host });
         expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ scopeId: globex.id });
@@ -1874,7 +1996,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const c1 = await page(source.id, 'c1');
         await page(c1.id, 'c2');
         let deep = globex.id;
-        for (let depth = 1; depth < MAX_KNOWLEDGE_PAGE_DEPTH; depth++) deep = (await page(deep, `d${depth}`)).id;
+        for (let depth = 1; depth < (store.knowledgeLimits?.pageDepth ?? MAX_KNOWLEDGE_PAGE_DEPTH); depth++)
+          deep = (await page(deep, `d${depth}`)).id;
         // The target sits at depth 9: c1 would land at 10, c2 at 11.
         await rejectsNamed(
           store.mergePages({ sourceId: source.id, sourceVersion: 1, targetId: deep, provenance: host }),
@@ -2005,6 +2128,14 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect((await store.getNote({ id: note.id, read: 'all', includeDeleted: true }))?.version).toBe(2);
 
         const restored = await store.restoreNote({ id: note.id, provenance: host });
+        if (store.getCapabilities().supportsIndexRecords) {
+          const signals = await store.listIndexRecords({
+            namespace: 'knowledgerestores',
+            prefix: 'restore:',
+            limit: 100,
+          });
+          expect(signals.map(row => JSON.parse(row.value))).toContainEqual({ id: note.id, version: restored.version });
+        }
         expect(restored.version).toBe(3);
         expect(restored.deletedAt).toBeUndefined();
         const restamped = await store.restampNote({
@@ -2125,6 +2256,26 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         // The note hit carries its parent page.
         expect(first.page.id).toBe(runbook.id);
         expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
+      });
+
+      it('weighs rarity only among matching pages and their notes', async () => {
+        const acme = await scope('org:acme', ORG);
+        const create = (name: string, body: string, open: boolean) =>
+          store.createPage({ parentId: acme.id, name, body, provenance: alex, record: { properties: { open } } });
+        const alpha = await create('First', 'alpha', true);
+        const beta = await create('Second', 'beta', true);
+        const note = (pageId: string, text: string) =>
+          store.addNote({ pageId, text, stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        await note(beta.id, 'beta');
+        // Either the excluded pages or their notes alone would make beta rarer than alpha.
+        for (const name of ['Third', 'Fourth']) {
+          const closed = await create(name, 'alpha', false);
+          await note(closed.id, 'alpha');
+        }
+        const input = { query: 'alpha beta', read: read(['org:acme']) };
+        expect((await store.searchPages(input))[0]?.page.id).toBe(beta.id);
+        const hits = await store.searchPages({ ...input, properties: { open: true } });
+        expect(hits.map(hit => hit.page.id)).toEqual([alpha.id, beta.id, beta.id]);
       });
 
       it('ignores notes on deleted pages when weighing query words (r506)', async () => {
@@ -3350,4 +3501,148 @@ export function createKnowledgeUnicodeCaseSearchTests(
       );
     });
   });
+}
+
+export function createKnowledgeManifestTests(getStore: () => KnowledgeStorage) {
+  let store: KnowledgeStorage;
+  describe('semantic index manifest', () => {
+    beforeEach(() => {
+      store = getStore();
+    });
+    const namespace = 'krev1';
+    const pending = { key: 'pending:1', expected: null, value: 'page' };
+    const hit = { key: 'hit:ab', expected: null, value: 'pending:1' };
+
+    it('commits a pending batch and its reverse lookup together or neither', async () => {
+      expect(store.getCapabilities().contractVersion).toBe(5);
+      if (store.getCapabilities().supportsIndexRecords !== true) {
+        await expect(store.commitIndexRecords({ namespace, changes: [pending, hit] })).rejects.toMatchObject({
+          name: 'KnowledgeUnsupportedCapabilityError',
+        });
+        return;
+      }
+      expect(await store.commitIndexRecords({ namespace, changes: [pending, hit] })).toBe(true);
+      const keys = [hit.key, pending.key];
+      const before = await store.readIndexRecords({ namespace, keys });
+      expect(before).toEqual(
+        keys.map((key, i) => ({ key, value: i ? 'page' : 'pending:1', version: expect.any(String) })),
+      );
+      expect(
+        await store.commitIndexRecords({
+          namespace,
+          changes: [{ ...hit, value: null, expected: before[0]!.version }, pending],
+        }),
+      ).toBe(false);
+      expect(await store.readIndexRecords({ namespace, keys })).toEqual(before);
+      expect(await store.readIndexRecords({ namespace: 'krev2', keys })).toEqual([]);
+      expect(
+        await store.commitIndexRecords({
+          namespace,
+          changes: before.map(row => ({ key: row.key, expected: row.version, value: null })),
+        }),
+      ).toBe(true);
+      expect(await store.readIndexRecords({ namespace, keys })).toEqual([]);
+      expect(await store.commitIndexRecords({ namespace, changes: [hit] })).toBe(true);
+      expect(
+        await store.commitIndexRecords({
+          namespace,
+          changes: [{ ...hit, expected: before[0]!.version, value: null }],
+        }),
+      ).toBe(false);
+    });
+
+    it('preserves four-byte Unicode in index values', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      const value = '東京 \u{20000}';
+      expect(await store.commitIndexRecords({ namespace, changes: [{ ...hit, value }] })).toBe(true);
+      expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([
+        { key: hit.key, value, version: expect.any(String) },
+      ]);
+    });
+
+    it('allows exactly one concurrent insert of an absent key', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      const results = await Promise.all(
+        ['first', 'second'].map(value => store.commitIndexRecords({ namespace, changes: [{ ...hit, value }] })),
+      );
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([
+        { key: hit.key, value: results[0] ? 'first' : 'second', version: expect.any(String) },
+      ]);
+    });
+    it('rejects embedded NUL in an index record value before writing any rows', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      await expect(
+        store.commitIndexRecords({ namespace, changes: [pending, { ...hit, value: 'a\u0000b' }] }),
+      ).rejects.toThrow(/value.*U\+0000/);
+      expect(await store.listIndexRecords({ namespace, prefix: '', limit: 1 })).toEqual([]);
+    });
+    it('rejects values over 64 KiB before writing', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      await expect(
+        store.commitIndexRecords({ namespace, changes: [pending, { ...hit, value: 'é'.repeat(32769) }] }),
+      ).rejects.toThrow(/65536/);
+      expect(await store.listIndexRecords({ namespace, prefix: '', limit: 1 })).toEqual([]);
+    });
+    it.each([true, false])('follows the transaction view on rollback: %s', async rollback => {
+      if (!store.getCapabilities().supportsTransactions) return;
+      const commit = store.transaction(async tx => {
+        expect(await tx.commitIndexRecords({ namespace, changes: [hit] })).toBe(true);
+        const rows = await tx.readIndexRecords({ namespace, keys: [hit.key] });
+        expect(rows).toHaveLength(1);
+        expect(await tx.listIndexRecords({ namespace, prefix: 'hit:', limit: 1 })).toEqual(rows);
+        if (rollback) throw new Error('rollback index');
+      });
+      if (rollback) await expect(commit).rejects.toThrow('rollback index');
+      else await commit;
+      expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toHaveLength(rollback ? 0 : 1);
+    });
+    it('pages cleanup by key and clears the manifest with Knowledge', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) {
+        await expect(store.listIndexRecords({ namespace, prefix: '', limit: 1 })).rejects.toMatchObject({
+          name: 'KnowledgeUnsupportedCapabilityError',
+        });
+        return;
+      }
+      await store.commitIndexRecords({ namespace, changes: [pending, { ...hit, key: 'hit:cd' }, hit] });
+      const input = { namespace, prefix: 'hit:', limit: 1 };
+      const first = await store.listIndexRecords(input);
+      expect(first.map(row => row.key)).toEqual(['hit:ab']);
+      const next = await store.listIndexRecords({ ...input, after: first[0]!.key });
+      expect(next.map(row => row.key)).toEqual(['hit:cd']);
+      await store.dangerouslyClearAll();
+      expect(await store.listIndexRecords({ namespace, prefix: '', limit: 10 })).toEqual([]);
+    });
+
+    it('rejects repeated keys before applying any changes', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) {
+        await expect(store.readIndexRecords({ namespace, keys: [hit.key] })).rejects.toMatchObject({
+          name: 'KnowledgeUnsupportedCapabilityError',
+        });
+        return;
+      }
+      await expect(store.commitIndexRecords({ namespace, changes: [hit, hit] })).rejects.toThrow(/duplicate/i);
+      expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([]);
+    });
+  });
+}
+export async function checkKnowledgeManifestUpgrade(store: KnowledgeStorage, drop: () => Promise<unknown>) {
+  await store.init();
+  await store.dangerouslyClearAll();
+  const { scope } = await store.materializeScope({
+    address: 'org:upgrade',
+    declaration: ORG,
+    name: 'Upgrade',
+    provenance: host,
+  });
+  const page = await store.createPage({ parentId: scope.id, name: 'Preserved', provenance: alex });
+  await drop();
+  await store.init();
+  const namespace = 'upgrade';
+  expect(
+    await store.commitIndexRecords({ namespace, changes: [{ key: 'pending', expected: null, value: 'kept' }] }),
+  ).toBe(true);
+  await store.init();
+  expect(await store.readIndexRecords({ namespace, keys: ['pending'] })).toMatchObject([{ value: 'kept' }]);
+  expect(await store.getPage({ id: page.id, read: 'all' })).toEqual(page);
 }

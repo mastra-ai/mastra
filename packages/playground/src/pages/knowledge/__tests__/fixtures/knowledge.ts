@@ -190,6 +190,20 @@ export const paymentsActivity: KnowledgeActivityResponse = {
   ],
 };
 
+/** The payments page's activity after its deletion was undone. */
+export const paymentsRestoredActivity: KnowledgeActivityResponse = {
+  events: [
+    {
+      id: 'event-2',
+      action: 'page-restored',
+      scopeId: 'scope-acme',
+      pageId: 'page-payments',
+      provenance: { author: 'admin@example.com' },
+      createdAt: at,
+    },
+  ],
+};
+
 /** The payments page with a markdown body, as agents now write them. */
 export const paymentsPageMarkdownView: KnowledgePageResponse = {
   ...paymentsPageView,
@@ -212,6 +226,19 @@ export const paymentsUpdatedNotice: KnowledgeChangeNotice = {
 export const knowledgeGraphWithGrants: KnowledgeGraphResponse = {
   ...knowledgeGraph,
   grants: [{ principal: 'role:acme:admin', principalLabel: 'acme admin', target: 'scope-acme', role: 'owner' }],
+};
+
+/** The graph with a none rule: every acme client is kept out of the acme scope, so no one page stands for it. */
+export const knowledgeGraphWithDenials: KnowledgeGraphResponse = {
+  ...knowledgeGraph,
+  denials: [
+    {
+      principal: 'client:acme:$clientId',
+      principalLabel: 'acme clients',
+      target: 'scope-acme',
+      declaredOn: 'org:$orgId',
+    },
+  ],
 };
 
 export const runbookPageView: KnowledgePageResponse = {

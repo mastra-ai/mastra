@@ -1,8 +1,14 @@
 import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
+import { FEATURED_MODELS, modelLab } from './model-picker-labs';
 import { ModelPickerPanel } from './model-picker-panel';
 import { modelPickerStyles } from './model-picker-styles';
-import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
+import type {
+  ModelPickerAddProvider,
+  ModelPickerFeatured,
+  ModelPickerProvider,
+  ModelPickerValue,
+} from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
 import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
@@ -25,9 +31,10 @@ export interface ModelPickerProps {
   customModel?: (query: string) => ModelPickerValue | undefined;
   /** Marked "Default" in the list. */
   defaultModel?: ModelPickerValue;
-  /** Trigger content. Defaults to the selected provider's icon and the model's readable name. */
+  /** Trigger content. Defaults to the model's lab logo and its readable name. */
   children?: ReactNode;
-  renderProviderIcon?: (providerId: string) => ReactNode;
+  /** The models listed before "Show all". Defaults to each lab's headline families (`FEATURED_MODELS`). */
+  featured?: ModelPickerFeatured;
   /** Above the search field, e.g. the credential the selected model runs on. */
   header?: ReactNode;
   /**
@@ -39,8 +46,6 @@ export interface ModelPickerProps {
   addProvider?: ModelPickerAddProvider;
   /** An action at the end of the list that goes back to the default, e.g. clearing an override. Pass it only while there is something to reset. */
   reset?: { label: string; onClick: () => void };
-  /** Open filtered to the selected model's provider instead of "All". Suits large catalogs. */
-  openOnSelectedProvider?: boolean;
   busy?: boolean;
   /** Shows the trigger as it always looks, but disabled, with this explaining why in its tooltip. */
   unavailableReason?: string;
@@ -53,21 +58,17 @@ export interface ModelPickerProps {
   'aria-label'?: string;
 }
 
-/** The trigger's leading mark: the provider's icon, or a warning triangle while the picked model can't run. */
+/** The trigger's leading mark: the model's lab logo, or a warning triangle while the picked model can't run. */
 function TriggerMark({ blocked, icon }: { blocked: boolean; icon: ReactNode }) {
   // A toned icon keeps its ink inside the ghost button, which paints every other icon with its own icon color.
   if (blocked) return <IconExclamationTriangle aria-hidden tone="warning" className="size-icon-sm shrink-0" />;
   return <span className="flex shrink-0">{icon}</span>;
 }
 
-const defaultProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={14} />;
-// The phone sheet's rows and filters are touch-sized (44px), so its logos grow with them.
-const sheetProviderIcon = (providerId: string) => <ProviderLogo providerId={providerId} size={18} />;
-
 /**
- * One trigger for provider and model: a ghost button with the provider's icon and the model's name. It
- * opens a searchable list filtered by provider: a popover beside the trigger, and the design system's
- * bottom Drawer on phones so it swipes closed. Searching looks across every provider.
+ * One trigger for the model: its lab's logo and its name. It opens a searchable list of one provider's models by lab,
+ * with the provider to switch under it: a popover beside the trigger, and the design system's bottom Drawer on phones
+ * so it swipes closed.
  */
 export function ModelPicker({
   providers,
@@ -76,12 +77,11 @@ export function ModelPicker({
   customModel,
   defaultModel,
   children,
-  renderProviderIcon = defaultProviderIcon,
+  featured = FEATURED_MODELS,
   header,
   settings,
   addProvider,
   reset,
-  openOnSelectedProvider = false,
   busy,
   unavailableReason,
   side = 'top',
@@ -121,7 +121,12 @@ export function ModelPicker({
       {children ?? (
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="sr-only">Model: </span>
-          {value?.provider ? <TriggerMark blocked={blocked} icon={renderProviderIcon(value.provider)} /> : null}
+          {value ? (
+            <TriggerMark
+              blocked={blocked}
+              icon={<ProviderLogo providerId={modelLab(value.provider, value.model)} size={14} />}
+            />
+          ) : null}
           <span
             className={cn('truncate max-sm:max-w-28', blocked && 'text-warning-foreground')}
             data-composer-line-hidden={value?.provider ? true : undefined}
@@ -213,8 +218,7 @@ export function ModelPicker({
       defaultModel={defaultModel}
       onSelect={select}
       customModel={customModel}
-      initialProviderFilter={openOnSelectedProvider ? selectedProvider?.id : undefined}
-      renderProviderIcon={sheet && renderProviderIcon === defaultProviderIcon ? sheetProviderIcon : renderProviderIcon}
+      featured={featured}
       header={header}
       settings={settings}
       addProvider={addProvider}
@@ -227,7 +231,7 @@ export function ModelPicker({
           },
         }
       }
-      onAddProvider={close}
+      onClose={close}
       sheet={sheet}
     />
   );
@@ -253,7 +257,7 @@ export function ModelPicker({
       <PopoverContent
         side={side}
         align={align}
-        className={modelPickerStyles.popup}
+        className={field ? modelPickerStyles.fieldPopup : modelPickerStyles.popup}
         // A touch open (e.g. a tablet) would raise the keyboard over the list; search stays one tap away.
         initialFocus={openType => openType !== 'touch'}
       >

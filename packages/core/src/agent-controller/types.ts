@@ -5,11 +5,12 @@ import type { BackgroundTaskManagerConfig } from '../background-tasks';
 import type { MastraBrowser } from '../browser/browser';
 import type { AgentControllerChannelsConfig } from '../channels/agent-controller-channels';
 import type { PubSub } from '../events/pubsub';
-import type { MastraModelGatewayInterface } from '../llm/model/gateways';
+import type { GatewayModel, MastraModelGatewayInterface } from '../llm/model/gateways';
 import type { MastraModelConfig } from '../llm/model/shared.types';
 import type { LoopOptions } from '../loop/types';
 import type { MastraMemory } from '../memory/memory';
 import type { ObservabilityEntrypoint } from '../observability/types/core';
+import type { InputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore } from '../storage/base';
@@ -164,6 +165,12 @@ export interface AgentControllerSubagent {
 
   /** Tools this subagent has direct access to */
   tools?: ToolsInput;
+
+  /**
+   * Input processors for this subagent's Agent, for example a cache processor. None by default.
+   * Ignored when a run is forked: the parent agent runs with its own processors.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
 
   /**
    * Tool IDs to pull from the controller's shared `tools` config.
@@ -546,19 +553,7 @@ export interface ModelAuthStatus {
 /**
  * Info about an available model from the provider registry.
  */
-export interface AvailableModel {
-  /** Full model ID (e.g., "anthropic/claude-sonnet-4-20250514") */
-  id: string;
-  /** Provider prefix (e.g., "anthropic") */
-  provider: string;
-  /** Model name without provider prefix */
-  modelName: string;
-  /** ISO release date, when supplied by the model catalog. */
-  releaseDate?: string;
-  /** Whether the provider has valid authentication */
-  hasApiKey: boolean;
-  /** Environment variable for the provider's API key */
-  apiKeyEnvVar?: string;
+export interface AvailableModel extends GatewayModel {
   /** Number of times this model has been used (from external tracking) */
   useCount: number;
 }
@@ -1029,6 +1024,8 @@ export type AgentControllerEvent =
       error: Error;
       /** Provider finish reason when a response ended without normal completion. */
       finishReason?: string;
+      /** The processor that stopped the run, when `finishReason` is `'tripwire'`. */
+      processorId?: string;
       errorType?: string;
       retryable?: boolean;
       retryDelay?: number;

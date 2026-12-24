@@ -1,0 +1,106 @@
+name: Refresh Gateway API snapshot
+
+permissions:
+  contents: read
+
+on:
+  # Keep the checked-in OpenAPI snapshot (and the API reference pages generated from it) in step with the live API.
+  schedule:
+    - cron: '0 7 * * *' # Daily
+  workflow_dispatch:
+
+concurrency:
+  group: refresh-gateway-api-snapshot
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    # Only run on the main repository, not on forks
+    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      HUSKY: 0
+
+    steps:
+      - name: Initial checkout
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 10
+        with:
+          # Use the default GITHUB_TOKEN for the initial checkout; the app auth action below needs it.
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Dane App Auth
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Re-checkout with app token
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 10
+        with:
+          ref: main
+          token: ${{ steps.app-auth.outputs.token }}
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Refresh snapshot
+        run: pnpm --filter ./docs refresh:gateway-api-snapshot
+
+      - name: Verify page generation
+        run: pnpm --filter ./docs generate:gateway-api
+
+      - name: Check for changes
+        id: git-check
+        run: |
+          if ! git diff --quiet docs/scripts/gateway-api/openapi.snapshot.json; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          fi
+
+      # The generated API pages are built from this snapshot, so changes land through a PR that CI checks
+      # and a maintainer reviews. Each run rebuilds the branch from main so the PR shows one fresh refresh.
+      - name: Open or update the refresh pull request
+        if: steps.git-check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
+          BRANCH: ci/refresh-gateway-api-snapshot
+        run: |
+          git config user.name 'dane-ai-mastra[bot]'
+          git config user.email 'dane-ai-mastra[bot]@users.noreply.github.com'
+          git switch -c "${BRANCH}"
+          git add docs/scripts/gateway-api/openapi.snapshot.json
+          git commit -m "chore(docs): refresh Gateway API snapshot"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          BODY="Refreshes \`docs/scripts/gateway-api/openapi.snapshot.json\` from the live Gateway OpenAPI document.
+
+          Merging this updates the Gateway API reference pages on the next docs build. Review the snapshot diff for removed or changed operations before merging."
+          if [ -n "$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')" ]; then
+            gh pr edit "${BRANCH}" --body "${BODY}" --add-label "Documentation"
+          else
+            gh pr create --base main --head "${BRANCH}" \
+              --title "chore(docs): refresh Gateway API snapshot" --body "${BODY}" --label "Documentation"
+          fi
+
+      - name: Close an obsolete refresh pull request
+        if: steps.git-check.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-auth.outputs.token }}
+          BRANCH: ci/refresh-gateway-api-snapshot
+        run: |
+          echo "ℹ️ Gateway API snapshot is up to date"
+          PR=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')
+          if [ -n "${PR}" ]; then
+            gh pr close "${PR}" --delete-branch \
+              --comment "Closing: the Gateway API snapshot on main already matches the live OpenAPI document."
+          fi

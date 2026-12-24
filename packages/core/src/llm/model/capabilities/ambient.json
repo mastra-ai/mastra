@@ -32,6 +32,21 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-26b-a4b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen/qwen3.6-27b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "qwen/qwen3.6-35b-a3b": [
       {
         "type": "toggle"
@@ -46,11 +61,6 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "qwen/qwen3.6-27b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "ambient/large": [
       {
         "type": "toggle"
@@ -61,16 +71,6 @@
       }
     ],
     "ambient/small": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "google/gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "minimax/minimax-m3": [
       {
         "type": "toggle"
       }

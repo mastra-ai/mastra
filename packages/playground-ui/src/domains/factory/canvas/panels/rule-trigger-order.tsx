@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import type { RuleOrderLine, RuleTargetBoard } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
@@ -71,7 +71,6 @@ export function TriggerOrder({
           const where = away ?? board;
           const stage = target.phaseKey ?? where.initialPhase;
           const phase = where.phases.find(candidate => candidate.id === stage);
-          const kind = phase?.kind;
           const content = (
             <>
               <Txt as="span" variant="caption" tone="muted" numeric className="w-3 shrink-0">
@@ -91,7 +90,7 @@ export function TriggerOrder({
                 {away ? (
                   <IconArrowUpRight tone="muted" className="size-icon-xs shrink-0" aria-hidden />
                 ) : (
-                  kind && <BoardStageIcon stage={stage} kind={phaseIconKind(where.id, kind)} decorative />
+                  phase && <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
                 )}
                 <Txt as="span" variant="caption" tone="muted" truncate>
                   {away ? away.name : (phase?.name ?? stage)}

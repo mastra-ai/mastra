@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AgentsOracle } from '.';
+import { AgentsOracle } from './index';
 
 function createAgentsOracle(): AgentsOracle {
   return new AgentsOracle({ poolManager: {} as any });

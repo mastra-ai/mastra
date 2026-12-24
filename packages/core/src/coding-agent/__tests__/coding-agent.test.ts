@@ -394,6 +394,13 @@ describe('createCodingAgent', () => {
 });
 
 describe('buildBasePrompt', () => {
+  it('leaves the git line out when no branch is given', () => {
+    const prompt = buildBasePrompt(promptContext({ gitBranch: undefined }));
+    expect(prompt).not.toContain('Git branch:');
+    expect(prompt).not.toContain('Not a git repository');
+    expect(buildBasePrompt(promptContext({ gitBranch: '' }))).toContain('Not a git repository');
+  });
+
   it('defaults the product name and co-author to Mastra Code and the platform bot', () => {
     const prompt = buildBasePrompt(promptContext());
     expect(prompt).toContain('You are Mastra Code, an interactive CLI coding agent');

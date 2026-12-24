@@ -47,7 +47,7 @@ const agent = new Agent({
   id: 'memory-agent',
   name: 'Memory Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory,
 })
 
@@ -168,7 +168,7 @@ const memory = new Memory({
 })
 ```
 
-Use a model with a large context window (128,000 tokens or more) that's fast enough to run in the background. Mastra has tested `google/gemini-2.5-flash`, `__GATEWAY_OPENAI_MODEL_LUNA__`, `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` and `deepseek/deepseek-flash`.
+Use a model with a large context window (128,000 tokens or more) that's fast enough to run in the background. Mastra has tested `google/gemini-2.5-flash`, `__ROUTER_OPENAI_MODEL_LUNA__`, `__ROUTER_ANTHROPIC_MODEL_HAIKU__` and `deepseek/deepseek-flash`.
 
 To use a different model per role, set `observation.model` and `reflection.model` instead, and leave the top-level `model` out. Setting both throws. Some models keep so much detail that their reflections can stay above the threshold; in testing, `google/gemini-2.5-flash` did this. A common split uses a detail-preserving model as the Observer and one that condenses more aggressively, such as `deepseek/deepseek-flash`, as the Reflector. See [different models per agent](/reference/memory/observational-memory#different-models-per-agent).
 
@@ -176,7 +176,7 @@ To use a different model per role, set `observation.model` and `reflection.model
 
 These `observationalMemory` options adjust what `auto` picks:
 
-- `autoModels`: replace the low-cost pick for a provider, for example `{ openai: '__GATEWAY_OPENAI_MODEL_LUNA__' }`.
+- `autoModels`: replace the low-cost pick for a provider, for example `{ openai: '__ROUTER_OPENAI_MODEL_LUNA__' }`.
 - `canUseProvider`: tell `auto` whether the current request can use a provider, when credentials are per tenant or per request rather than in the server's environment. It receives the provider ID and `{ requestContext }`.
 - `resolveModel`: create the picked model yourself, with your own credentials or routing. It receives a concrete model ID, never `'auto'`.
 
@@ -184,7 +184,7 @@ These `observationalMemory` options adjust what `auto` picks:
 const memory = new Memory({
   options: {
     observationalMemory: {
-      autoModels: { openai: '__GATEWAY_OPENAI_MODEL_LUNA__' },
+      autoModels: { openai: '__ROUTER_OPENAI_MODEL_LUNA__' },
       canUseProvider: (provider, { requestContext }) => hasCredentials(provider, requestContext),
       resolveModel: (modelId, { requestContext }) => createRoutedModel(modelId, requestContext),
     },
@@ -211,15 +211,15 @@ const memory = new Memory({
           upTo: {
             5_000: 'openrouter/mistralai/ministral-8b-2512',
             20_000: 'openrouter/mistralai/mistral-small-2603',
-            40_000: '__GATEWAY_OPENAI_MODEL_LUNA__',
-            1_000_000: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+            40_000: '__ROUTER_OPENAI_MODEL_LUNA__',
+            1_000_000: '__ROUTER_GOOGLE_MODEL_FLASH__',
           },
         }),
       },
       reflection: {
         model: new ModelByInputTokens({
           upTo: {
-            20_000: '__GATEWAY_OPENAI_MODEL_LUNA__',
+            20_000: '__ROUTER_OPENAI_MODEL_LUNA__',
             100_000: 'deepseek/deepseek-flash',
           },
         }),
@@ -415,7 +415,7 @@ export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory,
 })
 ```
@@ -501,5 +501,6 @@ for await (const chunk of stream.fullStream) {
 - [Multi-user threads](/docs/memory/multi-user-threads): how OM attributes facts to individual users in a shared thread
 - [Memory processors](/docs/memory/memory-processors)
 - [Mastra Code](https://code.mastra.ai/): a coding agent using Observational Memory
+- [OpenCode](/integrations/coding-agents/opencode): the `@mastra/opencode` plugin, which runs Observational Memory in OpenCode sessions
 - [Mastra Factory](https://factory.mastra.ai/): a software factory whose agent sessions use Observational Memory
 - 📹 [Mastra processors and Observational Memory workshop](https://www.youtube.com/watch?v=4Vpp7xQYvl0)

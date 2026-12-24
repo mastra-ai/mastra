@@ -37,6 +37,12 @@
         "values": ["low", "medium", "high"]
       }
     ],
+    "anthropic/claude-haiku-5.5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "anthropic/claude-opus-5.5": [
       {
         "type": "effort",
@@ -49,16 +55,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "anthropic/claude-haiku-5.5": [
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "google/gemini-3.1-flash-lite": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
+        "values": ["low", "high"]
       }
     ],
     "google/gemini-3.8-flash": [
@@ -79,6 +79,18 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
+    "google/gemini-3.1-flash-lite": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "openai/gpt-6-luna": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "openai/gpt-6-astra": [
       {
         "type": "effort",
@@ -95,18 +107,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "openai/gpt-6-luna": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high"]
       }
     ],
     "sparrow/auto": [

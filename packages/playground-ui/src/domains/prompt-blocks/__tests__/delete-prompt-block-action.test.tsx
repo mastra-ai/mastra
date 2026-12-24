@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeletePromptBlockAction } from '..';
+import { DeletePromptBlockAction } from '../index';
 import { LinkComponentProvider } from '@/lib/framework';
 import { Toaster, toast } from '@/lib/toast';
 import { StubLink, stubLinkPaths } from '@/test/link-provider';

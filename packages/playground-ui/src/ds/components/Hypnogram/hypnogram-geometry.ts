@@ -50,28 +50,117 @@ export type HypnogramJoin = {
   path: string;
 };
 
+/**
+ * Where time falls across the plot: `x[i]` px is at `at[i]` (0 to 1), and straight in between. Bars and
+ * axis labels are placed through it and the pointer is read back through it, so they always agree.
+ */
+export type HypnogramScale = { x: readonly number[]; at: readonly number[] };
+
 export type HypnogramGeometry = {
   height: number;
   boxes: HypnogramBox[];
   shells: HypnogramShell[];
   joins: HypnogramJoin[];
+  scale: HypnogramScale;
 };
 
 const laneCenter = (lane: number) => lane * HYPNOGRAM_LANE_HEIGHT + HYPNOGRAM_LANE_HEIGHT / 2;
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const round = (value: number) => Math.round(value * 100) / 100;
 
-function box(segment: HypnogramSegment, lane: number, width: number): HypnogramBox {
+/** Positions land on a 1/1024 px grid: exact in binary, so bars laid end to end meet exactly. */
+const GRID = 1024;
+const snap = (value: number) => Math.round(value * GRID) / GRID;
+
+function box(segment: HypnogramSegment, lane: number): HypnogramBox {
   const cy = laneCenter(lane);
-  if (segment.shape === 'point') {
-    const x = clamp(segment.start * width, POINT_SHELL, width - POINT_SHELL);
-    return { segment, lane, x0: x, x1: x, cy, block: { x, y: cy, width: 0, height: 0, radius: 0 } };
+  const block =
+    segment.shape === 'point'
+      ? { x: 0, y: cy, width: 0, height: 0, radius: 0 }
+      : { x: 0, y: cy - BLOCK / 2, width: 0, height: BLOCK, radius: 4 };
+  return { segment, lane, x0: 0, x1: 0, cy, block };
+}
+
+const byStart = (a: HypnogramSegment, b: HypnogramSegment) => a.start - b.start;
+
+/** The segments drawn as bars, in the order they come. */
+function barsOf(lanes: readonly HypnogramLane[], segments: readonly HypnogramSegment[]) {
+  const known = new Set(lanes.map(lane => lane.id));
+  return segments.filter(segment => known.has(segment.lane) && segment.shape !== 'point').toSorted(byStart);
+}
+
+type Piece = { start: number; end: number; bar: boolean; share: number; held: boolean };
+
+/**
+ * Lays the bars along the plot with the gaps between them, as one scale from time to px. Segments come
+ * one at a time, so bars never overlap: one that starts before the last has ended starts where it ends.
+ * A very short bar is held at a minimum width and the rest of the plot shrinks evenly to make room, so
+ * everything stays in order on one scale and inside the plot. Bars held at their minimum take at most
+ * half the plot: a long stay among many short ones keeps at least half its share.
+ */
+function layout(bars: readonly HypnogramSegment[], width: number): HypnogramScale {
+  const inner = Math.max(0, width - 2 * PAD);
+  const pieces: Piece[] = [];
+  let time = 0;
+  for (const segment of bars) {
+    const start = Math.max(time, clamp(segment.start, 0, 1));
+    const end = Math.max(start, clamp(segment.end, 0, 1));
+    pieces.push({ start: time, end: start, bar: false, share: 0, held: false });
+    pieces.push({ start, end, bar: true, share: 0, held: false });
+    time = end;
   }
-  const inner = width - 2 * PAD;
-  const span = Math.min(inner, Math.max(MIN_WIDTH, (segment.end - segment.start) * inner));
-  const x0 = clamp(PAD + segment.start * inner, PAD, width - PAD - span);
-  const x1 = x0 + span;
-  return { segment, lane, x0, x1, cy, block: { x: x0, y: cy - BLOCK / 2, width: span, height: BLOCK, radius: 4 } };
+  pieces.push({ start: time, end: 1, bar: false, share: 0, held: false });
+  for (const piece of pieces) piece.share = (piece.end - piece.start) * inner;
+  const min = bars.length > 0 ? Math.floor(Math.min(MIN_WIDTH, inner / (2 * bars.length)) * GRID) / GRID : 0;
+  // How much every piece not held at the minimum shrinks to make room for the ones that are.
+  let shrink = 1;
+  for (;;) {
+    const free = pieces.reduce((sum, piece) => (piece.held ? sum : sum + piece.share), 0);
+    const held = pieces.filter(piece => piece.held).length;
+    shrink = free > 0 ? (inner - held * min) / free : 1;
+    const short = pieces.filter(piece => piece.bar && !piece.held && piece.share * shrink < min);
+    if (short.length === 0) break;
+    for (const piece of short) piece.held = true;
+  }
+  const right = Math.max(PAD, width - PAD);
+  const x = [PAD];
+  const at = [0];
+  let cursor = PAD;
+  pieces.forEach((piece, index) => {
+    cursor += piece.held ? min : piece.share * shrink;
+    x.push(index === pieces.length - 1 ? right : Math.min(snap(cursor), right));
+    at.push(piece.end);
+  });
+  return { x, at };
+}
+
+/** Reads `value` off one list of breakpoints onto the other, straight between them. */
+function interpolate(from: readonly number[], to: readonly number[], value: number) {
+  const v = clamp(value, from[0] ?? 0, from.at(-1) ?? 0);
+  for (let index = 1; index < from.length; index++) {
+    const [a0 = 0, a1 = 0, b0 = 0, b1 = 0] = [from[index - 1], from[index], to[index - 1], to[index]];
+    if (v <= a1) return a1 > a0 ? b0 + ((v - a0) / (a1 - a0)) * (b1 - b0) : b0;
+  }
+  return to.at(-1) ?? 0;
+}
+
+/** Where a time `at` (0 to 1) falls across the plot, in px. */
+export function hypnogramX(scale: HypnogramScale, at: number) {
+  return interpolate(scale.at, scale.x, at);
+}
+
+/** Where `x` px falls in time, from 0 to 1: always inside the segment drawn there. */
+export function hypnogramFraction(scale: HypnogramScale, x: number) {
+  return interpolate(scale.x, scale.at, x);
+}
+
+/** The scale the plot lays its segments out on, for anything that lines up with them, e.g. the axis. */
+export function hypnogramScale(
+  lanes: readonly HypnogramLane[],
+  segments: readonly HypnogramSegment[],
+  width: number,
+): HypnogramScale {
+  return layout(barsOf(lanes, segments), width);
 }
 
 function shellRect(b: HypnogramBox): HypnogramRect {
@@ -232,9 +321,22 @@ export function hypnogramGeometry(
   const boxes = segments
     .flatMap(segment => {
       const lane = laneOf.get(segment.lane);
-      return lane === undefined ? [] : [box(segment, lane, width)];
+      return lane === undefined ? [] : [box(segment, lane)];
     })
-    .toSorted((a, b) => a.segment.start - b.segment.start);
+    .toSorted((a, b) => byStart(a.segment, b.segment));
+  const scale = layout(barsOf(lanes, segments), width);
+  let nth = 0;
+  for (const b of boxes) {
+    if (b.segment.shape === 'point') {
+      b.x0 = b.x1 = b.block.x = clamp(hypnogramX(scale, b.segment.start), POINT_SHELL, width - POINT_SHELL);
+      continue;
+    }
+    // The scale runs gap, bar, gap, bar, …, gap: bar n spans breakpoints 2n + 1 to 2n + 2.
+    b.x0 = b.block.x = scale.x[2 * nth + 1] ?? PAD;
+    b.x1 = scale.x[2 * nth + 2] ?? b.x0;
+    b.block.width = b.x1 - b.x0;
+    nth++;
+  }
   // A point sits over the bar it follows or leads into, even across a gap in the data, so the band
   // between them always lands inside both containers instead of hanging beside one.
   boxes.forEach((b, index) => {
@@ -279,13 +381,7 @@ export function hypnogramGeometry(
   });
   const joins = placed.map(band => join(band, placed));
   for (const shell of shells) shell.path = roundedRect(shell.rect, shell.corners);
-  return { height: lanes.length * HYPNOGRAM_LANE_HEIGHT, boxes, shells, joins };
-}
-
-/** Where `x` px falls across a plot `width` px wide, from 0 to 1, on the scale segments use. */
-export function hypnogramFraction(x: number, width: number) {
-  const inner = width - 2 * PAD;
-  return inner > 0 ? clamp((x - PAD) / inner, 0, 1) : 0;
+  return { height: lanes.length * HYPNOGRAM_LANE_HEIGHT, boxes, shells, joins, scale };
 }
 
 /** The segment under `x` px, or the nearest one across. */

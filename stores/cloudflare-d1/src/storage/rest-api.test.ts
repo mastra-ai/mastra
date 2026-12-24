@@ -15,8 +15,8 @@ import dotenv from 'dotenv';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi, afterEach } from 'vitest';
 
 import { createSampleTrace, retryUntil } from './test-utils';
-import type { D1StoreConfig } from '.';
-import { D1Store } from '.';
+import type { D1StoreConfig } from './index';
+import { D1Store } from './index';
 
 dotenv.config();
 

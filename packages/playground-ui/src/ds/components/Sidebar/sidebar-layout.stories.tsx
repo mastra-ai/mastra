@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, forwardRef } from 'react';
-import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from '.';
-import type { SidebarProviderProps, SidebarSection } from '.';
+import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from './index';
+import type { SidebarProviderProps, SidebarSection } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import { Badge } from '@/ds/components/Badge';
 import {
@@ -85,7 +85,7 @@ const StudioFrame = ({ children }: { children: React.ReactNode }) => (
         </div>
         <Badge size="sm">Live</Badge>
       </header>
-      <section className="min-h-0 flex-1 overflow-y-auto rounded-studio-frame bg-card shadow-raised [--studio-frame-inset:0.5rem] [--studio-frame-radius:1.5rem]">
+      <section className="min-h-0 flex-1 overflow-y-auto rounded-studio-frame bg-card shadow-raised [--studio-frame-inset:0.5rem]">
         <div className="grid min-h-full grid-rows-[auto_minmax(0,1fr)] gap-4 p-4">
           <div className="grid grid-cols-3 gap-3">
             {[

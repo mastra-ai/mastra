@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import type { WorkspaceChangeStatus } from '@internal/factory-contract';
 import { SkeletonRows } from '../../../../ui/SkeletonRows';
 import { ChangeStatusLetter } from '../changes/ChangeStatusLetter';
-import { WakeSandbox } from '../WakeSandbox';
+import { WorkspaceUnavailable } from '../WorkspaceUnavailable';
 import { getFileIcon } from './file-icons';
 import type { FileFinder } from './useFileFinder';
 
@@ -70,7 +70,7 @@ export function FileFinderResults({ workspacePath, finder, changes }: FileFinder
   if (index.data && !index.data.available) {
     return (
       <Centered>
-        <WakeSandbox workspacePath={workspacePath} reason={index.data.reason} />
+        <WorkspaceUnavailable workspacePath={workspacePath} reason={index.data.reason} />
       </Centered>
     );
   }

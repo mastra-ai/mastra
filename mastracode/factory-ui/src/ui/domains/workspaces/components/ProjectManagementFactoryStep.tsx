@@ -14,9 +14,9 @@ export interface ProjectManagementFactoryStepProps {
   onConnect: () => void;
   onContinue: () => void;
   onPreviewSource?: (source: BoardSource) => void;
-  /** The codebase step's repository, listed as an issue source once it has been picked. */
-  repository?: SourceControlRepository;
-  /** Whether that repository feeds the board; only an explicit `false` turns it off. */
+  /** The codebase step's repositories, listed as one issue source once they have been picked. */
+  repositories?: SourceControlRepository[];
+  /** Whether those repositories feed the board; only an explicit `false` turns it off. */
   codeHostSync?: boolean;
   onCodeHostSyncChange?: (enabled: boolean) => void;
 }
@@ -25,10 +25,11 @@ export function ProjectManagementFactoryStep({
   onConnect,
   onContinue,
   onPreviewSource,
-  repository,
+  repositories = [],
   codeHostSync,
   onCodeHostSyncChange,
 }: ProjectManagementFactoryStepProps) {
+  const [repository, ...others] = repositories;
   const trackersConnected = Object.values(useWorkSourceConnections()).some(Boolean);
   const codeHostOn = repository !== undefined && codeHostSync !== false;
   const anyConnected = trackersConnected || codeHostOn;
@@ -37,7 +38,11 @@ export function ProjectManagementFactoryStep({
       onMouseEnter={() => onPreviewSource?.(repositoryHost(repository))}
       onFocus={() => onPreviewSource?.(repositoryHost(repository))}
     >
-      <OnboardingCodeHostRow repository={repository} enabled={codeHostOn} onEnabledChange={onCodeHostSyncChange} />
+      <OnboardingCodeHostRow
+        repositories={[repository, ...others]}
+        enabled={codeHostOn}
+        onEnabledChange={onCodeHostSyncChange}
+      />
     </div>
   );
   return (

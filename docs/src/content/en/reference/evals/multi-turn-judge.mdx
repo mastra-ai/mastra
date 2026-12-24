@@ -19,54 +19,54 @@ Unlike the other prebuilt LLM judges, which read a single assistant message, thi
 
 <PropertiesTable
   content={[
-  {
-    name: 'model',
-    type: 'MastraModelConfig',
-    description:
-      'The language model used to grade the conversation. A smaller, cheaper model is usually sufficient for grading.',
-    required: true,
-  },
-  {
-    name: 'criterion',
-    type: 'string',
-    description:
-      'What the conversation must satisfy, in plain English, e.g. "The agent gave forecasts for London and Paris, and weather-appropriate packing advice".',
-    required: true,
-  },
-  {
-    name: 'options',
-    type: 'MultiTurnJudgeScorerOptions',
-    description: 'Configuration options for the scorer',
-    required: false,
-    children: [
-      {
-        name: 'scale',
-        type: 'number',
-        description:
-          'Scale factor applied to the score (default: 1). The scorer returns `scale` when the criterion is satisfied and 0 otherwise.',
-        required: false,
-      },
-    ],
-  },
-]}
+    {
+      name: 'model',
+      type: 'MastraModelConfig',
+      description:
+        'The language model used to grade the conversation. A smaller, cheaper model is usually sufficient for grading.',
+      required: true,
+    },
+    {
+      name: 'criterion',
+      type: 'string',
+      description:
+        'What the conversation must satisfy, in plain English, e.g. "The agent gave forecasts for London and Paris, and weather-appropriate packing advice".',
+      required: true,
+    },
+    {
+      name: 'options',
+      type: 'MultiTurnJudgeScorerOptions',
+      description: 'Configuration options for the scorer',
+      required: false,
+      children: [
+        {
+          name: 'scale',
+          type: 'number',
+          description:
+            'Scale factor applied to the score (default: 1). The scorer returns `scale` when the criterion is satisfied and 0 otherwise.',
+          required: false,
+        },
+      ],
+    },
+  ]}
 />
 
 ## `.run()` returns
 
 <PropertiesTable
   content={[
-  {
-    name: 'score',
-    type: 'number',
-    description: '1 when the judge considers the criterion satisfied, otherwise 0 (multiplied by scale).',
-  },
-  {
-    name: 'reason',
-    type: 'string',
-    description:
-      "The verdict, the criterion it graded, and the judge's explanation of why the criterion is or is not satisfied.",
-  },
-]}
+    {
+      name: 'score',
+      type: 'number',
+      description: '1 when the judge considers the criterion satisfied, otherwise 0 (multiplied by scale).',
+    },
+    {
+      name: 'reason',
+      type: 'string',
+      description:
+        "The verdict, the criterion it graded, and the judge's explanation of why the criterion is or is not satisfied.",
+    },
+  ]}
 />
 
 ## Usage with multi-turn evals
@@ -96,7 +96,7 @@ const result = await runEvals({
     {
       // highlight-start
       scorer: createMultiTurnJudgeScorer({
-        model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+        model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
         criterion:
           'The agent provided weather forecasts for London, Paris, and Tokyo, and gave weather-appropriate packing or clothing advice.',
       }),
@@ -107,7 +107,7 @@ const result = await runEvals({
 })
 ```
 
-Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any lower threshold always passes.
+Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any threshold above 0 passes only when the verdict is satisfied (score 1).
 
 ## Persisting scores
 
@@ -124,7 +124,7 @@ export const mastra = new Mastra({
   scorers: {
     // highlight-start
     'multi-turn-judge-scorer': createMultiTurnJudgeScorer({
-      model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+      model: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
       criterion: 'placeholder',
     }),
     // highlight-end

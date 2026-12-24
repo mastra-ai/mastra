@@ -19,6 +19,7 @@ import type { WaitUntilFn } from '@mastra/core/channels';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { ValidationErrorHook } from '@mastra/core/server';
 import { z } from 'zod/v4';
 import { signAgentCard } from '../a2a/agent-card-signing';
 import { createV1AgentCard } from '../a2a/agent-card-v1';
@@ -50,6 +51,11 @@ import {
   throwThreadBranchNotFound,
 } from './thread-branching';
 import { enforceThreadAccess, getServerlessOptions } from './utils';
+
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeTaskNotFound = -32001;
+// A2A spec error code (not exported from @mastra/core/a2a)
+const ErrorCodeUnsupportedOperation = -32004;
 
 // Mirrors @a2a-js/sdk's Part discriminated union (text | file | data) and the
 // part shape already declared in ../schemas/a2a.ts. Before this widening, the
@@ -225,6 +231,15 @@ function toV1Message(message: any) {
     metadata: message.metadata,
     extensions: message.extensions,
     referenceTaskIds: message.referenceTaskIds,
+  };
+}
+
+function limitTaskHistory<T>(response: T, historyLength: number | undefined): T {
+  const result = (response as { result?: any } | undefined)?.result;
+  if (historyLength === undefined || result?.kind !== 'task' || !result.history) return response;
+  return {
+    ...response,
+    result: { ...result, history: historyLength === 0 ? [] : result.history.slice(-historyLength) },
   };
 }
 
@@ -1343,7 +1358,11 @@ async function executeMessageSend({
   return createSuccessResponse(requestId, currentData);
 }
 
-export async function handleMessageSend({
+export async function handleMessageSend(args: Parameters<typeof sendMessage>[0]) {
+  return limitTaskHistory(await sendMessage(args), args.params.configuration?.historyLength);
+}
+
+async function sendMessage({
   mastra,
   requestId,
   params,
@@ -1479,11 +1498,13 @@ export async function handleTaskGet({
   taskStore,
   agentId,
   taskId,
+  historyLength,
 }: {
   requestId: number | string;
   taskStore: InMemoryTaskStore;
   agentId: string;
   taskId: string;
+  historyLength?: number;
 }) {
   const task = await taskStore.load({ agentId, taskId });
 
@@ -1491,7 +1512,7 @@ export async function handleTaskGet({
     throw MastraA2AError.taskNotFound(taskId);
   }
 
-  return createSuccessResponse(requestId, task);
+  return limitTaskHistory(createSuccessResponse(requestId, task), historyLength);
 }
 
 export async function handleTaskList({
@@ -1649,7 +1670,8 @@ export async function handleGetTaskPushNotificationConfig({
   });
 
   if (!config) {
-    throw MastraA2AError.invalidParams(
+    throw new MastraA2AError(
+      ErrorCodeTaskNotFound,
       `Push notification config not found: ${params.pushNotificationConfigId ?? params.id}`,
     );
   }
@@ -1709,14 +1731,11 @@ export async function handleDeleteTaskPushNotificationConfig({
   const { pushNotificationStore: resolvedPushNotificationStore } = resolvePushNotificationPair({
     pushNotificationStore,
   });
-  const deleted = resolvedPushNotificationStore.delete({
+  // Delete is idempotent: an already-absent config on an existing task succeeds.
+  resolvedPushNotificationStore.delete({
     agentId,
     params,
   });
-
-  if (!deleted) {
-    throw MastraA2AError.invalidParams(`Push notification config not found: ${params.pushNotificationConfigId}`);
-  }
 
   return createSuccessResponse(requestId, null);
 }
@@ -2480,6 +2499,7 @@ export async function getAgentExecutionHandler({
           taskStore,
           agentId,
           taskId: requestedTaskId,
+          historyLength: (protocolParams as { historyLength?: number } | undefined)?.historyLength,
         });
 
         return protocolVersion === '1.0' ? convertV1Response(result, method) : result;
@@ -2531,6 +2551,14 @@ export async function getAgentExecutionHandler({
         const requestedTaskId = taskId || 'No task ID provided';
         const task = await loadTaskOrThrow({ taskStore, agentId, taskId: requestedTaskId });
         await authorizeA2ATask({ mastra, agent, requestContext, task });
+        if (isTerminalTaskState(task.status.state)) {
+          throw new MastraA2AError(
+            ErrorCodeUnsupportedOperation,
+            `Task ${requestedTaskId} is in terminal state ${task.status.state} and cannot be subscribed to.`,
+            undefined,
+            requestedTaskId,
+          );
+        }
         const result = handleTaskResubscribe({
           requestId,
           taskStore,
@@ -2605,7 +2633,8 @@ export async function getAgentExecutionHandler({
         return protocolVersion === '1.0' ? convertV1PushNotificationResponse(result, method, protocolParams) : result;
       }
       case 'agent/getAuthenticatedExtendedCard':
-        throw MastraA2AError.extendedAgentCardNotConfigured();
+        // Mastra agent cards never declare an extended card, so per spec this is unsupported, not unconfigured.
+        throw MastraA2AError.unsupportedOperation(method);
       default:
         throw MastraA2AError.methodNotFound(method);
     }
@@ -2679,13 +2708,45 @@ function isV1Method(method: string): method is keyof typeof a2aV1MethodMap {
   return Object.hasOwn(a2aV1MethodMap, method);
 }
 
+// Invalid JSON-RPC requests get a JSON-RPC error response, not the generic 400 body. The hook
+// can't see the request id, so `id` is null as JSON-RPC 2.0 requires when it can't be determined.
+const a2aValidationError: ValidationErrorHook = (error, _context, input) => {
+  // Adapters read an empty or whitespace-only JSON body as no body, but it is still not valid JSON.
+  if (input === undefined) {
+    return { status: 200, body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } } };
+  }
+  const body = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const id = typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;
+  const envelopeValid = body.jsonrpc === '2.0' && typeof body.method === 'string' && id !== null;
+  const unknownMethod = envelopeValid && error.issues.some(i => i.path[0] === 'method' && i.code === 'invalid_union');
+  const code = unknownMethod
+    ? -32601
+    : envelopeValid && error.issues.every(i => i.path[0] === 'params')
+      ? -32602
+      : -32600;
+  const message = code === -32601 ? 'Method not found' : code === -32602 ? 'Invalid params' : 'Invalid Request';
+  return {
+    status: 200,
+    body: {
+      jsonrpc: '2.0',
+      id,
+      error: { code, message, data: error.issues.map(i => ({ path: i.path.map(String), message: i.message })) },
+    },
+  };
+};
+
 export const AGENT_EXECUTION_ROUTE = createRoute({
   method: 'POST',
   path: '/a2a/:agentId',
   responseType: 'datastream-response',
   pathParamSchema: a2aAgentIdPathParams,
   bodySchema: agentExecutionBodySchema,
+  onValidationError: a2aValidationError,
   responseSchema: agentExecutionResponseSchema,
+  onBodyParseError: error => ({
+    status: 200,
+    body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error', data: error.message } },
+  }),
   summary: 'Execute agent',
   description: 'Executes an agent action via JSON-RPC 2.0 over A2A protocol',
   tags: ['Agent-to-Agent'],

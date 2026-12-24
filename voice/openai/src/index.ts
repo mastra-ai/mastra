@@ -5,7 +5,7 @@ import OpenAI from 'openai';
 import type { ClientOptions } from 'openai';
 
 type OpenAIVoiceId = 'alloy' | 'echo' | 'fable' | 'onyx' | 'nova' | 'shimmer' | 'ash' | 'coral' | 'sage';
-type OpenAIModel = 'tts-1' | 'tts-1-hd' | 'whisper-1';
+type OpenAIModel = 'tts-1' | 'tts-1-hd' | 'gpt-transcribe' | 'whisper-1';
 
 export interface OpenAIConfig {
   name?: OpenAIModel;
@@ -21,7 +21,7 @@ export interface OpenAIVoiceConfig {
     options?: Omit<ClientOptions, 'apiKey'>;
   };
   listening?: {
-    model: 'whisper-1';
+    model: 'gpt-transcribe' | 'whisper-1';
     apiKey?: string;
     options?: Omit<ClientOptions, 'apiKey'>;
   };
@@ -38,7 +38,7 @@ export class OpenAIVoice extends MastraVoice {
    * @param {OpenAIConfig} [config.listeningModel] - Configuration for the listening model, including model name and API key.
    * @param {OpenAIConfig} [config.speechModel] - Configuration for the speech model, including model name and API key.
    * @param {string} [config.speaker] - The default speaker's voice to use for speech synthesis.
-   * @throws {Error} - Throws an error if no API key is provided for either the speech or listening model.
+   * @throws {Error} - Throws an error only if neither model resolves an API key.
    */
   constructor({
     listeningModel,
@@ -55,7 +55,7 @@ export class OpenAIVoice extends MastraVoice {
       apiKey: defaultApiKey,
     };
     const defaultListeningModel = {
-      name: 'whisper-1',
+      name: 'gpt-transcribe',
       apiKey: defaultApiKey,
     };
 
@@ -72,25 +72,17 @@ export class OpenAIVoice extends MastraVoice {
     });
 
     const speechApiKey = speechModel?.apiKey || defaultApiKey;
-    if (!speechApiKey) {
-      throw new Error('No API key provided for speech model');
-    }
-    this.speechClient = new OpenAI({
-      apiKey: speechApiKey,
-      ...speechModel?.options,
-    });
-
     const listeningApiKey = listeningModel?.apiKey || defaultApiKey;
-    if (!listeningApiKey) {
-      throw new Error('No API key provided for listening model');
-    }
-    this.listeningClient = new OpenAI({
-      apiKey: listeningApiKey,
-      ...listeningModel?.options,
-    });
 
-    if (!this.speechClient && !this.listeningClient) {
+    if (!speechApiKey && !listeningApiKey) {
       throw new Error('At least one of OPENAI_API_KEY, speechModel.apiKey, or listeningModel.apiKey must be set');
+    }
+
+    if (speechApiKey) {
+      this.speechClient = new OpenAI({ apiKey: speechApiKey, ...speechModel?.options });
+    }
+    if (listeningApiKey) {
+      this.listeningClient = new OpenAI({ apiKey: listeningApiKey, ...listeningModel?.options });
     }
   }
 
@@ -98,12 +90,11 @@ export class OpenAIVoice extends MastraVoice {
    * Retrieves a list of available speakers for the speech model.
    *
    * @returns {Promise<Array<{ voiceId: OpenAIVoiceId }>>} - A promise that resolves to an array of objects,
-   * each containing a `voiceId` representing an available speaker.
-   * @throws {Error} - Throws an error if the speech model is not configured.
+   * each containing a `voiceId` representing an available speaker, or an empty array if speech is not configured.
    */
   async getSpeakers(): Promise<Array<{ voiceId: OpenAIVoiceId }>> {
-    if (!this.speechModel) {
-      throw new Error('Speech model not configured');
+    if (!this.speechClient) {
+      return [];
     }
 
     return [
@@ -217,13 +208,18 @@ export class OpenAIVoice extends MastraVoice {
     }
     const audioBuffer = Buffer.concat(chunks);
 
-    const { filetype, ...otherOptions } = options || {};
+    const { filetype, language, ...otherOptions } = options || {};
+    const model = otherOptions.model ?? this.listeningModel?.name ?? 'gpt-transcribe';
+    // gpt-transcribe rejects `language` and takes a `languages` list instead.
+    const languageOptions =
+      language === undefined ? {} : model === 'gpt-transcribe' ? { languages: [language] } : { language };
     const file = new File([audioBuffer], `audio.${filetype || 'mp3'}`);
 
     const response = await this.listeningClient!.audio.transcriptions.create({
-      model: this.listeningModel?.name || 'whisper-1',
       file: file as any,
+      ...languageOptions,
       ...otherOptions,
+      model,
     });
 
     return response.text;

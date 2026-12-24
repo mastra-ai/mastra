@@ -130,18 +130,6 @@ describe('Code Mode tool rendering', () => {
     expect(expanded).not.toContain('ctrl+e');
   });
 
-  it('notes calls the size cap left out of toolCalls', () => {
-    const result = { success: true, toolCalls: nestedCalls, toolCallsOmitted: 37 };
-    for (const expanded of [false, true]) {
-      const output = render(result, { expanded });
-      const lines = output.split('\n');
-      const omittedIndex = lines.findIndex(line => line.includes('… 37 more calls not recorded'));
-      expect(omittedIndex).toBeGreaterThan(lines.findIndex(line => line.includes('mastra_linear.get_issue')));
-      expect(lines[omittedIndex]).not.toContain('ctrl+e');
-    }
-    expect(render({ success: true, toolCalls: [], toolCallsOmitted: 1 })).toContain('… 1 more call not recorded');
-  });
-
   it('omits the duration of a call that has none', () => {
     const output = render({
       success: true,
@@ -216,14 +204,6 @@ describe('parseCodeModeResult', () => {
     expect(parseCodeModeResult({ code: 'x', lang: 'py' }, '{"success":true,"result":1}')).toBeUndefined();
     expect(parseCodeModeResult({ code: 1 }, '{"success":true,"result":1}')).toBeUndefined();
     expect(parseCodeModeResult({ code: 'x' }, 'not json')).toBeUndefined();
-  });
-
-  it('keeps only a positive whole toolCallsOmitted count', () => {
-    const omitted = (value: unknown) =>
-      parseCodeModeResult({ code: 'x' }, JSON.stringify({ success: true, toolCalls: [], toolCallsOmitted: value }))
-        ?.toolCallsOmitted;
-    expect(omitted(3)).toBe(3);
-    for (const value of [0, -1, 1.5, '3', null]) expect(omitted(value)).toBeUndefined();
   });
 
   it('skips nested calls that do not match the contract instead of failing', () => {
@@ -318,7 +298,6 @@ interface PackageResult {
   logs?: string[];
   error?: { message: string; name?: string; line?: number };
   toolCalls?: PackageToolCall[];
-  toolCallsOmitted?: number;
 }
 
 interface PackageSuspendPayload {
@@ -327,7 +306,6 @@ interface PackageSuspendPayload {
   call: { key: string; tool: string };
   suspendPayload?: unknown;
   toolCalls?: PackageToolCall[];
-  toolCallsOmitted?: number;
 }
 
 describe('package contract shapes', () => {
@@ -347,7 +325,6 @@ describe('package contract shapes', () => {
       call: { key: 'call-2', tool: 'deploy' },
       suspendPayload: { reason: 'confirm' },
       toolCalls: [finished],
-      toolCallsOmitted: 1,
     };
     const final: PackageResult = {
       success: true,
@@ -364,7 +341,6 @@ describe('package contract shapes', () => {
     let output = stripAnsi(component.render(120).join('\n'));
     expect(output).toMatch(/✓ mastra_linear\.get_issue \[id=COR-1683\]\s+12ms/);
     expect(output).toMatch(/◷ deploy\s+suspended/);
-    expect(output).toContain('… 1 more call not recorded');
 
     component.updateResult({ content: [{ type: 'text', text: formatToolResult(final) }], isError: false });
     output = stripAnsi(component.render(120).join('\n'));

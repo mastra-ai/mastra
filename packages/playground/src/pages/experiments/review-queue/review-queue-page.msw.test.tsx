@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import ReviewQueuePage from '.';
+import ReviewQueuePage from './index';
 import {
   DATASET_ID,
   EXPERIMENT_ID,

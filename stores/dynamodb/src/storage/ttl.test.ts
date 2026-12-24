@@ -11,7 +11,7 @@ import {
 import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
-import { DynamoDBStore } from '..';
+import { DynamoDBStore } from '../index';
 
 const TEST_TABLE_NAME = 'mastra-ttl-test-table';
 const LOCAL_ENDPOINT = 'http://localhost:8000';

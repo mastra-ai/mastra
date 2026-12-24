@@ -142,7 +142,7 @@ for await (const chunk of stream.textStream) {
     "videoInput": true,
     "toolUsage": false,
     "reasoning": false,
-    "contextWindow": 1024,
+    "contextWindow": null,
     "maxOutput": null,
     "inputCost": null,
     "outputCost": null
@@ -235,7 +235,7 @@ const response = await agent.generate("Hello!", {
   content={[
     {
         "name": "reasoningEffort",
-        "type": "\"low\" | \"high\" | \"none\" | \"medium\" | \"xhigh\" | undefined",
+        "type": "\"none\" | \"low\" | \"medium\" | \"high\" | \"xhigh\" | undefined",
         "description": "",
         "isOptional": true
     },

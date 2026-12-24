@@ -1,10 +1,10 @@
 import type { TransitionOutcome, WorkItem } from '@mastra/client-js';
 
 import { useRef, useState } from 'react';
-import type { BoardKind, BoardStageId } from '..';
 import type { DragPayload } from '../board';
 import { boardLoop, boardOf, itemBoard, pullRequestMayEnter } from '../card';
 import type { BoardInfo } from '../card';
+import type { BoardKind, BoardStageId } from '../index';
 
 /** A card's move as the host sends it: to `stage` of `board`, for `cause`. */
 export interface CardTransition {

@@ -8,7 +8,8 @@ import {
   useGatewayCredits,
 } from './gateway-credits-context';
 import type { GatewayCredits } from './gateway-credits-context';
-import { Button, buttonVariants } from '@/ds/components/Button';
+import { ModelNoticeLink } from './model-notice';
+import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 
@@ -67,18 +68,8 @@ export function GatewayCreditsRunError() {
   );
 }
 
-/** Reads as a link inside the notice; a native button when the host buys credits in place, like the setup guide's. */
+/** "Add credits" after a model notice: the host's own way to buy them in place, else its page in a new tab. */
 export function AddGatewayCreditsLink({ credits }: { credits: GatewayCredits }) {
-  if (!credits.onAddCredits) {
-    return (
-      <Button variant="link" size="sm" render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
-        Add credits
-      </Button>
-    );
-  }
-  return (
-    <button type="button" onClick={credits.onAddCredits} className={buttonVariants({ variant: 'link', size: 'sm' })}>
-      Add credits
-    </button>
-  );
+  if (credits.onAddCredits) return <ModelNoticeLink onClick={credits.onAddCredits}>Add credits</ModelNoticeLink>;
+  return <ModelNoticeLink href={credits.addCreditsUrl}>Add credits</ModelNoticeLink>;
 }

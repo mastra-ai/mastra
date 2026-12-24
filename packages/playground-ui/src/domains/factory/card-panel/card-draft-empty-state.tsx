@@ -3,7 +3,7 @@ import type { InstalledBoardInfo } from '@mastra/client-js';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { cardControls, currentItemStage, useCardMoves } from '..';
+import { cardControls, currentItemStage, useCardMoves } from '../index';
 import { emptyThreadClass } from '../session/empty-thread-state';
 import type { CardControls } from './card-controls';
 import { Button } from '@/ds/components/Button';

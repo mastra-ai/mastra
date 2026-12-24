@@ -27,12 +27,12 @@ await dataset.purgeItem({ itemId: 'item-id' })
 
 <PropertiesTable
   content={[
-  {
-    name: 'itemId',
-    type: 'string',
-    description: 'ID of the item whose existing stored content is scrubbed.',
-  },
-]}
+    {
+      name: 'itemId',
+      type: 'string',
+      description: 'ID of the item whose existing stored content is scrubbed.',
+    },
+  ]}
 />
 
 ## Behavior
@@ -53,12 +53,12 @@ Purging is idempotent and can't be undone.
 
 <PropertiesTable
   content={[
-  {
-    name: 'result',
-    type: 'Promise<void>',
-    description: 'Resolves when the item and linked experiment result content have been scrubbed.',
-  },
-]}
+    {
+      name: 'result',
+      type: 'Promise<void>',
+      description: 'Resolves when the item and linked experiment result content have been scrubbed.',
+    },
+  ]}
 />
 
 ## Related

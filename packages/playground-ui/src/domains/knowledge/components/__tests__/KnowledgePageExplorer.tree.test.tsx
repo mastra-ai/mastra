@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, within } from '@testing-library/react';
 import { useState } from 'react';
+import type { ReactElement } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -143,24 +144,31 @@ beforeAll(() => {
 const tree = () => within(screen.getByRole('tree', { name: 'Knowledge pages' }));
 const row = (name: string) => tree().getByRole('treeitem', { name: new RegExp(`^${name}`) });
 
+// Scopes start closed, so these tests open the site first, as a person would.
+function renderOpened(ui: ReactElement) {
+  const result = renderWithProviders(ui);
+  fireEvent.click(tree().getByRole('button', { name: 'Expand Site' }));
+  return result;
+}
+
 describe('KnowledgePageExplorer tree with child counts', () => {
-  it('loads the root scope and its children, nothing deeper', () => {
+  it('loads an opened scope’s children, nothing deeper', () => {
     const requested: KnowledgeExplorerTreeRequest[] = [];
-    renderWithProviders(<Host requested={requested} />);
+    renderOpened(<Host requested={requested} />);
     expect(tree().getAllByRole('treeitem')).toHaveLength(3);
     // The tree holds one level; the graph also loads the next, to draw its pages as dots.
     expect(new Set(requested.map(request => request.parentId))).toEqual(new Set([null, 'site', 'articles']));
   });
 
   it('shows how many pages sit under each page that has any', () => {
-    renderWithProviders(<Host requested={[]} />);
+    renderOpened(<Host requested={[]} />);
     expect(within(row('Articles')).getByTestId('knowledge-tree-count').textContent).toBe('2');
     expect(within(row('Pricing')).queryByTestId('knowledge-tree-count')).toBeNull();
   });
 
   describe('when a page has no children', () => {
     it('offers no expand button', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       expect(within(row('Pricing')).queryByRole('button')).toBeNull();
       expect(row('Pricing').getAttribute('aria-expanded')).toBeNull();
       expect(within(row('Articles')).getByRole('button', { name: 'Expand Articles' })).toBeTruthy();
@@ -169,7 +177,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
   describe('when a page was just created and no count covers it yet', () => {
     it('offers no expand arrow, while an older uncounted page still does', () => {
-      renderWithProviders(<Host requested={[]} freshLeaf />);
+      renderOpened(<Host requested={[]} freshLeaf />);
       expect(within(row('Fresh')).queryByRole('button')).toBeNull();
       expect(within(row('Stale')).getByRole('button', { name: 'Expand Stale' })).toBeTruthy();
     });
@@ -178,7 +186,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
   describe('when a page with children is clicked', () => {
     it('loads its children, opens it and highlights it', () => {
       const requested: KnowledgeExplorerTreeRequest[] = [];
-      renderWithProviders(<Host requested={requested} />);
+      renderOpened(<Host requested={requested} />);
       fireEvent.click(row('Articles'));
       expect(requested.some(request => request.parentId === 'articles')).toBe(true);
       expect(row('Articles').getAttribute('aria-expanded')).toBe('true');
@@ -204,7 +212,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('opens its ancestors, highlights its row and scrolls it to the start of the view', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       expect(within(tree().getByRole('treeitem', { name: /^Site/ })).queryByText('Second article')).toBeNull();
       const dot = document.querySelector('.react-flow__node [data-page-id="second"]')?.closest('.react-flow__node');
       if (!dot) throw new Error('no second dot');
@@ -245,7 +253,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
         };
       };
       const focusSecond = () => {
-        renderWithProviders(<Host requested={[]} />);
+        renderOpened(<Host requested={[]} />);
         fireEvent.click(row('Articles'));
         fireEvent.click(row('Second article'));
       };
@@ -273,7 +281,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
     it('scrolls again when more rows load and leave the selected row out of view', () => {
       const restore = stubLayout();
-      renderWithProviders(<Host requested={[]} extraSiblings={3} />);
+      renderOpened(<Host requested={[]} extraSiblings={3} />);
       fireEvent.click(row('Articles'));
       fireEvent.click(row('Second article'));
       const first = selectedScrolls();
@@ -294,7 +302,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
         if (this.getAttribute('role') === 'treeitem') return rect(300, 332);
         return original.call(this);
       };
-      renderWithProviders(
+      renderOpened(
         <div data-testid="outer-scroller" style={{ overflowY: 'auto' }}>
           <Host requested={[]} extraSiblings={3} />
         </div>,
@@ -323,7 +331,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     ])('when the user %s', (_name, act) => {
       it('leaves the scroll alone as more rows load', () => {
         const restore = stubLayout();
-        renderWithProviders(<Host requested={[]} extraSiblings={3} />);
+        renderOpened(<Host requested={[]} extraSiblings={3} />);
         fireEvent.click(row('Articles'));
         fireEvent.click(row('Second article'));
         const first = selectedScrolls();
@@ -335,7 +343,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('scrolls once per selection, not on every refresh', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Pricing'));
       const count = scrolled.length;
       fireEvent.click(row('Pricing'));
@@ -345,7 +353,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
   describe('when a page outside the loaded graph is clicked in the graph view', () => {
     it('focuses it in the graph, which loads around whatever is focused', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Articles'));
       fireEvent.click(row('Second article'));
       expect(screen.getByTestId('view').textContent).toBe('graph');
@@ -354,7 +362,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('stays on the graph for a page the graph has', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Pricing'));
       expect(screen.getByTestId('view').textContent).toBe('graph');
     });
@@ -362,7 +370,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
   describe('when a page the graph has is clicked twice in the graph view', () => {
     it('focuses it in the graph first, then opens it as a page', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Pricing'));
       expect(screen.getByTestId('view').textContent).toBe('graph');
       expect(row('Pricing').getAttribute('aria-selected')).toBe('true');
@@ -374,7 +382,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('focuses a different page instead of opening when the second click lands elsewhere', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Pricing'));
       fireEvent.click(row('Site'));
       expect(screen.getByTestId('view').textContent).toBe('graph');
@@ -410,19 +418,22 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('keeps counting a parent whose children are only partly drawn', () => {
-      renderWithProviders(<Host requested={[]} siteChildCount={5} />);
+      renderOpened(<Host requested={[]} siteChildCount={5} />);
       expect(within(graphNode('site')).getByTestId('knowledge-child-count-badge').textContent).toBe('5');
+      expect(graphNode('site').closest('.react-flow__node')?.getAttribute('aria-label')).toContain(
+        '5 children, not all drawn',
+      );
     });
 
     it('counts a capped parent as a lower bound', () => {
-      renderWithProviders(<Host requested={[]} siteChildCount={1000} siteCapped />);
+      renderOpened(<Host requested={[]} siteChildCount={1000} siteCapped />);
       expect(within(graphNode('site')).getByTestId('knowledge-child-count-badge').textContent).toBe('1000+');
     });
 
     it("loads a page's children when the pointer rests on the dots standing in for them", () => {
       // Only so many circles load their children up front; the rest stand in with dots from their count.
       const requested: KnowledgeExplorerTreeRequest[] = [];
-      const { container } = renderWithProviders(<Host requested={requested} extraSiblings={30} />);
+      const { container } = renderOpened(<Host requested={requested} extraSiblings={30} />);
       const standIn = standIns(container)[0]?.closest('.react-flow__node');
       if (!standIn) throw new Error('no stand-in dot');
       const before = standIns(container).length;
@@ -432,7 +443,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('grows a dot into a labelled circle when it is focused', () => {
-      const { container } = renderWithProviders(<Host requested={[]} />);
+      const { container } = renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Articles'));
       expect(screen.getByTestId('view').textContent).toBe('graph');
       expect(parentLines(container)).toContain('parent:articles->first');
@@ -441,7 +452,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('counts the children it still does not draw on the "+N more" circle, not in a line that shifts the layout', () => {
-      const { container } = renderWithProviders(<Host requested={[]} siteChildCount={5} />);
+      const { container } = renderOpened(<Host requested={[]} siteChildCount={5} />);
       fireEvent.click(row('Site'));
       expect(document.querySelector('.react-flow__node [data-page-id="rest:site"]')?.getAttribute('aria-label')).toBe(
         'Show 3 more of 3',
@@ -461,7 +472,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
         container.querySelectorAll('.react-flow__node [data-page-type="page"]').length;
 
       it('draws the next batch of children, counting down, until the circle is gone', () => {
-        const { container } = renderWithProviders(<Host requested={[]} extraSiblings={60} siteChildCount={62} />);
+        const { container } = renderOpened(<Host requested={[]} extraSiblings={60} siteChildCount={62} />);
         fireEvent.click(row('Site'));
         expect(restNode()?.textContent).toContain('+14 more');
         expect(restNode()?.getAttribute('aria-label')).toBe('Show 12 more of 14');
@@ -478,7 +489,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
   describe('when the link counts toggle is pressed', () => {
     it('starts on, and flips its pressed state', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       const toggle = screen.getByTestId('knowledge-graph-dot-counts');
       expect(toggle.getAttribute('aria-pressed')).toBe('true');
       fireEvent.click(toggle);
@@ -490,7 +501,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     const back = () => screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement;
 
     it('shows Back disabled until there is a page to go back to', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       expect(back().disabled).toBe(true);
       fireEvent.click(row('Pricing'));
       expect(back().disabled).toBe(true);
@@ -499,7 +510,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('floats Back over the graph with the other graph options', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       expect(screen.getByTestId('knowledge-graph-container').contains(back())).toBe(true);
       expect(within(screen.getByRole('group', { name: 'Graph options' })).getByRole('button', { name: 'Back' })).toBe(
         back(),
@@ -507,7 +518,7 @@ describe('KnowledgePageExplorer tree with child counts', () => {
     });
 
     it('goes back one focus at a time through the walk', () => {
-      renderWithProviders(<Host requested={[]} />);
+      renderOpened(<Host requested={[]} />);
       fireEvent.click(row('Site'));
       fireEvent.click(row('Pricing'));
       fireEvent.click(row('Articles'));
@@ -523,12 +534,12 @@ describe('KnowledgePageExplorer tree with child counts', () => {
 
   describe('when the server capped a count', () => {
     it('shows it as a lower bound in the tree', () => {
-      renderWithProviders(<Host requested={[]} siteChildCount={1000} siteCapped />);
+      renderOpened(<Host requested={[]} siteChildCount={1000} siteCapped />);
       expect(within(row('Site')).getByTestId('knowledge-tree-count').textContent).toBe('1000+');
     });
 
     it('adds no line above the graph, so refocusing never moves it', () => {
-      const { container } = renderWithProviders(<Host requested={[]} siteChildCount={1000} siteCapped />);
+      const { container } = renderOpened(<Host requested={[]} siteChildCount={1000} siteCapped />);
       fireEvent.click(row('Site'));
       expect(screen.queryByTestId('knowledge-graph-more-children')).toBeNull();
       expect(container.textContent ?? '').not.toMatch(/pages under .* drawn/);

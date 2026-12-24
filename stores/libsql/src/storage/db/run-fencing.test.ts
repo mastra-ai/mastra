@@ -28,8 +28,21 @@ function instrumentedClient(url: string, busyTimeoutMs: number) {
     if (isLockError(error)) lockedOut++;
   };
 
+  const isFenceCheck = (statement: Parameters<SqliteClient['execute']>[0]) =>
+    typeof statement !== 'string' && statement.sql.startsWith('SELECT generation, ownerId FROM');
   const client: SqliteClient = {
-    execute: statement => inner.execute(statement),
+    // A write made outside a transaction (a read-merge-write update) checks its fence on the
+    // client, then sends one fenced statement; pause between the two.
+    async execute(statement) {
+      const result = await inner.execute(statement);
+      if (isFenceCheck(statement) && pause) {
+        const { reached, released } = pause;
+        pause = undefined;
+        reached();
+        await released;
+      }
+      return result;
+    },
     batch: (statements, mode) => inner.batch(statements, mode),
     async transaction(mode) {
       let tx: SqliteTransaction;
@@ -52,7 +65,7 @@ function instrumentedClient(url: string, busyTimeoutMs: number) {
             refused(error);
             throw error;
           });
-          fenceChecked = typeof statement !== 'string' && statement.sql.startsWith('SELECT generation, ownerId FROM');
+          fenceChecked = isFenceCheck(statement);
           return result;
         },
         commit: () => tx.commit(),
@@ -161,7 +174,9 @@ describe('LibSQL run fencing: a takeover racing an in-flight write', () => {
       timestamp: Date.now(),
     }) as any;
 
-  it('workflows: a forced claim waits for the in-flight write, and later writes are rejected', async () => {
+  // updateWorkflowResults reads and merges outside any transaction (#33146), so a takeover
+  // never waits on it; its single conditional write is what the fence gates.
+  it('workflows: a forced claim does not wait for a paused update, which is then rejected', async () => {
     const workflowsA = (await storeA.getStore('workflows')) as WorkflowsStorage;
     const workflowsB = (await storeB.getStore('workflows')) as WorkflowsStorage;
     const workflowName = 'run-fence-race';
@@ -186,22 +201,15 @@ describe('LibSQL run fencing: a takeover racing an in-flight write', () => {
     );
     await pause.reached;
 
-    // B's takeover has to wait for A's transaction. B reads the run as soon as
-    // its claim returns, so the read shows whether A committed first.
-    const claimB = track(
-      workflowsB
-        .claimRunOwnership({ runId, ownerId: 'b', leaseMs: LEASE_MS, force: true })
-        .then(async claimed => ({ claimed, loaded: await workflowsB.loadWorkflowSnapshot({ workflowName, runId }) })),
-    );
-    expect(await bLockedOut(claimB.settled)).toBe(true);
-
-    pause.release();
-    await writeA.promise;
-    const { claimed, loaded } = await claimB.promise;
+    const lockedOutBefore = b.lockedOut();
+    const claimed = await workflowsB.claimRunOwnership({ runId, ownerId: 'b', leaseMs: LEASE_MS, force: true });
+    expect(b.lockedOut()).toBe(lockedOutBefore);
     expect(claimed).toMatchObject({ acquired: true, record: { generation: fenceA.generation + 1, ownerId: 'b' } });
 
-    // A's write landed before the takeover; nothing from A lands after it.
-    expect((loaded?.context as any)['step-a']?.output).toBe('from-a');
+    pause.release();
+    await expectFenceConflict(writeA.promise);
+    const loaded = await workflowsB.loadWorkflowSnapshot({ workflowName, runId });
+    expect((loaded?.context as any)['step-a']).toBeUndefined();
     await expectFenceConflict(
       workflowsA.persistWorkflowSnapshot({
         workflowName,

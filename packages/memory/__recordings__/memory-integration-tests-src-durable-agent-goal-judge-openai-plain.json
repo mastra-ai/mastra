@@ -110,7 +110,7 @@
       }
     },
     {
-      "hash": "79df4806bae89378",
+      "hash": "078386641b54b742",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -127,41 +127,14 @@
                 {
                   "type": "input_text",
                   "text": "Goal: The assistant has replied with the word DONE.\n\nLatest user message:\nReply with the single word DONE.\n\nAssistant steps since that user message: 1\n\nLatest assistant message:\nDONE"
+                },
+                {
+                  "type": "input_text",
+                  "text": "Return your response as JSON matching this schema:\n\n{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"decision\":{\"type\":\"string\",\"enum\":[\"done\",\"continue\",\"waiting\"],\"description\":\"Whether the goal is done, should continue autonomously, or is at an explicit user checkpoint required by the goal\"},\"reason\":{\"type\":\"string\",\"description\":\"Brief explanation of what was accomplished or what remains to be done\"}},\"required\":[\"decision\",\"reason\"],\"additionalProperties\":false}\n\nReturn only valid JSON. Do not include markdown or explanatory text."
                 }
               ]
             }
           ],
-          "text": {
-            "format": {
-              "type": "json_schema",
-              "strict": true,
-              "name": "response",
-              "schema": {
-                "$schema": "http://json-schema.org/draft-07/schema#",
-                "type": "object",
-                "properties": {
-                  "decision": {
-                    "type": "string",
-                    "enum": [
-                      "done",
-                      "continue",
-                      "waiting"
-                    ],
-                    "description": "Whether the goal is done, should continue autonomously, or is at an explicit user checkpoint required by the goal"
-                  },
-                  "reason": {
-                    "type": "string",
-                    "description": "Brief explanation of what was accomplished or what remains to be done"
-                  }
-                },
-                "required": [
-                  "decision",
-                  "reason"
-                ],
-                "additionalProperties": false
-              }
-            }
-          },
           "stream": true
         },
         "timestamp": 1792682120635

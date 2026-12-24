@@ -53,28 +53,36 @@ function calculateCoverage({ original, simplified }: { original: string[]; simpl
     return simplified.length === 0 ? 1 : 0;
   }
 
-  // Exact matching for short words (3 chars or less), substring matching for longer words
-  const covered = original.filter(element =>
-    simplified.some(s => {
-      const elem = normalizeString(element);
-      const simp = normalizeString(s);
+  // Normalize each term once, not once per pair
+  const simplifiedTerms = simplified.map(normalizeString);
+  const simplifiedSet = new Set(simplifiedTerms);
 
-      // For short words (3 chars or less), require exact match
-      if (elem.length <= 3) {
-        return elem === simp;
+  // Exact matching for short words (3 chars or less), substring matching for longer words
+  const covered = original.filter(element => {
+    const elem = normalizeString(element);
+
+    if (simplifiedSet.has(elem)) {
+      return true;
+    }
+
+    // For short words (3 chars or less), require exact match
+    if (elem.length <= 3) {
+      return false;
+    }
+
+    // For longer words, require substantial overlap (more than 60% of the longer word).
+    // Two different words of the same length can never contain each other, so skip them.
+    return simplifiedTerms.some(simp => {
+      if (simp.length === elem.length) {
+        return false;
       }
 
-      // For longer words, require substantial overlap (more than 60% of the longer word)
       const longer = elem.length > simp.length ? elem : simp;
       const shorter = elem.length > simp.length ? simp : elem;
 
-      if (longer.includes(shorter)) {
-        return shorter.length / longer.length > 0.6;
-      }
-
-      return false;
-    }),
-  );
+      return shorter.length / longer.length > 0.6 && longer.includes(shorter);
+    });
+  });
   return covered.length / original.length;
 }
 
@@ -104,10 +112,12 @@ export function createCompletenessScorer() {
       const inputElements = extractElements(inputDoc);
       const outputElements = extractElements(outputDoc);
 
+      const outputSet = new Set(outputElements);
+
       return {
         inputElements,
         outputElements,
-        missingElements: inputElements.filter(e => !outputElements.includes(e)),
+        missingElements: inputElements.filter(e => !outputSet.has(e)),
         elementCounts: {
           input: inputElements.length,
           output: outputElements.length,

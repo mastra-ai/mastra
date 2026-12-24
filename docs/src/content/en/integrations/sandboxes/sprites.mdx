@@ -48,7 +48,7 @@ Set your Sprites API token in one of three ways.
 
 Add a `SpritesSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { SpritesSandbox } from '@mastra/sprites'
@@ -60,15 +60,30 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await codeAgent.generate(
   'Print "Hello, world!" and show the current working directory.',
 )
 
@@ -132,125 +147,158 @@ await sandbox.executeCommand('npm', ['install'], {
 
 When a command times out or its `abortSignal` fires, the command is killed and the result reports `killed: true`.
 
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+The script stops the Sprite instead of destroying it, so the Sprite named by `id` and its files are kept.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.stop()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.stop()` stops it afterward.
+
 ## Constructor parameters
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description:
-      'Sprite name, also used as the sandbox ID. An existing Sprite with this name is reused; otherwise one is created.',
-    isOptional: true,
-    defaultValue: 'Auto-generated',
-  },
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Sprites API token.',
-    isOptional: true,
-    defaultValue: 'SPRITES_TOKEN environment variable',
-  },
-  {
-    name: 'baseURL',
-    type: 'string',
-    description: 'Sprites API base URL.',
-    isOptional: true,
-    defaultValue: "'https://api.sprites.dev'",
-  },
-  {
-    name: 'spriteConfig',
-    type: 'SpriteConfig',
-    description: 'Machine configuration (ramMB, cpus, region, storageGB). Only applied when the Sprite is created.',
-    isOptional: true,
-  },
-  {
-    name: 'timeout',
-    type: 'number',
-    description: 'Default command timeout in milliseconds. A per-command timeout takes precedence.',
-    isOptional: true,
-  },
-  {
-    name: 'env',
-    type: 'Record<string, string>',
-    description: 'Environment variables added to every command. Per-command env takes precedence.',
-    isOptional: true,
-  },
-  {
-    name: 'workingDirectory',
-    type: 'string',
-    description: 'Default working directory for commands. Defaults to the Sprite user home directory.',
-    isOptional: true,
-  },
-  {
-    name: 'instructions',
-    type: 'string | (opts) => string',
-    description:
-      'Override the default agent instructions. A string replaces them entirely; a function receives the default instructions and returns the final text.',
-    isOptional: true,
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description:
+        'Sprite name, also used as the sandbox ID. An existing Sprite with this name is reused; otherwise one is created.',
+      isOptional: true,
+      defaultValue: 'Auto-generated',
+    },
+    {
+      name: 'token',
+      type: 'string',
+      description: 'Sprites API token.',
+      isOptional: true,
+      defaultValue: 'SPRITES_TOKEN environment variable',
+    },
+    {
+      name: 'baseURL',
+      type: 'string',
+      description: 'Sprites API base URL.',
+      isOptional: true,
+      defaultValue: "'https://api.sprites.dev'",
+    },
+    {
+      name: 'spriteConfig',
+      type: 'SpriteConfig',
+      description: 'Machine configuration (ramMB, cpus, region, storageGB). Only applied when the Sprite is created.',
+      isOptional: true,
+    },
+    {
+      name: 'timeout',
+      type: 'number',
+      description: 'Default command timeout in milliseconds. A per-command timeout takes precedence.',
+      isOptional: true,
+    },
+    {
+      name: 'env',
+      type: 'Record<string, string>',
+      description: 'Environment variables added to every command. Per-command env takes precedence.',
+      isOptional: true,
+    },
+    {
+      name: 'workingDirectory',
+      type: 'string',
+      description: 'Default working directory for commands. Defaults to the Sprite user home directory.',
+      isOptional: true,
+    },
+    {
+      name: 'instructions',
+      type: 'string | (opts) => string',
+      description:
+        'Override the default agent instructions. A string replaces them entirely; a function receives the default instructions and returns the final text.',
+      isOptional: true,
+    },
+  ]}
 />
 
 ## Properties
 
 <PropertiesTable
   content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Sprite name and sandbox identifier.',
-  },
-  {
-    name: 'name',
-    type: 'string',
-    description: "Provider name ('SpritesSandbox').",
-  },
-  {
-    name: 'provider',
-    type: 'string',
-    description: "Provider identifier ('sprites').",
-  },
-  {
-    name: 'status',
-    type: 'ProviderStatus',
-    description: 'Current lifecycle status of the sandbox.',
-  },
-  {
-    name: 'sprite',
-    type: 'Sprite',
-    description:
-      'The underlying `@fly/sprites` Sprite for direct SDK access. Throws SandboxNotReadyError if the sandbox has not been started.',
-  },
-  {
-    name: 'processes',
-    type: 'SpritesProcessManager',
-    description:
-      'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
-  },
-]}
+    {
+      name: 'id',
+      type: 'string',
+      description: 'Sprite name and sandbox identifier.',
+    },
+    {
+      name: 'name',
+      type: 'string',
+      description: "Provider name ('SpritesSandbox').",
+    },
+    {
+      name: 'provider',
+      type: 'string',
+      description: "Provider identifier ('sprites').",
+    },
+    {
+      name: 'status',
+      type: 'ProviderStatus',
+      description: 'Current lifecycle status of the sandbox.',
+    },
+    {
+      name: 'sprite',
+      type: 'Sprite',
+      description:
+        'The underlying `@fly/sprites` Sprite for direct SDK access. Throws SandboxNotReadyError if the sandbox has not been started.',
+    },
+    {
+      name: 'processes',
+      type: 'SpritesProcessManager',
+      description:
+        'Background process manager. See [SandboxProcessManager reference](/reference/workspace/process-manager).',
+    },
+  ]}
 />
 
 ## Methods
 
 <PropertiesTable
   content={[
-  {
-    name: 'stop',
-    type: '() => Promise<void>',
-    description: 'Kill background processes and close the SDK connection. The Sprite and its filesystem are kept.',
-  },
-  {
-    name: 'destroy',
-    type: '() => Promise<void>',
-    description: 'Permanently delete the Sprite. Works without a prior start.',
-  },
-  {
-    name: 'snapshot',
-    type: '() => Promise<void>',
-    description: 'Capture a checkpoint of the Sprite. Throws if the capture fails.',
-  },
-]}
+    {
+      name: 'stop',
+      type: '() => Promise<void>',
+      description: 'Kill background processes and close the SDK connection. The Sprite and its filesystem are kept.',
+    },
+    {
+      name: 'destroy',
+      type: '() => Promise<void>',
+      description: 'Permanently delete the Sprite. Works without a prior start.',
+    },
+    {
+      name: 'snapshot',
+      type: '() => Promise<void>',
+      description: 'Capture a checkpoint of the Sprite. Throws if the capture fails.',
+    },
+  ]}
 />
 
 ## Background processes

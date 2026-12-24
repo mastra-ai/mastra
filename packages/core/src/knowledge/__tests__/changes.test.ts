@@ -40,6 +40,33 @@ function setup() {
 }
 
 describe('Knowledge change events', () => {
+  it('reports scope retirement only after its transaction commits', async () => {
+    const { knowledge, events } = setup();
+    const store = await knowledge.getStorage();
+    const scope = (
+      await store.materializeScope({
+        address: 'org:empty',
+        declaration: 'org:$orgId',
+        name: 'Empty',
+        provenance: { author: 'host' },
+      })
+    ).scope;
+    events.length = 0;
+    await expect(
+      store.transaction(async tx => {
+        await tx.retireScope({ id: scope.id, expectedVersion: scope.version, deletedBy: 'host' });
+        expect(events).toEqual([]);
+        throw new Error('undo retirement');
+      }),
+    ).rejects.toThrow('undo retirement');
+    expect(events).toEqual([]);
+    await store.transaction(async tx => {
+      await tx.retireScope({ id: scope.id, expectedVersion: scope.version, deletedBy: 'host' });
+      expect(events).toEqual([]);
+    });
+    expect(events).toMatchObject([{ kind: 'page', op: 'delete', pageId: scope.id, scopeId: scope.id }]);
+    expect(events).toHaveLength(1);
+  });
   it('reports every committed tool write, after it commits, with ids only', async () => {
     const { call, events, summary } = setup();
     const created = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Billing' });

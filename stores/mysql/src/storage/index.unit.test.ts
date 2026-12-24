@@ -166,6 +166,14 @@ describe('MySQLStore configuration', () => {
     await store.close();
   });
 
+  it('enables ssl for a connection string when ssl is true', async () => {
+    const store = new MySQLStore({ connectionString: 'mysql://user:pw@localhost:3306/db', ssl: true });
+
+    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ ssl: {} }));
+
+    await store.close();
+  });
+
   it('releases connection when table already exists', async () => {
     // Create store first so that poolInstances gets populated
     const store = new MySQLStore({ host: 'localhost', user: 'user', password: 'pw', database: 'db' });

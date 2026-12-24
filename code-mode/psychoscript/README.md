@@ -35,10 +35,18 @@ Nested calls run at least once: a restart can run a call again. Make tools with 
 
 For a tool that defines `toModelOutput`, a program receives what the model would see from a direct call, so it can't pass the model data the tool hides.
 
+### Security
+
+Programs run on [psychoscript](https://github.com/anomalyco/psychoscript), which confines them: no file, network, or process access, and no dynamic code. Its [security model](https://github.com/anomalyco/psychoscript#security-model) describes what it guarantees. Report a problem in the interpreter to that project.
+
+With `isolation: 'worker'`, each program runs in a Node.js [worker thread](https://nodejs.org/api/worker_threads.html). Report a problem in worker threads to [Node.js](https://github.com/nodejs/node/security/policy).
+
+For anything else in this package, email security@mastra.ai.
+
 ## Documentation
 
-- [Code Mode on psychoscript](https://mastra.ai/docs/agents/psychoscript-code-mode)
-- [Reference](https://mastra.ai/reference/tools/psychoscript-code-mode)
+- [Code Mode on psychoscript](https://mastra.ai/docs/agents/code-mode-psychoscript)
+- [Reference](https://mastra.ai/reference/tools/code-mode-psychoscript)
 
 ## Changelog
 

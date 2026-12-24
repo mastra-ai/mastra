@@ -28,7 +28,6 @@ describe('alertsClientConfigFromEnv', () => {
   });
 });
 
-
 describe('PlatformAlertsIntegration connect', () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -129,5 +128,56 @@ describe('POST /web/mastra-alerts/connect', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: 'organization_unknown' });
     expect(puts()).toBe(0);
+  });
+});
+
+describe('PlatformAlertsIntegration connection', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function setup(response: () => Response) {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => response());
+    const integration = new PlatformAlertsIntegration({
+      connect: { baseUrl: 'https://api.example', accessToken: 'tok', fetch },
+    });
+    const errors = () => stderr.mock.calls.map(([line]) => String(line)).filter(line => line.includes(' ERROR '));
+    return { integration, fetch, errors };
+  }
+
+  it('polls a connected answer without logging', async () => {
+    const connection = { organizationId: 'org-1', factoryProjectId: 'proj-1', connectedAt: 'now' };
+    const { integration, errors } = setup(() => Response.json(connection));
+
+    expect(await integration.connection()).toEqual(connection);
+    expect(await integration.connection()).toEqual(connection);
+    expect(errors()).toEqual([]);
+  });
+
+  // Every sweep asks, so a deployment that is not connected must not log an error every interval.
+  it('polls not connected (404) repeatedly without logging an error', async () => {
+    const { integration, fetch, errors } = setup(() => Response.json({ error: 'not connected' }, { status: 404 }));
+
+    expect(await integration.connection()).toBeNull();
+    expect(await integration.connection()).toBeNull();
+    expect(await integration.connection()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(errors()).toEqual([]);
+  });
+
+  it('still logs and throws when the connection poll fails with a 500', async () => {
+    const { integration, errors } = setup(() => Response.json({ error: 'boom' }, { status: 500 }));
+
+    await expect(integration.connection()).rejects.toMatchObject({ status: 500 });
+    await expect(integration.connection()).rejects.toMatchObject({ status: 500 });
+    expect(errors()).toHaveLength(2);
+    expect(errors()[0]).toContain('Platform API request failed');
+    expect(errors()[0]).toContain('/v1/server/alerts/connection');
+  });
+
+  it('still logs a 404 from other alert calls', async () => {
+    const { integration, errors } = setup(() => Response.json({ error: 'missing' }, { status: 404 }));
+
+    await expect(integration.connect()).rejects.toMatchObject({ status: 404 });
+    expect(errors()).toHaveLength(1);
   });
 });

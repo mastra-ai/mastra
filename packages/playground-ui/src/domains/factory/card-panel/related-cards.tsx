@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 
-import { PanelHeading } from '..';
-import type { PullRequestSubscription } from '..';
+import { PanelHeading } from '../index';
+import type { PullRequestSubscription } from '../index';
 import { CappedRows } from './capped-rows';
 import { CardPanelRelatedCardLink } from './related-card-link';
 

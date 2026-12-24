@@ -96,7 +96,7 @@ describe('PostgresStore Domain Performance Indexes', () => {
 
       const indexes = observability.getDefaultIndexDefinitions();
 
-      expect(indexes.length).toBe(10);
+      expect(indexes.length).toBe(11);
       expect(indexes).toContainEqual({
         name: 'test_schema_mastra_ai_spans_traceid_startedat_idx',
         table: 'mastra_ai_spans',
@@ -219,7 +219,7 @@ describe('PostgresStore Domain Performance Indexes', () => {
   });
 
   describe('Total index count across tested domains', () => {
-    it('should define 14 indexes total (3 memory + 1 scores + 10 observability)', () => {
+    it('should define 15 indexes total (3 memory + 1 scores + 11 observability)', () => {
       const memory = new MemoryPG({ client: mockClient as any });
       const scores = new ScoresPG({ client: mockClient as any });
       const observability = new ObservabilityPG({ client: mockClient as any });
@@ -229,7 +229,7 @@ describe('PostgresStore Domain Performance Indexes', () => {
         scores.getDefaultIndexDefinitions().length +
         observability.getDefaultIndexDefinitions().length;
 
-      expect(totalIndexes).toBe(14);
+      expect(totalIndexes).toBe(15);
     });
   });
 });

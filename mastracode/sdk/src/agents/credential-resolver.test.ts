@@ -197,6 +197,8 @@ describe('credential store provider registry', () => {
     });
   });
 
+  // A host that did not opt in to policy reuse gets its resolver called on every preparation, even of
+  // the same context object.
   it('refreshes policy for each invocation and invalidates it when lookup fails', async () => {
     const factory = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
     const user = { ...factory, credentialScope: 'user' as const };
@@ -214,6 +216,256 @@ describe('credential store provider registry', () => {
     await expect(model({ requestContext: ctx })).rejects.toThrow('database unavailable');
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+  });
+
+  // The same, on a context with a principal and a session, where a host that opted in would reuse.
+  it('calls a resolver registered without policy reuse on every preparation of the same context', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
+    const resolver = vi.fn(async (_context: RequestContext) => tenant);
+    setCredentialStoreProvider(() => fakeStore({}), resolver);
+    const ctx = new RequestContext();
+    ctx.set('user', { workosId: 'user_1', organizationId: 'org_1' });
+    ctx.set('controller', { sessionId: 'session-1', resourceId: 'session-1', threadId: 'thread-1' });
+
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+
+    expect(resolver).toHaveBeenCalledTimes(3);
+  });
+
+  describe('a second preparation of the same context object, for a host that opted in to policy reuse', () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function preparedSession() {
+      const resolver = vi.fn(async (_context: RequestContext) => tenant);
+      setCredentialStoreProvider(() => fakeStore({}), resolver, { reusePolicy: true });
+      const ctx = new RequestContext();
+      ctx.set('user', { workosId: 'user_1', organizationId: 'org_1' });
+      ctx.set('controller', { sessionId: 'session-1', resourceId: 'session-1', threadId: 'thread-1' });
+      return { resolver, ctx };
+    }
+
+    // The resolver may have read the thread before or after the write, so its tenant is tied to
+    // neither value: putting the first value back must not bring that tenant back with it.
+    it('looks the policy up again when the thread changed while the lookup ran, even once it is back', async () => {
+      const { resolver, ctx } = preparedSession();
+      const controller = ctx.get('controller') as { threadId: string };
+      const lookup = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(lookup.promise);
+      const first = prepareCredentialTenant(ctx);
+      controller.threadId = 'thread-2';
+      lookup.resolve(tenant);
+      await first;
+
+      controller.threadId = 'thread-1';
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    // Agent reuses a workspace or memory resolution only while the context is unchanged, and
+    // memory resolution prepares credentials first, so a write here made every reuse miss.
+    it('reuses the resolved policy without a lookup or a context write', async () => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+      const entries = [...ctx.entries()];
+
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect([...ctx.entries()]).toEqual(entries);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+    });
+
+    it('looks the policy up again on a clone, as every model invocation prepares one', async () => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+
+      await prepareCredentialTenant(new RequestContext(ctx.entries()));
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    it('looks the policy up again once the reuse window has passed', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+
+      vi.advanceTimersByTime(14_000);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(1_000);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    // The window is measured on the monotonic clock, so a wall clock set back does not extend it.
+    it('looks the policy up again after the window even when the wall clock was set back', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(15_000);
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['user', (ctx: RequestContext) => ctx.set('user', { workosId: 'user_2', organizationId: 'org_1' })],
+      [
+        "user's organization, changed in place",
+        (ctx: RequestContext) => {
+          (ctx.get('user') as { organizationId: string }).organizationId = 'org_2';
+        },
+      ],
+      [
+        'controller session',
+        (ctx: RequestContext) =>
+          ctx.set('controller', { sessionId: 'session-2', resourceId: 'session-1', threadId: 'thread-1' }),
+      ],
+      [
+        'session, changed in place',
+        (ctx: RequestContext) => {
+          (ctx.get('controller') as { sessionId: string }).sessionId = 'session-2';
+        },
+      ],
+      [
+        'resource, changed in place',
+        (ctx: RequestContext) => {
+          (ctx.get('controller') as { resourceId: string }).resourceId = 'resource-2';
+        },
+      ],
+      [
+        'thread, changed in place',
+        (ctx: RequestContext) => {
+          (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+        },
+      ],
+    ])('looks the policy up again after the %s changed', async (_change, change) => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+
+      change(ctx);
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(resolver).toHaveBeenLastCalledWith(ctx);
+    });
+
+    it('does not reuse an older policy while a newer preparation of the context is pending', async () => {
+      const { resolver, ctx } = preparedSession();
+      const older = deferred<typeof tenant>();
+      const newer = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      const first = prepareCredentialTenant(ctx);
+      const second = prepareCredentialTenant(ctx);
+      // The older lookup installs its policy while the newer one is still running.
+      older.resolve(tenant);
+      await first;
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      newer.resolve(tenant);
+      await second;
+    });
+
+    // A failed lookup installs a policy with no tenant; a later preparation must try again rather
+    // than keep the failure for the window.
+    it('looks the policy up again after a failed lookup', async () => {
+      const { resolver, ctx } = preparedSession();
+      resolver.mockRejectedValueOnce(new Error('database unavailable'));
+      await expect(prepareCredentialTenant(ctx)).rejects.toThrow('database unavailable');
+
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+    });
+
+    // A derived context (a subagent's, or memory's own) resolves against the parent that holds the
+    // session, so the parent's principal is what a reuse must still match.
+    it("looks a derived context's policy up again after its parent's principal changed", async () => {
+      const { resolver, ctx: parent } = preparedSession();
+      await prepareCredentialTenant(parent);
+      const child = new RequestContext(parent.entries());
+      child.set('controller', { resourceId: '', threadId: null });
+      await prepareCredentialTenant(child);
+      await prepareCredentialTenant(child);
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      parent.set('user', { workosId: 'user_2', organizationId: 'org_1' });
+      await prepareCredentialTenant(child);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(resolver).toHaveBeenLastCalledWith(parent);
+    });
+
+    // When the parent no longer holds a session, the derived context becomes its own source, and a
+    // policy resolved against the parent must not stand in for one resolved against it.
+    it('looks the policy up again when a derived context stops resolving against its parent', async () => {
+      const { resolver, ctx: parent } = preparedSession();
+      await prepareCredentialTenant(parent);
+      // Shares the parent's user and controller objects.
+      const child = new RequestContext(parent.entries());
+      await prepareCredentialTenant(child);
+      expect(resolver).toHaveBeenLastCalledWith(parent);
+
+      parent.set('controller', { sessionId: 'session-1', threadId: 'thread-1' });
+      await prepareCredentialTenant(child);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(resolver).toHaveBeenLastCalledWith(child);
+    });
+
+    // The lookup a reuse skips also refreshes the tenant's cached credentials in Factory, so a reuse
+    // lets the store refresh a stale view.
+    it('lets the credential store refresh its cached view when it reuses the policy', async () => {
+      const { resolver, ctx } = preparedSession();
+      const reload = vi.fn();
+      setCredentialStoreProvider(() => ({ ...fakeStore({}), reload }), resolver, { reusePolicy: true });
+      await prepareCredentialTenant(ctx);
+      reload.mockClear();
+
+      await prepareCredentialTenant(ctx);
+
+      expect(reload).toHaveBeenCalledOnce();
+      expect(resolver).toHaveBeenCalledOnce();
+    });
+
+    // #32080: a caller whose preparation resolved must read a resolved policy. A reuse that waited
+    // for anything would let a preparation started meanwhile replace the policy with its pending
+    // token before the caller reads it.
+    it('leaves the reusing caller its tenant when another preparation of the context starts right after', async () => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+      const read = withCredentialTenantPreparation(({ requestContext }) =>
+        resolveTenantFromRequestContext(requestContext),
+      );
+      const lookup = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(lookup.promise);
+
+      const reused = read({ requestContext: ctx });
+      // One tick later, with the reuse finished unless it waited, the thread changes and a new
+      // preparation starts.
+      await Promise.resolve();
+      (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+      const next = prepareCredentialTenant(ctx);
+
+      expect(await reused).toEqual(tenant);
+      lookup.resolve(tenant);
+      await next;
+    });
   });
 
   it('retains the trusted origin during concurrent preparations of a stripped context', async () => {

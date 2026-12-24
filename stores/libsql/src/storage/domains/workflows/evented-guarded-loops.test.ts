@@ -7,10 +7,10 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
-import { LibSQLStore } from '../..';
 import { EventEmitterPubSub } from '../../../../../../packages/core/src/events/event-emitter';
 import { Mastra } from '../../../../../../packages/core/src/mastra';
 import { createStep, createWorkflow } from '../../../../../../packages/core/src/workflows/evented';
+import { LibSQLStore } from '../../index';
 
 const Value = z.object({ n: z.number() });
 const hosts: Mastra[] = [];

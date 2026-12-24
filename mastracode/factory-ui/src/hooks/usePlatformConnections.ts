@@ -76,6 +76,7 @@ async function invalidateProviderState(queryClient: QueryClient, provider: Platf
           queryClient.invalidateQueries({ queryKey: ['linear', 'issue'] }),
         ]
       : []),
+    ...(provider === 'github' ? [queryClient.invalidateQueries({ queryKey: queryKeys.githubSwitch() })] : []),
     ...(gitlab
       ? [
           // GitLab lists self-hosted connections too, so either flow changes both listings.
@@ -139,5 +140,13 @@ export function useConnectPlatformProviderMutation(provider: PlatformConnectProv
   return useMutation({
     mutationFn: (input: { credentials?: Record<string, string>; params?: Record<string, string> } = {}) =>
       actions.connect(provider, input),
+  });
+}
+
+/** Reauthorize an existing provider connection (see `usePlatformConnectActions`). */
+export function useReconnectPlatformProviderMutation(provider: PlatformConnectProviderId) {
+  const actions = usePlatformConnectActions();
+  return useMutation({
+    mutationFn: (input: { connectionId: string }) => actions.reconnect(provider, input),
   });
 }

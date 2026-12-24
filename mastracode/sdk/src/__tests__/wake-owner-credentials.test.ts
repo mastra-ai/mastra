@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import type { CredentialTenant } from '../agents/credential-resolver.js';
 import type { CredentialStore } from '../auth/types.js';
-import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode } from '../index.js';
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode, createMastraCodeAgentController } from '../index.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -95,7 +95,9 @@ async function start({
   // Mirrors how a Factory host runs wakes as the session's stored owner.
   const ownerContext = () => new RequestContext([['user', { ...OWNER }]]);
   let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'] | undefined;
-  const code = await createMastraCode({
+  // Schedule tests boot like a server, where each test opens its own sessions.
+  const boot = scheduleTools ? createMastraCodeAgentController : createMastraCode;
+  const code = await boot({
     cwd: directory,
     homeDir: directory,
     configDir: '.mastracode-test',
@@ -130,9 +132,10 @@ async function start({
         }),
   });
   controller = code.controller;
+  if (scheduleTools) await controller.init();
   // Stops run in reverse: the store closes after the controller, so its file can be removed.
   stops.push(() => storage.close());
-  stops.push(() => code.controller.shutdown?.());
+  stops.push(() => code.shutdown());
   // The controller starts its notification dispatcher at boot; stop it first so no tick outlives the store.
   stops.push(() => code.stopNotificationDispatch());
   return { code, storage, ownerContext };
@@ -334,95 +337,41 @@ describe('a deferred session message to a session that is not live in this proce
   });
 });
 
-/**
- * Session A has a schedule on its thread, and this process no longer holds A's
- * session live. The scheduler fires it (`run` fires now instead of waiting).
- */
-async function fireScheduleIntoEvictedSession(resume: 'owner' | 'unresolvable') {
-  const { code, ownerContext } = await start({ resume, scheduleTools: true });
+/** Session A has a schedule on its selected thread. */
+async function startWithSchedule() {
+  const { code, ownerContext } = await start({ resume: 'owner', scheduleTools: true });
   const session = await code.controller.createSession({
     id: SESSION_ID,
     resourceId: SESSION_ID,
     ownerId: OWNER.workosId,
     requestContext: ownerContext(),
   });
-  const threadId = session.thread.getId()!;
-  await code.controller.deleteSession({ sessionId: SESSION_ID });
-  const schedule = code.threadScheduler.create(
-    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
-    { resourceId: SESSION_ID, threadId },
+  const scheduler = code.getThreadScheduler(session)!;
+  const schedule = await scheduler.create(
+    { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000, label: '1m' } } },
+    { resourceId: SESSION_ID, threadId: session.thread.getId()! },
   );
   resolvedTenants = [];
   storeTenants = [];
-  const result = await code.threadScheduler.run(schedule.id);
-  code.threadScheduler.delete(schedule.id);
-  return { result, threadId };
+  return { code, scheduler, schedule };
 }
 
-describe('a schedule firing into a session that is not live in this process', () => {
+describe("a schedule on a server session's thread", () => {
   it('runs the scheduled prompt as the session owner, with the owner credentials', async () => {
-    const { result } = await fireScheduleIntoEvictedSession('owner');
+    const { scheduler, schedule } = await startWithSchedule();
 
-    expect(result).toMatchObject({ status: 'fired' });
+    await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'fired' });
     await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(0), { timeout: 20_000 });
     expect(new Set(storeTenants)).toEqual(new Set([OWNER.workosId]));
     expect(resolvedTenants.every(tenant => tenant.userId === OWNER.workosId)).toBe(true);
   });
 
-  it('fails the fire with a clear error, without an anonymous run, when the owner cannot be resolved', async () => {
-    const { result, threadId } = await fireScheduleIntoEvictedSession('unresolvable');
+  it('does not bring a closed session back to run its schedule', async () => {
+    const { code, scheduler, schedule } = await startWithSchedule();
+    await code.controller.deleteSession({ sessionId: SESSION_ID });
 
-    expect(result).toMatchObject({
-      status: 'failed',
-      error: { message: `No session owns resource ${SESSION_ID} to run its wake on thread ${threadId}.` },
-    });
-    expect(mock.getRequests()).toEqual([]);
-    expect(resolvedTenants).toEqual([]);
-    expect(storeTenants).toEqual([]);
-  });
-});
-
-/**
- * Session A is live here, and the schedule's thread is on A's resource but
- * belongs to another project (its `projectPath` differs), so another process
- * owns it. Running it here would run it with no owner identity, in the wrong
- * workspace.
- */
-describe("a schedule firing into another project's thread on this session's resource", () => {
-  it('leaves the wake to the claimed thread owner instead of running it here without one', async () => {
-    const { code, storage, ownerContext } = await start({ resume: 'owner', scheduleTools: true });
-    await code.controller.createSession({
-      id: SESSION_ID,
-      resourceId: SESSION_ID,
-      ownerId: OWNER.workosId,
-      requestContext: ownerContext(),
-    });
-    const memory = await storage.getStore('memory');
-    if (!memory) throw new Error('memory store unavailable');
-    const threadId = 'other-project-thread';
-    const now = new Date();
-    await memory.saveThread({
-      thread: {
-        id: threadId,
-        resourceId: SESSION_ID,
-        title: 'other project',
-        metadata: { projectPath: path.join(directory, 'other-project') },
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-    const schedule = code.threadScheduler.create(
-      { prompt: 'check the build', trigger: { kind: 'every', interval: { ms: 60_000 } } },
-      { resourceId: SESSION_ID, threadId },
-    );
-
-    const result = await code.threadScheduler.run(schedule.id);
-    code.threadScheduler.delete(schedule.id);
-
-    // No process here claims the thread, so the wake is refused rather than run
-    // locally as a bare wake with no owner identity.
-    expect(result).toMatchObject({ status: 'failed' });
-    expect(result.status === 'failed' ? result.error.message : '').toMatch(/No claimed thread owner responded/);
+    await expect(scheduler.run(schedule.id)).resolves.toEqual({ status: 'not-found' });
+    expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
     expect(mock.getRequests()).toEqual([]);
   });
 });

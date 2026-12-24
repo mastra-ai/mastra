@@ -2,9 +2,11 @@
   "attachment": [
     "DeepSeek-V4.1-Flash",
     "DeepSeek-V4.1-Flash-1017",
+    "DeepSeek-V4.1-Flash-1214",
     "GLM-5.3-Flash",
     "Kimi-K3",
     "Kimi-K3.1-Pro",
+    "Kimi-K3.1-Pro-US",
     "Qwen3.8-27B"
   ],
   "temperature": [
@@ -13,10 +15,13 @@
     "DeepSeek-V4-Pro",
     "DeepSeek-V4.1-Flash",
     "DeepSeek-V4.1-Flash-1017",
+    "DeepSeek-V4.1-Flash-1214",
+    "Ergo",
     "GLM-5.3",
     "GLM-5.3-Flash",
     "Kimi-K3",
     "Kimi-K3.1-Pro",
+    "Kimi-K3.1-Pro-US",
     "Qwen3.8-27B"
   ],
   "structuredOutput": [
@@ -25,20 +30,17 @@
     "DeepSeek-V4-Pro",
     "DeepSeek-V4.1-Flash",
     "DeepSeek-V4.1-Flash-1017",
+    "DeepSeek-V4.1-Flash-1214",
+    "Ergo",
     "GLM-5.2",
     "GLM-5.3",
     "GLM-5.3-Flash",
     "Kimi-K3",
     "Kimi-K3.1-Pro",
+    "Kimi-K3.1-Pro-US",
     "Qwen3.8-27B"
   ],
   "reasoning": {
-    "DeepSeek-V4-Flash-0731-Fast": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "Kimi-K3.1-Pro": [
       {
         "type": "effort",
@@ -49,18 +51,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "Kimi-K3": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
       }
     ],
     "GLM-5.3-Flash": [
@@ -75,7 +65,13 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-Flash-0423": [
+    "Kimi-K3.1-Pro-US": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
+    "DeepSeek-V4.1-Flash-1214": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -93,7 +89,31 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "DeepSeek-V4-Flash-0423": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "Kimi-K3": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
     "DeepSeek-V4-Pro": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "DeepSeek-V4-Flash-0731-Fast": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

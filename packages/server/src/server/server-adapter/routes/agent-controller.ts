@@ -37,7 +37,7 @@ import {
   REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
   SET_AGENT_CONTROLLER_SESSION_STATE_ROUTE,
 } from '../../handlers/agent-controller';
-import type { ServerRoute } from '.';
+import type { ServerRoute } from './index';
 
 /**
  * Canonical `AgentController` session API, served under `/agent-controller/...`.

@@ -1,7 +1,7 @@
 import { boardIdOf, CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
-import type { BoardPhaseKind, InstalledBoardInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo } from '@mastra/client-js';
 
-import { phaseIconKind } from '../board/board-icons';
+import type { PhaseLook } from '../board/board-icons';
 
 /** A board as the catalog sends it: its phases. */
 export type BoardInfo = Pick<InstalledBoardInfo, 'id' | 'title' | 'initialPhase' | 'phases'> &
@@ -48,7 +48,8 @@ export interface BoardParts {
 
 /**
  * The parts of the pull request loop a board's phases play, read from what they declare, as Factory
- * reads them: self-review is the review phase that grants opening a change request, pull request review the
+ * reads them: self-review is the review phase that grants opening a change request (the one ending with
+ * `factory_self_review` when several do), pull request review the
  * other review phase with an outcome that keeps the card in it, build the last working phase that
  * moves into a review, triage the first working phase in neither of their contexts, completed the
  * board's first terminal phase and canceled the next one, or completed again when it has only one.
@@ -58,7 +59,10 @@ export function boardParts(board: BoardInfo | undefined): BoardParts {
   const contextOf = (phase: BoardPhaseInfo) => phase.context ?? phase.role;
   const working = board.phases.filter(phase => phase.kind === 'working');
   const reviews = working.filter(phase => contextOf(phase) === REVIEW_CONTEXT);
-  const selfReview = reviews.find(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL))?.id;
+  // The phase ending with `factory_self_review` keeps the part when an earlier review phase also grants the tool.
+  const granting = reviews.filter(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL));
+  const endsWith = (tool: string) => granting.find(phase => phase.exitTool?.id === tool);
+  const selfReview = (endsWith('factory_self_review') ?? endsWith(CREATE_CHANGE_REQUEST_TOOL) ?? granting[0])?.id;
   const pullRequestReview = reviews.find(
     phase => phase.id !== selfReview && phase.outcomes?.some(outcome => outcome.to === phase.id),
   )?.id;
@@ -125,7 +129,8 @@ export function boardLoop(board: BoardInfo | undefined): BoardLoop | undefined {
   };
 }
 
-export function boardPhaseIconKind(board: BoardInfo | undefined, stage: string): BoardPhaseKind | undefined {
-  const kind = phaseKindOf(board, stage);
-  return board && kind ? phaseIconKind(board.id, kind) : undefined;
+/** What a phase of the board is drawn from: its stored icon and its kind. Empty when the board does not have it. */
+export function phaseLookOf(board: BoardInfo | undefined, stage: string): PhaseLook {
+  const phase = phaseOf(board, stage);
+  return { kind: phase?.kind, icon: phase?.icon };
 }

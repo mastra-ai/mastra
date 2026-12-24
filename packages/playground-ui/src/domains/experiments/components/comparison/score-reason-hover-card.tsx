@@ -4,6 +4,8 @@ import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 
 export interface ScoreReasonHoverCardProps {
   scorerId: string;
+  /** Names the scorer in the button's label. Defaults to the id. */
+  scorerName?: string;
   reason: string;
   /**
    * Render the trigger as a hover-only icon instead of a button, for use inside
@@ -13,7 +15,12 @@ export interface ScoreReasonHoverCardProps {
   nested?: boolean;
 }
 
-export function ScoreReasonHoverCard({ scorerId, reason, nested = false }: ScoreReasonHoverCardProps) {
+export function ScoreReasonHoverCard({
+  scorerId,
+  scorerName = scorerId,
+  reason,
+  nested = false,
+}: ScoreReasonHoverCardProps) {
   const iconClassName = 'text-muted-foreground hover:text-foreground [&>svg]:size-icon-sm';
 
   return (
@@ -27,7 +34,7 @@ export function ScoreReasonHoverCard({ scorerId, reason, nested = false }: Score
           ) : (
             <button
               type="button"
-              aria-label={`Show ${scorerId} reason`}
+              aria-label={`Show ${scorerName} reason`}
               className={`cursor-pointer ${iconClassName}`}
             />
           )

@@ -31,6 +31,8 @@ export interface LogViewListProps<T extends LogViewLine = LogRecord> {
    * once that end scrolls out of view and back.
    */
   onFetchNextPage?: () => Promise<unknown>;
+  /** Shows a button that jumps to the last line while the reader is scrolled away from it. Off by default. */
+  scrollToBottom?: boolean;
   ref?: Ref<LogViewListHandle>;
 }
 

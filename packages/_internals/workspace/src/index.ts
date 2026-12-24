@@ -44,9 +44,16 @@ export {
   ATTACH_TIMEOUT_MS,
   CommandsApiProcessManager,
   CommandsApiProcessHandle,
+  SANDBOX_TIMEOUT_GRACE_MS,
   type CommandsApi,
   type CommandsApiHandle,
   type CommandsApiOperation,
   type CommandsApiProcessManagerOptions,
   type CommandsApiStreamOptions,
 } from './commands-api-process-manager';
+export {
+  SandboxAsleepError,
+  SandboxConnectionLostError,
+  SandboxGoneError,
+  SandboxUnresponsiveError,
+} from './sandbox-errors';

@@ -6,13 +6,13 @@ import { Navigate } from 'react-router';
 
 import { LoadErrorState } from '../../../ui/LoadErrorState';
 import { useSidebarHeaderSlots } from '../../chat/components/useSidebarHeaderSlots';
-import { orderedBoards } from '@mastra/playground-ui/domains/factory';
+import { defaultBoard } from '@mastra/playground-ui/domains/factory';
 import { rememberedBoardPath } from '../services/boardViews';
 import { BoardLoadingSkeleton } from './BoardLoadingSkeleton';
 
 export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefined }) {
   const catalog = useBoardCatalog(factoryId);
-  const first = catalog.isSuccess ? orderedBoards(catalog.data)[0] : undefined;
+  const first = catalog.isSuccess ? defaultBoard(catalog.data) : undefined;
   if (first && factoryId) return <Navigate to={rememberedBoardPath(factoryId, first.id)} replace />;
 
   return (

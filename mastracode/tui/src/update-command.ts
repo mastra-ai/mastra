@@ -16,17 +16,11 @@ import {
 } from './update-output.js';
 import type { UpdateStyle } from './update-output.js';
 
-const UPDATE_COMMANDS = new Set(['update', 'upgrade']);
 const USAGE =
   'Usage: mastracode update\n\nInstall the latest version of Mastra Code. `mastracode upgrade` is an alias.';
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 type OutputStream = NodeJS.WritableStream & { isTTY?: boolean };
-
-/** Arguments after `mastracode update`/`mastracode upgrade`, or undefined for any other invocation. */
-export function getUpdateCommandArgs(argv: string[]): string[] | undefined {
-  return UPDATE_COMMANDS.has(argv[2] ?? '') ? argv.slice(3) : undefined;
-}
 
 /** Terminal colors, so the output reads well on light and dark terminals; none when the stream isn't a terminal. */
 function styleFor(stream: OutputStream): UpdateStyle {

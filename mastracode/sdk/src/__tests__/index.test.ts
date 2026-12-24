@@ -537,6 +537,12 @@ vi.mock('../utils/storage-factory.js', () => ({
   createVectorStore: createVectorStoreMock,
 }));
 
+const openLocalObservabilityStoreMock = vi.fn();
+
+vi.mock('../utils/local-observability.js', () => ({
+  openLocalObservabilityStore: openLocalObservabilityStoreMock,
+}));
+
 const createSignalsPubSubMock = vi.fn(() => ({ close: vi.fn(async () => {}), getLeaseProvider: vi.fn() }));
 
 vi.mock('../utils/signals-pubsub.js', async importOriginal => ({
@@ -693,6 +699,7 @@ describe('createMastraCode', () => {
     createStorageMock.mockReturnValue({ storage: new InMemoryStore({ id: 'code-sdk-test' }), backend: 'memory' });
     createVectorStoreMock.mockReset();
     createVectorStoreMock.mockReturnValue({});
+    openLocalObservabilityStoreMock.mockReset();
     getDynamicMemoryMock.mockReset();
     getDynamicMemoryMock.mockReturnValue(() => undefined);
     getDynamicInstructionsMock.mockReset();
@@ -870,6 +877,25 @@ describe('createMastraCode', () => {
     expect(createDurableAgentMock).not.toHaveBeenCalled();
   });
 
+  it('runs the coding agent evented when the host sets agentEngine, even if the environment picks durable', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'durable';
+    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
+    const { createMastraCodeAgentController } = await import('../index.js');
+    const result = await createMastraCodeAgentController({ agentEngine: 'evented' });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
+    expect(createDurableAgentMock).not.toHaveBeenCalled();
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
+  });
+
+  it('keeps the storage version from the environment when the host sets agentEngine', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController({ agentEngine: 'evented' });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
   it('runs evented on workflow storage version 1 when MASTRACODE_EVENTED_STORAGE_VERSION=1', async () => {
     process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
     process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
@@ -946,6 +972,76 @@ describe('createMastraCode', () => {
     }
   });
 
+  it('keeps an injected storage observability domain when local tracing is off', async () => {
+    const { prepareAgentControllerMount } = await import('../index.js');
+    vi.stubEnv('MASTRACODE_CLOUD_ACCESS_TOKEN', '');
+
+    try {
+      const injectedStorage = new InMemoryStore({ id: 'injected-code-sdk-test' });
+      const injectedObservability = injectedStorage.stores.observability;
+      expect(injectedObservability).toBeDefined();
+
+      const prepared = await prepareAgentControllerMount({ storage: injectedStorage, storageBackend: 'libsql' });
+      const wrapperStorage = prepared.mastraArgs.storage as unknown as {
+        getStore: (storeName: string) => Promise<unknown>;
+      };
+
+      expect(wrapperStorage).not.toBe(injectedStorage);
+      expect(await wrapperStorage.getStore('observability')).toBe(injectedObservability);
+      expect(createStorageMock).not.toHaveBeenCalled();
+      expect(openLocalObservabilityStoreMock).not.toHaveBeenCalled();
+      expect(prepared.mastraArgs).not.toHaveProperty('observability');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('prefers the local observability domain over injected storage when local tracing is on', async () => {
+    const { prepareAgentControllerMount } = await import('../index.js');
+
+    loadSettingsMock.mockReturnValue({
+      ...createMockSettings(),
+      observability: { resources: {}, localTracing: true },
+    });
+
+    const injectedStorage = new InMemoryStore({ id: 'injected-code-sdk-test-with-tracing' });
+    const injectedObservability = injectedStorage.stores.observability;
+    const localObservability = new InMemoryStore({ id: 'local-observability-test' }).stores.observability;
+
+    openLocalObservabilityStoreMock.mockResolvedValue({
+      store: { observability: localObservability },
+      pruned: Promise.resolve([]),
+    });
+
+    const prepared = await prepareAgentControllerMount({ storage: injectedStorage, storageBackend: 'libsql' });
+    const wrapperStorage = prepared.mastraArgs.storage as unknown as {
+      getStore: (storeName: string) => Promise<unknown>;
+    };
+
+    expect(await wrapperStorage.getStore('observability')).toBe(localObservability);
+    expect(await wrapperStorage.getStore('observability')).not.toBe(injectedObservability);
+    expect(openLocalObservabilityStoreMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps observability disabled for SDK-managed storage when local tracing is off', async () => {
+    const { prepareAgentControllerMount } = await import('../index.js');
+    vi.stubEnv('MASTRACODE_CLOUD_ACCESS_TOKEN', '');
+
+    try {
+      const prepared = await prepareAgentControllerMount();
+      const wrapperStorage = prepared.mastraArgs.storage as unknown as {
+        getStore: (storeName: string) => Promise<unknown>;
+      };
+
+      const sdkManagedStorage = createStorageMock.mock.results[0]?.value.storage as InMemoryStore | undefined;
+      expect(sdkManagedStorage?.stores.observability).toBeDefined();
+      expect(createStorageMock).toHaveBeenCalledTimes(1);
+      expect(await wrapperStorage.getStore('observability')).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('configures server-owned background tasks only when enabled', async () => {
     const { prepareAgentControllerMount } = await import('../index.js');
 
@@ -992,7 +1088,9 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.gateways?.[1]?.id).toBe('google-vertex');
     expect(agentControllerConfig?.gateways?.[2]?.id).toBe('github-copilot');
     expect(agentControllerConfig?.gateways?.[3]).toBe(mastraCodeGatewayMock);
-    expect(agentControllerConfig?.subagents).toEqual([subagent]);
+    expect(agentControllerConfig?.subagents).toEqual([
+      { ...subagent, inputProcessors: [expect.objectContaining({ id: 'anthropic-cache' })] },
+    ]);
   }, 30_000);
 
   it('forwards plansDir to the instruction and default workspace callbacks', async () => {
@@ -1101,7 +1199,11 @@ describe('createMastraCode', () => {
     };
     await createMastraCode({ subagents: [definition], disabledTools: ['task_write'] });
     expect(controllerConstructorMock.mock.calls[0]![0].subagents).toEqual([
-      { ...definition, allowedControllerTools: ['task_check'] },
+      {
+        ...definition,
+        allowedControllerTools: ['task_check'],
+        inputProcessors: [expect.objectContaining({ id: 'anthropic-cache' })],
+      },
     ]);
     expect(definition.allowedControllerTools).toEqual(['task_write', 'task_check']);
   });
@@ -1512,7 +1614,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
@@ -1520,6 +1622,7 @@ describe('createMastraCode', () => {
       '.acme-code',
       undefined,
       undefined,
+      false,
     );
   });
 
@@ -1938,7 +2041,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
@@ -1946,6 +2049,7 @@ describe('createMastraCode', () => {
       '.acme-code',
       undefined,
       undefined,
+      false,
     );
     const agentControllerConfig = controllerConstructorMock.mock.calls[0]?.[0] as
       | { initialState?: Record<string, unknown> }
@@ -1986,7 +2090,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: false,
         codexGlobal: false,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
   });
 
@@ -1997,6 +2101,7 @@ describe('createMastraCode', () => {
 
     expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, expect.anything(), {
       registerProcessHooks: false,
+      trustWorkspace: false,
     });
   });
 
@@ -2017,7 +2122,7 @@ describe('createMastraCode', () => {
         claudeCodeGlobal: true,
         codexGlobal: true,
       },
-      { registerProcessHooks: undefined },
+      { registerProcessHooks: undefined, trustWorkspace: false },
     );
   });
 
@@ -2494,68 +2599,6 @@ describe('createMastraCode', () => {
       'mastracode-account-start-notice',
       'anthropic-cache',
     ]);
-  });
-
-  describe('Anthropic cache processor on Mastra gateway routes', () => {
-    const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
-    const nativeModel = 'anthropic/claude-opus-4-6';
-    type CacheProcessor = {
-      id?: string;
-      processLLMRequest: (args: unknown) => Promise<{ prompt: unknown[] } | undefined>;
-    };
-
-    // One processor serves the whole request, every fallback hop included.
-    const cacheProcessor = async () => {
-      requestModelRouteMock.mockReturnValue({
-        entries: [{ modelId: nativeModel }, { modelId: gatewayModel }],
-        modelId: nativeModel,
-      });
-      resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
-        modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
-      );
-      const { createMastraCode } = await import('../index.js');
-      await createMastraCode({ disablePlugins: true });
-      const processors = await resolveInputProcessors();
-      expect(processors.at(-1)?.id).toBe('anthropic-cache');
-      return processors.at(-1) as CacheProcessor;
-    };
-    const marks = async (processor: CacheProcessor, id: string | undefined) =>
-      (
-        await processor.processLLMRequest({
-          prompt: [],
-          model: { id },
-          requestContext: new RequestContext(),
-          state: {},
-        })
-      )?.prompt.length === 1;
-
-    afterEach(() => {
-      requestModelRouteMock.mockReset();
-      requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
-      resolveProviderWebSearchRouteMock.mockReset();
-    });
-
-    // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
-    // key's model middleware marks it. A fallback hop can change the route, so each model call is checked.
-    it('marks a native call and leaves a gateway call alone on the same fallback route', async () => {
-      const processor = await cacheProcessor();
-      expect(await marks(processor, nativeModel)).toBe(true);
-      expect(await marks(processor, gatewayModel)).toBe(false);
-      expect(resolveProviderWebSearchRouteMock).toHaveBeenCalledWith(gatewayModel, expect.anything());
-    });
-
-    // With a credential tenant resolver each call runs on a request-scoped router named `mastracode/<model id>`.
-    it('reads the model id behind a request-scoped router', async () => {
-      expect(await marks(await cacheProcessor(), `mastracode/${gatewayModel}`)).toBe(false);
-    });
-
-    it('marks the call when its route cannot be read', async () => {
-      const processor = await cacheProcessor();
-      resolveProviderWebSearchRouteMock.mockImplementation(() => {
-        throw new Error('no credentials');
-      });
-      expect(await marks(processor, gatewayModel)).toBe(true);
-    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {

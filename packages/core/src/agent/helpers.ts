@@ -1,3 +1,4 @@
+import type { SystemMessage } from '../llm';
 import { mergeVersionOverrides } from '../mastra/types';
 import type { VersionOverrides } from '../mastra/types';
 import { MASTRA_VERSIONS_KEY, MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '../request-context';
@@ -9,6 +10,25 @@ import type { MessageList } from './message-list';
 import { mastraDBMessageToSignal } from './signals';
 import type { AgentInstructions } from './types';
 import { resolveThreadIdFromArgs } from './utils';
+
+/**
+ * Helper function to add system message(s) to a MessageList
+ * Handles string, CoreSystemMessage, SystemModelMessage, and arrays of these message formats
+ * Used for both agent instructions and user-provided system messages
+ */
+export function addSystemMessage(messageList: MessageList, content: SystemMessage | undefined, tag?: string): void {
+  if (!content) return;
+
+  if (Array.isArray(content)) {
+    // Handle array of system messages
+    for (const msg of content) {
+      messageList.addSystem(msg, tag);
+    }
+  } else {
+    // Handle string, CoreSystemMessage, or SystemModelMessage
+    messageList.addSystem(content, tag);
+  }
+}
 
 export function resolveVersionContext(
   requestContext: RequestContext,

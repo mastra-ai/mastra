@@ -49,7 +49,7 @@ const installHandlers = ({ list = newestFirstList }: { list?: typeof threadTrace
     http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => HttpResponse.json(list)),
     http.get(`${TEST_BASE_URL}/api/observability/traces`, () => HttpResponse.json(list)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, () => HttpResponse.json(spanADetail)),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, ({ params }) =>
@@ -142,7 +142,7 @@ const stubScrollLayout = () => {
 
 const installScore = () => {
   server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, ({ params }) =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, ({ params }) =>
       HttpResponse.json({
         pagination: { total: 1, page: 0, perPage: 10, hasMore: false },
         scores: [
@@ -156,7 +156,7 @@ const installScore = () => {
             source: 'LIVE',
             entity: {},
             traceId: String(params.traceId),
-            spanId: String(params.spanId),
+            spanId: 'span-a',
             createdAt: '2026-09-01T00:00:00.000Z',
             updatedAt: '2026-09-01T00:00:00.000Z',
           } as ListScoresResponse['scores'][number],
