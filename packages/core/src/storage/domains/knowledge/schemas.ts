@@ -522,11 +522,80 @@ function addOptionalProperties(
   return { ...before, properties: { ...before.properties, ...next.properties } };
 }
 
+function riskyPropertyChanges(
+  at: string,
+  before: KnowledgeSequencePropertiesSchema | null | undefined,
+  next: KnowledgeSequencePropertiesSchema | null | undefined,
+): string[] {
+  if (before && !next) return [`${at} removed its properties schema`];
+  const changes: string[] = [];
+  for (const [key, was] of Object.entries(before?.properties ?? {})) {
+    const now = next && Object.hasOwn(next.properties, key) ? next.properties[key]! : undefined;
+    const name = `${at} property "${key}"`;
+    if (!now) {
+      changes.push(`${name} was removed`);
+      continue;
+    }
+    if (was.type !== now.type || (was.type === 'array' && now.type === 'array' && was.items.type !== now.items.type)) {
+      changes.push(`${name} changed type`);
+      continue;
+    }
+    const allowed = 'enum' in now ? (now.enum as unknown[] | undefined) : undefined;
+    const had = 'enum' in was ? (was.enum as unknown[] | undefined) : undefined;
+    if (allowed && !had?.every(value => allowed.includes(value))) changes.push(`${name} allows fewer values`);
+    const most = (property: KnowledgeSequencePropertySchema) =>
+      (property.type === 'array' ? property.maxItems : undefined) ?? MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS;
+    if (most(now) < most(was)) changes.push(`${name} allows fewer items`);
+  }
+  for (const key of new Set(next?.required)) {
+    if (!before?.required?.includes(key)) changes.push(`${at} property "${key}" is now required`);
+  }
+  return changes;
+}
+
+/**
+ * What changed between two definitions of a schema that records saved under `before` may not meet,
+ * or that changes who can read them. Empty when every record that fits `before` is expected to fit
+ * `next`: a flexible record can still hold an undeclared value that a new property refuses. A
+ * property whose meaning changes and whose shape doesn't can't be found. @internal
+ */
+export function riskyKnowledgeSchemaChanges(before: KnowledgePropertySchema, next: KnowledgePropertySchema): string[] {
+  const changes: string[] = [];
+  if (Boolean(before.strict) !== Boolean(next.strict)) changes.push('strict changed');
+  changes.push(...riskyPropertyChanges('propertiesSchema', before.propertiesSchema, next.propertiesSchema));
+  for (const [type, was] of Object.entries(before.types ?? {})) {
+    const at = `types.${type}`;
+    const now = next.types && Object.hasOwn(next.types, type) ? next.types[type]! : undefined;
+    if (!now) {
+      changes.push(`${at} was removed`);
+      continue;
+    }
+    if (Boolean(was.sensitive) !== Boolean(now.sensitive)) changes.push(`${at} changed sensitive`);
+    changes.push(...riskyPropertyChanges(at, was.propertiesSchema, now.propertiesSchema));
+  }
+  return changes;
+}
+
+/**
+ * `next` with every type `before` marks sensitive still marked, and still there. Pages of an earlier
+ * revision keep their type, so another revision must not open them to more readers.
+ */
+function keepSensitiveTypes(before: KnowledgePropertySchema, next: KnowledgePropertySchema): KnowledgePropertySchema {
+  const types = Object.entries(before.types ?? {})
+    .filter(([, type]) => type.sensitive)
+    .map(([key, type]) => {
+      const kept = next.types && Object.hasOwn(next.types, key) ? next.types[key]! : type;
+      return [key, { ...kept, sensitive: true as const }] as const;
+    });
+  return types.length ? { ...next, types: { ...next.types, ...Object.fromEntries(types) } } : next;
+}
+
 /**
  * Plans an importer's schema save over the schemas it saved before (by local name): the ones to
  * write, new or changed. New names, new types, labels, descriptions and new optional properties are
- * saved without reading stored records: each is checked when it is next written. Any other change to
- * the properties, or a changed `strict` or `revision`, refuses the whole save with
+ * saved without reading stored records: each is checked when it is next written. A changed
+ * `revision` replaces the definition, whatever else changed, after `replaces` is told the one it
+ * replaces; only sensitive types stay. Any other change to the properties, or a changed `strict`, refuses the whole save with
  * {@link KnowledgeSequenceSchemaInvalidError}. Stored schemas, types and optional properties the
  * importer no longer declares stay; a merged schema that breaks the schema limits (such as the type
  * count) refuses the save too. @internal
@@ -535,6 +604,7 @@ export function planKnowledgeImporterSchemas(input: {
   importer: string;
   stored: Record<string, unknown>;
   declared: Record<string, KnowledgePropertySchema>;
+  replaces?: (name: string, before: KnowledgePropertySchema) => void;
 }): Record<string, KnowledgePropertySchema> {
   const write: Record<string, KnowledgePropertySchema> = {};
   /** What the store keeps: a schema with a revision also carries its format version and fingerprint. */
@@ -554,19 +624,22 @@ export function planKnowledgeImporterSchemas(input: {
     ) {
       before = readKnowledgeRegistration(stored, path);
       if (before.revision !== next.revision) {
-        schemaInvalid(path, 'cannot change the revision of a pinned definition; choose another name.');
+        input.replaces?.(name, before);
+        write[name] = registration(checkKnowledgeSchema(keepSensitiveTypes(before, next), path));
+        continue;
       }
     } else if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
       write[name] = next;
       continue;
     } else before = stored as KnowledgePropertySchema;
     if (sameJson(before, next)) continue;
-    if (Boolean(before.strict) !== Boolean(next.strict)) schemaInvalid(path, 'cannot change strictness in place.');
+    if (Boolean(before.strict) !== Boolean(next.strict))
+      schemaInvalid(path, 'can only change strict under a new revision.');
     const propertiesSchema = addOptionalProperties(before.propertiesSchema, next.propertiesSchema);
     if (propertiesSchema === null) {
       schemaInvalid(
         `${path}.propertiesSchema`,
-        'can only gain optional properties; declare other changes under a new name instead.',
+        'can only gain optional properties; declare other changes under a new revision instead.',
       );
     }
     const types: NonNullable<KnowledgePropertySchema['types']> = {};
@@ -581,7 +654,7 @@ export function planKnowledgeImporterSchemas(input: {
       if (typeSchema === null) {
         schemaInvalid(
           `${path}.types.${type}.propertiesSchema`,
-          'can only gain optional properties; declare a new type for other changes instead.',
+          'can only gain optional properties; declare other changes under a new revision or as a new type instead.',
         );
       }
       types[type] = {

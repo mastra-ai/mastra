@@ -324,6 +324,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return row ? JSON.parse(String(row.definition)) : null;
   }
 
+  async listSchemaDefinitions(input: { name: string }) {
+    const rows = await (await this.#definitions()).find({ name: input.name }).toArray();
+    return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
+  }
+
   async createSchemaDefinitionStorage(): Promise<void> {
     await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
   }

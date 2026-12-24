@@ -53,6 +53,15 @@ export class PgKnowledgeSchemaDefinitions {
     return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
   }
 
+  async list(input: { name: string }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]> {
+    if (!(await this.#usable())) return [];
+    const { rows } = await this.client.query(
+      `SELECT "fingerprint", "definition" FROM ${table(this.schemaName)} WHERE "name" = $1`,
+      [input.name],
+    );
+    return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
+  }
+
   async clear(): Promise<void> {
     if (await this.#usable()) await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
   }

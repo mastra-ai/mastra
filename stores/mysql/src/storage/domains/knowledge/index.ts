@@ -382,6 +382,10 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     return this.#definitions.get(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
+
   override async createSchemaDefinitionStorage(): Promise<void> {
     await this.#pool.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
   }

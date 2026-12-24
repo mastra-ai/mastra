@@ -515,11 +515,22 @@ class StaleAnchor extends Error {}
 export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
   const definitions = new Map<string, KnowledgePropertySchema>();
   // The store's registrations are read once for the whole flush, so the definitions it stores are the
-  // ones its items are checked against.
+  // ones its items are checked against. Definitions of earlier revisions are read once for each schema.
+  const { storage } = flush;
   let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  const earlier = new Map<string, ReturnType<NonNullable<KnowledgeStorage['listSchemaDefinitions']>>>();
   const input = {
     ...flush,
-    schemas: flush.schemas?.inTransaction({ getSchemas: () => (registrations ??= flush.storage.getSchemas()) }),
+    schemas: flush.schemas?.inTransaction({
+      getSchemas: () => (registrations ??= storage.getSchemas()),
+      getSchemaDefinition: storage.getSchemaDefinition && (key => storage.getSchemaDefinition!(key)),
+      listSchemaDefinitions:
+        storage.listSchemaDefinitions &&
+        (({ name }) => {
+          if (!earlier.has(name)) earlier.set(name, storage.listSchemaDefinitions!({ name }));
+          return earlier.get(name)!;
+        }),
+    }),
     definitions,
   };
   const result = await applyOps(input);

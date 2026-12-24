@@ -472,6 +472,10 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#definitions.get(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
+
   override createSchemaDefinitionStorage() {
     return createPgKnowledgeSchemaDefinitions(this.#raw, this.#schemaName, this.#setupLockTimeoutMs);
   }

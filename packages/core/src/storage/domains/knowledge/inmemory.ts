@@ -386,6 +386,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getSchemaDefinition(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#pageStore.listSchemaDefinitions(input);
+  }
+
   override async createSchemaDefinitionStorage(): Promise<void> {}
 
   async lockEmbeddingSource() {

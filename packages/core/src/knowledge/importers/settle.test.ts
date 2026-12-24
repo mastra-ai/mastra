@@ -126,7 +126,9 @@ describe('importer settle', () => {
       ]),
     ).toMatchObject({ created: 3 });
     await first.finish();
-    const { page, start } = setup(store, 'v2');
+    const { knowledge, page, start } = setup(store, 'v2');
+    // As in a database that stored no definitions, so nothing says what fits the earlier revision.
+    vi.spyOn(await knowledge.getStorage(), 'listSchemaDefinitions').mockResolvedValue([]);
     const parent = await page('notion/p');
     const waiting = await page('notion/waiting');
     const { flush } = await start();

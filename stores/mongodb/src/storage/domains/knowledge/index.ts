@@ -152,6 +152,10 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     return this.#pages.getSchemaDefinition(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#pages.listSchemaDefinitions(input);
+  }
+
   override createSchemaDefinitionStorage() {
     return this.#pages.createSchemaDefinitionStorage();
   }

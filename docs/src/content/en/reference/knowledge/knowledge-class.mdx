@@ -359,9 +359,13 @@ Use `schema` to name a property schema and `type` to select a local type within 
 
 On an edit, omit `properties` to keep them. To replace the entire object, pass `expected` with the page ID and version you read. Knowledge rejects stale versions, changes to the page's schema or type, and values that don't fit the current schema definition.
 
-You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. To stop writes to existing pages when a property's meaning changes but its shape doesn't, change the schema's `revision`. Knowledge also refuses to change existing pages when the schema's `strict` setting changes or its definition is removed.
+You can edit a schema that pages already use. For example, after you add an optional property, existing pages stay valid and you can edit, move and restore them. A page whose values don't fit the new definition stays readable, but Knowledge refuses to change it until you replace its `properties` with values that fit. When a change such as a new required property leaves the `revision` as it was, Knowledge logs one warning that names the change.
 
-This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: you can only add types and optional properties, with or without a `revision`. See [change a declared schema](/docs/knowledge/importers#change-a-declared-schema).
+To change a schema without affecting existing pages, give it a new `revision`. New pages use the new definition. Existing pages stay on their earlier revision, and you can still edit, move and restore them while their values fit a definition stored for it. Code that reads `properties` must accept both shapes. Set a new `revision` too when a property's meaning changes but its shape doesn't, such as dollars to cents, because Knowledge can't detect that.
+
+Knowledge refuses to change existing pages when the schema's `strict` setting changes under the same revision, when the schema is removed, or when the database has no stored definition for their revision.
+
+This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: under the same `revision`, you can only add types and optional properties. See [change a declared schema](/docs/knowledge/importers#change-a-declared-schema).
 
 Each page keeps the definition it was first saved with. Later edits under the same revision are checked against the current definition. Knowledge stores each definition in the database the first time a page is saved with it, and never changes or replaces a stored one. New databases have storage for them. To add it to a database created by an earlier version, run this once:
 

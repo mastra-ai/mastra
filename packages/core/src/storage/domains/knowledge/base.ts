@@ -26,7 +26,12 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
-import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import {
+  checkKnowledgeSchemas,
+  KnowledgeSequenceSchemaInvalidError,
+  knowledgeSchemaFingerprint,
+  planKnowledgeImporterSchemas,
+} from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
 import type {
   KnowledgeSequenceItemRemoveInput,
@@ -363,6 +368,9 @@ export function createKnowledgeUlid(now = Date.now()): string {
   return `${encodeCrockford(BigInt(now), 10)}${encodeCrockford(lastUlidRandom, 16)}`;
 }
 
+/** Rolls a schema plan back, so the definitions it replaces can be kept first. */
+class ReplacedDefinitions extends Error {}
+
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
   verifyKnowledgeLimits?(): Promise<void>;
   get knowledgeLimits(): KnowledgeLimits | undefined {
@@ -622,8 +630,10 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   /**
    * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
    * without that importer still resolves them. A new name or a safe change (new types, labels,
-   * descriptions, new optional properties) is saved without reading saved records; any other change
-   * refuses the whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved
+   * descriptions, new optional properties) is saved without reading saved records. A new `revision`
+   * can change anything: the definition it replaces is kept with {@link saveSchemaDefinition} first,
+   * and the save is refused on a database without storage for it. Any other change refuses the whole
+   * save with `KnowledgeSequenceSchemaInvalidError`, leaving the saved schemas as they are. Saved
    * schemas, types and optional properties the importer no longer declares stay. Refuses with
    * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
    *
@@ -642,22 +652,52 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     const declared = checkKnowledgeSchemas(input.propertySchemas);
     let saved: string[] = [];
-    await sequences.saveImporterSchemas({
-      importer: input.importer,
-      plan: stored => {
-        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
-        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
-        return write;
-      },
-    });
-    return { saved };
+    const kept = new Set<string>();
+    for (;;) {
+      const replaced = new Map<string, Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]>();
+      try {
+        await sequences.saveImporterSchemas({
+          importer: input.importer,
+          plan: stored => {
+            const write = planKnowledgeImporterSchemas({
+              importer: input.importer,
+              stored,
+              declared,
+              replaces: (local, definition) => {
+                const name = `${input.importer}/${local}`;
+                const fingerprint = knowledgeSchemaFingerprint(definition);
+                const key = `${name}\0${fingerprint}`;
+                if (!kept.has(key)) replaced.set(key, { name, fingerprint, definition });
+              },
+            });
+            if (replaced.size) throw new ReplacedDefinitions();
+            saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+            return write;
+          },
+        });
+        return { saved };
+      } catch (error) {
+        if (!(error instanceof ReplacedDefinitions)) throw error;
+      }
+      // Kept before the schemas change, then planned again: another run may have saved in between.
+      for (const [key, definition] of replaced) {
+        if (!(await this.saveSchemaDefinition?.(definition))) {
+          throw new KnowledgeSequenceSchemaInvalidError(
+            `propertySchemas.${definition.name}`,
+            'can only change its revision in a database that stores schema definitions; run createSchemaDefinitionStorage() on the Knowledge store once.',
+          );
+        }
+        kept.add(key);
+      }
+    }
   }
 
   /**
    * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
    * still leads to the definition it was first saved with after the schema changes. Later edits under
-   * the same revision are checked against the current definition. A definition already saved under the same name and fingerprint stays as it is. Returns false, saving nothing, on a
-   * database without storage for definitions ({@link createSchemaDefinitionStorage}).
+   * the same revision are checked against the current definition. A definition already saved under the
+   * same name and fingerprint stays as it is. Returns false, saving nothing, on a database without
+   * storage for definitions ({@link createSchemaDefinitionStorage}).
    *
    * @experimental
    */
@@ -673,6 +713,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
+
+  /**
+   * Every definition saved under a name, in no particular order: one revision can have several. Empty
+   * on a database without storage for definitions.
+   *
+   * @experimental
+   */
+  listSchemaDefinitions?(input: {
+    name: string;
+  }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]>;
 
   /**
    * Adds storage for schema definitions to an existing database. A new database gets it from `init`,

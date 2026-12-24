@@ -238,6 +238,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#definitions.get(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
+
   override async createSchemaDefinitionStorage(): Promise<void> {
     await this.#transaction(tx => tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL));
   }
