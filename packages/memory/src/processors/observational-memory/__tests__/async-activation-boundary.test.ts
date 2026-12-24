@@ -146,6 +146,47 @@ describe('messages saved next to the last message of an activated chunk', () => 
     expect(duringActivation).toEqual([]);
   });
 
+  describe('for a caller that reads the record without the saved position, after a restart', () => {
+    async function restarted(
+      save: () => Promise<unknown>,
+      { threadId, store, storage }: Awaited<ReturnType<typeof setup>>,
+    ) {
+      await save();
+      const memory = new Memory({
+        storage: store,
+        options: { observationalMemory: { model: 'openai/gpt-4o-mini', scope: 'thread' } },
+      });
+      const om = (await memory.omEngine)!;
+      const record = (await om.getRecord(threadId, resourceId))!;
+      const { messages } = await storage.listMessages({ threadId, perPage: false });
+      const reads = vi.spyOn(storage, 'getThreadById');
+      const unobserved = om.getUnobservedMessages(messages, record).map(m => m.id);
+      expect(reads).not.toHaveBeenCalled();
+      return unobserved;
+    }
+
+    it('keeps the last message of an activated chunk observed when the record lists older ids', async () => {
+      const context = await setup();
+      const { threadId, om, save, buffer, activate } = context;
+      await save('old', -1000);
+      await om.observe({ threadId, resourceId, force: true });
+      await save('b', 0);
+      await buffer();
+      await activate();
+
+      expect(await restarted(() => save('late', 1), context)).toEqual(['late']);
+    });
+
+    it('still returns a message saved in the same millisecond as one a synchronous pass observed', async () => {
+      const context = await setup();
+      const { threadId, om, save } = context;
+      await save('b', 0);
+      await om.observe({ threadId, resourceId, force: true });
+
+      expect(await restarted(() => save('late', 0), context)).toEqual(['late']);
+    });
+  });
+
   it('checks status without storage reads while activated messages stay in the context', async () => {
     const { threadId, storage, om, save, buffer, activate } = await setup();
     await save('b', 0);
