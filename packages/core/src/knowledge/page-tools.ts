@@ -46,7 +46,7 @@ import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
-import { moveKnowledgePageAndRelink } from './host-writes';
+import { moveKnowledgePageAndRelink, refuseUnstorableText } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
   knowledgeBodyLinkRefs,
@@ -2425,6 +2425,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (separatorProblem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      refuseUnstorableText(storage, args, ['page', 'into', 'scope', 'parent', 'key', 'name', 'description', 'body']);
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
       const linkBody = async (
@@ -2839,6 +2840,7 @@ function noteTool(host: KnowledgePageToolHost) {
       const args = input as NoteInput;
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      refuseUnstorableText(storage, args, ['page', 'note', 'scope', 'text']);
       const stamps = async (action: string, home?: KnowledgePage) => {
         if (!args.scope?.length) {
           if (home) return [home.id];

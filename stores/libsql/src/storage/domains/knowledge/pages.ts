@@ -2596,12 +2596,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return { note, page };
   }
 
-  restampNote(input: {
+  async restampNote(input: {
     id: string;
     expectedVersion: number;
     stampScopeIds: string[];
     provenance: KnowledgeProvenance;
   }): Promise<KnowledgeNote> {
+    refuseNulText(input, ['provenance']);
     return this.#transaction(async tx => {
       const { note, page } = await this.#noteWithPage(tx, input.id);
       if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);

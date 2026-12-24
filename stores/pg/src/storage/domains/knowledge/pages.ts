@@ -1897,6 +1897,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   async restoreDeletedPage(
     input: Parameters<NonNullable<KnowledgeStorage['restoreDeletedPage']>>[0],
   ): Promise<KnowledgePage> {
+    refuseNulText(input, ['provenance']);
     const { KnowledgePageRestoreError, KnowledgeSequenceItemInvalidError } = await import('@mastra/core/storage');
     return this.#tx(async tx => {
       await this.#structuralFence(tx);
@@ -3001,6 +3002,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     stampScopeIds: string[];
     provenance: KnowledgeProvenance;
   }): Promise<KnowledgeNote> {
+    refuseNulText(input, ['provenance']);
     if (input.stampScopeIds.length === 0)
       throw new KnowledgeToolInputError(
         'KNOWLEDGE_NOTE_STAMP_REQUIRED',

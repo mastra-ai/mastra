@@ -264,7 +264,11 @@ function unchanged(fields: { name: string; description?: string; body?: string }
 }
 
 /** Refuses text the store can't save before the write creates a scope or parent page for it. */
-function refuseUnstorableText<T extends object>(storage: KnowledgeStorage, input: T, fields: (keyof T & string)[]) {
+export function refuseUnstorableText<T extends object>(
+  storage: KnowledgeStorage,
+  input: T,
+  fields: (keyof T & string)[],
+) {
   if (!storage.getCapabilities().cannotSaveNulText) return;
   const problem = knowledgeNulTextProblem(input, fields);
   if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
