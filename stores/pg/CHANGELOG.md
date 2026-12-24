@@ -1,5 +1,25 @@
 # @mastra/pg
 
+## 1.42.0-alpha.14
+
+### Patch Changes
+
+- Fixed Knowledge property search failing when a page's properties hold a NUL character (PostgreSQL) or half of a surrogate pair (PostgreSQL and MySQL). One such page made filtered searches and listings that reached it fail. On PostgreSQL, saving pages under it in a batch failed too. ([#34459](https://github.com/mastra-ai/mastra/pull/34459))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+
+## 1.42.0-alpha.13
+
+### Patch Changes
+
+- Fixed `getWorkflowRunById` and `listWorkflowRuns` dropping a field from a tool call in a saved run. This happened when the tool call had its own `__argsKeys` field with the same shape as the key order that the adapter saves, such as `{ keys: null }`. The saved data was not changed, so existing runs now load in full. ([#34422](https://github.com/mastra-ai/mastra/pull/34422))
+
+- Fixed opening a Knowledge that is already set up waiting for, or failing on, unrelated writes and long reads. Setup locked its tables even when it had nothing to add, so `init()` could fail with `PgKnowledgeSetupLockTimeoutError` on a busy database. Setup now checks which columns, indexes and constraints exist and runs only the statements it needs. A database that is missing something still waits for the lock. ([#34477](https://github.com/mastra-ai/mastra/pull/34477))
+
+- Fixed slow oldest-first reads of Knowledge activity on PostgreSQL. `listPageActivity` with `order: 'asc'` could read every page in a scope, and every note, to return a few events. In a Knowledge with tens of thousands of pages one call could take seconds or minutes. It now reads the feed in order and stops at the limit. The events returned and who can see them are unchanged, and there is no migration. ([#34456](https://github.com/mastra-ai/mastra/pull/34456))
+- Updated dependencies [[`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225), [`21bc8fb`](https://github.com/mastra-ai/mastra/commit/21bc8fb3dcf11ff5c8d06990cad08f9ed4fbd45e), [`f3ec86c`](https://github.com/mastra-ai/mastra/commit/f3ec86ca8183704e44e2e25b8e8c19a942a6eb7c), [`bf34c71`](https://github.com/mastra-ai/mastra/commit/bf34c718777118786b5e986248c79f62d002d183), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`8bd3046`](https://github.com/mastra-ai/mastra/commit/8bd3046aa893ef801dbe00097c1021ba551f9ec6), [`b006b9a`](https://github.com/mastra-ai/mastra/commit/b006b9a7ed0a2cee14c387f14bbec1e0d01b2e4a)]:
+  - @mastra/core@1.92.0-alpha.16
+
 ## 1.42.0-alpha.12
 
 ### Patch Changes

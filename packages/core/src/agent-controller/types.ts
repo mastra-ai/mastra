@@ -1024,6 +1024,8 @@ export type AgentControllerEvent =
       error: Error;
       /** Provider finish reason when a response ended without normal completion. */
       finishReason?: string;
+      /** The processor that stopped the run, when `finishReason` is `'tripwire'`. */
+      processorId?: string;
       errorType?: string;
       retryable?: boolean;
       retryDelay?: number;

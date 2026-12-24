@@ -350,8 +350,13 @@ export class ReadFilter {
 
   /** True when a scope page aliased `scope` is readable. Matching is binary and case-sensitive. */
   readable(scope: string): string {
+    return this.readableId(`${scope}."id"`);
+  }
+
+  /** The same check for a column that holds a scope page's id. */
+  readableId(column: string): string {
     if (this.#all) return 'TRUE';
-    return `${scope}."id" IN (${this.readableIds()})`;
+    return `${column} IN (${this.readableIds()})`;
   }
 
   /**
@@ -480,12 +485,27 @@ function parseJson<T>(value: unknown): T {
   return (typeof value === 'string' ? JSON.parse(value) : value) as T;
 }
 
+/**
+ * Property text can hold a NUL character or half of a surrogate pair, which jsonb refuses. Both sides of
+ * a comparison write those escapes as U+0001 and the code. U+0001 itself becomes U+0001 and `0001`, so
+ * different texts stay different. An escape follows an even number of backslashes: after an odd one,
+ * `u0000` is ordinary text.
+ */
+function comparableJson(value: unknown): string {
+  return JSON.stringify(value).replace(/(?<!\\)((?:\\\\)*)\\u(000[01]|d[89a-f][0-9a-f]{2})/g, '$1\\u0001$2');
+}
+
+/** {@link comparableJson} for JSON text the database holds, as jsonb. */
+function comparableJsonb(text: string): string {
+  return `(CASE WHEN strpos(${text}, '\\u') > 0 THEN regexp_replace(${text}, '(?<!\\\\)((?:\\\\\\\\)*)\\\\u(000[01]|d[89a-f][0-9a-f]{2})', '\\1\\\\u0001\\2', 'g') ELSE ${text} END)::jsonb`;
+}
+
 function pageMatches(
   alias: 'p' | 'np',
   params: Params,
   properties: NonNullable<SearchKnowledgePagesInput['properties']>,
 ) {
-  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(properties))}::jsonb) f WHERE (${alias}."pageRecord"::jsonb -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
+  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(comparableJson(properties))}::jsonb) f WHERE (${comparableJsonb(`${alias}."pageRecord"`)} -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -2402,7 +2422,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const placedSql = placements.length
         ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[], $${placedAt + 2}::boolean[]) AS v("id", "from", strict)
              JOIN ${this.#pages} p ON p."id" = v."id"
-             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND (to_jsonb(dest)->>'pageRecord')::jsonb->>'requireStrictPages' = 'true')
+             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND ${comparableJsonb(`(to_jsonb(dest)->>'pageRecord')`)}->>'requireStrictPages' = 'true')
              ${sequences ? `OR EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")` : ''}
              LIMIT 1`
         : null;
@@ -3188,12 +3208,38 @@ export class PgKnowledgePages implements KnowledgePageStore {
       .map(rank => rank.hit);
   }
 
-  #activityQuery(read: KnowledgeReadScope, ascending: boolean) {
+  #activityQuery(read: KnowledgeReadScope, ascending: boolean, scopeId?: string) {
     const params = new Params();
     const filter = new ReadFilter(read, params, this.#pages);
-    const where = [filter.readable('s'), `(a."noteId" IS NULL OR ${this.#noteVisible(filter, 'a."noteId"')})`];
-    const join = `${this.#activity} a JOIN ${this.#pages} p ON p."id" = a."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
-    if (ascending) where.push(`a."xact" < pg_snapshot_xmin(pg_current_snapshot())`);
+    const scoped = scopeId === undefined ? undefined : params.add(scopeId);
+    const noteVisible = this.#noteVisible(filter, 'a."noteId"');
+    let join: string;
+    let where: string[];
+    if (ascending) {
+      // Oldest first is a poll that wants a few events after a position. Each check is a scalar
+      // subquery, which PostgreSQL cannot turn into a join: it walks the feed index in order and stops
+      // at the limit. As joins, one low estimate of a scope's size makes it start from every page in
+      // the scope and work out who can see every note, for one page of events.
+      join = `${this.#activity} a`;
+      const checks = [
+        filter.all
+          ? `EXISTS (SELECT 1 FROM ${this.#pages} s WHERE s."id" = p."scopeId")`
+          : filter.readableId('p."scopeId"'),
+        ...(scoped ? [`p."scopeId" = ${scoped}`] : []),
+      ];
+      where = [
+        `(SELECT ${checks.join(' AND ')} FROM ${this.#pages} p WHERE p."id" = a."pageId")`,
+        `(a."noteId" IS NULL OR (SELECT ${noteVisible}))`,
+        `a."xact" < pg_snapshot_xmin(pg_current_snapshot())`,
+      ];
+    } else {
+      join = `${this.#activity} a JOIN ${this.#pages} p ON p."id" = a."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
+      where = [
+        filter.readable('s'),
+        `(a."noteId" IS NULL OR ${noteVisible})`,
+        ...(scoped ? [`s."id" = ${scoped}`] : []),
+      ];
+    }
     const incarnation = `(SELECT "activityIncarnation" FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.state)} WHERE "id" = 'knowledge')`;
     return { params, where, join, incarnation };
   }
@@ -3227,11 +3273,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const ascending = input.order === 'asc';
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const { params, where, join, incarnation } = this.#activityQuery(input.read, ascending);
-    if (input.scopeId) where.push(`s."id" = ${params.add(input.scopeId)}`);
+    const { params, where, join, incarnation } = this.#activityQuery(input.read, ascending, input.scopeId || undefined);
     if (input.pageId) where.push(`a."pageId" = ${params.add(input.pageId)}`);
-    if (input.since) where.push(`a."createdAt" >= ${params.add(iso(input.since))}::timestamptz`);
-    if (input.until) where.push(`a."createdAt" < ${params.add(iso(input.until))}::timestamptz`);
+    // Oldest first walks the feed index and stops at the limit. The added interval keeps PostgreSQL off
+    // the date index, where it would check who can see every event in the range before the first sort.
+    const createdAt = ascending ? `(a."createdAt" + interval '0')` : `a."createdAt"`;
+    if (input.since) where.push(`${createdAt} >= ${params.add(iso(input.since))}::timestamptz`);
+    if (input.until) where.push(`${createdAt} < ${params.add(iso(input.until))}::timestamptz`);
     const toEvent = (row: Row): KnowledgePageActivityEvent => ({
       id: String(row.id),
       action: String(row.action) as KnowledgePageActivityAction,

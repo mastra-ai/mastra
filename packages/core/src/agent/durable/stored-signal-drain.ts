@@ -6,6 +6,7 @@ import type { RunFence } from '../../storage/run-fencing';
 import type { WorkflowRunState } from '../../workflows/types';
 import type { MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
+import { readQueuedTurn } from '../queued-turn';
 import type { CreatedAgentSignal } from '../signals';
 import { pendingSignalsStoreOf, storedRowsToSignals } from '../stored-signals';
 import type { ThreadSignalsStore } from '../stored-signals';
@@ -225,7 +226,9 @@ export async function claimStoredSignals({
     consumedIds: [...consumed],
     fence,
   });
-  const signals = storedRowsToSignals(rows, (id, error) =>
+  // A queued message is the input of its own turn. Left unconsumed, it returns to pending when this run closes.
+  const joining = rows.filter(row => !readQueuedTurn(row));
+  const signals = storedRowsToSignals(joining, (id, error) =>
     logger?.warn?.('Skipped a stored agent signal this version cannot read', { runId, signalId: id, error }),
   );
   const ids = new Set(consumed);

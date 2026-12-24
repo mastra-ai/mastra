@@ -144,7 +144,10 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message to a turn parked on an appr
         { cmd: how === 'sent' ? 'signal' : 'queue', text: 'direct: SIGNAL_T hello' },
         how === 'sent' ? 'signal' : 'queued',
       );
-      expect(sent).toMatchObject({ accepted: { action: 'deliver', runId } });
+      expect(sent).toMatchObject({ accepted: { action: 'deliver' } });
+      // A queued message has a turn of its own, and its sender is told that turn's run.
+      if (how === 'sent') expect(sent.accepted.runId).toBe(runId);
+      else expect(sent.accepted.runId).not.toBe(runId);
       expect(await d.pendingSignals()).toHaveLength(1);
       expect(d.events('model-open').map(call => call.who)).toEqual(['A-ask']);
 

@@ -101,7 +101,20 @@ type SchemaApiRoute = ApiRouteBase & {
 
 export type ApiRoute = HonoApiRoute | SchemaApiRoute;
 
-export type Middleware = MiddlewareHandler | { path: string; handler: MiddlewareHandler };
+export type Middleware =
+  | MiddlewareHandler
+  | {
+      path: string;
+      handler: MiddlewareHandler;
+      /**
+       * Also run this middleware on matching routes declared public with
+       * `requiresAuth: false`, both custom and built-in. The built-in ones
+       * include the Studio sign-in routes, so a handler that rejects
+       * unauthenticated requests there blocks sign-in.
+       * @default false
+       */
+      runOnPublicRoutes?: boolean;
+    };
 
 export type CorsOptions = Parameters<typeof cors>[0];
 
@@ -449,7 +462,8 @@ export type ServerConfig = {
    * `@mastra/hono`, and adapters built on it such as `@mastra/next` and
    * `@mastra/tanstack-start`. Handlers are skipped for routes declared public
    * with `requiresAuth: false` (see `skipIfFrameworkPublic` in `@mastra/hono`),
-   * so they cannot block endpoints such as the Studio sign-in routes.
+   * so they cannot block endpoints such as the Studio sign-in routes. Set
+   * `runOnPublicRoutes: true` on a middleware entry to run it there too.
    * Non-Hono adapters (Express, Fastify, Koa) cannot run Hono handlers and log
    * a warning when this is set. Register middleware through the framework's
    * own API there instead.

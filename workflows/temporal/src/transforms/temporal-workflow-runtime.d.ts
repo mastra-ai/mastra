@@ -87,6 +87,8 @@ export type StepEntry = {
 export type ChildWorkflowEntry = {
   type: 'childWorkflow';
   workflowType: string;
+  /** The nested workflow's Mastra id, which its step record uses. */
+  id?: string;
 };
 
 export type ParallelEntry = StepEntry | ChildWorkflowEntry;
@@ -107,11 +109,11 @@ export type WorkflowRuntime = ((startArgs?: {
   sleep(durationOrFnId: number | string, options?: TimerOptions): WorkflowRuntime;
   sleepUntil(dateOrFnId: Date | number | string | { fn: string }, options?: TimerOptions): WorkflowRuntime;
   parallel(entries: ParallelEntry[]): WorkflowRuntime;
-  branch(pairs: [string, string][]): WorkflowRuntime;
-  dowhile(stepId: string, condId: string): WorkflowRuntime;
-  dountil(stepId: string, condId: string): WorkflowRuntime;
+  branch(pairs: [string, string | ChildWorkflowEntry][]): WorkflowRuntime;
+  dowhile(target: string | ChildWorkflowEntry, condId: string): WorkflowRuntime;
+  dountil(target: string | ChildWorkflowEntry, condId: string): WorkflowRuntime;
   foreach(
-    stepId: string,
+    target: string | ChildWorkflowEntry,
     opts?: { concurrency?: number | ((ctx: { inputData: unknown; getInitData: () => unknown }) => number) },
   ): WorkflowRuntime;
   commit(): WorkflowRuntime;

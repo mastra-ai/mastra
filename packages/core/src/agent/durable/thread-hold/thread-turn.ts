@@ -5,6 +5,7 @@ import type { Mastra } from '../../../mastra';
 import type { WorkflowsStorage } from '../../../storage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import type { RunFence } from '../../../storage/run-fencing';
+import { readQueuedTurn } from '../../queued-turn';
 import type { CreatedAgentSignal } from '../../signals';
 import { AgentThreadLeaseConflictError, SignalAlreadyAnsweredError } from '../../thread-stream-runtime';
 import { RECOVER_RUN_NOT_ACTIVE_ERROR_ID } from '../constants';
@@ -38,6 +39,8 @@ export interface ThreadTurnOptions extends EnteringRun {
    * `holderIsLive`: its run claim was live when it was read.
    */
   waitForHolder: (holderRunId: string, holderIsLive: boolean) => Promise<string | undefined>;
+  /** Whether a parked holder waits for the user's next message, not for an approval. */
+  waitsForNextMessage: (holderRunId: string) => Promise<boolean>;
   fence: RunFence;
   store: SignalRunAdmissionStore;
   workflowsStore: WorkflowsStorage;
@@ -67,7 +70,13 @@ export class ThreadTurn {
    * when a run it waited for took its wake signal, sent again meanwhile.
    */
   async take(): Promise<void> {
-    const { abortSignal, mastra, agentId, fence } = this.options;
+    const { abortSignal, mastra, agentId, fence, storedInput, store, thread } = this.options;
+    // Every server starts a queued message under the same run id. The store admits a run that has the thread already
+    // without looking at the message, so another server's start would pass for this one.
+    if (storedInput && (await store.getSignalRun({ threadId: thread.threadId })) === fence.runId) {
+      storedInput.gone = true;
+      throw this.#conflictWith(fence.runId, 'input-gone');
+    }
     let result = await this.#tryTake();
     this.holdsThread = result.acquired;
 
@@ -106,12 +115,14 @@ export class ThreadTurn {
 
   async #tryTake(predecessor?: { fence: RunFence; consumedIds: string[] }) {
     const { store, thread, fence, mode, storedInput } = this.options;
+    // Messages with a turn of their own stay queued, so they can still be cancelled while this run has the thread.
+    const holdsWaitingRows = mode === 'resume' || (mode === 'start' && (await this.#hasQueuedTurns()));
 
     const result = await store.tryAdmitSignalRun({
       ...thread,
       fence,
       predecessor,
-      resume: mode === 'resume',
+      resume: holdsWaitingRows,
       inputIds: storedInput && [storedInput.signal.id],
     });
 
@@ -123,9 +134,17 @@ export class ThreadTurn {
     return result;
   }
 
+  /** A failed read, or a message stored right after it, is safe: a run never consumes a row with its own turn. */
+  async #hasQueuedTurns(): Promise<boolean> {
+    const { store, thread } = this.options;
+    const rows = await store.listPendingSignals({ threadId: thread.threadId }).catch(() => []);
+    return rows.some(row => readQueuedTurn(row) !== undefined);
+  }
+
   /** Resolves `true` when this run took the thread over, `false` when it should try again. */
   async #passHolder(holderRunId: string): Promise<boolean> {
     const { mode, workflowsStore, waitForHolder, abortSignal, recoversCrashedHolders } = this.options;
+    const { storedInput, waitsForNextMessage } = this.options;
     if (mode === 'recovery') throw this.#conflictWith(holderRunId, 'held-by-another-run');
 
     // A tool of the holder started this run. The holder waits for its tool, so waiting here would never end.
@@ -151,6 +170,14 @@ export class ThreadTurn {
         break;
 
       case 'parked':
+        // A stored message waits for an approval. The end of the parked run starts its turn.
+        if (storedInput && !(await waitsForNextMessage(holderRunId))) {
+          storedInput.deferred = true;
+          throw this.#conflictWith(holderRunId, 'parked');
+        }
+        tookOver = await this.#takeOver(holder);
+        break;
+
       case 'ended':
       case 'abandoned-before-checkpoint':
         tookOver = await this.#takeOver(holder);
@@ -225,7 +252,7 @@ export class ThreadTurn {
     }
   }
 
-  #conflictWith(holderRunId: string, reason: 'held-by-another-run' | 'nested' | 'input-gone'): Error {
+  #conflictWith(holderRunId: string, reason: 'held-by-another-run' | 'nested' | 'parked' | 'input-gone'): Error {
     const { fence, thread, logger } = this.options;
     logger?.debug?.('Thread admission refused', { threadId: thread.threadId, holder: holderRunId, reason });
     if (reason !== 'held-by-another-run') return new AgentThreadLeaseConflictError(fence.runId, holderRunId);
