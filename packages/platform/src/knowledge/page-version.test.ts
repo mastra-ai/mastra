@@ -16,12 +16,14 @@ const described = (tool: { inputSchema?: any }) =>
   JSON.stringify(tool.inputSchema['~standard'].jsonSchema.input({ target: 'draft-07' }));
 
 /** A hosted instance backed by a real in-memory store, with the setting it sends. */
-async function hosted(setting: { requireExpectedVersion?: unknown }) {
+async function hosted(setting: { requireExpectedVersion?: unknown }, failedLoads = 0) {
   const local = new Knowledge({ storage: new InMemoryStore(), scopes, tools: true });
   const store = await local.getStorage();
   const { page } = await local.upsertPage({ scope: 'team:docs', path: 'guide', name: 'Guide', body: 'first' });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const operation = url.split('/').at(-1)!;
+    if (operation === 'getScopeDeclarations' && failedLoads-- > 0)
+      return Response.json({ detail: 'Try again' }, { status: 503 });
     if (operation === 'getScopeDeclarations')
       return new Response(encodeKnowledgeTransport({ result: scopes, ...setting }));
     const { input } = JSON.parse(String(init.body));
@@ -60,6 +62,17 @@ describe('the version an agent names to edit a page', () => {
     expect(await body()).toBe('first');
     expect(await edit({ expectedVersion: page.version })).not.toMatchObject({ error: true });
     expect(await body()).toBe('edited');
+  });
+
+  it('fails the call when the setting cannot load, instead of editing without the check', async () => {
+    const { edit, body } = await hosted({ requireExpectedVersion: true }, 1);
+    expect(await edit()).toMatchObject({ error: true, message: expect.stringContaining('Try again') });
+    expect(await body()).toBe('first');
+    expect(await edit()).toMatchObject({
+      error: true,
+      message: expect.stringContaining('KNOWLEDGE_EXPECTED_VERSION_REQUIRED'),
+    });
+    expect(await body()).toBe('first');
   });
 
   it('is needed even when the app says it is not', async () => {
