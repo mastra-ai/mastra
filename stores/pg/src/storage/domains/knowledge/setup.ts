@@ -54,3 +54,46 @@ export async function runKnowledgeSetup<T>(
     }
   }
 }
+
+const INDEX = /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "?(\w+)"? ON /;
+const COLUMN = /^ALTER TABLE (?:"[^"]+"\.)?"?(\w+)"? ADD COLUMN IF NOT EXISTS "?(\w+)"? /;
+const CONSTRAINT = /^ALTER TABLE (?:"[^"]+"\.)?"?(\w+)"? DROP CONSTRAINT IF EXISTS "(\w+)"$/;
+
+/**
+ * Leaves out the statements that would change nothing. PostgreSQL locks the table before it looks at
+ * `IF [NOT] EXISTS`, so on a set-up database they would still wait for every open write and read.
+ * Call it under the setup's advisory lock. A statement it doesn't recognize is kept.
+ */
+export async function missingStatements(
+  tx: TxClient,
+  schemaName: string | undefined,
+  statements: string[],
+): Promise<string[]> {
+  const { rows } = await tx.query(
+    `SELECT c.relname AS name, c.relkind = 'r' AS "isTable",
+        ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped) AS columns,
+        ARRAY(SELECT conname::text FROM pg_constraint WHERE conrelid = c.oid) AS constraints
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = COALESCE($1, current_schema()) AND starts_with(c.relname, 'mastra_knowledge_')`,
+    [schemaName ?? null],
+  );
+  const relations = new Set(rows.map(row => row.name as string));
+  const tables = new Map(
+    rows
+      .filter(row => row.isTable)
+      .map(row => [row.name as string, row as { columns: string[]; constraints: string[] }]),
+  );
+  return statements.filter(statement => {
+    const index = INDEX.exec(statement);
+    if (index) return !relations.has(index[1]!);
+    const column = COLUMN.exec(statement);
+    if (column) return !tables.get(column[1]!)?.columns.includes(column[2]!);
+    const constraint = CONSTRAINT.exec(statement);
+    if (constraint) {
+      // A table created by these statements can start with the constraint they then drop.
+      const table = tables.get(constraint[1]!);
+      return !table || table.constraints.includes(constraint[2]!);
+    }
+    return true;
+  });
+}
