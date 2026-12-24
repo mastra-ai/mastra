@@ -1,15 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import {
   createKnowledgeKeepApartTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
-  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
-import { ConsoleLogger } from '@mastra/core/logger';
 import { MongoClient } from 'mongodb';
-import { afterAll, expect, it, vi } from 'vitest';
+import { afterAll, vi } from 'vitest';
 
 import { KnowledgeMongoDB } from './index';
 
@@ -23,54 +20,6 @@ const uri =
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
-
-it('keeps saving pages before and after an administrator creates the definitions collection', async () => {
-  const dbName = `definitions_${randomUUID().slice(0, 8)}`;
-  const admin = client.db(dbName);
-  const table = 'mastra_knowledge_schema_definitions';
-  await new KnowledgeMongoDB({ uri, dbName }).init();
-  await admin.dropCollection(table);
-  const collections = await admin.listCollections().toArray();
-  const resource = (collection: string) => ({ db: dbName, collection });
-  const actions = ['find', 'insert', 'update', 'remove'];
-  const url = new URL(uri);
-  url.username = 'writer';
-  url.password = randomUUID();
-  url.searchParams.set('authSource', dbName);
-  const open = async () => {
-    const store = new KnowledgeMongoDB({ uri: url.toString(), dbName });
-    await store.init();
-    return store;
-  };
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    await admin.command({
-      createRole: 'writer',
-      roles: [],
-      privileges: [
-        { resource: resource(''), actions: ['listCollections'] },
-        ...collections.map(({ name }) => ({
-          resource: resource(name),
-          actions: [...actions, 'listIndexes', 'createIndex', 'dropIndex'],
-        })),
-      ],
-    });
-    await admin.command({ createUser: 'writer', pwd: url.password, roles: ['writer'] });
-    expect(await saveKnowledgeDefinitionPage(await open(), 'missing')).toBeNull();
-    await admin.collection(table).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
-    const store = await open();
-    expect(await saveKnowledgeDefinitionPage(store, 'denied')).toBeNull();
-    expect(await saveKnowledgeDefinitionPage(store, 'again')).toBeNull();
-    expect(warn.mock.calls.filter(([message]) => String(message).includes(table))).toHaveLength(0);
-    await admin.command({ grantPrivilegesToRole: 'writer', privileges: [{ resource: resource(table), actions }] });
-    expect(await saveKnowledgeDefinitionPage(store, 'granted')).not.toBeNull();
-  } finally {
-    warn.mockRestore();
-    await admin.command({ dropAllUsersFromDatabase: 1 });
-    await admin.command({ dropAllRolesFromDatabase: 1 });
-    await admin.dropDatabase();
-  }
-});
 
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),

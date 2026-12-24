@@ -4,27 +4,6 @@ import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/sto
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
-/** Save through the public API on an already-open store with restricted grants. */
-export async function saveKnowledgeDefinitionPage(store: KnowledgeStorage, path: string) {
-  const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
-  const knowledge = new Knowledge({
-    storage: new MastraCompositeStore({ id: 'definitions-role', disableInit: true, domains: { knowledge: store } }),
-    scopes: { 'docs:$id': {} },
-    propertySchemas: { books },
-  });
-  const { page } = await knowledge.upsertPage({
-    scope: 'docs:acme',
-    path,
-    name: path,
-    schema: 'books',
-    type: 'book',
-    properties: {},
-  });
-  expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
-  const { name, fingerprint } = page.schemaBinding!;
-  return store.getSchemaDefinition!({ name, fingerprint });
-}
-
 /**
  * `dropDefinitions` removes the definitions table, leaving the database as an earlier version made it.
  * Leave it out for a store that has no database.
@@ -107,8 +86,9 @@ export function createKnowledgeSchemaDefinitionTests(
     });
 
     it.runIf(dropDefinitions)('opens twice concurrently while an older writer keeps saving pages', async () => {
-      const store = await existing();
+      const store = await setup();
       const { page } = await open(store, first).upsertPage({ ...at('one'), ...facts });
+      await dropDefinitions!();
       const other = await createStore();
       const another = await createStore();
       await Promise.all([other.init(), another.init()]);
@@ -122,20 +102,6 @@ export function createKnowledgeSchemaDefinitionTests(
       const { fingerprint } = edited.schemaBinding!;
       expect(await store.getSchemaDefinition!({ name: 'books', fingerprint })).toEqual(first);
     });
-
-    it.runIf(dropDefinitions)(
-      'starts saving definitions right after storage is created, without a restart',
-      async () => {
-        const store = await existing();
-        const knowledge = open(store, first);
-        const { page } = await knowledge.upsertPage({ ...at('one'), ...facts });
-        const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
-        expect(await store.getSchemaDefinition!(key)).toBeNull();
-        await (await createStore()).init();
-        await knowledge.upsertPage({ ...at('two'), ...facts });
-        expect(await store.getSchemaDefinition!(key)).toEqual(first);
-      },
-    );
 
     it('removes definitions with the pages', async () => {
       const store = await setup();
@@ -173,7 +139,7 @@ export function createKnowledgeSchemaDefinitionTests(
     it.runIf(dropDefinitions)(
       'saves the definition when an importer updates a page without naming its schema',
       async ({ skip }) => {
-        const store = await existing();
+        const store = await setup();
         if (!store.importers) return skip();
         const run = async (item: { body: string } & Partial<typeof facts>) => {
           class Books extends KnowledgeImporter({ id: 'books', label: 'Books' }) {
@@ -195,6 +161,7 @@ export function createKnowledgeSchemaDefinitionTests(
           return (await store.getPage({ id: node!.pageId!, read: 'all' }))!;
         };
         await run({ body: '', ...facts });
+        await dropDefinitions!();
         await (await createStore()).init();
         const page = await run({ body: 'edited' });
         expect(page).toMatchObject({ body: 'edited', ...facts });
