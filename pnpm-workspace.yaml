@@ -388,7 +388,8 @@ overrides:
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   # Vanta 2026-12-07: raised to 4.13.23 (Aikido hono 4.13.18 advisories).
   # 2026-12-15: raised to 4.13.27 (router middleware-bypass fixes).
-  hono@<4.13.27: 4.13.27
+  # 2026-12-24: raised to 4.13.28 (validator, HEAD body and JSX stream fixes).
+  hono@<4.13.28: 4.13.28
   # The Lance adapter supplies vectors; its optional embedding providers are unused here.
   '@lancedb/lancedb>@huggingface/transformers': '-'
   '@lancedb/lancedb>openai': '-'
