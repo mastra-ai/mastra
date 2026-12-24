@@ -235,6 +235,25 @@ describe('KnowledgePG storage isolation', () => {
     }
   });
 
+  it('exports the schema definitions table on its own, because only new databases get it at startup', async () => {
+    const schemaName = `knowledge_definitions_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      expect(ddl).not.toContain('mastra_knowledge_schema_definitions');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
+      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(false);
+      for (let run = 0; run < 2; run++)
+        await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
+      expect(await knowledge.saveSchemaDefinition!(saved)).toBe(true);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('provisions sequence tables and indexes from exported DDL with init disabled', async () => {
     const schemaName = 'knowledge_sequence_export_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
