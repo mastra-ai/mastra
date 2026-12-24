@@ -491,17 +491,18 @@ function parseJson<T>(value: unknown): T {
 }
 
 /**
- * Property text can hold a NUL character or half of a surrogate pair, which jsonb refuses. Both sides
- * of a comparison swap those escapes for a private-use character and the code, so each stays distinct.
- * An escape follows an even number of backslashes: after an odd one, `u0000` is ordinary text.
+ * Property text can hold a NUL character or half of a surrogate pair, which jsonb refuses. Both sides of
+ * a comparison write those escapes as U+0001 and the code. U+0001 itself becomes U+0001 and `0001`, so
+ * different texts stay different. An escape follows an even number of backslashes: after an odd one,
+ * `u0000` is ordinary text.
  */
-export function comparableJson(value: unknown): string {
-  return JSON.stringify(value).replace(/(?<!\\)((?:\\\\)*)\\u(0000|d[89a-f][0-9a-f]{2})/g, '$1\\uf8ff$2');
+function comparableJson(value: unknown): string {
+  return JSON.stringify(value).replace(/(?<!\\)((?:\\\\)*)\\u(000[01]|d[89a-f][0-9a-f]{2})/g, '$1\\u0001$2');
 }
 
 /** {@link comparableJson} for JSON text the database holds, as jsonb. */
 function comparableJsonb(text: string): string {
-  return `(CASE WHEN strpos(${text}, '\\u') > 0 THEN regexp_replace(${text}, '(?<!\\\\)((?:\\\\\\\\)*)\\\\u(0000|d[89a-f][0-9a-f]{2})', '\\1\\\\uf8ff\\2', 'g') ELSE ${text} END)::jsonb`;
+  return `(CASE WHEN strpos(${text}, '\\u') > 0 THEN regexp_replace(${text}, '(?<!\\\\)((?:\\\\\\\\)*)\\\\u(000[01]|d[89a-f][0-9a-f]{2})', '\\1\\\\u0001\\2', 'g') ELSE ${text} END)::jsonb`;
 }
 
 function pageMatches(
