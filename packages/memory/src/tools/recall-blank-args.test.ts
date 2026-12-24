@@ -42,7 +42,7 @@ async function setup() {
 }
 
 describe('recall absent optional arguments', () => {
-  it.each([' ', '\t\n'])('treats a blank cursor %j as absent', async cursor => {
+  it.each([null, '', ' ', '\t\n'])('treats a blank cursor %j as absent', async cursor => {
     const recall = await setup();
     expect(await recall({ mode: 'messages', cursor })).toEqual(await recall({ mode: 'messages' }));
   });
@@ -65,9 +65,11 @@ describe('recall absent optional arguments', () => {
       }),
     ).toEqual(await recall({}));
   });
-  it('ignores blank thread and filter fields', async () => {
+  it.each([null, '', ' '])('ignores absent thread and filter fields %j', async value => {
     const recall = await setup();
-    expect(await recall({ threadId: ' ', toolName: '\t', before: ' ', after: '\n' })).toEqual(await recall({}));
+    expect(
+      await recall({ threadId: value, toolName: value, before: value, after: value, query: value, groupId: value }),
+    ).toEqual(await recall({}));
   });
   it('preserves an explicit first-part read and zero offset', async () => {
     const recall = await setup();
