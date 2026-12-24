@@ -991,6 +991,8 @@ export type {
   KnowledgeTreePage,
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
+export { defineKnowledge } from './define-knowledge';
+export type { DefineKnowledgeInput, KnowledgeDefinition, KnowledgeShape } from './define-knowledge';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
 export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
