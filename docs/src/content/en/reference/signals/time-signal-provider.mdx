@@ -55,7 +55,24 @@ America/New_York: 7:00 PM EST
 
 With `interval: 'day'` every line shows a date, such as `UTC: Wednesday, November 25, 2026 (UTC)`. When the zones' intervals turn at different moments, for example hourly in `UTC` and `Asia/Kolkata`, the provider adds a delta whenever any zone moves on.
 
-One provider instance can be listed on several agents and serves every thread.
+One provider instance can be listed on several agents and serves every thread. The exception is a provider with `timeOrigin`, which belongs to one run.
+
+## Elapsed time per run
+
+For a new elapsed clock on a shared thread, create a new provider and agent for each run. Use the same start time for `timeOrigin` and `format`. Keep that agent for all steps in the run.
+
+```typescript
+function agentForRun() {
+  const startedAt = Date.now()
+  const clock = new TimeSignalProvider({
+    timeOrigin: startedAt,
+    interval: 5 * 60_000,
+    align: false,
+    format: date => `${Math.floor((date.getTime() - startedAt) / 60_000)} minutes elapsed`,
+  })
+  return new Agent({ id: 'assistant', name: 'assistant', instructions: '...', model, memory, signals: [clock] })
+}
+```
 
 ## Zones from user messages
 
@@ -145,7 +162,7 @@ Set the zone in one place. When `attributes` has a value, the provider ignores `
       type: 'number',
       isOptional: true,
       description:
-        'For elapsed time, pass the same start time in Unix milliseconds that your format function subtracts from the current time. Changing it adds a fresh snapshot on the next step, even within the same interval. It does not change the date passed to format.',
+        "Set this when `format` shows time since a start point, such as minutes since the run began, and runs share a thread. Pass the same start time, in Unix milliseconds, that `format` subtracts from the date. The value is fixed for the provider, so create a provider and agent for each run. When the start time differs from the last time signal's, the next step adds a fresh snapshot, even within the same interval. Leave it out when `format` shows clock time.",
     },
     {
       name: 'messageTimeZones',
@@ -187,7 +204,7 @@ Set the zone in one place. When `attributes` has a value, the provider ignores `
 | `mode` | `snapshot` first, then `delta` |
 | `contents` | One line per zone: `<timeZone>: <time>` |
 | `attributes` | `changed: 'time' \| 'date'` on a delta |
-| `value` | `{ iso, timeZones, interval }`: the time read, as ISO 8601 |
+| `value` | `{ iso, timeZones, interval }`, plus `timeOrigin` when set. `iso` is the time read in ISO 8601 format. |
 | `delta` | `{ changed }` on a delta. When `changed` is `date`, it also has `rolledOver`: the zones whose date rolled over |
 
 ## Methods

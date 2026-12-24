@@ -214,6 +214,9 @@ class TimeStateProcessor {
   constructor(options: Omit<TimeSignalProviderOptions, 'timeZone' | 'timeZones'>, timeZones: readonly string[]) {
     this.#messageZoneLimit = resolveMessageZoneLimit(options.messageTimeZones);
     this.#configured = new Set(timeZones.map(resolveTimeZone));
+    if (options.timeOrigin !== undefined && !Number.isFinite(options.timeOrigin)) {
+      throw new Error('TimeSignalProvider: timeOrigin must be a finite number of milliseconds.');
+    }
     this.#timeOrigin = options.timeOrigin;
     this.#align = options.align ?? true;
     this.#intervalMs = resolveInterval(options.interval, this.#align);
