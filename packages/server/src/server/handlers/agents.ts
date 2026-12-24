@@ -1736,7 +1736,8 @@ async function listAgentsLight({
 }): Promise<Record<string, AgentLightEntry>> {
   const logger = mastra.getLogger();
   const editor = mastra.getEditor?.();
-  const entries: Record<string, AgentLightEntry> = {};
+  // No prototype, so an agent whose id is `__proto__` stays in the list.
+  const entries: Record<string, AgentLightEntry> = Object.create(null);
 
   // Code agents, with the same stored overrides the full list applies, reduced to the list fields.
   const codeAgents = Object.fromEntries(
@@ -1872,7 +1873,7 @@ export const LIST_AGENTS_ROUTE = createRoute({
         }),
       );
 
-      const serializedAgents: Record<string, SerializedAgentWithId> = {};
+      const serializedAgents: Record<string, SerializedAgentWithId> = Object.create(null);
       for (let i = 0; i < serializedCodeAgentsMap.length; i++) {
         const settled = serializedCodeAgentsMap[i]!;
         if (settled.status === 'fulfilled') {

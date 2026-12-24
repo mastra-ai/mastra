@@ -166,7 +166,8 @@ export const LIST_TOOLS_ROUTE = createRoute({
       // `tool.id`, preferring the registeredTools (bundler) key, so each tool appears once.
       const registered = registeredTools && Object.keys(registeredTools).length > 0 ? registeredTools : {};
 
-      const allTools: Record<string, any> = {};
+      // No prototype, so a tool registered as `__proto__` stays in the list.
+      const allTools: Record<string, any> = Object.create(null);
       const seenToolIds = new Map<string, string>();
 
       // registeredTools first so their key wins for a given tool.id.
@@ -187,7 +188,7 @@ export const LIST_TOOLS_ROUTE = createRoute({
       const serializedTools = Object.entries(allTools).reduce<Record<string, any>>((acc, [id, _tool]) => {
         acc[id] = serializeTool(_tool);
         return acc;
-      }, {});
+      }, Object.create(null));
 
       // Filter tools by FGA if configured
       const fgaProvider = getHandlerFGAProvider(mastra, requestContext);
