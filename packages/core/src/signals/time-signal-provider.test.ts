@@ -359,6 +359,10 @@ describe('TimeSignalProvider', () => {
     });
   });
 
+  it.each([NaN, Infinity, -Infinity])('rejects a non-finite time origin (%s)', timeOrigin => {
+    expect(() => new TimeSignalProvider({ timeOrigin, align: false })).toThrow(/timeOrigin/);
+  });
+
   it('rejects intervals and time zones it cannot honour', () => {
     expect(() => new TimeSignalProvider({ interval: 0 })).toThrow(/interval/);
     expect(() => new TimeSignalProvider({ interval: 90_000 })).toThrow(/whole minutes/);
