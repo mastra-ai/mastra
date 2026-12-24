@@ -74,6 +74,13 @@ async function runImport(database: string, items: { sourceId: string; body: stri
   return { outcome, counts, pages };
 }
 
+it.each(['clear', 'reset'])('can %s before setup adds the page fills table', async action => {
+  await openExisting();
+  const knowledge = new LibSQLStore({ id: 'reset', url }).stores.knowledge!;
+  if (action === 'clear') await knowledge.importers!.dangerouslyClearAll();
+  else await knowledge.dangerouslyReset();
+});
+
 it('gives a new database the table with its importer tables', async () => {
   await open();
   expect((await layout()).map(row => row.name)).toContain(TABLE);

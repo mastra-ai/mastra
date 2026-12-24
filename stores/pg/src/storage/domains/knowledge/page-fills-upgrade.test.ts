@@ -84,6 +84,13 @@ async function runImport(schema: string, items: { sourceId: string; body: string
   return { outcome, counts, pages: pages.rows };
 }
 
+it.each(['clear', 'reset'])('can %s before setup adds the page fills table', async action => {
+  await openExisting();
+  const knowledge = new PostgresStore({ id: 'reset', pool, schemaName }).stores.knowledge!;
+  if (action === 'clear') await knowledge.importers!.dangerouslyClearAll();
+  else await knowledge.dangerouslyReset();
+});
+
 it('gives a new database the table with its importer tables', async () => {
   await open();
   expect(tableNames(await layout())).toContain(TABLE);
