@@ -255,10 +255,10 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
         const reason = !layout.exists
           ? 'the role lacks CREATE'
           : !layout.allowed
-            ? 'the role lacks row access'
-            : 'the layout differs';
+            ? 'the role lacks row access. Grant the app SELECT, INSERT, UPDATE and DELETE'
+            : `missing or incompatible: ${[...layout.missingColumns, ...layout.missingIndexes].join(', ')}`;
         this.#warn?.(
-          `Page fills disabled for ${pgKnowledgePageFillsTable(this.#schemaName)}: ${reason}. Check KnowledgePG.getPageFillsExportDDL() and grant the app SELECT, INSERT, UPDATE and DELETE.`,
+          `Page fills disabled for ${pgKnowledgePageFillsTable(this.#schemaName)}: ${reason}. Check KnowledgePG.getPageFillsExportDDL().`,
         );
       }
       for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);

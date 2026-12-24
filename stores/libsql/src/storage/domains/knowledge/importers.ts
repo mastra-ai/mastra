@@ -13,7 +13,12 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { hasKnowledgePageFills, KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
+import {
+  hasKnowledgePageFills,
+  inspectKnowledgePageFills,
+  KNOWLEDGE_PAGE_FILLS_DDL,
+  LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE,
+} from './page-fills';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -248,29 +253,14 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
         `SELECT 1 FROM sqlite_master WHERE name = '${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}' COLLATE NOCASE`,
       );
       if (existing.rows.length === 0) {
-        // A role can have row access without permission to create tables. Roll back the group, not the existing importer setup.
-        await tx.execute('SAVEPOINT page_fills');
-        try {
-          for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
-        } catch (error) {
-          if (
-            !(
-              error instanceof Error &&
-              'code' in error &&
-              (error.code === 'SQLITE_AUTH' || error.code === 'SQLITE_READONLY')
-            )
-          )
-            throw error;
-          await tx.execute('ROLLBACK TO page_fills');
+        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+      } else {
+        const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(tx);
+        const missing = [...missingColumns, ...missingIndexes];
+        if (missing.length)
           this.#warn?.(
-            `Page fills disabled: cannot create ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
+            `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} lacks ${missing.join(', ')}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
           );
-        }
-        await tx.execute('RELEASE page_fills');
-      } else if (!(await hasKnowledgePageFills(tx))) {
-        this.#warn?.(
-          `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} has a different layout. See KnowledgeLibSQL.getPageFillsExportDDL().`,
-        );
       }
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
