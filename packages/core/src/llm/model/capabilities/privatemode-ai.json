@@ -27,12 +27,6 @@
     "gpt-oss-120b"
   ],
   "reasoning": {
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "gpt-oss-120b": [
       {
         "type": "effort",
@@ -45,7 +39,13 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-flash-latest": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -57,7 +57,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm-flash-latest": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

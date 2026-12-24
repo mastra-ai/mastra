@@ -14,7 +14,7 @@ import type {
 
 import type { DbClient, TxClient } from '../../client';
 import { bindable } from './sequences';
-import { runKnowledgeSetup } from './setup';
+import { missingStatements, runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -235,7 +235,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      for (const statement of pgKnowledgeImportersDDL(this.#schemaName)) await ddl(statement);
+      const statements = pgKnowledgeImportersDDL(this.#schemaName);
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
   }
 
