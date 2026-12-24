@@ -1139,7 +1139,15 @@ export class Vault implements VaultBroker {
       }
       let response: Response;
       try {
-        const sent = send(approved.headers, approved.session.expiresAt.getTime());
+        // Resolving the credential takes time, so the grant can reach its end date after it was authorized.
+        const sent = send(
+          approved.headers,
+          Math.min(approved.session.expiresAt.getTime(), approved.grant.expiresAt?.getTime() ?? Infinity),
+        );
+        if (!sent && expired(approved.grant)) {
+          await audit(403, { ...fields, rejection: 'no_credential' });
+          return Response.json({ error: 'Vault grant expired' }, { status: 403 });
+        }
         if (!sent) {
           await audit(401, { ...fields, rejection: 'inactive' });
           return Response.json({ error: 'Vault session expired' }, { status: 401 });

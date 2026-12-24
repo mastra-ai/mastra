@@ -28,6 +28,18 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
   };
 }
 
+function parseOwnerKind(kind: unknown): VaultSubject['kind'] {
+  if (
+    kind === 'user' ||
+    kind === 'agent' ||
+    kind === 'workload' ||
+    kind === 'environment' ||
+    kind === 'sandbox' ||
+    kind === 'server'
+  )
+    return kind;
+  throw new Error('Invalid Vault owner kind');
+}
 function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
   return {
     id: String(row.id),
@@ -36,7 +48,7 @@ function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
     orgId: String(row.orgId),
     projectId: row.projectId == null ? undefined : String(row.projectId),
     environmentId: row.environmentId == null ? undefined : String(row.environmentId),
-    ownerKind: String(row.ownerKind) as VaultSubject['kind'],
+    ownerKind: parseOwnerKind(row.ownerKind),
     ownerId: String(row.ownerId),
     label: String(row.label),
     hosts: parse<string[]>(row.hosts) ?? [],

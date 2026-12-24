@@ -11,7 +11,7 @@ const request = { method: 'GET', url: new URL('https://api.example.com/user') };
 
 afterEach(() => vi.useRealTimers());
 
-async function setup() {
+async function setup(onResolve?: () => void) {
   const db = new InMemoryStore();
   await db.init();
   const storage = (await db.getStore('vault'))!;
@@ -27,7 +27,10 @@ async function setup() {
         id: 'src',
         hosts: ['api.example.com'],
         authorize: async () => true,
-        resolve: async ({ grant }) => ({ headers: { authorization: grant.label } }),
+        resolve: async ({ grant }) => {
+          onResolve?.();
+          return { headers: { authorization: grant.label } };
+        },
       }),
     ],
   });
@@ -220,6 +223,33 @@ it('stops an environment grant at its end date, including through a sandbox, and
 
   await create(approved, 'next');
   expect(await check({ agentId: 'marlow' })).toMatchObject({ ok: true, headers: { authorization: 'next' } });
+});
+
+it('does not send a credential whose grant reaches its end date while it is being resolved', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  using upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
+  const expiresAt = new Date(Date.now() + 60_000);
+  let resolves = 0;
+  let expireOn = Infinity;
+  const { vault, create } = await setup(() => {
+    if (++resolves === expireOn) vi.setSystemTime(expiresAt);
+  });
+  await create({ ...approved, expiresAt }, 'env');
+  const token = await vault.startSession({
+    ...scope,
+    principal: { agentId: 'marlow' },
+    target: { type: 'server', serverId: 'api' },
+  });
+  const send = () => vault.fetch({ token, request: new Request(request.url) });
+
+  expect((await send()).status).toBe(200);
+  expect(upstream).toHaveBeenCalledTimes(1);
+
+  // The last resolve before dispatch: every authorization check has already passed.
+  expireOn = resolves * 2;
+  expect((await send()).status).toBe(403);
+  expect(resolves).toBe(expireOn);
+  expect(upstream).toHaveBeenCalledTimes(1);
 });
 
 it('rejects limits it cannot enforce', async () => {
