@@ -121,7 +121,7 @@ export interface KnowledgeImportSinkResult {
   waits: { drop: string[]; declared: { pageId: string; sourceId: string }[] };
   /** What the flush's fills did; absent when it had none. */
   bodies?: KnowledgeImportBodyCounts;
-  counts: Omit<KnowledgeImportCounts, 'refused' | 'items' | 'bodies' | 'bodies'>;
+  counts: Omit<KnowledgeImportCounts, 'refused' | 'items' | 'bodies'>;
   refused: KnowledgeImportRefusal[];
   /** Page ops applied or confirmed unchanged, excluding merged pages. */
   accepted: { sourceId: string; removed?: boolean }[];
@@ -1794,7 +1794,8 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     const known = fills.filter(fill => fill.node);
     const states = new Map<string, KnowledgePageFillState>();
     const stateOfWait = async (fill: BodyFill) => {
-      if (!states.has(fill.ticket)) {
+      // One by one, a refused fill releases its locks, so an earlier answer may be out of date.
+      if (!lockAll || !states.has(fill.ticket)) {
         const pages = lockAll ? known : [fill];
         const locked = await input.importers.lockPageFills!({ ...knowledgeImportBodyQueue(binding.id), pages });
         pages.forEach((page, i) => states.set(page.ticket, locked[i]!));

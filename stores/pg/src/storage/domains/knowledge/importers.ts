@@ -239,7 +239,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     client: DbClient;
     schemaName?: string;
     setupLockTimeoutMs?: number;
-    /** Writes a page in this client's transaction; absent outside one. */
+    /** Whether this client runs inside a transaction, which page fills need. */
     inTransaction?: boolean;
   }) {
     this.#inTransaction = !!config.inTransaction;

@@ -232,7 +232,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean; pageFills: boolean };
-    /** Writes a page in this transaction; absent outside one. */
+    /** Whether this client runs inside a transaction, which page fills need. */
     inTransaction?: boolean;
   }) {
     this.#read = config.read;
