@@ -278,10 +278,10 @@ describe('reviewed importer registrations', () => {
     const importer = 'feedback';
     await store.saveImporterSchemas({ importer, propertySchemas: { feedback: reviewed, legacy: feedback } });
     const original = await store.getSchemas();
-    for (const change of [{ feedback }, { feedback: { ...reviewed, revision: 'r2' } }, { legacy: reviewed }]) {
+    for (const change of [{ feedback: { ...reviewed, strict: false } }, { legacy: { ...feedback, strict: true } }]) {
       await expect(
         store.saveImporterSchemas({ importer, propertySchemas: { extra: other, ...change } }),
-      ).rejects.toThrow(/pinned/);
+      ).rejects.toThrow(/strict/);
       expect(await store.getSchemas()).toEqual(original);
     }
   });
@@ -392,6 +392,25 @@ describe('changes to a saved importer schema', () => {
       const marked = await save(deploy(false, fields), deploy(true, fields));
       await marked.result;
       expect(await marked.sensitive()).toEqual(['deploy']);
+    });
+
+    it('keeps a type sensitive under another revision, also when the revision drops the type', async () => {
+      const deploy = { deploy: { propertiesSchema: fields, sensitive: true } } satisfies Schema['types'];
+      const required = { ...added, required: ['env', 'region'] };
+      const unmarked = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: required } }, ...flags[flag], revision: 'r2' },
+      );
+      await unmarked.result;
+      expect((await unmarked.resolved())?.types).toEqual({ deploy: { propertiesSchema: required, sensitive: true } });
+      expect(await unmarked.sensitive()).toEqual(['deploy']);
+
+      const dropped = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { note: { propertiesSchema: fields } }, ...flags[flag], revision: 'r2' },
+      );
+      await dropped.result;
+      expect(await dropped.sensitive()).toEqual(['deploy']);
     });
 
     it.each(['type', 'untyped items'] as const)('refuses any other change and saves nothing: %s', async place => {

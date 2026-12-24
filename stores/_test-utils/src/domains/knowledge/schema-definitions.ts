@@ -106,6 +106,109 @@ export function createKnowledgeSchemaDefinitionTests(
       },
     );
 
+    it('lists the definitions stored for one schema', async () => {
+      const store = await setup();
+      expect(await store.listSchemaDefinitions!({ name: 'books' })).toEqual([]);
+      await store.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: first });
+      await store.saveSchemaDefinition!({ name: 'books', fingerprint: 'f2', definition: second });
+      await store.saveSchemaDefinition!({ name: 'other', fingerprint: 'f1', definition: second });
+      const listed = await store.listSchemaDefinitions!({ name: 'books' });
+      expect(listed.sort((a, b) => (a.fingerprint < b.fingerprint ? -1 : 1))).toEqual([
+        { fingerprint: 'f1', definition: first },
+        { fingerprint: 'f2', definition: second },
+      ]);
+    });
+
+    it('keeps pages on an earlier revision editable by their own definitions', async () => {
+      const store = await setup();
+      const revised = (revision: string, definition: KnowledgePropertySchema) => ({
+        strict: true,
+        revision,
+        ...definition,
+      });
+      const { page } = await open(store, revised('r1', first)).upsertPage({ ...at('one'), ...facts });
+      // The page's first definition doesn't list `note`; a later one with the same revision does.
+      const { page: noted } = await open(store, revised('r1', second)).upsertPage({
+        ...at('one'),
+        properties: { price: 1, note: 'kept' },
+        expected: { id: page.id, version: page.version },
+      });
+      const third: KnowledgePropertySchema = {
+        types: {
+          book: { propertiesSchema: { type: 'object', properties: { isbn: { type: 'string' } }, required: ['isbn'] } },
+        },
+      };
+      const knowledge = open(store, revised('r2', third));
+      const { page: edited } = await knowledge.upsertPage({ ...at('one'), body: 'edited' });
+      expect(edited).toMatchObject({
+        body: 'edited',
+        properties: { price: 1, note: 'kept' },
+        schemaBinding: noted.schemaBinding,
+      });
+      const { page: created } = await knowledge.upsertPage({ ...at('two'), ...facts, properties: { isbn: '1' } });
+      expect(created.schemaBinding!.revision).toBe('r2');
+      await expect(
+        knowledge.upsertPage({
+          ...at('one'),
+          properties: { isbn: '1' },
+          expected: { id: page.id, version: edited.version },
+        }),
+      ).rejects.toThrow(/isbn|price/);
+    });
+
+    it.runIf(dropDefinitions)(
+      'keeps pages on an earlier revision read-only in a database without stored definitions',
+      async () => {
+        const store = await existing();
+        const { page } = await open(store, { ...first, revision: 'r1' }).upsertPage({ ...at('one'), ...facts });
+        expect(await store.listSchemaDefinitions!({ name: 'books' })).toEqual([]);
+        await expect(
+          open(store, { ...first, revision: 'r2' }).upsertPage({ ...at('one'), body: 'edited' }),
+        ).rejects.toThrow(/definition/);
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
+      },
+    );
+
+    describe('an importer that declares a new revision', () => {
+      const save = (store: KnowledgeStorage, books: KnowledgePropertySchema) =>
+        store.saveImporterSchemas({ importer: 'shop', propertySchemas: { books } });
+      const third: KnowledgePropertySchema = {
+        strict: true,
+        revision: 'r2',
+        types: {
+          book: { propertiesSchema: { type: 'object', properties: { isbn: { type: 'string' } }, required: ['isbn'] } },
+        },
+      };
+
+      it('takes the revision and keeps the earlier definition, also when no page was saved with it', async ({
+        skip,
+      }) => {
+        const store = await setup();
+        if (!store.importers) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        expect(await save(store, third)).toEqual({ saved: ['shop/books'] });
+        expect((await store.getSchemas())['shop/books']).toMatchObject(third);
+        expect((await store.listSchemaDefinitions!({ name: 'shop/books' })).map(entry => entry.definition)).toEqual([
+          r1,
+        ]);
+        // An earlier version of the importer can run again.
+        expect(await save(store, r1)).toEqual({ saved: ['shop/books'] });
+        expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+      });
+
+      it.runIf(dropDefinitions)('is refused in a database without stored definitions', async ({ skip }) => {
+        const store = await existing();
+        if (!store.importers) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        await expect(save(store, third)).rejects.toThrow(/createSchemaDefinitionStorage/);
+        expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+        await store.createSchemaDefinitionStorage!();
+        expect(await save(store, third)).toEqual({ saved: ['shop/books'] });
+      });
+    });
+
     it('removes definitions with the pages', async () => {
       const store = await setup();
       const key = { name: 'books', fingerprint: 'f1' };
