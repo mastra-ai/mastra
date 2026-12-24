@@ -1,5 +1,14 @@
 # @mastra/temporal
 
+## 0.7.0-alpha.17
+
+### Patch Changes
+
+- Fixed nested workflows in `.branch()`, `.dowhile()`, `.dountil()`, and `.foreach()`. They now run as Temporal child workflows, as they already did in `.then()` and `.parallel()`. Before, the run tried to call the nested workflow as an activity that did not exist. ([#34426](https://github.com/mastra-ai/mastra/pull/34426))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+  - @mastra/deployer@1.92.0-alpha.17
+
 ## 0.7.0-alpha.16
 
 ### Patch Changes

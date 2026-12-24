@@ -1,5 +1,19 @@
 # @mastra/factory
 
+## 0.36.0-alpha.17
+
+### Patch Changes
+
+- Fixed Factory retrying runs that only a person can unblock. A run that fails because a model provider sign-in is missing, or that a processor such as a guardrail or spending limit stops, now waits for a manual retry after the first attempt. Runs that memory stops on a storage failure are still retried. ([#34432](https://github.com/mastra-ai/mastra/pull/34432))
+
+- Fixed Factory review runs posting the same review over and over. When a review phase ended by publishing its review, Factory kept telling the agent to start a new review pass on the same head, so a single run could approve a pull request many times. The agent is now told its pass is complete once the review it published has ended the phase. ([#34499](https://github.com/mastra-ai/mastra/pull/34499))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+  - @mastra/code-sdk@1.25.0-alpha.17
+  - @mastra/mcp@2.13.3-alpha.7
+  - @mastra/server@1.92.0-alpha.17
+  - @mastra/auth-workos@1.9.0-alpha.0
+
 ## 0.36.0-alpha.16
 
 ### Patch Changes
