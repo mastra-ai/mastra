@@ -252,12 +252,12 @@ export class MssqlDB extends MastraBase {
    * Gets the set of column names that actually exist in the database table.
    * Results are cached; the cache is invalidated when alterTable() adds new columns.
    */
-  private async getTableColumns(tableName: TABLE_NAMES): Promise<Set<string>> {
+  private async getTableColumns(tableName: TABLE_NAMES, queryable: Queryable = this.pool): Promise<Set<string>> {
     const cached = this.tableColumnsCache.get(tableName);
     if (cached) return cached;
 
     const schema = this.schemaName || 'dbo';
-    const request = this.pool.request();
+    const request = queryable.request();
     request.input('schema', schema);
     request.input('tableName', tableName);
     const result = await request.query(
@@ -278,8 +278,9 @@ export class MssqlDB extends MastraBase {
   private async filterRecordToKnownColumns(
     tableName: TABLE_NAMES,
     record: Record<string, any>,
+    queryable?: Queryable,
   ): Promise<Record<string, any>> {
-    const knownColumns = await this.getTableColumns(tableName);
+    const knownColumns = await this.getTableColumns(tableName, queryable);
     if (knownColumns.size === 0) return record;
 
     const filtered: Record<string, any> = {};
@@ -364,8 +365,9 @@ export class MssqlDB extends MastraBase {
     transaction?: Queryable;
   }): Promise<void> {
     try {
-      // Filter out columns that don't exist in the actual database table
-      const filteredRecord = await this.filterRecordToKnownColumns(tableName, record);
+      // Filter out columns that don't exist in the actual database table. Inside a transaction the
+      // lookup uses it, so a pool of one connection does not wait on itself.
+      const filteredRecord = await this.filterRecordToKnownColumns(tableName, record, transaction);
       const columns = Object.keys(filteredRecord);
       if (columns.length === 0) return; // No known columns after filtering - skip insert
       const parsedColumns = columns.map(col => parseSqlIdentifier(col, 'column name'));

@@ -203,33 +203,43 @@ export class ScoresMSSQL extends ScoresStorage {
         ...rest
       } = validatedScore;
 
-      if (suppliedId) {
-        await this.pool
-          .request()
-          .input('id', suppliedId)
-          .query(
-            `DELETE FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [id] = @id`,
-          );
-      }
+      // Delete and insert together, so a failed insert keeps the stored score.
+      const transaction = this.pool.transaction();
+      await transaction.begin();
+      try {
+        if (suppliedId !== undefined) {
+          await transaction
+            .request()
+            .input('id', suppliedId)
+            .query(
+              `DELETE FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [id] = @id`,
+            );
+        }
 
-      await this.db.insert({
-        tableName: TABLE_SCORERS,
-        record: {
-          id: scoreId,
-          ...rest,
-          input: input || '',
-          output: output || '',
-          preprocessStepResult: preprocessStepResult || null,
-          analyzeStepResult: analyzeStepResult || null,
-          metadata: metadata || null,
-          additionalContext: additionalContext || null,
-          requestContext: requestContext || null,
-          entity: entity || null,
-          scorer: scorer || null,
-          createdAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        },
-      });
+        await this.db.insert({
+          tableName: TABLE_SCORERS,
+          transaction,
+          record: {
+            id: scoreId,
+            ...rest,
+            input: input || '',
+            output: output || '',
+            preprocessStepResult: preprocessStepResult || null,
+            analyzeStepResult: analyzeStepResult || null,
+            metadata: metadata || null,
+            additionalContext: additionalContext || null,
+            requestContext: requestContext || null,
+            entity: entity || null,
+            scorer: scorer || null,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+          },
+        });
+        await transaction.commit();
+      } catch (error) {
+        await transaction.rollback().catch(() => {});
+        throw error;
+      }
 
       return { score: { ...validatedScore, id: scoreId, createdAt: now, updatedAt: now } as ScoreRowData };
     } catch (error) {
