@@ -158,7 +158,7 @@ The script prints `Voice works: received <n> bytes of audio`. If it throws, chec
           parameters: [
             {
               name: 'name',
-              type: "'tts-1' | 'tts-1-hd' | 'gpt-transcribe' | 'whisper-1'",
+              type: "'tts-1' | 'tts-1-hd'",
               description: "Model name. Use 'tts-1-hd' for higher quality audio.",
               isOptional: true,
             },
@@ -317,7 +317,7 @@ Returns an array of available voice options, where each node contains:
 - API keys can be provided via constructor options or the `OPENAI_API_KEY` environment variable
 - The `tts-1-hd` model provides higher quality audio but may have slower processing times
 - Speech recognition supports multiple audio formats including mp3, wav, and webm
-- OpenAI shuts down `whisper-1` on February 26, 2027. `gpt-transcribe` doesn't support its `verbose_json`, `srt`, or `vtt` response formats, so set `listeningModel` to `whisper-1` if you need them before then
+- OpenAI shuts down `whisper-1` on February 26, 2027. `gpt-transcribe` doesn't support its `verbose_json` response format, so set `listeningModel` to `whisper-1` if you need it before then
 
 ## Realtime
 
