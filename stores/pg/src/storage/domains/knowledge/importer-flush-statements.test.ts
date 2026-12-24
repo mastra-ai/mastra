@@ -1,5 +1,6 @@
 import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import { KnowledgeConflictError } from '@mastra/core/storage';
 import { Client, Pool } from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
@@ -282,6 +283,80 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     expect(receipt).not.toHaveProperty('fallback');
     expect((await pageOf('p7')).body).toBe('Written by Ada.');
     expect((await pageOf('p8')).body).toBe('Text of p8');
+  });
+
+  it("checks again before it retries a refused fill, so a person's save in between stays", async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'fill-again', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const run = await host.startRun('b1');
+    if (run.status !== 'started') throw new Error('run did not start');
+    const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: run.runId,
+        generation: run.generation,
+        seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush(1, [{ op: 'declareBody', item: { sourceId: 'a', title: 'A' } }]);
+    const { items } = await host.listBodies!({ runId: run.runId, generation: run.generation });
+    const store = await knowledge.getStorage();
+    const [scope] = await store.getScopesByAddress(['docs:acme']);
+    const page = async () => (await store.getPageByPath({ scopeId: scope!.id, path: ['site', 'a'], read: 'all' }))!;
+
+    const importers = Object.getPrototypeOf(store.importers) as {
+      writeNodes: unknown;
+      saveNode: (...args: unknown[]) => Promise<void>;
+    };
+    const stores = Object.getPrototypeOf(store) as { lockStructure: () => Promise<void> };
+    const { writeNodes, saveNode } = importers;
+    const { lockStructure } = stores;
+    let refused = false;
+    let saved = false;
+    // Without batch node writes, pages are filled one by one.
+    importers.writeNodes = undefined;
+    // The first fill is refused after its check, which rolls it back and releases its locks.
+    importers.saveNode = function (...args) {
+      if (refused) return saveNode.apply(this, args);
+      refused = true;
+      return Promise.reject(new KnowledgeConflictError('a'));
+    };
+    // Ada saves before the second fill starts.
+    stores.lockStructure = async function (this: unknown) {
+      if (refused && !saved) {
+        saved = true;
+        const { id, version } = await page();
+        await store.updatePage({
+          id,
+          expectedVersion: version,
+          body: 'Written by Ada.',
+          provenance: { author: 'user:ada' },
+        });
+      }
+      return lockStructure.call(this);
+    };
+    try {
+      const { ticket } = items[0]!;
+      const receipt = await flush(2, [
+        { op: 'fillBody', ticket, body: 'First.' },
+        { op: 'fillBody', ticket, body: 'Second.' },
+      ]);
+      expect(saved).toBe(true);
+      expect(receipt).toMatchObject({
+        bodies: { filled: 0, skippedEdited: 1, stale: 0 },
+        refused: [{ sourceId: 'a', reason: 'conflict' }],
+      });
+    } finally {
+      Object.assign(importers, { writeNodes, saveNode });
+      stores.lockStructure = lockStructure;
+    }
+    expect((await page()).body).toBe('Written by Ada.');
   });
 
   it('saves pages whose name more than 99 pages share in as few statements', async () => {
