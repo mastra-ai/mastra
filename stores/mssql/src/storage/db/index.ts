@@ -108,6 +108,17 @@ export function resolveMssqlConfig(config: MssqlDomainConfig): {
   };
 }
 
+const ERR_OBJECT_EXISTS = 2714;
+
+/**
+ * SQL Server reports a lost `CREATE SCHEMA` race as error 2759 ("failed due to previous errors");
+ * the reason, 2714 ("There is already an object named"), is in `precedingErrors`.
+ */
+function isDuplicateSchemaError(error: unknown): boolean {
+  const { number, precedingErrors = [] } = error as { number?: number; precedingErrors?: { number?: number }[] };
+  return number === ERR_OBJECT_EXISTS || precedingErrors.some(e => e.number === ERR_OBJECT_EXISTS);
+}
+
 export class MssqlDB extends MastraBase {
   public pool: sql.ConnectionPool;
   public schemaName?: string;
@@ -312,11 +323,18 @@ export class MssqlDB extends MastraBase {
               await this.pool.request().query(`CREATE SCHEMA [${this.schemaName}]`);
               this.logger?.info?.(`Schema "${this.schemaName}" created successfully`);
             } catch (error) {
-              this.logger?.error?.(`Failed to create schema "${this.schemaName}"`, { error });
-              throw new Error(
-                `Unable to create schema "${this.schemaName}". This requires CREATE privilege on the database. ` +
-                  `Either create the schema manually or grant CREATE privilege to the user.`,
-              );
+              // Every domain runs this check on its own, so another one can create the schema
+              // between the check and the CREATE.
+              if (isDuplicateSchemaError(error)) {
+                this.logger?.debug?.(`Schema "${this.schemaName}" was created by another connection`);
+              } else {
+                this.logger?.error?.(`Failed to create schema "${this.schemaName}"`, { error });
+                throw new Error(
+                  `Unable to create schema "${this.schemaName}". This requires CREATE privilege on the database. ` +
+                    `Either create the schema manually or grant CREATE privilege to the user.`,
+                  { cause: error },
+                );
+              }
             }
           }
 
