@@ -74,6 +74,24 @@ async function runImport(database: string, items: { sourceId: string; body: stri
   return { outcome, counts, pages };
 }
 
+it.each(['init', 'reset'])('allows text saves and deletes after page %s without importer setup', async action => {
+  if (action === 'reset') await openExisting();
+  const knowledge = new LibSQLStore({ id: 'pages', url, disableInit: true }).stores.knowledge!;
+  if (action === 'reset') await knowledge.dangerouslyReset();
+  else await knowledge.init();
+  const provenance = { author: 'host' };
+  const { scope } = await knowledge.materializeScope({
+    address: 'org:acme',
+    declaration: 'org:$orgId',
+    name: 'Acme',
+    provenance,
+  });
+  const page = await knowledge.createPage({ parentId: scope.id, name: 'Page', provenance });
+  const saved = await knowledge.updatePage({ id: page.id, expectedVersion: page.version, body: 'Saved', provenance });
+  await knowledge.deletePage({ id: page.id, expectedVersion: saved.version, deletedBy: 'host' });
+  expect((await layout()).map(row => row.name)).toEqual(expect.arrayContaining(INDEXES));
+});
+
 it.each(['clear', 'reset'])('can %s before setup adds the page fills table', async action => {
   await openExisting();
   const knowledge = new LibSQLStore({ id: 'reset', url }).stores.knowledge!;
