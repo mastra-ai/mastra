@@ -109,6 +109,11 @@ function zodNode(input: unknown, path: string): { def: Fields; description?: str
   const extra = Object.keys(def).find(key => def[key] !== undefined && def[key] !== false && !allowed.includes(key));
   if (extra)
     refuse(path, `${extra === 'coerce' ? 'coercion' : `the ${String(def.format ?? extra)} check`} ${CANNOT_RUN}`);
+  // A class can change what its kind accepts without any setting, as exactOptional() does.
+  const name = `Zod${kind[0]!.toUpperCase()}${kind.slice(1)}`;
+  const known = ['ZodType', '$ZodType', name, `_${name}`, `$${name}`, `$${name}JIT`];
+  const custom = [...zod.traits].find(trait => !known.includes(trait));
+  if (custom) refuse(path, `${custom} ${CANNOT_RUN}`);
   const { description, ...metadata } = (node.meta() as Fields | undefined) ?? {};
   const [unknown] = Object.keys(metadata);
   if (unknown) refuse(path, `Knowledge keeps only a description; remove ${JSON.stringify(unknown)} from meta().`);

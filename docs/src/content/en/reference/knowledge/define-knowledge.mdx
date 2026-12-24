@@ -55,7 +55,7 @@ export const knowledge = new Knowledge({ id: 'acme', ...definition })
       name: 'propertySchemas',
       type: 'Record<string, KnowledgePropertySchema>',
       description:
-        "Property schemas by name, as in the Knowledge `propertySchemas` option. Each entry in `types`, or its `propertiesSchema`, can also be a `z.strictObject()` or a JSON Schema object. To set a `label` or `sensitive: true`, pass `{ label, sensitive, propertiesSchema: ticket }`.",
+        'Property schemas by name, as in the Knowledge `propertySchemas` option. Each entry in `types`, or its `propertiesSchema`, can also be a `z.strictObject()` or a JSON Schema object. To set a `label` or `sensitive: true`, pass `{ label, sensitive, propertiesSchema: ticket }`.',
       isOptional: true,
       defaultValue: '{}',
     },
@@ -90,7 +90,7 @@ export const ticketForm = ticket.refine(value => value.subject.length > 0)
 
 ## Other validators
 
-For Valibot, ArkType or Zod 3, pass the JSON Schema they export. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
+For Valibot or ArkType, pass the JSON Schema they export. Zod 3 has no export of its own, so convert it with a package such as `zod-to-json-schema`. Zod Mini objects are refused; pass them through `z.toJSONSchema()` first. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
 
 Only the supplied JSON rules run in Knowledge. Checks your exporter leaves out stay in your app, so compare the export with your validator.
 
