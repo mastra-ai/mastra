@@ -2,12 +2,14 @@ import {
   inspectKnowledgePagesSchema,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  knowledgeDefinitionSetupWarning,
   TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-compat';
 
+import { TransactionClient } from '../../client';
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
 import { pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
@@ -47,8 +49,9 @@ export async function initPgKnowledgePagesSchema(
   schemaName?: string,
   timeoutMs?: number,
   warn?: (message: string) => void,
+  outer?: TxClient,
 ): Promise<void> {
-  await setupPages(client, schemaName, timeoutMs, 'init', warn);
+  await setupPages(client, schemaName, timeoutMs, 'init', warn, outer);
 }
 
 async function setupPages(
@@ -57,6 +60,7 @@ async function setupPages(
   timeoutMs: number | undefined,
   mode: 'init' | 'reset',
   warn?: (message: string) => void,
+  outer?: TxClient,
 ) {
   await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
     await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
@@ -86,20 +90,24 @@ async function setupPages(
         `SELECT has_schema_privilege(COALESCE($1, current_schema()), 'CREATE') AS allowed`,
         [schemaName ?? null],
       );
+      let cause: unknown = 'The role has no CREATE privilege on the schema';
       if (rows[0]?.allowed) {
-        // A rejected optional CREATE must not abort the rest of setup.
-        await tx.query('SAVEPOINT knowledge_definitions');
-        try {
+        // TransactionClient remembers failed statements until commit unless its own savepoint handles them.
+        const transaction = outer ?? tx;
+        if (transaction instanceof TransactionClient) {
+          try {
+            await transaction.savepoint('knowledge_definitions', () => ddl(statement));
+            continue;
+          } catch (error) {
+            cause = error;
+          }
+        } else {
           await ddl(statement);
-          await tx.query('RELEASE SAVEPOINT knowledge_definitions');
           continue;
-        } catch {
-          await tx.query('ROLLBACK TO SAVEPOINT knowledge_definitions');
-          await tx.query('RELEASE SAVEPOINT knowledge_definitions');
         }
       }
       warn(
-        `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run the SQL from KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).`,
+        knowledgeDefinitionSetupWarning(cause, `the SQL from KnowledgePG.getSchemaDefinitionsExportDDL(schemaName)`),
       );
     }
     await ddl(pgKnowledgeStateInsert(schemaName));

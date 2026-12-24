@@ -1,4 +1,5 @@
 import {
+  knowledgeDefinitionWarning,
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
@@ -7,6 +8,7 @@ import {
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  knowledgeDefinitionSetupWarning,
   TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -19,6 +21,8 @@ import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from
 import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, MySQLKnowledgeSchemaDefinitions } from './schema-definitions';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
+
   static getSchemaDefinitionsExportDDL(): string[] {
     return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
   }
@@ -148,8 +152,8 @@ export class KnowledgeMySQL extends KnowledgeStorage {
           await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
         } catch (error) {
           if (!current.tableNames.includes(TABLE_KNOWLEDGE_PAGES)) throw error;
-          this.logger.warn(
-            `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Pages still save without definitions. Ask an administrator to run the SQL from KnowledgeMySQL.getSchemaDefinitionsExportDDL().`,
+          this.#warnDefinition(
+            knowledgeDefinitionSetupWarning(error, `the SQL from KnowledgeMySQL.getSchemaDefinitionsExportDDL()`),
           );
         }
       }
@@ -392,8 +396,10 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     await this.#definitions.clear();
   }
 
-  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    return this.#definitions.save(input);
+  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    const saved = await this.#definitions.save(input);
+    if (!saved) this.#warnDefinition();
+    return saved;
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {

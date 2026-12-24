@@ -398,7 +398,7 @@ it('warns why creating definition storage failed', async () => {
   try {
     await store.init();
     const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
-    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS (value text)`);
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
     await store.init();
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*already exists/i),

@@ -21,6 +21,7 @@ import {
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
+  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -91,20 +92,28 @@ it('warns only once when definitions are missing across transaction views', asyn
   }
 });
 
-it('warns why creating definition storage failed', async () => {
+it('propagates a failed definitions CREATE like other startup failures', async () => {
   const client = createClient({ url: 'file::memory:' });
-  const store = new KnowledgeLibSQL({ client });
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
   try {
-    await store.init();
+    await new KnowledgeLibSQL({ client }).init();
     await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
     await client.execute('CREATE INDEX mastra_knowledge_schema_definitions ON mastra_knowledge_pages(id)');
-    await store.init();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*index/i),
-    );
+    await expect(new KnowledgeLibSQL({ client }).init()).rejects.toThrow(/index/i);
   } finally {
-    warn.mockRestore();
+    client.close();
+  }
+});
+
+it('saves pages with init disabled and starts saving definitions after the exported SQL runs', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    await new KnowledgeLibSQL({ client }).init();
+    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
+    const writer = new KnowledgeLibSQL({ client });
+    expect(await saveKnowledgeDefinitionPage(writer, 'before')).toBeNull();
+    await client.execute(KnowledgeLibSQL.getSchemaDefinitionsExportDDL()[0]!);
+    expect(await saveKnowledgeDefinitionPage(writer, 'after')).not.toBeNull();
+  } finally {
     client.close();
   }
 });

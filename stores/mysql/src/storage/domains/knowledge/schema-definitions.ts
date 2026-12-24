@@ -27,20 +27,30 @@ export class MySQLKnowledgeSchemaDefinitions {
 
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
     if (!(await this.#exists())) return false;
-    await this.db.execute({
-      sql: `INSERT INTO ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} (name, fingerprint, definition, savedAt) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = name`,
-      args: [input.name, input.fingerprint, JSON.stringify(input.definition), Date.now()],
-    });
+    try {
+      await this.db.execute({
+        sql: `INSERT INTO ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} (name, fingerprint, definition, savedAt) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = name`,
+        args: [input.name, input.fingerprint, JSON.stringify(input.definition), Date.now()],
+      });
+    } catch (error) {
+      if (isAccessDenied(error)) return false;
+      throw error;
+    }
     return true;
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
     if (!(await this.#exists())) return null;
-    const { rows } = await this.db.execute({
-      sql: `SELECT definition FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} WHERE name = ? AND fingerprint = ?`,
-      args: [input.name, input.fingerprint],
-    });
-    return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
+    try {
+      const { rows } = await this.db.execute({
+        sql: `SELECT definition FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} WHERE name = ? AND fingerprint = ?`,
+        args: [input.name, input.fingerprint],
+      });
+      return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
+    } catch (error) {
+      if (isAccessDenied(error)) return null;
+      throw error;
+    }
   }
 
   async clear(): Promise<void> {
@@ -48,4 +58,8 @@ export class MySQLKnowledgeSchemaDefinitions {
       await this.db.execute({ sql: `DELETE FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}`, args: [] });
     }
   }
+}
+
+function isAccessDenied(error: unknown) {
+  return error instanceof Error && 'code' in error && error.code === 'ER_TABLEACCESS_DENIED_ERROR';
 }
