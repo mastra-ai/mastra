@@ -23,14 +23,20 @@ export class PgKnowledgeSchemaDefinitions {
     private readonly schemaName?: string,
   ) {}
 
-  /** Asked first because a query on a missing table would abort the caller's transaction. */
-  async exists(): Promise<boolean> {
-    const { rows } = await this.client.query('SELECT to_regclass($1) IS NOT NULL AS found', [table(this.schemaName)]);
-    return rows[0]!.found === true;
+  /**
+   * Whether the table is there and the connected role can use it; a table another role added grants it
+   * nothing. Asked first because a failed query would abort the caller's transaction.
+   */
+  async #usable(): Promise<boolean> {
+    const { rows } = await this.client.query(
+      `SELECT coalesce(bool_and(has_table_privilege(to_regclass($1), privilege)), false) AS usable FROM unnest(ARRAY['SELECT', 'INSERT', 'DELETE']) AS privilege`,
+      [table(this.schemaName)],
+    );
+    return rows[0]!.usable === true;
   }
 
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
-    if (!(await this.exists())) return false;
+    if (!(await this.#usable())) return false;
     await this.client.query(
       `INSERT INTO ${table(this.schemaName)} ("name", "fingerprint", "definition") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
       [input.name, input.fingerprint, JSON.stringify(input.definition)],
@@ -39,7 +45,7 @@ export class PgKnowledgeSchemaDefinitions {
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
-    if (!(await this.exists())) return null;
+    if (!(await this.#usable())) return null;
     const { rows } = await this.client.query(
       `SELECT "definition" FROM ${table(this.schemaName)} WHERE "name" = $1 AND "fingerprint" = $2`,
       [input.name, input.fingerprint],
@@ -48,7 +54,7 @@ export class PgKnowledgeSchemaDefinitions {
   }
 
   async clear(): Promise<void> {
-    if (await this.exists()) await this.client.query(`TRUNCATE ${table(this.schemaName)}`);
+    if (await this.#usable()) await this.client.query(`DELETE FROM ${table(this.schemaName)}`);
   }
 }
 

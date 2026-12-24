@@ -138,5 +138,38 @@ export function createKnowledgeSchemaDefinitionTests(
       const { name, fingerprint } = page!.schemaBinding!;
       expect(await store.getSchemaDefinition!({ name, fingerprint })).toEqual(first);
     });
+
+    it.runIf(dropDefinitions)(
+      'saves the definition when an importer updates a page without naming its schema',
+      async ({ skip }) => {
+        const store = await existing();
+        if (!store.importers) return skip();
+        const run = async (item: { body: string } & Partial<typeof facts>) => {
+          class Books extends KnowledgeImporter({ id: 'books', label: 'Books' }) {
+            async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+              await ctx.items.upsert({ sourceId: 'dune', title: 'Dune', ...item });
+            }
+          }
+          const knowledge = new Knowledge({
+            storage: new MastraCompositeStore({ id: 'schema-definitions', domains: { knowledge: store } }),
+            scopes: { 'docs:$id': {} },
+            propertySchemas: { books: first },
+            importers: [new Books({ id: 'b1', target: 'docs:acme#library' })],
+          });
+          expect(await knowledge.importers!.run('b1')).toMatchObject({
+            outcome: 'succeeded',
+            counts: { refused: 0 },
+          });
+          const node = await store.importers!.getNode('b1', 'dune');
+          return (await store.getPage({ id: node!.pageId!, read: 'all' }))!;
+        };
+        await run({ body: '', ...facts });
+        await store.createSchemaDefinitionStorage!();
+        const page = await run({ body: 'edited' });
+        expect(page).toMatchObject({ body: 'edited', ...facts });
+        const { name, fingerprint } = page.schemaBinding!;
+        expect(await store.getSchemaDefinition!({ name, fingerprint })).toEqual(first);
+      },
+    );
   });
 }

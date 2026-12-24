@@ -372,6 +372,8 @@ await knowledgeStorage?.createSchemaDefinitionStorage?.()
 
 You can run it again safely. Until you do, pages save as before and Knowledge doesn't store their definitions. Definitions used before you run it are stored the next time a page is saved with them.
 
+On PostgreSQL, if you run it as a different role than your app uses, grant the app's role `SELECT`, `INSERT` and `DELETE` on `mastra_knowledge_schema_definitions`. Without all three, pages still save, but Knowledge doesn't store their definitions.
+
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
 #### `removePage()`

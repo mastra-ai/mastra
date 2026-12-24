@@ -112,20 +112,6 @@ export class KnowledgeSchemaRuntime {
     return resolved;
   }
 
-  /** The definitions record writes use for these names. One without a usable definition is left out: the record check refuses it. */
-  async definitions(names: Iterable<string>): Promise<Map<string, KnowledgePropertySchema>> {
-    const stored = await (await this.getStorage()).getSchemas();
-    const found = new Map<string, KnowledgePropertySchema>();
-    for (const name of new Set(names)) {
-      try {
-        found.set(name, this.#current(name, stored));
-      } catch (error) {
-        if (!(error instanceof KnowledgeSequenceSchemaInvalidError)) throw error;
-      }
-    }
-    return found;
-  }
-
   /**
    * Keeps these definitions in the store, before a page is saved with one. Pass the definitions the
    * pages are checked against: a second read could find a schema that changed in between. A
