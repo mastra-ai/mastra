@@ -4,7 +4,7 @@ import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { z } from 'zod/v4';
 import { InMemoryStore } from '../../storage/mock';
-import { defineKnowledge, Knowledge, knowledgeMemoryScopes } from '../index';
+import { defineKnowledgeConfig, Knowledge, knowledgeMemoryScopes } from '../index';
 
 /** Refuses lowercase text from its class alone: nothing in its settings says so. */
 const ShoutingString: any = z.core.$constructor('ShoutingString', (inst: any, def: any) => {
@@ -41,10 +41,10 @@ const ticketType = {
   },
 };
 const define = (shape: any, strict: boolean | undefined = true) =>
-  defineKnowledge({ scopes, propertySchemas: { support: { strict, types: { ticket: shape } } } });
+  defineKnowledgeConfig({ scopes, propertySchemas: { support: { strict, types: { ticket: shape } } } });
 const field = (shape: any) => define(z.strictObject({ subject: shape }));
 
-describe('defineKnowledge', () => {
+describe('defineKnowledgeConfig', () => {
   it('returns plain config for new Knowledge from a Zod object', () => {
     const knowledge = define(ticket);
     expect(knowledge).toEqual({
@@ -69,8 +69,8 @@ describe('defineKnowledge', () => {
       propertiesSchema: { type: 'object' as const, properties: { at: { type: 'date' as const } } },
       types: { note: { label: 'Note' }, ticket: ticketType as any },
     };
-    expect(defineKnowledge({ scopes, propertySchemas: { native } }).propertySchemas).toEqual({ native });
-    expect(defineKnowledge({ scopes: knowledgeMemoryScopes() })).toEqual({
+    expect(defineKnowledgeConfig({ scopes, propertySchemas: { native } }).propertySchemas).toEqual({ native });
+    expect(defineKnowledgeConfig({ scopes: knowledgeMemoryScopes() })).toEqual({
       scopes: knowledgeMemoryScopes(),
       propertySchemas: {},
     });
@@ -145,12 +145,15 @@ describe('defineKnowledge', () => {
 
   it('needs strict: true on the schema, which is what refuses undeclared fields', () => {
     for (const strict of [undefined, false]) {
-      expect(() => defineKnowledge({ scopes, propertySchemas: { support: { strict, types: { ticket } } } })).toThrow(
-        'support.ticket: set support.strict to true',
-      );
+      expect(() =>
+        defineKnowledgeConfig({ scopes, propertySchemas: { support: { strict, types: { ticket } } } }),
+      ).toThrow('support.ticket: set support.strict to true');
     }
     expect(() =>
-      defineKnowledge({ scopes, propertySchemas: { support: { strict: true, propertiesSchema: ticket as any } } }),
+      defineKnowledgeConfig({
+        scopes,
+        propertySchemas: { support: { strict: true, propertiesSchema: ticket as any } },
+      }),
     ).toThrow(/^support: .*types/);
   });
 
@@ -241,24 +244,24 @@ describe('defineKnowledge', () => {
         pinnedContext: ['org:$orgId#policies'],
       },
     };
-    expect(defineKnowledge({ scopes })).toEqual({ scopes, propertySchemas: {} });
+    expect(defineKnowledgeConfig({ scopes })).toEqual({ scopes, propertySchemas: {} });
     expect(() => new Knowledge({ scopes, storage: new InMemoryStore() })).toThrow(/declared scope type/);
     const principal = 'org:$other';
-    expect(() => defineKnowledge({ scopes: { 'team:$teamId': { access: [{ principal, role: 'viewer' }] } } })).toThrow(
-      /can't bind/,
-    );
+    expect(() =>
+      defineKnowledgeConfig({ scopes: { 'team:$teamId': { access: [{ principal, role: 'viewer' }] } } }),
+    ).toThrow(/can't bind/);
   });
 
   it('checks the scopes and takes only plain declarations', () => {
     expect(() =>
-      defineKnowledge({ scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'boss' }] } } } as any),
+      defineKnowledgeConfig({ scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'boss' }] } } } as any),
     ).toThrow(/role/);
-    expect(() => defineKnowledge({ scopes: { 'team:$teamId': { description: () => 'x' } } } as any)).toThrow(
+    expect(() => defineKnowledgeConfig({ scopes: { 'team:$teamId': { description: () => 'x' } } } as any)).toThrow(
       /plain JSON/,
     );
-    expect(() => defineKnowledge({} as any)).toThrow(/scopes/);
-    expect(() => defineKnowledge({ scopes, storage: new InMemoryStore() } as any)).toThrow(/"storage"/);
-    expect(() => defineKnowledge({ scopes, propertySchemas: { 'importer/tickets': {} } })).toThrow(/schema name/);
+    expect(() => defineKnowledgeConfig({} as any)).toThrow(/scopes/);
+    expect(() => defineKnowledgeConfig({ scopes, storage: new InMemoryStore() } as any)).toThrow(/"storage"/);
+    expect(() => defineKnowledgeConfig({ scopes, propertySchemas: { 'importer/tickets': {} } })).toThrow(/schema name/);
   });
 
   describe('accepts in Knowledge exactly the properties the Zod object accepts', () => {

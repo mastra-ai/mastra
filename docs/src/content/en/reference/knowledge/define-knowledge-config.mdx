@@ -1,13 +1,13 @@
 ---
-title: 'Reference: defineKnowledge() | Knowledge'
+title: 'Reference: defineKnowledgeConfig() | Knowledge'
 description: 'Declares Knowledge scopes and property schemas as plain data, using the Zod objects your app already validates with.'
 packages:
   - '@mastra/core'
 ---
 
-# defineKnowledge()
+# defineKnowledgeConfig()
 
-`defineKnowledge()` declares scopes and property schemas in one place. An item type can be the Zod object your app already parses with, so the app and Knowledge accept the same properties. It returns plain data to spread into [`new Knowledge()`](/reference/knowledge/knowledge-class).
+`defineKnowledgeConfig()` declares scopes and property schemas in one place. An item type can be the Zod object your app already parses with, so the app and Knowledge accept the same properties. It returns only `scopes` and `propertySchemas`, to spread into [`new Knowledge()`](/reference/knowledge/knowledge-class), which also takes options such as `storage` and `importers`.
 
 :::alpha
 
@@ -18,7 +18,7 @@ Knowledge is in alpha. Its API may change between releases.
 ## Usage example
 
 ```typescript title="src/mastra/knowledge.ts"
-import { Knowledge, defineKnowledge } from '@mastra/core/knowledge'
+import { Knowledge, defineKnowledgeConfig } from '@mastra/core/knowledge'
 import { z } from 'zod'
 
 export const ticket = z
@@ -29,7 +29,7 @@ export const ticket = z
   })
   .describe('A support ticket')
 
-const definition = defineKnowledge({
+const definition = defineKnowledgeConfig({
   scopes: {
     'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] },
   },
@@ -78,7 +78,7 @@ Use Zod 4's `z.strictObject()`, and set `strict: true` on the property schema. B
 - `z.boolean()`
 - Any of these with `.optional()` or `.describe()`
 
-Knowledge can't run other rules, such as `.min()`, `.email()`, `.refine()`, `.transform()`, `.default()` or nested objects. `defineKnowledge()` throws instead of dropping them:
+Knowledge can't run other rules, such as `.min()`, `.email()`, `.refine()`, `.transform()`, `.default()` or nested objects. `defineKnowledgeConfig()` throws instead of dropping them:
 
 ```text
 support.ticket.subject: refine() cannot run in Knowledge; remove it or keep it app-only.
