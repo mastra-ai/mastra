@@ -2,7 +2,7 @@ import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mas
 import type { KnowledgeImporterContext, KnowledgeImporterOp, KnowledgeImportItem } from '@mastra/core/knowledge';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
@@ -215,7 +215,8 @@ describe('PG importer sink fences (r347 O3)', () => {
     const t = await setup([{ id: 'b1', target: 'docs:acme#notion' }]);
     try {
       const host = t.knowledge.importers!.host;
-      const started = await host.startRun('b1', { deadline: Date.now() + 1000 });
+      const deadline = Date.now() + 600_000;
+      const started = await host.startRun('b1', { deadline });
       if (started.status !== 'started') throw new Error('not started');
       const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
         host.flush({
@@ -229,7 +230,7 @@ describe('PG importer sink fences (r347 O3)', () => {
       const receipt = await flush(1, committedOps);
       expect(receipt).toMatchObject({ seq: 1, created: 1 });
 
-      await new Promise(resolve => setTimeout(resolve, 1100));
+      vi.spyOn(Date, 'now').mockReturnValue(deadline + 1);
       // Past the run's deadline: the lost ack can still be recovered, and only that.
       expect(await flush(1, committedOps)).toEqual(receipt);
       await expect(flush(1, [upsert({ sourceId: 'p1', body: 'changed' })])).rejects.toMatchObject({
@@ -259,6 +260,7 @@ describe('PG importer sink fences (r347 O3)', () => {
       expect((await t.page('notion/p1'))?.body).toBe('body of p1');
       expect(await t.page('notion/p2')).toBeNull();
     } finally {
+      vi.restoreAllMocks();
       await t.drop();
     }
   }, 15_000);
