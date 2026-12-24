@@ -949,7 +949,6 @@ const sidebars = {
         { type: 'doc', id: 'mastra-platform/datasets', label: 'Datasets' },
         { type: 'doc', id: 'mastra-platform/connect', label: 'Connect' },
         { type: 'doc', id: 'mastra-platform/workspaces', label: 'Workspaces' },
-        { type: 'doc', id: 'mastra-platform/self-hosted-app', label: 'Use from your own app' },
       ],
     },
     {

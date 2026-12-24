@@ -10,7 +10,7 @@ packages:
 
 `project.getDatasetsStorage()` and `project.getExperimentsStorage()` store your Mastra app's [datasets](/docs/evals/datasets) and [experiments](/docs/evals/experiments) in a Mastra platform project. Your app keeps running experiments with its own agents, scorers, and Studio, while the rows live in the project, where Platform Studio and your team see them.
 
-The project stores datasets and experiments but doesn't run experiments: they always run where your code runs, with your agents and scorers. To also see the project's traces in your own Studio, see [Use a project from your own app](/docs/mastra-platform/self-hosted-app).
+The project stores datasets and experiments but doesn't run experiments: they always run where your code runs, with your agents and scorers. To also see the project's traces in your own Studio, see [View hosted data in Studio](/docs/mastra-platform/observability/overview#view-hosted-data-in-studio).
 
 :::note
 Datasets storage isn't enabled for every organization yet. If calls answer `DATASETS_STORAGE_NOT_AVAILABLE`, contact Mastra support.
@@ -207,7 +207,6 @@ The items after `savedItems` may or may not be saved: the failed chunk may still
 
 ## Related
 
-- [Use a project from your own app](/docs/mastra-platform/self-hosted-app)
 - [Datasets](/docs/evals/datasets)
 - [Experiments](/docs/evals/experiments)
 - [Composite storage](/reference/storage/composite)
