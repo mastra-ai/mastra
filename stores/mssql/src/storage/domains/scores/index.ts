@@ -184,11 +184,13 @@ export class ScoresMSSQL extends ScoresStorage {
     }
 
     try {
-      // Generate ID like other storage implementations
-      const scoreId = globalThis.crypto.randomUUID();
+      // A caller's id identifies the score: saving it again replaces the stored one.
+      const suppliedId = validatedScore.id;
+      const scoreId = suppliedId ?? globalThis.crypto.randomUUID();
       const now = new Date();
 
       const {
+        id: _suppliedId,
         scorer,
         preprocessStepResult,
         analyzeStepResult,
@@ -200,6 +202,15 @@ export class ScoresMSSQL extends ScoresStorage {
         entity,
         ...rest
       } = validatedScore;
+
+      if (suppliedId) {
+        await this.pool
+          .request()
+          .input('id', suppliedId)
+          .query(
+            `DELETE FROM ${getTableName({ indexName: TABLE_SCORERS, schemaName: getSchemaName(this.schema) })} WHERE [id] = @id`,
+          );
+      }
 
       await this.db.insert({
         tableName: TABLE_SCORERS,
