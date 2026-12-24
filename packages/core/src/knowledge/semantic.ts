@@ -234,26 +234,50 @@ export class KnowledgeSemanticIndex {
     if (this.observedDimension === undefined) await this.preflight(manifest, true);
     if (this.observedDimension !== dimension) throw new Error(MIGRATE);
   }
+  async #isLive({ source, digest }: Revision) {
+    const store = await this.storage();
+    if (source.kind === 'page') {
+      const page = await store.getPage({ id: source.id, read: 'all' });
+      return !!page && !page.deletedAt && digest === pageDigest(page);
+    }
+    if (source.kind === 'note') {
+      const note = await store.getNote({ id: source.id, read: 'all' });
+      return !!note && !note.deletedAt && digest === noteDigest(note);
+    }
+    const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
+    return !!item && !item.deletedAt && digest === itemDigest(item);
+  }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
     const manifest = await this.manifest();
-    const { source, digest } = revision;
-    const live = async () => {
-      if (this.currentSource && !(await this.currentSource())) return false;
-      const store = manifest.store;
-      if (source.kind === 'page') {
-        const page = await store.getPage({ id: source.id, read: 'all' });
-        return !!page && !page.deletedAt && digest === pageDigest(page);
-      }
-      if (source.kind === 'note') {
-        const note = await store.getNote({ id: source.id, read: 'all' });
-        return !!note && !note.deletedAt && digest === noteDigest(note);
-      }
-      if (source.kind !== 'item') return false;
-      const item = await store.sequences?.getItem({ sequenceId: source.sequenceId, id: source.id, read: 'all' });
-      return !!item && !item.deletedAt && digest === itemDigest(item);
-    };
+    const live = async () => (!this.currentSource || (await this.currentSource())) && this.#isLive(revision);
     await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
     if (this.backfill) this.observedDimension = embeddings[0]!.length;
+  }
+  /** Publishes one embed call's sources together and returns the positions it settled. */
+  async #publishTogether(entries: { revision: Revision; embeddings: number[][]; offset: number }[]) {
+    // A targeted job publishes one source, under its own checks.
+    if (entries.length < 2 || this.currentSource) return new Set<number>();
+    const manifest = await this.manifest();
+    const isLive = async (revisions: Revision[]) => {
+      const ids = revisions.flatMap(({ source }) => (source.kind === 'page' ? [source.id] : []));
+      const pages = ids.length ? await manifest.store.getPages({ ids, read: 'all' }) : [];
+      const digests = new Map(pages.map(page => [page.id, pageDigest(page)]));
+      return Promise.all(
+        revisions.map(revision =>
+          revision.source.kind === 'page'
+            ? digests.get(revision.source.id) === revision.digest
+            : this.#isLive(revision),
+        ),
+      );
+    };
+    try {
+      const settled = await manifest.publishTogether(entries, isLive);
+      if (this.backfill && settled.size) this.observedDimension = entries[0]!.embeddings[0]!.length;
+      return settled;
+    } catch {
+      // Publishing one at a time retries, and names the sources that still fail.
+      return new Set<number>();
+    }
   }
   async #retire(source: Source) {
     const manifest = await this.manifest();
@@ -271,6 +295,8 @@ export class KnowledgeSemanticIndex {
       size: size && size > 0 ? Math.min(size, 100) : 1,
       bytes: Number.isFinite(bytes) ? bytes : Infinity,
       tokens: Number.isFinite(tokens) ? tokens : Infinity,
+      // Providers disagree on the total for one request, so stay low unless the model states its own.
+      callTokens: Number.isFinite(tokens) ? tokens : 8192,
     };
   }
 
@@ -340,20 +366,22 @@ export class KnowledgeSemanticIndex {
         for (const { doc } of batch) if (!doc.failed) await fail(doc, error, rejected);
         return;
       }
-      for (let i = 0; i < batch.length;) {
-        const { doc } = batch[i]!;
-        let end = i + 1;
-        while (batch[end]?.doc === doc) end++;
+      const parts: { doc: Document; revision: Revision; embeddings: number[][]; offset: number }[] = [];
+      for (const [i, { doc }] of batch.entries()) {
+        if (parts.at(-1)?.doc !== doc) parts.push({ doc, revision: doc.revision, embeddings: [], offset: doc.offset });
+        parts.at(-1)!.embeddings.push(vectors[i]!);
+      }
+      const settled = await this.#publishTogether(parts);
+      for (const [i, { doc, revision, embeddings, offset }] of parts.entries()) {
         try {
-          await this.#publish(doc.revision, vectors.slice(i, end), doc.offset);
-          doc.offset += end - i;
-          doc.remaining -= end - i;
+          if (!settled.has(i)) await this.#publish(revision, embeddings, offset);
+          doc.offset += embeddings.length;
+          doc.remaining -= embeddings.length;
         } catch (error) {
           doc.failed = true;
           doc.done({ cause: error, offset: doc.offset, rejected: false });
         }
         if (!doc.failed && !doc.remaining) doc.done();
-        i = end;
       }
     };
     const flush = async () => {
@@ -402,9 +430,7 @@ export class KnowledgeSemanticIndex {
         const cost = estimateTokenCount(text);
         if (
           pending.length &&
-          (pending.length >= limits.size ||
-            bytes + length > limits.bytes ||
-            tokens + cost > Math.min(8192, limits.tokens))
+          (pending.length >= limits.size || bytes + length > limits.bytes || tokens + cost > limits.callTokens)
         )
           await flush();
         if (doc.failed) break;
@@ -554,10 +580,17 @@ export class KnowledgeSemanticIndex {
     const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
     const stored = batches.slice(0, done).flat();
     const vectors = embeddings.slice(0, done).flat() as number[][];
-    for (const [i, entry] of stored.entries())
-      await this.#publish({ source: { kind: 'item', sequenceId, id: entry.item.id }, digest: hash(entry.text) }, [
-        vectors[i]!,
-      ]);
+    const parts = stored.map(({ item, text }, i) => ({
+      revision: { source: { kind: 'item' as const, sequenceId, id: item.id }, digest: hash(text) },
+      embeddings: [vectors[i]!],
+      offset: 0,
+    }));
+    for (let start = 0; start < parts.length; start += 100) {
+      const group = parts.slice(start, start + 100);
+      const settled = await this.#publishTogether(group);
+      for (const [i, { revision, embeddings }] of group.entries())
+        if (!settled.has(i)) await this.#publish(revision, embeddings);
+    }
     if (failed.at !== undefined) {
       const error = failed.error;
       if (error && typeof error === 'object') {

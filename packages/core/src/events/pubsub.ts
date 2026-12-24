@@ -282,6 +282,9 @@ export abstract class PubSub {
  * not implement `LeaseProvider`; the signals runtime feature-detects and
  * falls back to {@link NoopLeaseProvider} (always-win / no-op), preserving
  * single-process behavior.
+ *
+ * Only its use for thread leases is legacy: durable agents hold threads
+ * through memory storage where the store supports it.
  */
 export interface LeaseProvider {
   /**

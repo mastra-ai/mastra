@@ -675,7 +675,7 @@ export interface Config<
 
   /**
    * Callbacks for the runs of every agent registered on this instance, sub-agents included:
-   * step finish, finish, error, suspend and generated title. They run before an Agent's own
+   * step finish, finish, error, abort, suspend and generated title. They run before an Agent's own
    * `runHooks`, and each event carries `agentId`. On durable engines they run in whichever
    * process runs the step, so they keep firing when the run moves to another process.
    */
@@ -1143,6 +1143,7 @@ export class Mastra<
   #fallbackWrappers = new WeakMap<IMastraLogger, DualLogger>();
   #loggerExplicit = false;
   #workflows: TWorkflows;
+  // No prototype, so inherited names such as `toString` don't resolve and `__proto__` is an ordinary key.
   #harnesses: Record<string, Harness<any>> = Object.create(null);
   #ownedAgentController?: AgentController<any>;
   #hiddenWorkflowKeys = new Set<string>();
@@ -1154,6 +1155,7 @@ export class Mastra<
   #serverMiddleware: Array<{
     handler: (c: any, next: () => Promise<void>) => Promise<Response | void>;
     path: string;
+    runOnPublicRoutes?: boolean;
   }> = [];
 
   #storage?: MastraCompositeStore;
@@ -3118,7 +3120,7 @@ export class Mastra<
    */
   public getAgentControllerById(id: string): AgentController<any> | undefined {
     if (this.#ownedAgentController?.id === id) return this.#ownedAgentController;
-    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.#harnesses[id];
+    return Object.values(this.#harnesses).find(controller => controller.id === id) ?? this.getAgentController(id);
   }
 
   /**
@@ -7766,6 +7768,7 @@ export class Mastra<
       return {
         handler: m.handler,
         path: m.path || '/api/*',
+        runOnPublicRoutes: m.runOnPublicRoutes,
       };
     });
   }

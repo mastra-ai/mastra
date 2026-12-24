@@ -5,6 +5,7 @@ import {
   indexRecords,
   orderIndexRecords,
   createKnowledgePagesCoreLoader,
+  createKnowledgeInputErrorClass,
   knowledgePageKeyProblem,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
@@ -19,8 +20,10 @@ import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
+import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -54,6 +57,7 @@ import type {
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 
+const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 const assertKnowledgePageDescriptionWithinBound = async (description: string | undefined) =>
   (await loadPagesCore()).assertKnowledgePageDescriptionWithinBound(description);
@@ -279,12 +283,20 @@ function provenance(raw: unknown): KnowledgeProvenance {
   return JSON.parse(String(raw)) as KnowledgeProvenance;
 }
 
+/**
+ * Property text can hold half of a surrogate pair, which MySQL's JSON parser refuses. Both sides of a
+ * comparison write that escape as U+0001 and the code. U+0001 itself becomes U+0001 and `0001`, so
+ * different texts stay different. An escape follows an even number of backslashes: after an odd one,
+ * `ud800` is ordinary text.
+ */
+const COMPARED_ESCAPE = String.raw`(?<!\\)((?:\\\\)*)\\u(0001|d[89a-f][0-9a-f]{2})`;
+
 function pageFilter(properties: SearchKnowledgePagesInput['properties'], args: InValue[]) {
   if (!properties) return '';
-  const json = JSON.stringify(properties);
-  args.push(json, json);
+  const json = JSON.stringify(properties).replace(new RegExp(COMPARED_ESCAPE, 'g'), '$1\\u0001$2');
+  args.push(json, COMPARED_ESCAPE, '$1\\\\u0001$2', json);
   return ` AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(JSON_KEYS(?), '$[*]' COLUMNS (k TEXT PATH '$')) f
-    WHERE NOT (JSON_EXTRACT(p.pageRecord, CONCAT('$.properties.', JSON_QUOTE(f.k))) <=> JSON_EXTRACT(?, CONCAT('$.', JSON_QUOTE(f.k)))))`;
+    WHERE NOT (JSON_EXTRACT(REGEXP_REPLACE(p.pageRecord, ?, ?, 1, 0, 'c'), CONCAT('$.properties.', JSON_QUOTE(f.k))) <=> JSON_EXTRACT(?, CONCAT('$.', JSON_QUOTE(f.k)))))`;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -537,19 +549,25 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map(() => '(?,?,?,?)').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          put,
+          async remove(keys) {
+            // Looks up each key. A long IN list can scan the table and lock other namespaces' rows.
+            await run(
+              `DELETE m FROM JSON_TABLE(?, '$[*]' COLUMNS (record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin PATH '$')) k
+              STRAIGHT_JOIN ${table} m ON m.ns=? AND m.record_key=k.record_key`,
+              [JSON.stringify(keys), namespace],
+            );
           },
         });
       },
@@ -729,7 +747,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       ): Promise<void> => {
         for (const template of templates) {
           const problem = knowledgePageKeyProblem(template.key);
-          if (problem) throw new Error(problem);
+          if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
           const existing = (
             await this.#query(
               tx,
@@ -983,7 +1001,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     if (await this.#pageRow(tx, id)) throw new KnowledgeConflictError(id);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       const clash = await this.#query(
         tx,
         `SELECT id FROM ${T.pages} WHERE parentId = ? AND isScope = 0 AND ${KEY} = ? AND deletedAt IS NULL`,
@@ -1129,13 +1147,14 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id, true);
-      if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
+      if (Number(row.isScope) === 1)
+        throw new KnowledgeToolInputError('KNOWLEDGE_SCOPE_PAGE_FIXED', `Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
       checkPageRecordPlacement(input.record, toPage(parent), toPage(row));
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
-        throw new Error(`Cannot move ${input.id} into its own subtree`);
+        throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_MOVE_CYCLE', `Cannot move ${input.id} into its own subtree`);
       }
       const now = new Date().toISOString();
       const { scopeId } = await this.#rehome(tx, row, parent, {
@@ -1158,12 +1177,16 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const target = await this.#livePage(tx, input.targetId);
       checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
-        throw new Error('Cannot merge a scope page: merging applies to non-scope pages only');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          'Cannot merge a scope page: merging applies to non-scope pages only',
+        );
       }
       if (Number(source.version) !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       const sourcePath = String(source.path);
       if (input.sourceId === input.targetId || String(target.path).startsWith(sourcePath)) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MERGE_CYCLE',
           `Page ${input.targetId} is inside page ${input.sourceId}; it cannot be the merge target (subtree)`,
         );
       }
@@ -1245,7 +1268,11 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id, true);
-      if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
+      if (Number(row.isScope) === 1)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          `Cannot delete ${input.id}: it is a scope page`,
+        );
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
         tx,
@@ -1591,11 +1618,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   }
 
   async #assertScopes(tx: PageExecutor, ids: string[]): Promise<void> {
-    if (ids.length === 0) throw new Error('A note needs at least one stamp scope');
+    if (ids.length === 0)
+      throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_STAMP_REQUIRED', 'A note needs at least one stamp scope');
     const found = await this.#query(tx, `SELECT id FROM ${T.pages} WHERE isScope = 1 AND id IN ${JV}`, [jsonList(ids)]);
     const known = new Set(found.map(row => String(row.id)));
     const missing = ids.find(id => !known.has(id));
-    if (missing) throw new Error(`Note stamp ${missing} is not a scope page`);
+    if (missing)
+      throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_STAMP_INVALID', `Note stamp ${missing} is not a scope page`);
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {

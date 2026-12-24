@@ -50,6 +50,7 @@ describe('Knowledge storage base', () => {
       pageRecordsV1: true,
       supportsPageRekey: true,
       supportsExpectedParent: true,
+      supportsBatchedPageRecords: true,
       serializedWriteTransactions: true,
     });
     expect(KNOWLEDGE_STORAGE_SCHEMA_VERSION).toBe(4);

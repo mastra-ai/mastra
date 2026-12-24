@@ -11,7 +11,7 @@ import {
   formatToolRunning,
   stripToolPrefix,
 } from './formatting';
-import type { PostableMessage, ToolDisplayEvent } from './types';
+import type { PostableMessage, ToolDisplayEvent, ToolDisplayResult } from './types';
 
 /**
  * Approval card metadata stashed when a driver posts an approval card. The
@@ -25,12 +25,24 @@ export interface PendingApprovalRecord {
   argsSummary: string;
   startedAt: number;
   runId?: string;
+  /** The sub-agent's own tool call, when the approval came from one. */
+  delegatedToolCallId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
   requesterId?: string;
   /** Set once the card's Approve was pressed: who pressed it, for the settled card. */
   approval?: { byUser?: string };
+  /**
+   * Whether only the requester sees the card (`visibility: 'requester'`). Unset when this instance
+   * never posted the card, as on a click handled by another instance: the audience is unknown.
+   */
+  private?: boolean;
+  /**
+   * The card asked for `visibility: 'requester'`, so only the requester may answer it, even where
+   * the platform had to post it to everyone.
+   */
+  requesterOnly?: boolean;
 }
 
 /**
@@ -47,6 +59,35 @@ export function settledApprovalCard(
     messageId: record.messageId,
     message: formatToolApprovalSettled(displayName, argsSummary, completed, record.approval.byUser, false),
   };
+}
+
+/**
+ * Deletes the running card this process posted for a tool call whose approval card another process
+ * posted. The call's outcome lands on that card, so this one would otherwise stay on running.
+ */
+export async function retireToolCard(args: {
+  adapter: Pick<Adapter<any, any>, 'deleteMessage'>;
+  chatThread: Pick<Thread, 'id'>;
+  messageId: string | undefined;
+  /** A private message can't be deleted. */
+  privateIds?: Set<string>;
+  logger?: IMastraLogger;
+}): Promise<void> {
+  const { adapter, chatThread, messageId, privateIds, logger } = args;
+  if (!messageId || privateIds?.has(messageId)) return;
+  try {
+    await adapter.deleteMessage(chatThread.id, messageId);
+  } catch (e) {
+    logger?.warn?.('[CHANNEL] could not delete a superseded tool card', { error: e });
+  }
+}
+
+/**
+ * The message a tool's result or error edits. A card someone answered wins over the tool's own message:
+ * when another process posted the approval card, this process's message for the call is a different one.
+ */
+export function outcomeCardId(toolMessageId: string | undefined, record: PendingApprovalRecord | undefined) {
+  return (record?.approval && record.messageId) || toolMessageId || record?.messageId;
 }
 
 /**
@@ -342,12 +383,21 @@ export async function postFileAttachment(args: {
  */
 export async function editOrPostMessage(args: {
   adapter: Pick<Adapter<any, any>, 'editMessage'>;
-  chatThread: Pick<Thread, 'id' | 'post'>;
+  chatThread: Pick<Thread, 'id' | 'post' | 'postEphemeral'>;
   messageId: string | undefined;
   message: PostableMessage;
+  /** Posts only to this user (see {@link postToolMessage}). */
+  privateTo?: string;
+  /** Collects the ids of messages that went out privately. */
+  privateIds?: Set<string>;
+  /**
+   * The fallback post may only go privately: it replaces a card that is private or whose audience
+   * is unknown. Without a requester, or where the platform has no ephemeral messages, nothing posts.
+   */
+  privateOnly?: boolean;
   logger?: IMastraLogger;
 }): Promise<string | undefined> {
-  const { adapter, chatThread, messageId, message, logger } = args;
+  const { adapter, chatThread, messageId, message, privateTo, privateIds, privateOnly, logger } = args;
   if (messageId) {
     try {
       await adapter.editMessage(chatThread.id, messageId, message);
@@ -357,12 +407,61 @@ export async function editOrPostMessage(args: {
     }
   }
   try {
-    const sent = await chatThread.post(message);
-    return sent?.id;
+    if (privateOnly) {
+      const sent = privateTo ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: false }) : null;
+      if (sent) privateIds?.add(sent.id);
+      else logger?.debug?.('[CHANNEL] dropped a replacement for a private card: it can only go privately');
+      return sent?.id;
+    }
+    return await postToolMessage(chatThread, message, privateTo, privateIds);
   } catch (e) {
     logger?.debug?.('[CHANNEL] edit-fallback post failed', { error: e });
     return undefined;
   }
+}
+
+/**
+ * The user a `{ kind: 'post' }` tool message goes to alone: the requester when
+ * it asks for `visibility: 'requester'` outside a DM, else `undefined` (everyone).
+ */
+export function privateRecipient(
+  result: ToolDisplayResult,
+  chatThread: Pick<Thread, 'isDM'>,
+  requesterId: string | undefined,
+): string | undefined {
+  return result?.kind === 'post' && result.visibility === 'requester' && !chatThread.isDM ? requesterId : undefined;
+}
+
+/**
+ * The message a private tool message may replace: one already shown to the
+ * requester alone, so editing never shows a card everyone sees the private
+ * content. `undefined` makes it a new post.
+ */
+export function privateEditTarget(
+  messageId: string | undefined,
+  privateTo: string | undefined,
+  privateIds: ReadonlySet<string>,
+): string | undefined {
+  return !privateTo || (messageId !== undefined && privateIds.has(messageId)) ? messageId : undefined;
+}
+
+/**
+ * Posts a tool message ephemerally to `privateTo`, adding its id to `privateIds`, or to everyone.
+ * A platform without ephemeral messages posts to everyone: a card sent to a DM instead would
+ * answer from a thread no run is mapped to, so its buttons could never resume the run.
+ */
+export async function postToolMessage(
+  chatThread: Pick<Thread, 'post' | 'postEphemeral'>,
+  message: PostableMessage,
+  privateTo: string | undefined,
+  privateIds?: Set<string>,
+): Promise<string | undefined> {
+  const ephemeral = privateTo ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: false }) : null;
+  if (ephemeral) {
+    privateIds?.add(ephemeral.id);
+    return ephemeral.id;
+  }
+  return (await chatThread.post(message))?.id;
 }
 
 /**
@@ -394,7 +493,8 @@ export function renderBuiltInToolEvent(event: ToolDisplayEvent, mode: 'cards' | 
   }
   // Approval: always cards (need Approve/Deny buttons). `useCards: false`
   // falls back to a plain "reply approve/deny" hint.
-  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true);
+  const delegatedToolCallId = event.kind === 'approval' ? event.delegatedToolCallId : undefined;
+  return formatToolApproval(event.displayName, event.argsSummary, event.toolCallId, true, delegatedToolCallId);
 }
 
 /**

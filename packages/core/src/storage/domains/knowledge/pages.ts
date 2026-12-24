@@ -852,6 +852,8 @@ export type KnowledgePageWrite =
       depth: number;
       occurredAt?: Date;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | {
       op: 'update';
@@ -865,6 +867,8 @@ export type KnowledgePageWrite =
       /** Null clears it. */
       occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | {
       /**
@@ -882,6 +886,8 @@ export type KnowledgePageWrite =
       /** A new key, as {@link MoveKnowledgePageInput.key}. */
       key?: string;
       provenance: KnowledgeProvenance;
+      /** @internal As the single write takes it. Sent only to stores that report `supportsBatchedPageRecords`. */
+      record?: KnowledgePageFacts;
     }
   | { op: 'delete'; id: string; scopeId: string; expectedVersion: number; deletedBy: string }
   | {
@@ -930,6 +936,7 @@ export type KnowledgePageActivityAction =
   | 'page-moved'
   | 'page-merged'
   | 'page-deleted'
+  | 'page-restored'
   | 'note-added'
   | 'note-restamped'
   | 'note-removed'

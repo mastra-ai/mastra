@@ -24,6 +24,7 @@ import { buildMemoryHeaders, mergeLlmCallHeaders } from '../../../../loop/shared
 import { persistUnavailableAttachments } from '../../../../loop/shared/persist-unavailable-attachments';
 import { readToolResultFromMessageList } from '../../../../loop/shared/read-tool-result';
 import { recordTerminalErrorMessage } from '../../../../loop/shared/record-terminal-error-message';
+import { remapReusedToolCallIds } from '../../../../loop/shared/remap-reused-tool-call-ids';
 import { snapshotSignalOutcome } from '../../../../loop/shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../../../loop/shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
@@ -54,6 +55,7 @@ import type { SpanTermination } from '../../../../observability/types/outcome';
 import { extractUsageMetrics } from '../../../../observability/usage';
 import { executeWithContextSync, getRootExportSpan } from '../../../../observability/utils';
 import type { CachedLLMStepResponse } from '../../../../processors';
+import { checkDurableStates } from '../../../../processors/durable-state';
 import { PrepareStepProcessor } from '../../../../processors/processors/prepare-step';
 import { resolveMaxProcessorRetries } from '../../../../processors/retry-budget';
 import type { ProcessorState } from '../../../../processors/runner';
@@ -127,6 +129,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { applyCarriedProcessorState, readCarriedProcessorState } from '../../utils/carried-processor-state';
 import { fireDurableErrorHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
@@ -186,6 +189,7 @@ const durableLLMInputSchema = z.object({
   agentVersionId: z.string().optional(),
   agentName: z.string().optional(),
   signalsStored: z.boolean().optional(),
+  holdsThreadInStorage: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
   modelConfig: z.object({
@@ -257,10 +261,12 @@ const durableLLMOutputSchema = z.object({
       toolCallId: z.string(),
       toolName: z.string(),
       args: z.record(z.string(), z.any()).optional(),
+      argsParseError: z.string().optional(),
       providerMetadata: z.record(z.string(), z.any()).optional(),
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
       activeTools: z.array(z.string()).nullable().optional(),
+      offered: z.boolean().optional(),
       requireApproval: z.boolean().optional(),
       hasSuspendSchema: z.boolean().optional(),
       stepSpanData: z.any().optional(),
@@ -321,6 +327,7 @@ type StepLifetime = {
   closed: boolean;
   onClose?: () => void;
   scopeGrant?: () => SerializableDurableState['scopeGrant'];
+  processorState?: () => SerializableDurableState['processorState'];
 };
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
@@ -331,14 +338,31 @@ function withStepLifetime<Params, Result extends { state?: SerializableDurableSt
     const lifetime: StepLifetime = { closed: false };
     try {
       const result = await execute(params, lifetime);
-      return lifetime.scopeGrant && result.state
-        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+      const processorState = lifetime.processorState?.();
+      return result.state && (lifetime.scopeGrant || processorState)
+        ? {
+            ...result,
+            state: {
+              ...result.state,
+              ...(lifetime.scopeGrant ? { scopeGrant: lifetime.scopeGrant() } : {}),
+              ...(processorState ? { processorState } : {}),
+            },
+          }
         : result;
     } finally {
       lifetime.closed = true;
       lifetime.onClose?.();
     }
   };
+}
+
+/** Whether a call's tool name matches a tool by its key, provider name or id, as the tool step looks it up. */
+function hasTool(tools: Record<string, any> | undefined, toolName: string): boolean {
+  return (
+    !!tools?.[toolName] ||
+    !!findProviderToolByName(tools as any, toolName) ||
+    Object.values(tools ?? {}).some(tool => tool?.id === toolName)
+  );
 }
 
 /**
@@ -415,6 +439,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               : undefined,
         },
       });
+      // Another process may have run the earlier steps. Their processors' durableState then replaces this process's.
+      applyCarriedProcessorState(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        typedInput.state?.processorState,
+      );
+      stepLifetime.processorState = () =>
+        readCarriedProcessorState(getRunRegistryEntry(runId, mastra as Mastra | undefined));
 
       const {
         messageList,
@@ -545,6 +576,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       let request: any = {};
 
+      // Declared here because the early bails below reach processTerminalChunk before the count is read from history
+      let processorRetryCount = 0;
+
       /**
        * Runs the step's terminal error through the output processors, as plain does once nothing
        * recovered the failure. A processor may observe or rewrite it, but a reader must still learn
@@ -583,6 +617,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             createObservabilityContext(tracingContext),
             requestContext,
             messageList,
+            processorRetryCount,
           );
           const processed = part as unknown as T | null | undefined;
           return {
@@ -716,6 +751,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           Object.keys(failedUsage).length
             ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
             : typedInput.accumulatedUsage,
+          failedUsage,
         );
 
         return {
@@ -900,6 +936,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         interruptForSignals(signals);
       });
       if (signalRegistry) signalRegistry.stopStepSignalListener = stopListening;
+      const releaseStepListener = () => {
+        stopListening?.();
+        // The listener's closures hold the whole step, so a finished run must not keep them.
+        if (signalRegistry && signalRegistry.stopStepSignalListener === stopListening) {
+          delete signalRegistry.stopStepSignalListener;
+        }
+      };
+      stepLifetime.onClose = releaseStepListener;
       // Ids announced on the run's control topic before this step's request starts. Their rows committed before the
       // announcement, so a claim that missed one only ran too early.
       const hintedSignalIds = new Set<string>();
@@ -921,6 +965,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         signalRegistry.onSignalAvailable = onSignalAvailable;
         // A signal stored after this step ended must not interrupt a request it no longer makes.
         stepLifetime.onClose = () => {
+          releaseStepListener();
           if (signalRegistry.interruptStepForSignals === interruptForSignals) {
             delete signalRegistry.interruptStepForSignals;
           }
@@ -981,7 +1026,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
       const runConstants = await readRunConstants();
-      let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
       }
@@ -1186,6 +1230,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // 5. Prepare tools - cast through unknown as CoreTool and ToolSet are structurally compatible at runtime
             let currentModel = model;
             let currentTools = tools as unknown as ToolSet;
+            // Set when a processor chose this step's tools, so a tool missing from them was not offered.
+            let processorsSetTools = false;
             let currentToolChoice = execOptions.toolChoice as ToolChoice<ToolSet> | undefined;
             let currentActiveTools = execOptions.activeTools;
             // Per-entry settings shallow-merge over call-time settings, timeout
@@ -1434,6 +1480,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               if (!pubsub) return;
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 await processAndEmitChunk(data as ChunkType, {
+                  retryCount: processorRetryCount,
                   runner: getToolResultRunner(),
                   processorStates: registryEntry.processorStates,
                   requestContext,
@@ -1503,6 +1550,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   writer: inputStepWriter,
                 });
                 ownership?.throwIfLost();
+                processorsSetTools = !!processInputStepResult.tools && processInputStepResult.tools !== currentTools;
                 const merged = composeStepInput(
                   {
                     messageId: currentMessageId,
@@ -2262,14 +2310,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
             }
 
+            const modelStream = remapReusedToolCallIds(
+              modelResult as unknown as NodeReadableStream<ChunkType>,
+              messageList,
+              resolveToolDef,
+            );
             const providerStream =
               listensForSignals && !cachedResponse
                 ? watchInterruptibleStream(
-                    modelResult as unknown as NodeReadableStream<ChunkType>,
+                    modelStream as unknown as NodeReadableStream<ChunkType>,
                     interruption.signal,
                     () => (interruptible = false),
                   )
-                : modelResult;
+                : modelStream;
 
             // 10. Create output stream to process chunks
             // Note: We cast through any to handle the web/node ReadableStream type mismatch
@@ -2321,6 +2374,26 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // provider tool results.
             let toolResultTripwire: TripWire | null = null;
             let outputStreamBlocked = false;
+            // A processOutputStream abort({ retry: true }) with a retry left. Its tripwire chunk is not
+            // published, because readers stop at one; the step is retried like a processOutputStep rejection.
+            let streamRetryTripwire: TripWire | undefined;
+            const holdTripwireForRetry = (tripwire: {
+              reason: string;
+              retry?: boolean;
+              metadata?: unknown;
+              processorId?: string;
+            }): boolean => {
+              const maxProcessorRetries = typedInput.options?.maxProcessorRetries;
+              if (!tripwire.retry || maxProcessorRetries === undefined || processorRetryCount >= maxProcessorRetries) {
+                return false;
+              }
+              streamRetryTripwire = new TripWire(
+                tripwire.reason,
+                { retry: true, metadata: tripwire.metadata },
+                tripwire.processorId,
+              );
+              return true;
+            };
             // Tool results of earlier steps a processor held until this stream ended.
             const releasedToolResultIds: string[] = [];
             // Persist non-transient data-* chunks into the workflow-side
@@ -2439,12 +2512,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
                 requestContext,
                 messageList,
-                0,
+                processorRetryCount,
                 outputStreamWriter,
               );
               for (const r of released) {
                 if (r.blocked) {
                   outputStreamBlocked = true;
+                  if (
+                    holdTripwireForRetry({
+                      ...r.tripwireOptions,
+                      reason: r.reason || 'Output processor blocked content',
+                      processorId: r.processorId,
+                    })
+                  ) {
+                    break;
+                  }
                   endTripwireSpans({
                     reason: r.reason || 'Output processor blocked content',
                     processorId: r.processorId,
@@ -2505,7 +2587,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const validateAnswer = async (
               accumulator: StructuredOutputAccumulator<unknown>,
               reason: MastraFinishReason,
-            ) => (answerValidation ??= await accumulator.finalize(reason));
+            ) => {
+              const lastPartial = await accumulator.flushPartial();
+              if (pubsub && lastPartial) {
+                await emitChunkEvent(pubsub, runId, { ...lastPartial, runId } as ChunkType, true);
+              }
+              return (answerValidation ??= await accumulator.finalize(reason));
+            };
 
             /**
              * The model stream, except that tool calls it built from tool input the model never finished
@@ -2586,6 +2674,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                     try {
                       await processAndEmitChunk(stepStartChunk, {
+                        retryCount: processorRetryCount,
                         runner: getToolResultRunner(),
                         processorStates: registryEntry.processorStates,
                         // No tracing context: the consumer pipeline owns the
@@ -2597,8 +2686,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         streamWriter: outputStreamWriter,
                         emitChunk: async chunk => {
                           if (chunk.type === 'tripwire') {
-                            endTripwireSpans(chunk.payload);
                             outputStreamBlocked = true;
+                            if (holdTripwireForRetry(chunk.payload)) return;
+                            endTripwireSpans(chunk.payload);
                           }
                           try {
                             if (chunk.type === 'step-start') {
@@ -2890,6 +2980,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     try {
                       collectedByProcessors = true;
                       await processAndEmitChunk(clientChunk, {
+                        retryCount: processorRetryCount,
                         runner: getToolResultRunner(),
                         processorStates: registryEntry.processorStates,
                         observabilityContext: createObservabilityContext(
@@ -2913,8 +3004,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                               : emitted;
                           // processAndEmitChunk publishes a tripwire chunk only when a processor blocks.
                           if (chunk.type === 'tripwire') {
-                            endTripwireSpans(chunk.payload);
                             outputStreamBlocked = true;
+                            if (holdTripwireForRetry(chunk.payload)) return;
+                            endTripwireSpans(chunk.payload);
                           }
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
@@ -3075,10 +3167,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       toolCallId: payload.toolCallId,
                       toolName: payload.toolName,
                       args: payload.args,
+                      ...(payload.argsParseError ? { argsParseError: payload.argsParseError } : {}),
                       providerMetadata: payload.providerMetadata,
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
+                      offered: hasTool(currentTools, payload.toolName)
+                        ? true
+                        : processorsSetTools || hasTool(tools, payload.toolName)
+                          ? false
+                          : undefined,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
                       ...(effectiveTool?.hasSuspendSchema ? { hasSuspendSchema: true } : {}),
                     });
@@ -3548,7 +3646,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // the shared tripwire bail path (mirrors processLLMResponse below).
             // A blocked output-stream chunk joins the same path; its tripwire
             // chunk was already published by processAndEmitChunk.
-            if (toolResultTripwire || outputStreamBlocked) {
+            if (toolResultTripwire || (outputStreamBlocked && !streamRetryTripwire)) {
               if (toolResultTripwire) endTripwireSpans(toolResultTripwire);
               if (toolResultTripwire && pubsub) {
                 // Marked processed: plain enqueues a processor's tripwire past the output processors.
@@ -3597,7 +3695,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // hook. Skipped on cache hit — that response did not come from the
             // model, so writing it back would just rewrite the same value.
             // Mirrors loop/workflows/agentic-execution/llm-execution-step.ts.
-            if (!cachedResponse && requestStepRunner) {
+            if (!cachedResponse && requestStepRunner && !streamRetryTripwire) {
               try {
                 await requestStepRunner.runProcessLLMResponse({
                   chunks: collectedChunks,
@@ -3681,8 +3779,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
             // 13.5. Run processOutputStep for output processors (runs AFTER LLM response, BEFORE tool execution)
             // Mirrors the regular agent's llm-execution-step.ts processOutputStep call
-            let processOutputStepTripwire: TripWire | undefined;
-            if (effectiveOutputProcessors.length > 0) {
+            // A response already rejected mid-stream is not judged again.
+            let processOutputStepTripwire: TripWire | undefined = streamRetryTripwire;
+            if (effectiveOutputProcessors.length > 0 && !streamRetryTripwire) {
               const outputStepRunner = new ProcessorRunner({
                 lateSignalSink,
                 inputProcessors: [],
@@ -3755,7 +3854,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
                   requestContext,
                   messageList,
-                  0,
+                  processorRetryCount,
                   outputStreamWriter,
                 );
                 for (const r of released) {
@@ -3790,6 +3889,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
             }
+            // The step saves durableState, so a value storage can't keep fails here, as a step processor's error does.
+            checkDurableStates(registryEntry?.processorStates);
             // The step processors ran over the streamed text and it is in the list; a deadline no longer cuts it off.
             // Publish the accepted step first, in the same tick, so a deadline before the mapping step's snapshot
             // still saves it (and never both the snapshot and the cut-off text). A rejected response is rolled
@@ -3852,6 +3953,38 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // relying on messageList, which may contain response messages from
             // previous iterations after deserialization. The stream reader reads a
             // rejected step's tripwire from the chunk payload, like the main loop's.
+            if (streamRetryTripwire) {
+              // Parts still held from the rejected draft must not be released with the retry's.
+              if (registryEntry?.processorStates) {
+                const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
+                if (pubsub) {
+                  for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
+                }
+                // Stream processors judge the retry on its own parts, not the rejected draft's.
+                for (const state of registryEntry.processorStates.values()) {
+                  state.streamParts.splice(processorPartCounts.get(state) ?? 0);
+                }
+              }
+              // The run goes on, so only this attempt's spans end.
+              endAttempt(agentLoopTermination({ tripwire: stepTripwire }));
+            }
+            // The rejection cut the model stream off before its finish chunk.
+            if (streamRetryTripwire && pubsub) {
+              deferredStepFinishChunk ??= {
+                type: 'step-finish',
+                runId,
+                from: ChunkFrom.AGENT,
+                payload: {
+                  stepResult: { reason: 'retry', warnings },
+                  output: { usage },
+                  metadata: {
+                    ...(responseMetadata.id !== undefined ? { id: responseMetadata.id } : {}),
+                    ...(responseMetadata.timestamp !== undefined ? { timestamp: responseMetadata.timestamp } : {}),
+                    modelId: responseMetadata.modelId || currentModel.modelId,
+                  },
+                },
+              };
+            }
             const rejectionReason = processOutputStepTripwire ? (shouldRetry ? 'retry' : 'tripwire') : undefined;
             recordStepFinish(rejectionReason);
             prepareDeferredStepFinishChunk({

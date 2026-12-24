@@ -12,6 +12,7 @@ const clusterWideFiles = [
   'src/storage/domains/observability/v-next/integration.test.ts',
   'src/storage/domains/knowledge/index.test.ts',
   'src/storage/domains/knowledge/activity-commit-order.test.ts',
+  'src/storage/domains/knowledge/activity-feed-plan.test.ts',
 ];
 
 export default defineConfig({

@@ -44,7 +44,7 @@ export const requestCredentialTool = createTool({
   resumeSchema: z.object({ ticket: z.string(), declined: z.boolean().optional() }),
   execute: async (input, context) => {
     const vault = context?.mastra?.getVault?.();
-    if (!vault) return { status: 'unavailable' as const, message: 'Vault is not configured' };
+    if (!vault) throw new Error('request_credential needs a Vault. Pass `vault` to `new Mastra({ vault })`.');
     const agent = context.agent;
     if (!agent?.suspend)
       return { status: 'unavailable' as const, message: 'Credentials can only be requested during an agent run' };

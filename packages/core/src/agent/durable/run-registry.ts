@@ -1,5 +1,6 @@
 import { TTLCache } from '@isaacs/ttlcache';
 import type { MastraScorer } from '../../evals/base';
+import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { MastraLanguageModel } from '../../llm/model/shared.types';
 import { executionFailureTermination } from '../../loop/shared/execution-outcome';
@@ -152,6 +153,14 @@ export const globalRunRegistry = {
 /** Read the entry `mastra` holds for a run, as seen from a workflow step running under it. */
 export function getRunRegistryEntry(runId: string, mastra: Mastra | undefined): RunRegistryEntry | undefined {
   return globalRunRegistry.get(runId, mastra);
+}
+
+export function isRunRegisteredOnBus(runId: string, pubsub: PubSub): boolean {
+  const entries = entriesOf(runId, false);
+  if (!entries) return false;
+
+  const bus = pubsub.__rawBus();
+  return [...entries.values()].some(entry => entry.mastra?.pubsub.__rawBus() === bus);
 }
 
 /**
@@ -370,11 +379,15 @@ export function __coldBuildWaitersForTests(runId: string, mastra: Mastra): numbe
 }
 
 /** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+export function untilAborted<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
   if (!signal) return promise;
   return new Promise<T>((resolve, reject) => {
     const abort = () => {
-      onAbort();
+      onAbort?.();
       reject(signal.reason);
     };
     // The caller's `start` may have aborted the signal before this listener existed; it would never fire.

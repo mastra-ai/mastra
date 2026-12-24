@@ -148,7 +148,7 @@ describe('record definitions', () => {
     expect(await runtime.schema('events')).toEqual(family);
     const { binding } = await runtime.record('events', 'message');
     getSchemas.mockResolvedValue({ events: deploy });
-    await expect(runtime.record('events', 'message', { binding })).rejects.toThrow(/pinned/);
+    expect(await runtime.record('events', 'message', { binding })).toEqual({ resolved: deploy, binding });
     getSchemas.mockResolvedValue({});
     await expect(runtime.record('events', 'message', { binding })).rejects.toThrow(/no definition/);
   });

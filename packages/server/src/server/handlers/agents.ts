@@ -2926,6 +2926,8 @@ async function handleAgentMessageRoute({
       ...(effectiveResourceId ? { resourceId: effectiveResourceId } : {}),
       ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
       ...(ifActive ? { ifActive } : {}),
+      // Queued input never joins the run it names. It gets a turn of its own, which runs as this caller.
+      ...(methodName === 'sendMessage' ? {} : ifIdleWithContext),
     } as SendAgentSignalOptions);
     const settled = await result.accepted;
     rejectBlockedSignal(settled);
@@ -3294,6 +3296,7 @@ export const ABORT_AGENT_THREAD_ROUTE = createRoute({
         threadId: effectiveThreadId,
         ...(clearPendingSignals === undefined ? {} : { clearPendingSignals }),
         expectedRunId,
+        requestContext: serverRequestContext,
       };
       // The run may execute on another server, which only the async variant can reach and report on.
       const aborted =
@@ -3611,7 +3614,9 @@ export const SUBSCRIBE_AGENT_THREAD_ROUTE = createRoute({
       const subscription = await agent.subscribeToThread({
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
-        ...(withInitialHistory ? { withInitialHistory, requestContext: serverRequestContext } : {}),
+        // A memory function needs it to find the thread's run on another server.
+        requestContext: serverRequestContext,
+        ...(withInitialHistory ? { withInitialHistory } : {}),
         ...(withRunStatus ? { withRunStatus } : {}),
         abortSignal,
       });

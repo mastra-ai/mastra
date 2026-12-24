@@ -6,6 +6,7 @@ import {
   orderIndexRecords,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
+  createKnowledgeInputErrorClass,
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
   knowledgePageWritePlacements,
@@ -22,14 +23,17 @@ import {
   knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
   checkPageRecordPlacement,
+  isStrictPageRecord,
   checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeIndexCommit,
   KnowledgeIndexList,
   KnowledgeIndexRead,
+  KnowledgeIndexRecord,
   KnowledgeSearchRank,
 } from '@internal/core/knowledge-compat';
+import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -64,6 +68,7 @@ import type {
 } from '@mastra/core/storage';
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
 
+const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 const assertKnowledgePageDescriptionWithinBound = async (description: string | undefined) =>
   (await loadPagesCore()).assertKnowledgePageDescriptionWithinBound(description);
@@ -692,19 +697,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       },
       commit(input: KnowledgeIndexCommit) {
         const { namespace } = input;
-        const put = async (key: string, value: string, version: string) => {
+        const put = async (records: KnowledgeIndexRecord[]) => {
+          const rows = records.map(() => '(?,?,?,?)').join(',');
           await run(
-            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ${rows}
             ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
-            [namespace, key, value, version],
+            records.flatMap(row => [namespace, row.key, row.value, row.version]),
           );
         };
         return commitIndexBatch(input, {
-          lock: () => put('', '', ''),
+          lock: () => put([{ key: '', value: '', version: '' }]),
           read: keys => read({ namespace, keys }),
-          put: row => put(row.key, row.value, row.version),
-          async remove(key) {
-            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          put,
+          async remove(keys) {
+            const placeholders = keys.map(() => '?').join(',');
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key IN (${placeholders})`, [namespace, ...keys]);
           },
         });
       },
@@ -907,7 +914,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       ): Promise<void> => {
         for (const template of templates) {
           const problem = knowledgePageKeyProblem(template.key);
-          if (problem) throw new Error(problem);
+          if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
           const existing = (
             await this.#query(
               tx,
@@ -1333,7 +1340,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (await this.#pageRow(tx, id)) throw new KnowledgeConflictError(id);
     if (input.key !== undefined) {
       const problem = knowledgePageKeyProblem(input.key);
-      if (problem) throw new Error(problem);
+      if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       const clash = await this.#query(
         tx,
         `SELECT id FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 AND key = ? AND deletedAt IS NULL`,
@@ -1476,17 +1483,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
-      if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
+      if (Number(row.isScope) === 1)
+        throw new KnowledgeToolInputError('KNOWLEDGE_SCOPE_PAGE_FIXED', `Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (input.key !== undefined) {
         const problem = knowledgePageKeyProblem(input.key);
-        if (problem) throw new Error(problem);
+        if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       }
       const parent = await this.#livePage(tx, input.parentId);
       checkPageRecordPlacement(input.record, toPage(parent), toPage(row));
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
-        throw new Error(`Cannot move ${input.id} into its own subtree`);
+        throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_MOVE_CYCLE', `Cannot move ${input.id} into its own subtree`);
       }
       const now = new Date().toISOString();
       const { scopeId } = await this.#rehome(tx, row, parent, {
@@ -1511,12 +1519,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const target = await this.#livePage(tx, input.targetId);
       checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
-        throw new Error('Cannot merge a scope page: merging applies to non-scope pages only');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          'Cannot merge a scope page: merging applies to non-scope pages only',
+        );
       }
       if (Number(source.version) !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       const sourcePath = String(source.path);
       if (input.sourceId === input.targetId || String(target.path).startsWith(sourcePath)) {
-        throw new Error(
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PAGE_MERGE_CYCLE',
           `Page ${input.targetId} is inside page ${input.sourceId}; it cannot be the merge target (subtree)`,
         );
       }
@@ -1615,7 +1627,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
-      if ((Number(row.isScope) === 1) !== retire) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
+      if ((Number(row.isScope) === 1) !== retire)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SCOPE_PAGE_FIXED',
+          `Cannot delete ${input.id}: it is a scope page`,
+        );
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
         tx,
@@ -1695,6 +1711,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       [input.id, ...readable.args],
     );
     return (await this.#hydrateNotes(this.#read, rows))[0] ?? null;
+  }
+
+  /** The pages only `author` wrote, from their history in the order it was saved. */
+  async getPagesWrittenOnlyBy(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]> {
+    if (!input.pageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pageId FROM "${T.activity}" WHERE pageId IN (SELECT value FROM json_each(?1))
+       GROUP BY pageId
+       HAVING MAX(CASE WHEN (action = 'page-created' AND json_extract(provenance, '$.author') = ?3)
+           OR (action = 'note-added' AND noteId IN (SELECT value FROM json_each(?2))) THEN seq END)
+         > COALESCE(MAX(CASE WHEN (action = 'page-updated' OR (action = 'note-removed' AND noteId LIKE 'knowledge-import-original:%')) AND json_extract(provenance, '$.author') IS NOT ?3 THEN seq END), 0)`,
+      [jsonList(input.pageIds), jsonList(input.noteIds), input.author],
+    );
+    return rows.map(row => String(row.pageId));
   }
 
   /** Every live note {@link listNotes} returns for each page, all pages of them: one note query plus stamps and mentions. */
@@ -1787,7 +1818,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (write.op === 'add-note') await assertKnowledgeNoteTextWithinBound(write.text);
       if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
         const problem = knowledgePageKeyProblem(write.key);
-        if (problem) throw new Error(problem);
+        if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_KEY_INVALID', problem);
       }
     }
     const runOrder = [
@@ -1868,14 +1899,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           (
             await this.#query(
               tx,
-              `SELECT id, path FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?)) ${this.#pageRecords ? "AND json_extract(pageRecord, '$.requireStrictPages') IS NOT 1" : ''}`,
+              `SELECT id, path${this.#pageRecords ? ", json_extract(pageRecord, '$.requireStrictPages') AS strict" : ''} FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?))`,
               [json(outside)],
             )
-          ).map(row => [String(row.id), String(row.path)]),
+          ).map(row => [String(row.id), { path: String(row.path), strict: Number(row.strict) === 1 }]),
         );
+        const records = pending.some(w => w.record);
         const rows = pending.map(w => {
-          const parentPath = created.get(w.parentId) ?? paths.get(w.parentId);
-          if (parentPath === undefined) throw new KnowledgeConflictError(w.parentId);
+          const outer = paths.get(w.parentId);
+          const parentPath = created.get(w.parentId) ?? outer?.path;
+          if (parentPath === undefined || (outer?.strict && !isStrictPageRecord(w.record)))
+            throw new KnowledgeConflictError(w.parentId);
           const path = `${parentPath}${w.id}/`;
           created.set(w.id, path);
           return {
@@ -1892,16 +1926,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
             body: w.body ?? null,
             by: json(w.provenance),
             occurred: w.occurredAt ? w.occurredAt.toISOString() : null,
+            record: w.record ? json(w.record) : null,
           };
         });
         pending.length = 0;
         await conflictOnKey(rows[0]!.id, () =>
           tx.execute({
-            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''})
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''}${records ? ', pageRecord' : ''})
                   SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
                     json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
                     json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
-                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''} FROM json_each(?) ORDER BY key`,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''}${records ? ", json_extract(value, '$.record')" : ''} FROM json_each(?) ORDER BY key`,
             args: [now, now, json(rows)],
           }),
         );
@@ -1919,7 +1954,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         const root = rows.find(row => String(row.id) === write.id);
         const parent = rows.find(row => String(row.id) === write.parentId);
         if (!root || !parent) throw new KnowledgeConflictError(write.id);
-        checkPageRecordPlacement(undefined, toPage(parent), toPage(root));
+        checkPageRecordPlacement(write.record, toPage(parent), toPage(root));
         if (!formerParents.has(write.id)) {
           formerParents.set(write.id, root.parentId == null ? null : String(root.parentId));
         }
@@ -1964,6 +1999,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         (rounds[round] ??= []).push(write);
       }
       for (const round of rounds) {
+        const records = round.some(w => w.record);
         const rows = await this.#query(
           tx,
           `UPDATE "${T.pages}" AS p SET
@@ -1972,9 +2008,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
              description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
              body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
              ${times ? "occurredAt = CASE WHEN json_type(v.value, '$.occurred') IS NULL THEN p.occurredAt ELSE json_extract(v.value, '$.occurred') END," : ''}
+             ${records ? "pageRecord = COALESCE(json_extract(v.value, '$.record'), p.pageRecord)," : ''}
              version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
            FROM json_each(?2) AS v
-           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL ${this.#pageRecords ? 'AND p.pageRecord IS NULL' : ''}
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL ${this.#pageRecords ? "AND (p.pageRecord IS NULL OR json_type(v.value, '$.record') IS NOT NULL)" : ''}
            RETURNING id`,
           [
             now,
@@ -1988,6 +2025,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
                 body: w.body,
                 by: json(w.provenance),
                 occurred: w.occurredAt === undefined ? undefined : (w.occurredAt?.toISOString() ?? null),
+                record: w.record && json(w.record),
               })),
             ),
           ],
@@ -2475,7 +2513,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async #assertScopes(tx: PageExecutor, ids: string[]): Promise<void> {
-    if (ids.length === 0) throw new Error('A note needs at least one stamp scope');
+    if (ids.length === 0)
+      throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_STAMP_REQUIRED', 'A note needs at least one stamp scope');
     const found = await this.#query(
       tx,
       `SELECT id FROM "${T.pages}" WHERE isScope = 1 AND id IN (SELECT value FROM json_each(?))`,
@@ -2483,7 +2522,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     );
     const known = new Set(found.map(row => String(row.id)));
     const missing = ids.find(id => !known.has(id));
-    if (missing) throw new Error(`Note stamp ${missing} is not a scope page`);
+    if (missing)
+      throw new KnowledgeToolInputError('KNOWLEDGE_NOTE_STAMP_INVALID', `Note stamp ${missing} is not a scope page`);
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {

@@ -57,6 +57,18 @@ const FAILURE_METADATA = {
     autoRetry: false,
     label: 'Provider rate limit or quota reached',
   },
+  // The provider sign-in is missing or no longer works; a retry fails the same way until someone signs in.
+  run_sign_in_required: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Model provider sign-in required',
+  },
+  // A processor (a guardrail, a spending limit) stopped the run on purpose, so a person decides whether to run it again.
+  run_stopped_by_processor: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Run stopped by a processor',
+  },
   run_failed: { canRetry: true, label: 'Agent run ended in error' },
   unknown: { canRetry: true, label: 'Factory automation failed' },
   // Retired: no path writes these any more, stored rows still read through here.

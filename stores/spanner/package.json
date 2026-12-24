@@ -1,6 +1,6 @@
 {
   "name": "@mastra/spanner",
-  "version": "1.13.0",
+  "version": "1.13.1-alpha.0",
   "description": "Google Cloud Spanner provider for Mastra - db storage capabilities (GoogleSQL dialect)",
   "type": "module",
   "main": "dist/index.js",
@@ -35,6 +35,7 @@
     "@google-cloud/spanner": "^9.1.0"
   },
   "devDependencies": {
+    "@internal/core": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",

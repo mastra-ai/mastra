@@ -11,7 +11,11 @@ import {
   postFileAttachment,
   postStreamError,
   postTripwire,
+  privateEditTarget,
+  privateRecipient,
   renderBuiltInToolEvent,
+  outcomeCardId,
+  retireToolCard,
   settledApprovalCard,
 } from './stream-helpers';
 import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn } from './types';
@@ -33,6 +37,8 @@ export interface StaticDriverArgs {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   /** Optional adapter-supplied formatter for `error` chunks; defaults to a plain prefix. */
   formatError?: (error: Error) => unknown;
   /**
@@ -46,6 +52,8 @@ export interface StaticDriverArgs {
    * `'discard'` drops it and posts nothing.
    */
   onAbort?: 'flush' | 'discard';
+  /** Who sent the message that started the run; gets `visibility: 'requester'` tool messages. */
+  requesterId?: string;
 }
 
 /**
@@ -69,9 +77,11 @@ export async function runStaticDriver({
   onApprovalPosted,
   getPendingApproval,
   takePendingApproval,
+  beforeCardOutcome,
   formatError,
   textFormat,
   onAbort,
+  requesterId,
 }: StaticDriverArgs): Promise<void> {
   const platform = adapter.name;
 
@@ -80,9 +90,11 @@ export async function runStaticDriver({
    * `toolDisplayFn` or the built-in `'cards'`/`'text'` renderer. Returns
    * `null` when the fn returned `undefined` (skip) or `{ kind: 'post', message: null }`.
    * `{ kind: 'stream' }` is flattened to a plain-text fallback since the
-   * static driver has no streaming session to push into.
+   * static driver has no streaming session to push into. `privateTo` names the
+   * only user a `visibility: 'requester'` result goes to.
    */
-  const renderToolEvent = (event: ToolDisplayEvent): PostableMessage | null => {
+  const renderToolEvent = (event: ToolDisplayEvent): { message: PostableMessage; privateTo?: string } | null => {
+    const toEveryone = (message: PostableMessage | null) => (message == null ? null : { message });
     if (toolDisplayFn) {
       const result = toolDisplayFn(event, { mode: 'static', platform });
       // Approval requests must remain actionable even when a custom renderer
@@ -90,12 +102,13 @@ export async function runStaticDriver({
       // an approval event falls back to the built-in card with Approve/Deny
       // buttons; other events remain opt-out via `undefined`.
       if (result == null) {
-        return event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null;
+        return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
       }
       if (result.kind === 'post') {
         // Skip blank posts so a fn that intentionally returns "" doesn't
         // post an empty message into the chat.
-        const fallbackApproval = () => (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
+        const fallbackApproval = () =>
+          toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
         if (result.message == null) return fallbackApproval();
         if (typeof result.message === 'string' && result.message.trim().length === 0) return fallbackApproval();
         if (
@@ -105,18 +118,18 @@ export async function runStaticDriver({
         ) {
           return fallbackApproval();
         }
-        return result.message;
+        return { message: result.message, privateTo: privateRecipient(result, chatThread, requesterId) };
       }
       if (result.kind === 'stream') {
         const message = chunkToFallbackMessage(result.chunk);
-        return message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
+        return toEveryone(message ?? (event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null));
       }
       return null;
     }
     if (toolDisplay === 'hidden') {
-      return event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null;
+      return toEveryone(event.kind === 'approval' ? renderBuiltInToolEvent(event, 'cards') : null);
     }
-    return renderBuiltInToolEvent(event, toolDisplay);
+    return toEveryone(renderBuiltInToolEvent(event, toolDisplay));
   };
 
   const tracker = new ToolTracker();
@@ -127,6 +140,8 @@ export async function runStaticDriver({
   // posting a second one. (The tracker captures the display data; this map
   // captures the platform-specific message handle.)
   const toolMessageIds = new Map<string, string | undefined>();
+  // Tool calls whose approval card this driver rendered, onto its running card when it had one.
+  const approvalsShown = new Set<string>();
 
   const flushText = async () => {
     // `cleanBufferedText` removes U+200B/U+FEFF everywhere and trims
@@ -142,13 +157,74 @@ export async function runStaticDriver({
     textBuffer = '';
   };
 
-  const editOrPost = (messageId: string | undefined, content: PostableMessage) =>
-    editOrPostMessage({ adapter, chatThread, messageId, message: content, logger });
+  // Messages shown only to the requester; a private message edits only one of these.
+  const privateIds = new Set<string>();
+  const editOrPost = async (
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    /** The card's approval record, which says whether everyone or only the requester sees it. */
+    card?: PendingApprovalRecord,
+  ) => {
+    if (card?.private && messageId) privateIds.add(messageId);
+    // A record without an audience came from another instance's click, so whether everyone sees the
+    // card is unknown. Whatever replaces a private or unknown card falls back to the requester alone,
+    // so a failed edit never posts it to the channel.
+    const unknownAudience = card !== undefined && card.private === undefined;
+    const fallbackPrivately = !!messageId && (privateIds.has(messageId) || unknownAudience);
+    const to = privateTo ?? (fallbackPrivately ? requesterId : undefined);
+    // The card's audience, not the message's own visibility, keeps the fallback private.
+    const privateOnly = fallbackPrivately;
+    const target = privateEditTarget(messageId, privateTo, privateIds);
+    return editOrPostMessage({
+      adapter,
+      chatThread,
+      messageId: target,
+      message: content,
+      privateTo: to,
+      privateIds,
+      privateOnly,
+      logger,
+    });
+  };
+
+  const retireCard = (messageId: string | undefined) =>
+    retireToolCard({ adapter, chatThread, messageId, privateIds, logger });
+
+  // A tool's outcome goes to its answered card. This driver's own running card is retired only once
+  // the outcome landed there. If it couldn't (say the answered card was deleted), the running card
+  // takes the outcome instead, unless the answered card may be private: then everyone could see it.
+  // An answered approval card shows how the call ended; edits after the click's own edit lands.
+  const settleAnsweredCard = async (
+    card: PendingApprovalRecord | undefined,
+    tool: { displayName: string; argsSummary: string },
+    completed: boolean,
+  ) => {
+    const settled = settledApprovalCard(card, { ...tool, completed });
+    if (!settled) return;
+    await beforeCardOutcome?.(settled.messageId);
+    await editOrPost(settled.messageId, settled.message, undefined, card);
+  };
+
+  const settleOutcome = async (
+    toolMessageId: string | undefined,
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    card?: PendingApprovalRecord,
+  ) => {
+    if (messageId && card?.approval) await beforeCardOutcome?.(messageId);
+    const landed = await editOrPost(messageId, content, privateTo, card);
+    if (!toolMessageId || toolMessageId === messageId) return;
+    if (landed) await retireCard(toolMessageId);
+    else if (!card || card.private === false) await editOrPost(toolMessageId, content, privateTo);
+  };
 
   const resetRunState = () => {
     textBuffer = '';
     tracker.reset();
     toolMessageIds.clear();
+    approvalsShown.clear();
   };
 
   for await (const chunk of stream) {
@@ -242,7 +318,7 @@ export async function runStaticDriver({
         args: enr.args,
       });
       if (running != null) {
-        const sent = await chatThread.post(running);
+        const sent = await chatThread.post(running.message);
         toolMessageIds.set(enr.toolCallId, sent?.id);
       } else {
         toolMessageIds.set(enr.toolCallId, undefined);
@@ -262,15 +338,15 @@ export async function runStaticDriver({
       // Pop any approval-card stash so it doesn't leak across runs.
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: !chunk.payload.isError });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        await settleAnsweredCard(approvalStash, enr, !chunk.payload.isError);
         continue;
       }
 
       // `messageId` falls back to the approval card when the resumed run
       // arrives via the subscription stream without ever firing `tool-call`
       // for this consumer.
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
 
       const result = renderToolEvent({
@@ -286,7 +362,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await editOrPost(messageId, result);
+        await settleOutcome(toolMessageId, messageId, result.message, result.privateTo, approvalStash);
       }
       continue;
     }
@@ -301,12 +377,12 @@ export async function runStaticDriver({
       });
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden' && !toolDisplayFn) {
-        const settled = settledApprovalCard(approvalStash, { ...enr, completed: false });
-        if (settled) await editOrPost(settled.messageId, settled.message);
+        await settleAnsweredCard(approvalStash, enr, false);
         continue;
       }
 
-      const messageId = toolMessageIds.get(enr.toolCallId) ?? approvalStash?.messageId;
+      const toolMessageId = toolMessageIds.get(enr.toolCallId);
+      const messageId = outcomeCardId(toolMessageId, approvalStash);
       toolMessageIds.delete(enr.toolCallId);
 
       const errored = renderToolEvent({
@@ -321,8 +397,17 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await editOrPost(messageId, errored);
+        await settleOutcome(toolMessageId, messageId, errored.message, errored.privateTo, approvalStash);
       }
+      continue;
+    }
+
+    if (chunk.type === 'tool-output-denied') {
+      const { toolCallId } = chunk.payload;
+      const toolMessageId = toolMessageIds.get(toolCallId);
+      toolMessageIds.delete(toolCallId);
+      // The click settled the approval card. When another process posted it, this running card is left over.
+      if (!approvalsShown.has(toolCallId)) await retireCard(toolMessageId);
       continue;
     }
 
@@ -339,10 +424,14 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         args: enr.args,
         toolCallId: enr.toolCallId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
       });
+      approvalsShown.add(enr.toolCallId);
       const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
       const finalMessageId =
-        approvalMessage != null ? await editOrPost(existingMessageId, approvalMessage) : existingMessageId;
+        approvalMessage != null
+          ? await editOrPost(existingMessageId, approvalMessage.message, approvalMessage.privateTo)
+          : existingMessageId;
       // Stash by toolCallId so the click handler can resume the correct
       // run directly. The persisted-metadata path keys by toolName and
       // collides on parallel same-tool approvals.
@@ -352,8 +441,12 @@ export async function runStaticDriver({
         argsSummary: enr.argsSummary,
         startedAt: Date.now(),
         runId: chunk.runId,
+        delegatedToolCallId: chunk.payload.delegatedToolCallId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+        private: !!finalMessageId && privateIds.has(finalMessageId),
+        // A card that replaced a private one answers only to the requester too.
+        requesterOnly: !!approvalMessage?.privateTo || (!!finalMessageId && privateIds.has(finalMessageId)),
       });
       continue;
     }

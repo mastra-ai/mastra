@@ -21,7 +21,7 @@
         "values": ["none", "high", "max"]
       }
     ],
-    "abliterated-model-large-flash": [
+    "abliterated-model-large-flash-v2": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -33,7 +33,7 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "abliterated-model-large-flash-v2": [
+    "abliterated-model-large-flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

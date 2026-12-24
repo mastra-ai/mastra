@@ -1,6 +1,6 @@
 {
   "name": "@mastra/server",
-  "version": "1.92.0-alpha.9",
+  "version": "1.92.0-alpha.17",
   "description": "",
   "type": "module",
   "files": [
@@ -133,6 +133,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:^",
     "@mastra/memory": "workspace:*",
+    "@mastra/observability": "workspace:*",
     "@types/node": "22.20.8",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",

@@ -52,17 +52,7 @@
         "type": "toggle"
       }
     ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "DeepSeek-V4-Pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "GLM-5.1": [
+    "Kimi-K3": [
       {
         "type": "toggle"
       }
@@ -72,12 +62,17 @@
         "type": "toggle"
       }
     ],
+    "Qwen3.5-397B-A17B": [
+      {
+        "type": "toggle"
+      }
+    ],
     "DeepSeek-V4-Flash": [
       {
         "type": "toggle"
       }
     ],
-    "Hy3": [
+    "Qwen3.5-35B-A3B": [
       {
         "type": "toggle"
       }
@@ -92,17 +87,22 @@
         "type": "toggle"
       }
     ],
-    "Qwen3.5-397B-A17B": [
+    "Hy3": [
       {
         "type": "toggle"
       }
     ],
-    "Kimi-K3": [
+    "DeepSeek-V4-Pro": [
       {
         "type": "toggle"
       }
     ],
-    "Qwen3.5-35B-A3B": [
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "GLM-5.1": [
       {
         "type": "toggle"
       }

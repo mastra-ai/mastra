@@ -1,8 +1,10 @@
 import type { Adapter, Thread } from 'chat';
+import { z } from 'zod';
 
 import type { IMastraLogger } from '../logger/logger';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { ProcessOutputStreamArgs } from '../processors';
+import type { RequestContext } from '../request-context';
 import type { AgentChunkType, ChunkType } from '../stream/types';
 
 import type { AgentChannels } from './agent-channels';
@@ -23,6 +25,9 @@ import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './typ
  *
  * @internal
  */
+/** The requester a render context restored from a JSON snapshot still names. */
+const restoredRequester = z.object({ requesterId: z.string().optional() });
+
 export interface ChatChannelRenderContext {
   adapter: Adapter;
   chatThread: Thread;
@@ -35,6 +40,8 @@ export interface ChatChannelRenderContext {
   onApprovalPosted: (toolCallId: string, record: PendingApprovalRecord) => void;
   getPendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
   takePendingApproval: (toolCallId: string) => PendingApprovalRecord | undefined;
+  /** Resolves once an Approve click's own edit of this card has landed, so the tool's outcome lands after it. */
+  beforeCardOutcome?: (messageId: string) => Promise<void>;
   wrapStream: (stream: AsyncIterable<AgentChunkType<any>>) => AsyncIterable<AgentChunkType<any>>;
   typingGate: { active: boolean };
   formatError?: ChannelAdapterBaseConfig['formatError'];
@@ -48,6 +55,8 @@ export interface ChatChannelRenderContext {
   onAbort?: 'flush' | 'discard';
   /** Set on the run an Approve click resumes: the card, and who pressed Approve. */
   approvalContext?: { toolCallId: string; messageId: string; byUser?: string };
+  /** Who started the run, when a person did; tool messages may go to them alone. */
+  requesterId?: string;
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -55,6 +64,18 @@ const TEXT_CHUNK_TYPES: ReadonlySet<string> = new Set(['text-start', 'text-delta
 
 /** Key the processor reads off `requestContext` to locate its render deps. */
 export const CHAT_CHANNEL_RENDER_CONTEXT_KEY = '__mastra_chat_channel_render';
+
+/**
+ * Who started the run, as plain data beside the render context. Durable snapshots drop the render
+ * context (it holds live handles), so a replica that restores the run reads the requester from here.
+ */
+export const CHAT_CHANNEL_REQUESTER_KEY = '__mastra_chat_channel_requester';
+
+/** Stashes a run's render context, and its requester where a durable snapshot keeps it. */
+export function setChannelRenderContext(requestContext: RequestContext, render: ChatChannelRenderContext): void {
+  requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
+  if (render.requesterId) requestContext.set(CHAT_CHANNEL_REQUESTER_KEY, render.requesterId);
+}
 
 /**
  * Whether a `requestContext` entry is a live render context rather than the
@@ -193,13 +214,43 @@ export class ChatChannelOutputProcessor {
     requestContext,
   }: ProcessOutputStreamArgs): Promise<ChunkType | null | undefined> {
     const render = await this.#resolveRenderContext(state, requestContext);
-    if (!render) return part;
+    if (!render) {
+      // A channel agent's approval that resolves no thread would otherwise vanish:
+      // the run parks while the channel never shows a card.
+      if (part.type === 'tool-call-approval' && this.#agentChannels && !state.renderDropLogged) {
+        const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
+        if (!threadId) {
+          state.renderDropLogged = true;
+          this.#agentChannels.logDroppedRender('Tool approval not rendered: the run has no memory thread', {
+            runId: part.runId,
+            toolCallId: (part as any).payload?.toolCallId,
+          });
+        }
+      }
+      return part;
+    }
 
     let session = state.session as RenderSession | undefined;
 
     if (!session) {
       session = this.#openSession(render, requestContext);
       state.session = session;
+    }
+
+    // A click resumes the run with the card it answered. A stream of the run already open here kept the
+    // render context it started with, and the card may have been posted by another process, so mark the
+    // card for this stream or the tool's outcome never lands on it. Only a live render context names the
+    // card: a plain value may have come from a request body, and would pick which message gets edited.
+    const fromRequest = requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY);
+    const answered =
+      (isUsableRenderContext(fromRequest) ? fromRequest.approvalContext : undefined) ?? render.approvalContext;
+    if (answered) {
+      const marked = (state.markedApprovals as Set<string> | undefined) ?? new Set<string>();
+      state.markedApprovals = marked;
+      if (!marked.has(answered.toolCallId)) {
+        marked.add(answered.toolCallId);
+        markAnsweredCard(render, answered);
+      }
     }
 
     // Skip the approval card when no human decision is pending (e.g. the
@@ -264,7 +315,11 @@ export class ChatChannelOutputProcessor {
 
     const threadId = parseMemoryRequestContext(requestContext)?.thread?.id;
     if (this.#agentChannels && threadId) {
-      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId);
+      // A durable snapshot keeps the requester key; an in-process JSON copy keeps the husk's data.
+      const requesterId =
+        z.string().min(1).safeParse(requestContext?.get(CHAT_CHANNEL_REQUESTER_KEY)).data ??
+        restoredRequester.safeParse(requestContext?.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY)).data?.requesterId;
+      const rebuilt = await this.#agentChannels.buildRenderContextForThread(threadId, { requesterId });
       // Cache `null` too, so a non-channel thread isn't re-resolved per chunk.
       state.render = rebuilt ?? null;
       return rebuilt ?? undefined;
@@ -283,21 +338,6 @@ export class ChatChannelOutputProcessor {
     const typed = render.wrapStream(queue.iterable);
     const wrapped = render.textDisplay === 'hidden' ? withoutText(typed) : typed;
 
-    // Seed the approval-card stash on resumed runs so the driver can resolve
-    // `messageId` for the incoming `tool-result` even though it never saw the
-    // pre-suspension `tool-call`.
-    if (render.approvalContext) {
-      const existing = render.getPendingApproval(render.approvalContext.toolCallId);
-      render.onApprovalPosted(render.approvalContext.toolCallId, {
-        ...existing,
-        messageId: render.approvalContext.messageId,
-        approval: { byUser: render.approvalContext.byUser },
-        displayName: existing?.displayName ?? '',
-        argsSummary: existing?.argsSummary ?? '',
-        startedAt: existing?.startedAt ?? Date.now(),
-      });
-    }
-
     const renderError = render.formatError;
     const formatError = renderError && ((error: Error) => renderError(error, { requestContext }));
     const driverPromise = (
@@ -314,9 +354,11 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
+            requesterId: render.requesterId,
           })
         : runStaticDriver({
             stream: wrapped,
@@ -329,9 +371,11 @@ export class ChatChannelOutputProcessor {
             onApprovalPosted: render.onApprovalPosted,
             getPendingApproval: render.getPendingApproval,
             takePendingApproval: render.takePendingApproval,
+            beforeCardOutcome: render.beforeCardOutcome,
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,
+            requesterId: render.requesterId,
           })
     ).catch(err => {
       // Prevent unhandled rejection if the driver fails before a terminal chunk
@@ -351,4 +395,20 @@ async function* withoutText(stream: AsyncIterable<AgentChunkType<any>>): AsyncIt
   for await (const chunk of stream) {
     if (!TEXT_CHUNK_TYPES.has(chunk.type)) yield chunk;
   }
+}
+
+/** Record that `approval` answered its card, so the tool's result or error edits that card. */
+function markAnsweredCard(
+  render: ChatChannelRenderContext,
+  approval: NonNullable<ChatChannelRenderContext['approvalContext']>,
+) {
+  const existing = render.getPendingApproval(approval.toolCallId);
+  render.onApprovalPosted(approval.toolCallId, {
+    ...existing,
+    messageId: approval.messageId,
+    approval: { byUser: approval.byUser },
+    displayName: existing?.displayName ?? '',
+    argsSummary: existing?.argsSummary ?? '',
+    startedAt: existing?.startedAt ?? Date.now(),
+  });
 }
