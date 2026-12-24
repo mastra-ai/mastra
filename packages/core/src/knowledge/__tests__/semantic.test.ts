@@ -54,6 +54,39 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it.each(['same', 'lease', 'edit', 'rejected'])('refreshes pending pages together: %s', async mode => {
+    const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 20 });
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'seed', body: 'seed' });
+    const pageIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { page } = await host.upsertPage({
+        scope: 'org:acme',
+        path: `p${i}`,
+        name: `p${i}`,
+        body: i === 0 ? 'refund '.repeat(100) : 'holiday',
+      });
+      pageIds.push(page.id);
+    }
+    if (mode === 'rejected') embedder.maxTokens = 30;
+    const calls = embedder.calls,
+      writes = vector.upserts;
+    const isCurrent = async (ids: string[]) =>
+      ids.filter(id => embedder.calls === calls || (mode !== 'lease' && (mode !== 'edit' || id !== pageIds[0])));
+    const refresh = () => index.reconcileSearchPages({ pageIds, isCurrent });
+    const result = await refresh();
+    expect(result.indexed).toEqual(mode === 'lease' ? [] : mode === 'same' ? pageIds : pageIds.slice(1));
+    expect(vector.ids()).toHaveLength(1 + result.indexed.length);
+    if (mode === 'same') {
+      expect(embedder.calls - calls).toBe(1);
+      expect(vector.upserts - writes).toBe(1);
+      expect((await refresh()).unchanged).toEqual(pageIds);
+      expect(embedder.calls - calls).toBe(1);
+    }
+  });
+
   it('reconciles only the changed source and retires deleted pages without billing retries', async () => {
     const host = new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() });
     const input = { scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' };
