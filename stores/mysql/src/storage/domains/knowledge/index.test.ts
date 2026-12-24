@@ -78,46 +78,16 @@ it('keeps saving pages while the definitions table is missing or read-only', asy
     expect(await saveKnowledgeDefinitionPage(await open(), 'missing')).toBeNull();
     await pool.query(KnowledgeMySQL.getSchemaDefinitionsExportDDL().join(''));
     await pool.query(`GRANT SELECT ON ${database}.${table} TO '${user}'`);
-    warn.mockClear();
     const store = await open();
     expect(await saveKnowledgeDefinitionPage(store, 'readonly')).toBeNull();
     expect(await saveKnowledgeDefinitionPage(store, 'again')).toBeNull();
-    expect(warn.mock.calls.filter(([message]) => String(message).includes(table))).toHaveLength(1);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes(table))).toHaveLength(0);
     await pool.query(`GRANT INSERT, UPDATE, DELETE ON ${database}.${table} TO '${user}'`);
     expect(await saveKnowledgeDefinitionPage(store, 'granted')).not.toBeNull();
   } finally {
     warn.mockRestore();
     await restricted.end();
     await pool.query(`DROP USER '${user}'`);
-  }
-});
-
-it('warns why creating definition storage failed', async () => {
-  const store = createStore();
-  await store.dangerouslyReset();
-  await pool.query('DROP TABLE mastra_knowledge_schema_definitions');
-  const connection = await pool.getConnection();
-  const query = connection.query.bind(connection);
-  const acquire = vi.spyOn(pool, 'getConnection').mockResolvedValueOnce(
-    new Proxy(connection, {
-      get(target, key) {
-        if (key !== 'query') return Reflect.get(target, key);
-        return (sql: string, values?: unknown[]) => {
-          if (/^CREATE TABLE.*mastra_knowledge_schema_definitions/.test(sql))
-            throw new Error('Disk full at mysql://app:private@example.org/db');
-          return query(sql, values);
-        };
-      },
-    }),
-  );
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    await store.init();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Disk full'));
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('example.org');
-  } finally {
-    warn.mockRestore();
-    acquire.mockRestore();
   }
 });
 

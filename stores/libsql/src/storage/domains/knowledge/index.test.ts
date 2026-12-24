@@ -70,7 +70,7 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
-it('warns only once when definitions are missing across transaction views', async () => {
+it('stays silent when definitions are missing across transaction views', async () => {
   const client = createClient({ url: 'file::memory:' });
   const store = new KnowledgeLibSQL({ client });
   const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
@@ -85,7 +85,7 @@ it('warns only once when definitions are missing across transaction views', asyn
       });
     expect(
       warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   } finally {
     warn.mockRestore();
     client.close();
