@@ -1,16 +1,16 @@
 ---
-title: "OpenAI | Voice"
-description: "Give Mastra agents OpenAI API tools through Mastra Connect, and add OpenAI text-to-speech, speech-to-text, and realtime voice to Mastra."
+title: 'OpenAI | Voice'
+description: 'Give Mastra agents OpenAI API tools through Mastra Connect, and add OpenAI text-to-speech, speech-to-text, and realtime voice to Mastra.'
 packages:
-  - "@mastra/connect"
-  - "@mastra/voice-openai"
-  - "@mastra/node-audio"
-  - "@mastra/voice-openai-realtime"
+  - '@mastra/connect'
+  - '@mastra/voice-openai'
+  - '@mastra/node-audio'
+  - '@mastra/voice-openai-realtime'
 setup_prompt:
   connect: additive
 ---
 
-import OpenaiConnectTools from "@site/src/components/connect/generated/openai.mdx";
+import OpenaiConnectTools from '@site/src/components/connect/generated/openai.mdx';
 
 # OpenAI
 
@@ -65,7 +65,7 @@ export const voiceAgent = new Agent({
 })
 ```
 
-`tts-1` is the default text-to-speech model, `whisper-1` the default speech-to-text model, and `alloy` the default voice.
+`tts-1` is the default text-to-speech model, `gpt-transcribe` the default speech-to-text model, and `alloy` the default voice.
 
 Register the agent on the `Mastra` instance:
 
@@ -158,7 +158,7 @@ The script prints `Voice works: received <n> bytes of audio`. If it throws, chec
           parameters: [
             {
               name: 'name',
-              type: "'tts-1' | 'tts-1-hd' | 'whisper-1'",
+              type: "'tts-1' | 'tts-1-hd' | 'gpt-transcribe' | 'whisper-1'",
               description: "Model name. Use 'tts-1-hd' for higher quality audio.",
               isOptional: true,
             },
@@ -177,15 +177,15 @@ The script prints `Voice works: received <n> bytes of audio`. If it throws, chec
       type: 'OpenAIConfig',
       description: 'Configuration for speech-to-text recognition.',
       isOptional: true,
-      defaultValue: "{ name: 'whisper-1' }",
+      defaultValue: "{ name: 'gpt-transcribe' }",
       properties: [
         {
           type: 'OpenAIConfig',
           parameters: [
             {
               name: 'name',
-              type: "'tts-1' | 'tts-1-hd' | 'whisper-1'",
-              description: "Model name. Use 'tts-1-hd' for higher quality audio.",
+              type: "'tts-1' | 'tts-1-hd' | 'gpt-transcribe' | 'whisper-1'",
+              description: "Model name. Use 'gpt-transcribe' for transcription.",
               isOptional: true,
             },
             {
@@ -256,7 +256,7 @@ Returns: `Promise<NodeJS.ReadableStream>`
 
 #### `listen()`
 
-Transcribes audio using OpenAI's Whisper model.
+Transcribes audio using the configured listening model. Other options are passed to OpenAI's transcription API.
 
 <PropertiesTable
   content={[
@@ -281,6 +281,12 @@ Transcribes audio using OpenAI's Whisper model.
               description: 'Audio format of the input stream.',
               isOptional: true,
               defaultValue: "'mp3'",
+            },
+            {
+              name: 'language',
+              type: 'string',
+              description: "Language of the audio as an ISO 639-1 code, for example 'en'.",
+              isOptional: true,
             },
           ],
         },
@@ -311,6 +317,7 @@ Returns an array of available voice options, where each node contains:
 - API keys can be provided via constructor options or the `OPENAI_API_KEY` environment variable
 - The `tts-1-hd` model provides higher quality audio but may have slower processing times
 - Speech recognition supports multiple audio formats including mp3, wav, and webm
+- OpenAI shuts down `whisper-1` on February 26, 2027. `gpt-transcribe` doesn't support its `verbose_json`, `srt`, or `vtt` response formats, so set `listeningModel` to `whisper-1` if you need them before then
 
 ## Realtime
 
