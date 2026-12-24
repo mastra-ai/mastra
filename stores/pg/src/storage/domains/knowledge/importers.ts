@@ -255,9 +255,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
+      const tables = await tx.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+        t.refusals,
+        t.pageFills,
+      ]);
       await tx.query(
-        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -272,9 +275,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
+    const tables = await this.#client.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+      t.refusals,
+      t.pageFills,
+    ]);
     await this.#client.query(
-      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }
