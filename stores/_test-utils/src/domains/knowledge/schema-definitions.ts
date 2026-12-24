@@ -329,6 +329,20 @@ export function createKnowledgeSchemaDefinitionTests(
       expect((await store.getSchemas())['shop/books']).toMatchObject({ revision: 'r1' });
     });
 
+    it.runIf(dropDefinitions)(
+      'starts saving definitions right after storage is created, without a restart',
+      async () => {
+        const store = await existing();
+        const knowledge = open(store, first);
+        const { page } = await knowledge.upsertPage({ ...at('one'), ...facts });
+        const key = { name: 'books', fingerprint: page.schemaBinding!.fingerprint };
+        expect(await store.getSchemaDefinition!(key)).toBeNull();
+        await store.createSchemaDefinitionStorage!();
+        await knowledge.upsertPage({ ...at('two'), ...facts });
+        expect(await store.getSchemaDefinition!(key)).toEqual(first);
+      },
+    );
+
     it('removes definitions with the pages', async () => {
       const store = await setup();
       const key = { name: 'books', fingerprint: 'f1' };
