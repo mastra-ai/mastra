@@ -73,10 +73,10 @@ Required fields and enum choices come back sorted, so listing them in another or
 Hosted Knowledge on Mastra platform doesn't read the definition when your app starts. Export it as `knowledge` from its own file:
 
 ```typescript title="src/mastra/knowledge.scopes.ts"
-import { defineKnowledge } from '@mastra/core/knowledge'
+import { defineKnowledgeConfig } from '@mastra/core/knowledge'
 import { ticket } from './ticket'
 
-export const knowledge = defineKnowledge({
+export const knowledge = defineKnowledgeConfig({
   scopes: {
     'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] },
   },

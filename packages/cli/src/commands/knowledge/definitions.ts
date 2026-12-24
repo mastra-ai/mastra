@@ -30,7 +30,7 @@ const plain = (value, path) => {
 const answer = message => process.send(message, () => process.exit());
 try {
   const { knowledge } = await import(process.argv[1]);
-  if (!knowledge || typeof knowledge !== 'object') throw new Error('The module must export \`knowledge\`, made with defineKnowledge()');
+  if (!knowledge || typeof knowledge !== 'object') throw new Error('The module must export \`knowledge\`, made with defineKnowledgeConfig()');
   plain(knowledge, 'knowledge');
   answer({ knowledge });
 } catch (error) {
@@ -43,8 +43,9 @@ const isMap = (value: unknown): value is Record<string, unknown> =>
 
 function checked(knowledge: unknown): Definitions {
   const { scopes, propertySchemas } = (knowledge ?? {}) as Partial<Definitions>;
-  if (!isMap(scopes)) throw new Error('knowledge.scopes must be an object. Use defineKnowledge().');
-  if (!isMap(propertySchemas)) throw new Error('knowledge.propertySchemas must be an object. Use defineKnowledge().');
+  if (!isMap(scopes)) throw new Error('knowledge.scopes must be an object. Use defineKnowledgeConfig().');
+  if (!isMap(propertySchemas))
+    throw new Error('knowledge.propertySchemas must be an object. Use defineKnowledgeConfig().');
   return { scopes, propertySchemas };
 }
 

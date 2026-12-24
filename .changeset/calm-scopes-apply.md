@@ -8,4 +8,4 @@ Added `mastra knowledge scopes apply`, which applies the Knowledge scopes and pr
 mastra knowledge scopes apply --app support --instance <instanceId>
 ```
 
-It reads the `knowledge` export of `knowledge.scopes.ts`, made with `defineKnowledge()`. In CI, save the definitions with `--generate <file>` in the build, then apply that file with `--artifact <file> --yes` in a job that holds the organization API key. Add `--rollback` to apply only the changes that narrow access.
+It reads the `knowledge` export of `knowledge.scopes.ts`, made with `defineKnowledgeConfig()`. In CI, save the definitions with `--generate <file>` in the build, then apply that file with `--artifact <file> --yes` in a job that holds the organization API key. Add `--rollback` to apply only the changes that narrow access.

@@ -142,12 +142,12 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
     const files = {
       [join(appDir, 'src', 'mastra', 'knowledge-roles.ts')]: `export const role = 'viewer' as const;`,
       [join(appDir, 'src', 'mastra', 'knowledge.scopes.ts')]: `
-import { defineKnowledge } from '@mastra/core/knowledge';
+import { defineKnowledgeConfig } from '@mastra/core/knowledge';
 import * as rawTs from '@inner/raw-ts';
 import { z } from 'zod';
 import { role } from '@/knowledge-roles';
 if (!Object.keys(rawTs).length) throw new Error('The workspace package did not load');
-export const knowledge = defineKnowledge({
+export const knowledge = defineKnowledgeConfig({
   scopes: { 'team:$teamId': { access: [{ principal: 'self', role }] } },
   propertySchemas: { support: { strict: true, types: { ticket: z.strictObject({ subject: z.string() }) } } },
 });`,

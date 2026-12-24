@@ -10,14 +10,14 @@ const token = process.env.KNOWLEDGE_TEST_ORG_API_KEY;
 const PACKAGE = fileURLToPath(new URL('../../..', import.meta.url));
 
 const module = (role: string, priorities = `['normal', 'high']`) => `
-import { defineKnowledge } from '@mastra/core/knowledge';
+import { defineKnowledgeConfig } from '@mastra/core/knowledge';
 import { z } from 'zod';
 export const ticket = z.strictObject({
   subject: z.string(),
   priority: z.enum(${priorities}).describe('Support priority'),
   urgent: z.boolean().optional(),
 });
-export const knowledge = defineKnowledge({
+export const knowledge = defineKnowledgeConfig({
   scopes: {
     'clitest:$teamId': { access: [{ principal: 'self', role: '${role}' }, { principal: 'org:$orgId', role: 'none' }] },
   },
@@ -26,7 +26,7 @@ export const knowledge = defineKnowledge({
 `;
 
 // Needs a Knowledge service to run against, as the PlatformKnowledge parity test does.
-describe.runIf(apiUrl && instanceId && token)('applying defineKnowledge() to hosted Knowledge', () => {
+describe.runIf(apiUrl && instanceId && token)('applying defineKnowledgeConfig() to hosted Knowledge', () => {
   let cli: Awaited<ReturnType<typeof mastraCli>>;
   const write = (text: string) => writeFile(join(cli.cwd, 'knowledge.scopes.ts'), text);
   const apply = async (...args: string[]) => {

@@ -8,10 +8,10 @@ import { mastraCli } from '../platform/__fixtures__/platform-api.js';
 
 const PACKAGE = fileURLToPath(new URL('../../..', import.meta.url));
 const MODULE = `
-import { defineKnowledge } from '@mastra/core/knowledge';
+import { defineKnowledgeConfig } from '@mastra/core/knowledge';
 import { z } from 'zod';
 export const ticket = z.strictObject({ subject: z.string(), urgent: z.boolean().optional() });
-export const knowledge = defineKnowledge({
+export const knowledge = defineKnowledgeConfig({
   scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'viewer' }] } },
   propertySchemas: { support: { strict: true, types: { ticket } } },
 });
