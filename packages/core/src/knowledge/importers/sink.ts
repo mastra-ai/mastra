@@ -26,6 +26,7 @@ import {
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -498,6 +499,11 @@ export interface KnowledgeImportSinkInput {
   settle?: KnowledgeImportSettleBudget;
 }
 
+type PageOpsInput = KnowledgeImportSinkInput & {
+  /** The definitions the flush's pages were checked against. */
+  definitions: Map<string, KnowledgePropertySchema>;
+};
+
 class RefusedFlush extends Error {
   constructor(readonly result: KnowledgeImportSinkResult) {
     super('Every page operation was refused.');
@@ -507,20 +513,24 @@ class RefusedFlush extends Error {
 class StaleAnchor extends Error {}
 
 export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  const definitions = new Map<string, KnowledgePropertySchema>();
   // The store's registrations are read once for the whole flush, so the definitions it stores are the
   // ones its items are checked against.
   let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
   const input = {
     ...flush,
     schemas: flush.schemas?.inTransaction({ getSchemas: () => (registrations ??= flush.storage.getSchemas()) }),
+    definitions,
   };
+  const result = await applyOps(input);
+  // Outside the savepoints in `applyOps`: a refused item must not take back a definition another page uses.
+  if (definitions.size) await input.schemas?.saveDefinitions(input.storage, definitions);
+  return result;
+}
+
+async function applyOps(input: PageOpsInput): Promise<KnowledgeImportSinkResult> {
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
-  // Outside the savepoints below: a refused item must not take back a definition a later page uses.
-  const names = ops.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : []));
-  if (names.length && input.schemas && input.storage.saveSchemaDefinition) {
-    await input.schemas.saveDefinitions(input.storage, await input.schemas.definitions(names));
-  }
   if (input.binding.anchorPageId) {
     try {
       return await applyPageOps({ ...input, ops }, false);
@@ -546,7 +556,7 @@ export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput)
   }
 }
 
-async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
+async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<KnowledgeImportSinkResult> {
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
@@ -636,7 +646,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         current,
         parent,
         expectedVersion: current?.version,
-        definitionsSaved: true,
+        definitions: input.definitions,
       });
     } catch (error) {
       if (
