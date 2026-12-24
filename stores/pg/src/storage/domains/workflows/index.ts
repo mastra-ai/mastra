@@ -660,7 +660,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     return {
       workflowName: row.workflow_name as string,
       runId: row.run_id as string,
-      snapshot: restoreToolArgsOrder(parsedSnapshot),
+      snapshot: parsedSnapshot,
       resourceId: row.resourceId as string,
       createdAt: new Date(row.createdAtZ || (row.createdAt as string)),
       updatedAt: new Date(row.updatedAtZ || (row.updatedAt as string)),
@@ -1218,7 +1218,11 @@ export class WorkflowsPG extends WorkflowsStorage {
 
   /** Parses a row of `#runsQuery`. */
   async #parseRun(client: Queryable, row: Record<string, any>): Promise<WorkflowRun> {
-    if (row.version !== 2) return this.parseWorkflowRun(row);
+    if (row.version !== 2) {
+      const run = this.parseWorkflowRun(row);
+      return { ...run, snapshot: restoreToolArgsOrder(run.snapshot) };
+    }
+    // `toEntries` already restored the entries. A second pass would take the run's own data for a saved order.
     const snapshot = row.entries ? await this.#materializeRun(client, row.header, row.entries) : row.snapshot;
     return { ...this.parseWorkflowRun({ ...row, snapshot }), storageVersion: 2 };
   }

@@ -30,12 +30,6 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "primalabs-ai/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
       {
         "type": "toggle"
@@ -50,6 +44,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "primalabs-ai/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }
