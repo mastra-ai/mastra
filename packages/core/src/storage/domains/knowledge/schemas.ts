@@ -584,7 +584,12 @@ export function planKnowledgeImporterSchemas(input: {
           'can only gain optional properties; declare a new type for other changes instead.',
         );
       }
-      types[type] = { ...nextType, ...(typeSchema && { propertiesSchema: typeSchema }) };
+      types[type] = {
+        ...nextType,
+        ...(typeSchema && { propertiesSchema: typeSchema }),
+        // Kept once declared, like the properties.
+        ...(declared.sensitive && { sensitive: true as const }),
+      };
     }
     const retained = {
       ...next,
