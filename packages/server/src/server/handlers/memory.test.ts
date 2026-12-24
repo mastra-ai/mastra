@@ -4294,6 +4294,40 @@ describe('Memory Handlers', () => {
         expect(messageIds).toContain('msg-from-agent-1');
         expect(messageIds).toContain('msg-from-agent-2');
       });
+
+      // A queued message is stored with its sender's request context. SQL stores find it by ID through `include`,
+      // which the in-memory store doesn't, so the store's answer is given here. (#32782)
+      it('does not return a message that is still queued', async () => {
+        const memoryStore = (await storage.getStore('memory'))!;
+        await memoryStore.saveThread({ thread: createThread({ id: 'shared-thread', resourceId: 'user-123' }) });
+        const saved: MastraDBMessage = {
+          id: 'saved',
+          role: 'user',
+          createdAt: new Date(),
+          threadId: 'shared-thread',
+          resourceId: 'user-123',
+          content: { format: 2, parts: [{ type: 'text', text: 'Saved' }] },
+        };
+        const queued = { ...saved, id: 'queued', threadId: 'mastra-queue:pending:shared-thread' };
+        vi.spyOn(memoryStore, 'listMessages').mockResolvedValue({
+          messages: [saved, queued],
+          total: 2,
+          page: 0,
+          perPage: 10,
+          hasMore: false,
+        });
+
+        const result = await LIST_MESSAGES_ROUTE.handler({
+          ...createTestServerContext({ mastra: new Mastra({ logger: false, storage }) }),
+          threadId: 'shared-thread',
+          resourceId: 'user-123',
+          agentId: undefined as any,
+          include: [{ id: 'queued' }],
+          page: 0,
+          perPage: 10,
+        });
+        expect(result.messages.map((m: MastraDBMessage) => m.id)).toEqual(['saved']);
+      });
     });
   });
 });

@@ -226,8 +226,11 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn that fails before it starts', 
         expect(await one.ask({ cmd: 'cancel', ids: [id] }, 'cancelled')).toMatchObject({ ids: [id] });
       }
       expect((await two.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).error).toBeUndefined();
-      const asked = d.events('model-open').filter(call => call.asked.includes('queued: and then?'));
-      expect(asked).toHaveLength(then === 'cancelled' ? 0 : 1);
+      // That turn's end starts the message's own.
+      if (then !== 'cancelled') {
+        await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
+      }
+      expect(d.events('model-open', 'Q')).toHaveLength(then === 'cancelled' ? 0 : 1);
       expect(await d.pendingSignals()).toEqual([]);
     },
     180_000,

@@ -347,6 +347,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { hasSignedInUser, lookUpQueuedUser, queuedUserOf } from './queued-user';
 import { isRunStateKey, restoreRequestContext } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
@@ -626,6 +627,10 @@ const PRODUCED_STOP_TIMEOUT_MS = 120_000;
 
 /** How long a stop waits before it asks again after a process acknowledged it, while the run still runs. */
 const PRODUCED_STOP_REPEAT_MS = 100;
+
+function untilIdleScope({ threadId, resourceId }: AgentAbortThreadOptions): string {
+  return `${threadId ?? ''}|${resourceId ?? ''}`;
+}
 
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
@@ -9435,6 +9440,37 @@ export class Agent<
   }
 
   /**
+   * With FGA, rejects a queued message whose turn would be refused later, while its sender can still be told. A turn
+   * that may start on another server (`startsHere: false`) needs a user that server can look up.
+   * @internal
+   */
+  async __authorizeQueuedTurn(
+    options: Pick<AgentExecutionOptionsBase<any>, 'requestContext' | 'memory' | 'actor'> = {},
+    { startsHere }: { startsHere: boolean },
+  ): Promise<void> {
+    if (!this.#mastra?.getServer()?.fga) return;
+
+    const { requestContext, memory, actor } = options;
+    const user = startsHere ? undefined : queuedUserOf(this.#mastra, requestContext);
+    const [found] = await Promise.all([
+      user && lookUpQueuedUser(this.#mastra, user),
+      this.requireAgentExecutionFGA({ requestContext, memory, actor }),
+    ]);
+    if (startsHere) return;
+
+    // An `actor` is never stored. A user the app itself keeps in the request context is, with the rest of it.
+    const isKnownThere = user ? found !== undefined : !hasSignedInUser(requestContext);
+    if (!actor && isKnownThere) return;
+    throw new MastraError({
+      id: 'AGENT_QUEUED_USER_LOOKUP_FAILED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `A message for agent "${this.name}" can't wait for a run on another server: with FGA, that server must look up the sender through \`getUser()\` of the auth provider, which didn't return them. Send the message again once the thread is idle.`,
+      details: { agentName: this.name },
+    });
+  }
+
+  /**
    * Executes the agent call, handling tools, memory, and streaming.
    * @internal
    */
@@ -11084,13 +11120,42 @@ export class Agent<
     const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
     if (parked) return { stopped: true, pending: this.#stopParkedThread(parked, options) };
 
-    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
-    const expectedRunId = options.expectedRunId ?? agentThreadStreamRuntime.awaitedRunOn(options, pubsub);
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const entering = namesRun ? undefined : agentThreadStreamRuntime.enteringRunOn(options, pubsub);
+    const untilIdle = getScopeStreamSlot(this.activeStreamUntilIdle, untilIdleScope(options), undefined);
     const stopped = this.#abortThreadStreamLocally(options);
     if (stopped || options.localOnly) return { stopped };
 
+    if (entering && !entering.waitsFor) {
+      return { stopped: true, pending: this.#stopReplyBefore(entering, options, untilIdle) };
+    }
+
     if (!this.#engine().abortsRemoteExecutors) return { stopped };
+    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
+    const expectedRunId = options.expectedRunId ?? entering?.waitsFor;
     return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
+  }
+
+  /** The run here may not have the thread yet. Then it is only the one to stop when no other run is live. */
+  async #stopReplyBefore(
+    { runId, hold: knownHold }: { runId: string; hold?: ThreadHold },
+    options: AgentAbortThreadOptions,
+    closeUntilIdle: (() => void) | undefined,
+  ): Promise<boolean> {
+    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
+    // Without the request context of the run, a memory function may not tell where the thread is.
+    const findHold = async () => this.#threadHold(options, memory);
+    const hold = knownHold ?? (await findHold().catch(() => undefined));
+    const holder = hold && !hold.usesLease ? await hold.liveRun() : undefined;
+    if (hold && holder && holder !== runId) {
+      const isReachable = (await hold.runToStop()) === holder;
+      return isReachable && this.#requestRunStop(holder, options);
+    }
+
+    closeUntilIdle?.();
+    // Queued input was cleared when the stop was asked for. What was queued since stays.
+    const own = { ...options, clearPendingSignals: false, expectedRunId: runId };
+    return this.#abortThreadStreamLocally(own) || closeUntilIdle !== undefined;
   }
 
   /** Stopping the parked run cancels its approval, so a newer reply that took the thread over is stopped instead. */
@@ -11164,9 +11229,12 @@ export class Agent<
   }
 
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
-    const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
-    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
-    if (wrapperClose) {
+    const scope = untilIdleScope(options);
+    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scope, options.expectedRunId);
+    // The wrapper of a run that doesn't have the thread yet is not the running reply either.
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const isEntering = !namesRun && agentThreadStreamRuntime.enteringRunOn(options, this.getPubSub()) !== undefined;
+    if (wrapperClose && !isEntering) {
       wrapperClose();
       return true;
     }
@@ -15544,7 +15612,7 @@ export class Agent<
     );
     const reserved = waited === 'reserved';
     try {
-      return await start(waited !== undefined);
+      return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () => start(waited !== undefined));
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
