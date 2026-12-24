@@ -1,7 +1,8 @@
 import { registerApiRoute } from '@mastra/core/server';
+import type { ApiRoute } from '@mastra/core/server';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
-import { convertCustomRoutesToOpenAPIPaths, generateOpenAPIDocument } from './openapi-utils';
+import { convertCustomRoutesToOpenAPIPaths, generateOpenAPIDocument, shareRepeatedSchemas } from './openapi-utils';
 import { SERVER_ROUTES } from './routes';
 import type { ServerRoute } from './routes';
 import { createRoute } from './routes/route-builder';
@@ -27,6 +28,16 @@ function route(path: string, responseSchema: z.ZodType) {
   }) as unknown as ServerRoute;
 }
 
+/** Builds a document from built-in and custom routes the way the server does. */
+function documentOf(builtIn: ServerRoute[], custom: ApiRoute[] = [], schemas: Record<string, any> = {}) {
+  const document = generateOpenAPIDocument(builtIn, info);
+  const components = Object.assign(document.components?.schemas ?? {}, schemas);
+  Object.assign(document.paths, convertCustomRoutesToOpenAPIPaths(custom, components));
+  document.components = { schemas: components };
+  shareRepeatedSchemas(document);
+  return document;
+}
+
 const responseSchemaOf = (paths: any, path: string) =>
   paths[path].get.responses[200].content['application/json'].schema;
 
@@ -46,13 +57,10 @@ function inline(node: any, components: Record<string, any>, seen: string[] = [])
 
 describe('shared OpenAPI schemas (#33659)', () => {
   it('writes a schema repeated across routes and properties once', () => {
-    const document = generateOpenAPIDocument(
-      [
-        route('/orders', z.object({ billing: address(), shipping: address() })),
-        route('/customers', z.object({ home: address() })),
-      ],
-      info,
-    );
+    const document = documentOf([
+      route('/orders', z.object({ billing: address(), shipping: address() })),
+      route('/customers', z.object({ home: address() })),
+    ]);
 
     expect(JSON.stringify(document).split('Street name and house number')).toHaveLength(2);
     const order = responseSchemaOf(document.paths, '/orders');
@@ -66,31 +74,24 @@ describe('shared OpenAPI schemas (#33659)', () => {
 
   it('gives no component to a schema that only repeats inside a shared one', () => {
     const person = () => z.object({ name: z.string().describe('Full name'), address: address() });
-    const document = generateOpenAPIDocument(
-      [route('/a', z.object({ person: person() })), route('/b', z.object({ person: person() }))],
-      info,
-    );
+    const document = documentOf([
+      route('/a', z.object({ person: person() })),
+      route('/b', z.object({ person: person() })),
+    ]);
     expect(Object.keys(document.components.schemas)).toHaveLength(1);
   });
 
   it('leaves data that looks like a schema alone', () => {
     const value = { type: 'object', properties: { note: { type: 'string', description: 'x'.repeat(300) } } };
-    const document = generateOpenAPIDocument(
-      [
-        route('/a', z.object({ first: z.any().default(value).describe('The first value') })),
-        route('/b', z.object({ second: z.any().default(value).describe('The second value') })),
-      ],
-      info,
-    );
+    const document = documentOf([
+      route('/a', z.object({ first: z.any().default(value).describe('The first value') })),
+      route('/b', z.object({ second: z.any().default(value).describe('The second value') })),
+    ]);
     expect(responseSchemaOf(document.paths, '/a').properties.first.default).toEqual(value);
     expect(responseSchemaOf(document.paths, '/b').properties.second.default).toEqual(value);
   });
 
   it('shares schemas repeated across custom routes and reuses built-in components', () => {
-    const document = generateOpenAPIDocument(
-      [route('/orders', z.object({ billing: address(), shipping: address() }))],
-      info,
-    );
     const custom = (path: string) =>
       registerApiRoute(path as `/${string}`, {
         method: 'GET',
@@ -104,12 +105,16 @@ describe('shared OpenAPI schemas (#33659)', () => {
           },
         },
       });
-    const names = Object.keys(document.components.schemas);
-    const paths = convertCustomRoutesToOpenAPIPaths([custom('/x'), custom('/y')], document.components.schemas);
-    const all = { ...document.paths, ...paths };
-    expect(JSON.stringify({ all, c: document.components }).split('Street name and house number').length - 1).toBe(1);
-    expect(names).toHaveLength(1);
-    expect(inline(responseSchemaOf(paths, '/x'), document.components.schemas).properties.office.type).toBe('object');
+    const document = documentOf(
+      [route('/orders', z.object({ billing: address(), shipping: address() }))],
+      [custom('/x'), custom('/y')],
+    );
+    expect(JSON.stringify(document).split('Street name and house number')).toHaveLength(2);
+    // The address, and the response that both custom routes share.
+    expect(Object.keys(document.components.schemas)).toHaveLength(2);
+    expect(inline(responseSchemaOf(document.paths, '/x'), document.components.schemas).properties.office.type).toBe(
+      'object',
+    );
   });
 
   const rawRoute = (path: string, schema: unknown) =>
@@ -125,32 +130,45 @@ describe('shared OpenAPI schemas (#33659)', () => {
     properties: { billing: z.toJSONSchema(address()), shipping: z.toJSONSchema(address()) },
   });
 
-  it.each(['$ref', '$dynamicRef'])('keeps a %s that points inside a component working', keyword => {
-    const components: Record<string, any> = { Order: order() };
-    const city = { [keyword]: '#/components/schemas/Order/properties/billing/properties/city' };
-    convertCustomRoutesToOpenAPIPaths([rawRoute('/city', city)], components);
-    expect(components.Order.properties.billing.properties.city.type).toBe('string');
+  it.each([
+    ['$ref', '#/components/schemas/Order'],
+    ['$dynamicRef', '#/components/schemas/Order'],
+    ['$ref', '#/%63omponents/schemas/Order'],
+  ])('keeps a %s into %s working', (keyword, component) => {
+    const city = { [keyword]: `${component}/properties/billing/properties/city` };
+    const document = documentOf([], [rawRoute('/city', city)], { Order: order() });
+    expect(document.components.schemas.Order.properties.billing.properties.city.type).toBe('string');
+  });
+
+  it("keeps a custom route's ref into a built-in component working", () => {
+    const Order = z.object({ billing: address(), shipping: address() }).meta({ id: 'Order' });
+    const city = { $ref: '#/components/schemas/Order/properties/billing/properties/city' };
+    const document = documentOf([route('/orders', z.object({ order: Order }))], [rawRoute('/city', city)]);
+    expect(document.components.schemas.Order.properties.billing.properties.city.type).toBe('string');
   });
 
   it.each(['#/paths/~1orders~1{id}', '#/paths/~1orders~1%7Bid%7D'])('keeps refs into %s working', path => {
     const pointer = '/get/responses/200/content/application~1json/schema/properties/billing/properties/city';
-    const paths = convertCustomRoutesToOpenAPIPaths(
-      [rawRoute('/orders/:id', order()), rawRoute('/city', { $ref: path + pointer })],
-      {},
-    );
+    const { paths } = documentOf([], [rawRoute('/orders/:id', order()), rawRoute('/city', { $ref: path + pointer })]);
     expect(responseSchemaOf(paths, '/orders/{id}').properties.billing.properties.city.type).toBe('string');
+  });
+
+  it('keeps the servers of a path', () => {
+    const document = documentOf([], [rawRoute('/orders', order())]);
+    document.paths['/orders'].servers = [{ url: '/' }];
+    shareRepeatedSchemas(document);
+    expect(document.paths['/orders'].servers).toEqual([{ url: '/' }]);
   });
 
   it('keeps schemas under an $id inline', () => {
     const schema = { $id: 'https://example.com/order', ...order() };
-    const components: Record<string, any> = { Order: structuredClone(schema) };
-    const paths = convertCustomRoutesToOpenAPIPaths([rawRoute('/orders', schema)], components);
-    expect(responseSchemaOf(paths, '/orders')).toEqual(schema);
-    expect(components).toEqual({ Order: schema });
+    const document = documentOf([], [rawRoute('/orders', schema)], { Order: structuredClone(schema) });
+    expect(responseSchemaOf(document.paths, '/orders')).toEqual(schema);
+    expect(document.components.schemas).toEqual({ Order: schema });
   });
 
   it('keeps the built-in spec small, without dangling refs', () => {
-    const document = generateOpenAPIDocument(SERVER_ROUTES, info);
+    const document = documentOf(SERVER_ROUTES);
     const counts = new Map<string, number>();
     const walk = (node: unknown) => {
       if (!node || typeof node !== 'object') return;

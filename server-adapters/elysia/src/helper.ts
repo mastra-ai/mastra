@@ -2,6 +2,7 @@ import {
   generateOpenAPIDocument,
   convertCustomRoutesToOpenAPIPaths,
   getServerRoutes,
+  shareRepeatedSchemas,
 } from '@mastra/server/server-adapter';
 import type { MastraServer } from './index';
 
@@ -107,6 +108,8 @@ export function getMastraOpenAPIDoc(
     }
     openApiSpec.paths = { ...openApiSpec.paths, ...customPaths };
   }
+
+  shareRepeatedSchemas(openApiSpec);
 
   let paths = openApiSpec.paths || {};
 

@@ -311,28 +311,31 @@ function mapOperationSchemas(operation: any, visit: SchemaVisitor): any {
   return result;
 }
 
-/** Undoes the URI and JSON Pointer escaping of a ref. */
-function decodePointer(pointer: string): string {
-  let decoded = pointer;
+/** Undoes the URI escaping of a ref. */
+function decodeRef(ref: string): string {
   try {
-    decoded = decodeURIComponent(pointer);
+    return decodeURIComponent(ref);
   } catch {
-    // A hand-written ref can hold a bare `%`.
+    return ref; // A hand-written ref can hold a bare `%`.
   }
-  return decoded.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
 /**
- * Moves every schema that `paths` and `components` repeat into `components` and replaces each
- * copy with a ref. Updates both maps in place, without changing the schema objects they hold.
+ * Moves every schema that an OpenAPI document repeats into its components and replaces each copy
+ * with a ref. Call it once the document has all its routes: a ref in any of them can point inside
+ * a schema of another, which then has to stay as it is.
  */
-function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPIComponentSchemas): void {
+export function shareRepeatedSchemas(document: any): void {
+  // Null-prototype maps so a route path like "__proto__" can't pollute Object.prototype.
+  const paths: Record<string, any> = Object.assign(Object.create(null), document.paths);
+  const components: OpenAPIComponentSchemas = Object.assign(createComponentSchemas(), document.components?.schemas);
+
   // A ref can also point inside a component or path. Leave those as they are, so it still resolves.
   const pinned = new Set<string>();
   JSON.stringify([paths, components], (key, value) => {
     if ((key === '$ref' || key === '$dynamicRef') && typeof value === 'string') {
-      const [, parent] = /^#(\/components\/schemas\/[^/]+|\/paths\/[^/]+)\//.exec(value) ?? [];
-      if (parent) pinned.add(decodePointer(parent));
+      const [, parent] = /^#(\/components\/schemas\/[^/]+|\/paths\/[^/]+)\//.exec(decodeRef(value)) ?? [];
+      if (parent) pinned.add(parent.replace(/~1/g, '/').replace(/~0/g, '~'));
     }
     return value;
   });
@@ -361,7 +364,10 @@ function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPICom
     const sharedPaths = Object.entries(paths).filter(([path]) => !pinned.has(`/paths/${path}`));
     const visitedPaths = sharedPaths.map(([path, item]) => {
       const visited = Object.create(null);
-      for (const [method, operation] of Object.entries(item)) visited[method] = mapOperationSchemas(operation, visit);
+      for (const [method, operation] of Object.entries<any>(item)) {
+        // A path also holds its `servers` list.
+        visited[method] = Array.isArray(operation) ? operation : mapOperationSchemas(operation, visit);
+      }
       return [path, visited] as const;
     });
     return { visitedComponents, visitedPaths };
@@ -399,6 +405,9 @@ function shareRepeatedSchemas(paths: Record<string, any>, components: OpenAPICom
   const { visitedComponents, visitedPaths } = visitAll(share);
   for (const [name, schema] of visitedComponents) components[name] = schema;
   for (const [path, item] of visitedPaths) paths[path] = item;
+
+  document.paths = paths;
+  if (Object.keys(components).length > 0) document.components = { ...document.components, schemas: components };
 }
 
 function toComponentSchema(
@@ -529,8 +538,6 @@ export function generateOpenAPIDocument(
     // Convert Zod schemas to JSON Schema
     paths[openapiPath][route.method.toLowerCase()] = convertToJsonSchema(route.openapi, componentSchemas);
   });
-
-  shareRepeatedSchemas(paths, componentSchemas);
 
   return {
     openapi: '3.1.0',
@@ -692,8 +699,6 @@ export function convertCustomRoutesToOpenAPIPaths(
 
     paths[openapiPath][method] = operation;
   }
-
-  if (componentSchemas) shareRepeatedSchemas(paths, componentSchemas);
 
   return paths;
 }

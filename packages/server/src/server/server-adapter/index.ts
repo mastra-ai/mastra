@@ -54,7 +54,7 @@ import {
 import { resolveServerRoute } from '../mcp/route';
 import { normalizeRoutePath } from '../utils';
 import type { SetMcpRequestAuth } from './mcp-auth';
-import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
+import { generateOpenAPIDocument, convertCustomRoutesToOpenAPIPaths, shareRepeatedSchemas } from './openapi-utils';
 import { retainRequestWhileBodyIsOpen } from './retain-request';
 import type { ServerContext, ServerRoute } from './routes';
 import { OPT_IN_ROUTES, SERVER_ROUTES, getEffectivePermission, getServerRoutes } from './routes';
@@ -73,7 +73,7 @@ export {
   isMCPOAuthDiscoveryEnabled,
   mcpWWWAuthenticate,
 } from '../mcp/oauth';
-export { convertCustomRoutesToOpenAPIPaths } from './openapi-utils';
+export { convertCustomRoutesToOpenAPIPaths, shareRepeatedSchemas } from './openapi-utils';
 export { redactStreamChunk } from './redact';
 export { serializeStreamChunk, type SerializedStreamChunk } from './serialize';
 export { cancelReaderOnResponseClose, writeWithBackpressure } from './stream-disconnect';
@@ -1570,6 +1570,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
       openApiSpec.paths = { ...openApiSpec.paths, ...customPaths };
     }
 
+    shareRepeatedSchemas(openApiSpec);
     return openApiSpec;
   }
 
