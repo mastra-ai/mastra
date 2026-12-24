@@ -665,7 +665,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     name: string;
     fingerprint: string;
     definition: KnowledgePropertySchema;
-  }): Promise<boolean>;
+  }): Promise<void>;
 
   /**
    * The definition saved under a name and fingerprint, or null when there is none.

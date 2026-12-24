@@ -22,7 +22,7 @@ export class PgKnowledgeSchemaDefinitions {
     private readonly schemaName?: string,
   ) {}
 
-  async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
+  async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<void> {
     // Inside a caller's transaction this is a savepoint, so a failure undoes only this insert.
     await this.client.tx(tx =>
       tx.query(
@@ -30,7 +30,6 @@ export class PgKnowledgeSchemaDefinitions {
         [input.name, input.fingerprint, JSON.stringify(input.definition)],
       ),
     );
-    return true;
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {

@@ -367,6 +367,8 @@ Each page keeps the definition it was first saved with. Later edits under the sa
 
 Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
 
+If you use `disableInit: true`, run the exported SQL before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
 PostgreSQL includes this table in `exportSchemas()` and `KnowledgePG.getExportDDL()`. To provision only this table, use `getSchemaDefinitionsExportDDL()` on the PostgreSQL, MySQL or LibSQL Knowledge store class.
 
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.

@@ -300,7 +300,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   }
 
   /** Definitions are only added, never changed. */
-  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<boolean> {
+  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<void> {
     const { name, fingerprint } = input;
     try {
       await (
@@ -314,7 +314,6 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     } catch (error) {
       if (!isDuplicateKey(error)) throw error;
     }
-    return true;
   }
 
   async getSchemaDefinition(input: { name: string; fingerprint: string }) {
