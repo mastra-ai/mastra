@@ -628,6 +628,10 @@ const PRODUCED_STOP_TIMEOUT_MS = 120_000;
 /** How long a stop waits before it asks again after a process acknowledged it, while the run still runs. */
 const PRODUCED_STOP_REPEAT_MS = 100;
 
+function untilIdleScope({ threadId, resourceId }: AgentAbortThreadOptions): string {
+  return `${threadId ?? ''}|${resourceId ?? ''}`;
+}
+
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
 const RESUME_SUSPEND_DURABILITY_MAX_POLL_INTERVAL_MS = 500;
@@ -11117,10 +11121,13 @@ export class Agent<
 
     const namesRun = options.expectedRunId !== undefined || options.localOnly;
     const entering = namesRun ? undefined : agentThreadStreamRuntime.enteringRunOn(options, pubsub);
+    const untilIdle = getScopeStreamSlot(this.activeStreamUntilIdle, untilIdleScope(options), undefined);
     const stopped = this.#abortThreadStreamLocally(options);
     if (stopped || options.localOnly) return { stopped };
 
-    if (entering && !entering.waitsFor) return { stopped: true, pending: this.#stopReplyBefore(entering, options) };
+    if (entering && !entering.waitsFor) {
+      return { stopped: true, pending: this.#stopReplyBefore(entering, options, untilIdle) };
+    }
 
     if (!this.#engine().abortsRemoteExecutors) return { stopped };
     // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
@@ -11128,20 +11135,26 @@ export class Agent<
     return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
   }
 
-  /** The run here asked for the thread and has no answer yet. It is only the one to stop when no other run is live. */
+  /** The run here may not have the thread yet. Then it is only the one to stop when no other run is live. */
   async #stopReplyBefore(
-    { runId, hold }: { runId: string; hold: ThreadHold },
+    { runId, hold: knownHold }: { runId: string; hold?: ThreadHold },
     options: AgentAbortThreadOptions,
+    closeUntilIdle: (() => void) | undefined,
   ): Promise<boolean> {
-    const holder = await hold.activeRun();
-    const isOther = holder !== undefined && holder !== runId;
-    if (isOther && (await hold.holdsThread({ runId: holder, hasClaim: true, storesSignals: true }))) {
+    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
+    // Without the request context of the run, a memory function may not tell where the thread is.
+    const findHold = async () => this.#threadHold(options, memory);
+    const hold = knownHold ?? (await findHold().catch(() => undefined));
+    const holder = hold && !hold.usesLease ? await hold.liveRun() : undefined;
+    if (hold && holder && holder !== runId) {
       const isReachable = (await hold.runToStop()) === holder;
       return isReachable && this.#requestRunStop(holder, options);
     }
 
+    closeUntilIdle?.();
     // Queued input was cleared when the stop was asked for. What was queued since stays.
-    return this.#abortThreadStreamLocally({ ...options, clearPendingSignals: false, expectedRunId: runId });
+    const own = { ...options, clearPendingSignals: false, expectedRunId: runId };
+    return this.#abortThreadStreamLocally(own) || closeUntilIdle !== undefined;
   }
 
   /** Stopping the parked run cancels its approval, so a newer reply that took the thread over is stopped instead. */
@@ -11215,8 +11228,8 @@ export class Agent<
   }
 
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
-    const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
-    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
+    const scope = untilIdleScope(options);
+    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scope, options.expectedRunId);
     // The wrapper of a run that doesn't have the thread yet is not the running reply either.
     const namesRun = options.expectedRunId !== undefined || options.localOnly;
     const isEntering = !namesRun && agentThreadStreamRuntime.enteringRunOn(options, this.getPubSub()) !== undefined;
@@ -15598,7 +15611,7 @@ export class Agent<
     );
     const reserved = waited === 'reserved';
     try {
-      return await start(waited !== undefined);
+      return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () => start(waited !== undefined));
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.

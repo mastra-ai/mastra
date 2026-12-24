@@ -71,7 +71,12 @@ function startServer(label: string, storage: InMemoryStore, pubsub: PubSub, call
     new Agent({
       id,
       name: id,
-      instructions: ({ requestContext }) => `USER=${requestContext.get('user')}`,
+      instructions: async ({ requestContext }) => {
+        const user = requestContext.get('user') as string | undefined;
+        await holds.wait(`${user} to start`);
+        if (user === 'mallory') throw new Error('could not start');
+        return `USER=${user}`;
+      },
       model: new MastraLanguageModelV2Mock({
         doStream: async ({ prompt }: { prompt: unknown }) => {
           const seen = JSON.stringify(prompt);
@@ -199,6 +204,61 @@ describe('a queued message on a thread of several servers', () => {
     await expect.poll(() => d.calls, { timeout: 10_000 }).toEqual(['B/support as carol: carol']);
   }, 30_000);
 
+  it.each(['support', 'plain'] as const)(
+    'is answered when the run ahead, of %s, never starts',
+    async ahead => {
+      const d = await twoServers();
+      const letMalloryFail = d.holds.hold('mallory to start');
+      const failing = d.a[ahead].sendMessage('from mallory', asUser('mallory')).accepted.catch(() => 'failed');
+      await pause(300);
+      await d.a.support.queueMessage('from bob', asUser('bob')).accepted;
+      letMalloryFail();
+      expect(await failing).toBe('failed');
+      await expect.poll(() => d.calls, { timeout: 10_000 }).toEqual(['A/support as bob: bob']);
+    },
+    30_000,
+  );
+
+  it('is no longer counted once another server cancelled it', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const counts: number[] = [];
+    const stop = d.b.support.subscribeThreadEvents(target, event => counts.push(event.count));
+    const queued = d.b.support.queueMessage('from bob', asUser('bob'));
+    await queued.accepted;
+    await d.a.support.cancelQueuedMessages({ ...target, signalIds: [queued.signal.id] });
+    await expect.poll(() => counts, { timeout: 5_000 }).toEqual([0, 1, 0]);
+    stop();
+    d.finishAlice();
+  }, 30_000);
+
+  it('is refused under a run id that another waiting message was promised', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const underSameId = (user: string) => ({
+      ...target,
+      ifIdle: { streamOptions: { requestContext: contextOf(user), runId: 'same' } },
+    });
+    await d.b.support.queueMessage('from bob', underSameId('bob')).accepted;
+    await expect(d.b.support.queueMessage('from carol', underSameId('carol')).accepted).rejects.toThrow(
+      'already in use',
+    );
+    d.finishAlice();
+  }, 30_000);
+
+  // As above, and the sender got no answer.
+  it('left on a free thread is answered when its sender retries', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const bob = { id: 'bob-1', type: 'user' as const, contents: 'from bob' };
+    const first = await d.b.support.queueSignal(bob, asUser('bob')).accepted;
+    const runId = (await d.store.getSignalRun({ threadId: memory.thread }))!;
+    await d.store.closeSignalRun({ threadId: memory.thread, runId, consumedIds: [] });
+    expect(await d.b.support.queueSignal(bob, asUser('bob')).accepted).toEqual(first);
+    await expect.poll(() => d.calls[1], { timeout: 10_000 }).toBe('B/support as bob: bob');
+    d.finishAlice();
+  }, 30_000);
+
   // The run ends without its server starting the next turn, as when that server dies.
   it('left on a free thread is answered when the next one is queued, and before it', async () => {
     const d = await twoServers();
@@ -227,6 +287,40 @@ describe('a queued message on a thread of several servers', () => {
     expect(counts).toEqual([0, 1, 0]);
     expect(await d.waiting()).toEqual([]);
     d.finishAlice();
+  }, 30_000);
+});
+
+describe('a stop while the other server starts a turn', () => {
+  // That turn has not asked for the thread yet. It used to be stopped in place of the reply.
+  it('stops the running reply', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const letBobStart = d.holds.hold('bob to start');
+    const bob = d.b.support.stream('from bob', { memory, requestContext: contextOf('bob') });
+    await pause(300);
+    const stop = vi.spyOn(d.busB, 'publish');
+    expect(await d.b.support.__abortThreadStreamAcrossProcesses(target)).toBe(true);
+    const aliceRunId = await d.store.getSignalRun({ threadId: memory.thread });
+    const stopped = stop.mock.calls.map(([, event]) => event.data as { type?: string; runId?: string });
+    expect(stopped).toContainEqual(expect.objectContaining({ type: 'run-abort-requested', runId: aliceRunId }));
+    letBobStart();
+    d.finishAlice();
+    await (await bob).consumeStream();
+    expect(d.calls.at(-1)).toBe('B/support as bob: bob');
+  }, 30_000);
+
+  it('fails, and stops neither, when storage can not tell which run has the thread', async () => {
+    const d = await twoServers();
+    await d.aliceRuns();
+    const letBobStart = d.holds.hold('bob to start');
+    const bob = d.b.support.stream('from bob', { memory, requestContext: contextOf('bob') });
+    await pause(300);
+    vi.spyOn(d.store, 'getSignalRun').mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(d.b.support.__abortThreadStreamAcrossProcesses(target)).rejects.toThrow('storage unavailable');
+    letBobStart();
+    d.finishAlice();
+    await (await bob).consumeStream();
+    expect(d.calls).toEqual(['A/support as alice: alice', 'B/support as bob: bob']);
   }, 30_000);
 });
 

@@ -67,6 +67,16 @@ export class DurableThreadHold implements ThreadHold {
     return isReachable ? runId : runtime.getThreadLeaseOwnerRunId(pubsub, thread);
   }
 
+  async liveRun(): Promise<string | undefined> {
+    const { runtime, thread, agent, store } = this.options;
+    const runId = await store.getSignalRun({ threadId: thread.threadId });
+    if (!runId) return undefined;
+
+    const claim = await runtime.readRunClaimInTime({ agent, runId });
+    if (claim === 'unknown') throw new Error(`Could not read whether run ${runId} is still live`);
+    return claim === 'live' ? runId : undefined;
+  }
+
   async holdsThread(run: AnnouncedRun): Promise<boolean> {
     const { runtime, agent, memory, thread, store } = this.options;
     const { runId } = run;
@@ -170,7 +180,7 @@ export class DurableThreadHold implements ThreadHold {
 
     return {
       hold: this,
-      enter: () => runtime.whileEntering(thread, runId, this, () => turn.take()),
+      enter: () => runtime.whileEntering(thread.pubsub, runId, () => turn.take(), this),
       leave: async () => {
         if (!turn.holdsThread) return;
         // Nothing was consumed, so a stored message this run took waits again.

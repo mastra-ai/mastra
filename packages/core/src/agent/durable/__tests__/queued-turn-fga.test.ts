@@ -15,7 +15,12 @@ const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const memory = { thread: 'shared-thread', resource: 'team' };
 const target = { threadId: memory.thread, resourceId: memory.resource };
 
-type User = { id: string; organizationId?: string; memberships?: Array<{ organizationId: string }> };
+type User = {
+  id: string;
+  organizationId?: string;
+  organizationMembershipId?: string;
+  memberships?: Array<{ id?: string; organizationId: string }>;
+};
 
 const instances: Mastra[] = [];
 afterEach(async () => {
@@ -41,7 +46,16 @@ async function deployment({ canLookUp = true } = {}) {
   const allowed = new Set(['alice', 'bob']);
   const directory = new Map<string, User>([
     ['alice', { id: 'alice' }],
-    ['bob', { id: 'bob', memberships: [{ organizationId: 'acme' }, { organizationId: 'globex' }] }],
+    [
+      'bob',
+      {
+        id: 'bob',
+        memberships: [
+          { id: 'in-acme', organizationId: 'acme' },
+          { id: 'in-globex', organizationId: 'globex' },
+        ],
+      },
+    ],
   ]);
   const turns: Array<{ user?: User; token?: unknown }> = [];
   const checked: Array<string | undefined> = [];
@@ -89,11 +103,12 @@ async function deployment({ canLookUp = true } = {}) {
     const check = async (user: User) => allowed.has(user.id);
     const fga = {
       check,
-      // As a policy that goes by the resource, and by the first organization of a user.
+      // Goes by the resource, and by the membership of the login or else the first one, as WorkOS does.
       require: async (user: User, { context }: { context?: { resourceId?: string } }) => {
-        checked.push(user.memberships?.[0]?.organizationId);
+        checked.push(user.organizationMembershipId ?? user.memberships?.[0]?.id);
         if (context?.resourceId !== memory.resource) throw new Error(`no access to ${context?.resourceId}`);
-        if (!(await check(user))) throw new Error(`${user.id} is denied`);
+        if (await check(user)) return;
+        throw Object.assign(new Error(`${user.id} is denied`), { name: 'FGADeniedError' });
       },
       filterAccessible: async (_user: User, resources: unknown[]) => resources,
     };
@@ -134,7 +149,8 @@ const from = (user: User) => ({ ...target, ifIdle: { streamOptions: { requestCon
 describe('a message queued with FGA on', () => {
   it('runs on another server as its sender, in the organization they were signed in to, without their token', async () => {
     const d = await deployment();
-    await d.two.queueMessage('from bob', from({ id: 'bob', organizationId: 'globex' })).accepted;
+    const bob = { id: 'bob', organizationId: 'globex', organizationMembershipId: 'in-globex' };
+    await d.two.queueMessage('from bob', from(bob)).accepted;
     expect(JSON.stringify(await d.waiting())).not.toContain('token of bob');
     await d.finishAlice();
 
@@ -142,8 +158,8 @@ describe('a message queued with FGA on', () => {
     expect(d.turns[1]).toMatchObject({ user: { id: 'bob', organizationId: 'globex' } });
     expect(d.turns[1]!.token).toBeUndefined();
     // Bob is in acme too, and first. The access he has there is not what he sent the message with.
-    expect(d.checked.at(-1)).toBe('globex');
-    expect(d.checked).not.toContain('acme');
+    expect(d.checked.at(-1)).toBe('in-globex');
+    expect(d.checked).not.toContain('in-acme');
   }, 30_000);
 
   it.each(['the agent', 'the organization'])(
@@ -170,6 +186,16 @@ describe('a message queued with FGA on', () => {
     await d.finishAlice();
     await expect.poll(() => d.turns.length, { timeout: 10_000 }).toBe(2);
     expect(d.turns[1]).toMatchObject({ user: { id: 'carol' } });
+  }, 30_000);
+
+  // Kept, it would run whenever its sender gets access back, long after they sent it.
+  it('is removed when its sender lost access to the agent', async () => {
+    const d = await deployment();
+    await d.two.queueMessage('from bob', from({ id: 'bob', organizationId: 'globex' })).accepted;
+    d.allowed.delete('bob');
+    await d.finishAlice();
+    await expect.poll(d.waiting, { timeout: 10_000 }).toEqual([]);
+    expect(d.turns).toHaveLength(1);
   }, 30_000);
 
   it('is refused at once when its sender may not run the agent', async () => {

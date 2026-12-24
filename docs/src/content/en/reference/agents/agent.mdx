@@ -357,7 +357,7 @@ agent.queueSignal(
 
 `queueSignal()` accepts the same `options` as `queueMessage()`, including `queueOwnerId`, and returns the same result shape. Queued signals share the `queueMessage()` queue, so they count toward queue-count events and `cancelQueuedMessages()` can cancel them.
 
-To retry safely, pass your own `id` in the signal, with `type: 'user'` for a user message. On [durable agents on shared storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage), a second call with the same `id` returns the first call's `runId` instead of answering twice.
+To retry safely, pass your own `id` in the signal, unique across all threads, with `type: 'user'` for a user message. On [durable agents on shared storage](/docs/signals/running-across-processes#durable-agents-on-shared-storage), a second call with the same `id` returns the first call's `runId` instead of answering twice.
 
 ### `cancelQueuedMessages(options)`
 

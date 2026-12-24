@@ -24,6 +24,8 @@ export interface ThreadHold {
   activeRun(): Promise<string | undefined>;
   /** The run a queued message waits for. One parked until the next message is not one: that message answers it. */
   runAhead(): Promise<string | undefined>;
+  /** The run on the thread that executes now, not one that is parked or crashed. Rejects when it can't be read. */
+  liveRun(): Promise<string | undefined>;
   /** The run a "stop" from this server should reach. Rejects when it can't be read. */
   runToStop(): Promise<string | undefined>;
   /** Whether a run that another server announced has the thread now. */

@@ -17,6 +17,10 @@ export class LeaseThreadHold implements ThreadHold {
     return this.runToStop();
   }
 
+  liveRun() {
+    return this.runToStop();
+  }
+
   runToStop() {
     const { runtime, thread } = this.options;
     return runtime.getThreadLeaseOwnerRunId(thread.pubsub, thread);

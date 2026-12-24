@@ -12,6 +12,8 @@ export interface QueuedUser {
   id: string;
   /** The organization they were signed in to, for a user who has several. */
   organizationId?: string;
+  /** The membership their login named. */
+  organizationMembershipId?: string;
   /** Signed in to Studio, which can have an auth provider of its own. */
   studio?: true;
   /** Which provider of a `CompositeAuth` signed them in. Another one can know someone else by the same id. */
@@ -21,7 +23,8 @@ export interface QueuedUser {
 interface LookedUpUser {
   id?: unknown;
   organizationId?: string;
-  memberships?: Array<{ organizationId?: string }>;
+  organizationMembershipId?: string;
+  memberships?: Array<{ id?: string; organizationId?: string }>;
 }
 
 interface AuthProvider {
@@ -56,6 +59,9 @@ export function queuedUserOf(
   return {
     id: user.id,
     ...(typeof user.organizationId === 'string' ? { organizationId: user.organizationId } : {}),
+    ...(typeof user.organizationMembershipId === 'string'
+      ? { organizationMembershipId: user.organizationMembershipId }
+      : {}),
     ...(studio ? { studio } : {}),
     ...(provider !== undefined && provider >= 0 ? { provider } : {}),
   };
@@ -74,15 +80,20 @@ export async function lookUpQueuedUser(mastra: Mastra | undefined, queued: Queue
   const provider = providerOf(mastra, queued);
   if (typeof provider?.getUser !== 'function') return undefined;
 
-  const user = await provider.getUser(queued.id);
-  if (user?.id !== queued.id) return undefined;
+  const found = await provider.getUser(queued.id);
+  if (found?.id !== queued.id) return undefined;
+
+  // An access check goes by the membership a login named, so it must be the same one, if they still have it.
+  const { organizationMembershipId } = queued;
+  const hasMembership = found.memberships?.some(membership => membership.id === organizationMembershipId);
+  if (organizationMembershipId && !hasMembership) return undefined;
+  const user = organizationMembershipId ? { ...found, organizationMembershipId } : found;
 
   const { organizationId } = queued;
   if (!organizationId) return user;
-  // Only the one they were signed in to: an access check may go by the first membership it finds.
-  const memberships = user.memberships?.filter(membership => membership.organizationId === organizationId);
-  if (memberships?.length) return { ...user, organizationId, memberships };
-  return user.organizationId === organizationId ? user : undefined;
+  if (user.organizationId === organizationId) return user;
+  const isMember = user.memberships?.some(membership => membership.organizationId === organizationId);
+  return isMember ? { ...user, organizationId } : undefined;
 }
 
 /** Signs the sender in again on a server that never saw their request. Their token is gone, so nothing can use it. */

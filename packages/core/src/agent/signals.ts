@@ -62,8 +62,6 @@ type AgentSignalInputBase = {
    * message (also visible to UI consumers via `useChat` message metadata).
    */
   providerOptions?: MastraProviderMetadata;
-  /** @internal The run that answers a queued signal. Saved with it, so that a sender who retries is told the same run. */
-  queuedRunId?: string;
 };
 
 export type AgentSignalInput =
@@ -120,6 +118,8 @@ type CreatedAgentSignalBase = Omit<AgentSignalInputBase, 'id' | 'createdAt' | 'a
   id: string;
   createdAt: Date;
   acceptedAt?: Date;
+  /** The run that answers a queued signal. Saved with it, so that a sender who retries is told the same run. */
+  queuedRunId?: string;
   toDBMessage: (options?: { threadId?: string; resourceId?: string }) => MastraDBMessage;
   toLLMMessage: () => UserModelMessage;
   toDataPart: () => AgentSignalDataPart;
@@ -586,7 +586,7 @@ function signalToDBMessage(
           ...(signal.metadata ? { metadata: signal.metadata } : {}),
           ...(signal.author ? { author: signal.author } : {}),
           ...(signal.transient ? { transient: true } : {}),
-          ...(signal.queuedRunId ? { queuedRunId: signal.queuedRunId } : {}),
+          ...('queuedRunId' in signal && signal.queuedRunId ? { queuedRunId: signal.queuedRunId } : {}),
         },
       },
     },
@@ -657,6 +657,11 @@ export function createSignal(input: AgentSignalInput): CreatedAgentSignal {
   }
 
   return { ...created, type: created.type };
+}
+
+export function withQueuedRunId(signal: CreatedAgentSignal, queuedRunId: string | undefined): CreatedAgentSignal {
+  const input: AgentSignalInput & { queuedRunId?: string } = { ...signal, queuedRunId };
+  return createSignal(input);
 }
 
 /**
