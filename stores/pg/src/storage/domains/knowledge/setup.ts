@@ -55,6 +55,8 @@ export async function runKnowledgeSetup<T>(
   }
 }
 
+// Even CREATE TABLE IF NOT EXISTS checks the schema's CREATE privilege before skipping a table.
+const TABLE = /^CREATE TABLE IF NOT EXISTS (?:"[^"]+"\.)?"?(\w+)"? /;
 const INDEX = /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "?(\w+)"? ON /;
 const COLUMN = /^ALTER TABLE (?:"[^"]+"\.)?"?(\w+)"? ADD COLUMN IF NOT EXISTS "?(\w+)"? /;
 const CONSTRAINT = /^ALTER TABLE (?:"[^"]+"\.)?"?(\w+)"? DROP CONSTRAINT IF EXISTS "(\w+)"$/;
@@ -84,6 +86,8 @@ export async function missingStatements(
       .map(row => [row.name as string, row as { columns: string[]; constraints: string[] }]),
   );
   return statements.filter(statement => {
+    const created = TABLE.exec(statement);
+    if (created) return !tables.has(created[1]!);
     const index = INDEX.exec(statement);
     if (index) return !relations.has(index[1]!);
     const column = COLUMN.exec(statement);
