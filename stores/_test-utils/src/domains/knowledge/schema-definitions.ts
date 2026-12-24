@@ -197,6 +197,66 @@ export function createKnowledgeSchemaDefinitionTests(
         expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
       });
 
+      describe('that was used before', () => {
+        const r1 = (properties: Record<string, { type: 'string' | 'number' }>, required: string[]) =>
+          ({
+            strict: true,
+            revision: 'r1',
+            types: { book: { propertiesSchema: { type: 'object', properties, required } } },
+          }) satisfies KnowledgePropertySchema;
+        const older = r1({ price: { type: 'number' } }, ['price']);
+        const grown = r1({ price: { type: 'number' }, note: { type: 'string' } }, ['price']);
+        async function bookOnR1(store: KnowledgeStorage) {
+          await store.materializeScope({
+            address: 'docs:acme',
+            declaration: 'docs:$id',
+            name: 'Acme',
+            provenance: { author: 'host' },
+          });
+          const open = () =>
+            new Knowledge({
+              storage: new MastraCompositeStore({ id: 'schema-definitions', domains: { knowledge: store } }),
+              scopes: { 'docs:$id': {} },
+            });
+          const dune = { ...at('dune'), name: 'Dune', author: 'ana' };
+          await save(store, older);
+          await save(store, grown);
+          const { page } = await open().upsertPage({
+            ...dune,
+            schema: 'shop/books',
+            type: 'book',
+            properties: { price: 3, note: 'signed' },
+          });
+          return {
+            page,
+            edit: (body: string) =>
+              open().upsertPage({ ...dune, body, expected: { id: page.id, version: page.version } }),
+          };
+        }
+
+        it('keeps the optional properties saved under it, so its pages stay editable', async ({ skip }) => {
+          const store = await setup();
+          if (!store.importers) return skip();
+          const { page, edit } = await bookOnR1(store);
+          await save(store, third);
+          await save(store, older);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(grown);
+          const edited = await edit('from an older importer');
+          expect(edited).toMatchObject({ status: 'updated', page: { properties: page.properties } });
+        });
+
+        it('is refused with another shape, and keeps the current schema', async ({ skip }) => {
+          const store = await setup();
+          if (!store.importers) return skip();
+          const { edit } = await bookOnR1(store);
+          await save(store, third);
+          for (const reused of [r1({ isbn: { type: 'string' } }, ['isbn']), { ...older, strict: false }])
+            await expect(save(store, reused)).rejects.toThrow(/"r1" already names another definition/);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(third);
+          expect(await edit('still editable')).toMatchObject({ status: 'updated' });
+        });
+      });
+
       it.runIf(dropDefinitions)('is refused in a database without stored definitions', async ({ skip }) => {
         const store = await existing();
         if (!store.importers) return skip();
@@ -207,6 +267,20 @@ export function createKnowledgeSchemaDefinitionTests(
         await store.createSchemaDefinitionStorage!();
         expect(await save(store, third)).toEqual({ saved: ['shop/books'] });
       });
+    });
+
+    it('refuses a new importer revision on a store that cannot list definitions', async ({ skip }) => {
+      const store = await setup();
+      if (!store.importers) return skip();
+      const save = (revision: string) =>
+        store.saveImporterSchemas({
+          importer: 'shop',
+          propertySchemas: { books: { strict: true, revision, ...first } },
+        });
+      await save('r1');
+      Object.defineProperty(store, 'listSchemaDefinitions', { value: undefined });
+      await expect(save('r2')).rejects.toThrow(/can only change its revision/);
+      expect((await store.getSchemas())['shop/books']).toMatchObject({ revision: 'r1' });
     });
 
     it('removes definitions with the pages', async () => {

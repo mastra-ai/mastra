@@ -413,6 +413,17 @@ describe('changes to a saved importer schema', () => {
       expect(await dropped.sensitive()).toEqual(['deploy']);
     });
 
+    it('keeps the mark of a type without properties that a strict revision drops', async () => {
+      if (flags[flag].strict) return;
+      const { result, resolved, sensitive } = await save(
+        { types: { deploy: { propertiesSchema: fields }, secret: { sensitive: true } }, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: fields } }, strict: true, revision: 'r2' },
+      );
+      await result;
+      expect((await resolved())?.types?.secret).toEqual({ sensitive: true });
+      expect(await sensitive()).toEqual(['secret']);
+    });
+
     it.each(['type', 'untyped items'] as const)('refuses any other change and saves nothing: %s', async place => {
       const { env, note } = fields.properties;
       const changes: Record<string, Fields | undefined> = {

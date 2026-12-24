@@ -1367,6 +1367,35 @@ describe('ChatChannelOutputProcessor', () => {
       expect(edits[1]!.messageId).toBe('m1');
     });
 
+    it.each([true, false])(
+      'gives each approval of one sub-agent its own buttons, no longer than before (streaming: %s, #30443)',
+      async streaming => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: 'cards' });
+        const approval = (delegatedToolCallId?: string) => ({
+          type: 'tool-call-approval',
+          payload: { toolCallId: 't1', delegatedToolCallId, toolName: 'weather', args: {} },
+        });
+        await drive(
+          channels,
+          [
+            approval('toolu_01AAAAAAAAAAAAAAAAAAAAAA'),
+            approval('toolu_01BBBBBBBBBBBBBBBBBBBBBB'),
+            approval(),
+            { type: 'finish', payload: {} },
+          ] as any,
+          chatThread,
+        );
+
+        const values = [...JSON.stringify(calls).matchAll(/"id":"tool_approve:t1".*?"value":("(?:[^"\\]|\\.)*")/g)].map(
+          m => JSON.parse(m[1]!) as string,
+        );
+        expect(values).toHaveLength(3);
+        const [first, second, own] = values as [string, string, string];
+        expect(first).not.toBe(second);
+        expect(first.length).toBeLessThanOrEqual(own.length);
+      },
+    );
+
     it('skips the approval card but still returns the chunk when the channels decline to render it', async () => {
       const { channels, calls, chatThread } = makeChannels({ toolDisplay: 'cards' });
       const shouldRender = vi.spyOn(channels, 'shouldRenderToolApproval').mockResolvedValue(false);
