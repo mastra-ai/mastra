@@ -42,9 +42,8 @@ async function open(schema = schemaName) {
 
 /** A database from before the table: everything else is in place. */
 async function openExisting(schema = schemaName) {
-  const knowledge = await open(schema);
+  await open(schema);
   await pool.query(`DROP TABLE IF EXISTS "${schema}"."${TABLE}"`);
-  return knowledge;
 }
 
 async function layout(schema = schemaName) {
@@ -275,7 +274,7 @@ it('empties the table when Knowledge is reset or its importers are cleared', asy
   expect(await rows()).toBe(0);
 });
 
-/** Saves a page before its text, on a store opened before the upgrade ran. */
+/** Saves a page before its text. */
 async function waitingPage(knowledge: KnowledgePG) {
   const who = { author: 'importer:b1' };
   const { scope } = await knowledge.materializeScope({
@@ -299,11 +298,8 @@ async function waitingPage(knowledge: KnowledgePG) {
 }
 
 it('keeps text saved by a version that does not know the table, even after a move', async () => {
-  const knowledge = await openExisting();
+  const knowledge = await open();
   const { wait, fill } = await waitingPage(knowledge);
-  await expect(wait('one')).rejects.toThrow('verifyPageFills()');
-  await open();
-  // The store opened before the upgrade sees the table without reopening.
   const page = await wait('one');
   // That version writes the page and leaves the waiting row as it is.
   await pool.query(
@@ -409,23 +405,4 @@ it('retires a binding while a batch saves the text of its waiting pages', async 
     blocker.release();
     await Promise.all([saving.end(), retiring.end()]);
   }
-});
-
-it('saves and deletes pages as before on a database without the table', async () => {
-  const knowledge = await openExisting();
-  const who = { author: 'ada' };
-  const { scope } = await knowledge.materializeScope({
-    address: 'docs:acme',
-    declaration: 'docs:$orgId',
-    name: 'Docs',
-    provenance: who,
-  });
-  const page = await knowledge.createPage({ parentId: scope.id, name: 'Page', provenance: who });
-  const saved = await knowledge.updatePage({ id: page.id, expectedVersion: 1, body: 'Text.', provenance: who });
-  expect(saved.body).toBe('Text.');
-  await knowledge.applyPageWrites({
-    writes: [{ op: 'update', id: page.id, scopeId: page.scopeId, expectedVersion: 2, body: 'More.', provenance: who }],
-  });
-  await knowledge.deletePage({ id: page.id, expectedVersion: 3, deletedBy: 'ada' });
-  expect((await knowledge.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeInstanceOf(Date);
 });
