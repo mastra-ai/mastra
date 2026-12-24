@@ -30,6 +30,100 @@ export function createKnowledgeTypedPageTests(
       expect(await read(ordinary.id)).toEqual(ordinary);
       return { store, ordinary, read, parentId: scope.id };
     }
+    const bound = (schema: string, revision: string, properties: Record<string, unknown> = { count: 1 }) => ({
+      schema,
+      type: 'issue',
+      properties,
+      schemaBinding: {
+        name: schema,
+        version: 1 as const,
+        revision,
+        fingerprint: `${schema}-${revision}`,
+        typeId: `${schema}:issue`,
+        strict: true,
+      },
+    });
+    const updates = async (store: KnowledgeStorage, pageId: string) =>
+      (await store.listPageActivity({ pageId, read: 'all', limit: 50 })).events.filter(
+        event => event.action === 'page-updated',
+      );
+
+    it('lists the live pages of one schema in batches', async () => {
+      const { store, parentId } = await setup();
+      const create = (name: string, record?: ReturnType<typeof bound>) =>
+        store.createPage({ parentId, name, provenance, record });
+      const tickets = [];
+      for (let i = 0; i < 5; i++) tickets.push(await create(`Ticket ${i}`, bound('tickets', i % 2 ? 'r1' : 'r2')));
+      await create('Other', bound('other', 'r1', { schema: 'tickets', '"schema":"tickets"': true }));
+      await create('Plain');
+      const gone = tickets.pop()!;
+      await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: provenance.author });
+
+      const listed = [];
+      for (let after: string | undefined; ;) {
+        const batch = await store.listPagesBySchema!({ schema: 'tickets', after, limit: 3 });
+        if (!batch.length) break;
+        expect(batch.length).toBeLessThanOrEqual(3);
+        listed.push(...batch);
+        after = batch.at(-1)!.id;
+      }
+      const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
+      expect(new Set(listed.map(page => page.id)).size).toBe(listed.length);
+      expect(listed.sort(byId)).toEqual(tickets.sort(byId));
+      expect(await store.listPagesBySchema!({ schema: 'missing', limit: 3 })).toEqual([]);
+    });
+
+    it('replaces the record of one page, and changes nothing else when quiet', async () => {
+      const { store, read, parentId } = await setup();
+      const page = await store.createPage({
+        parentId,
+        name: 'Ticket',
+        body: 'text',
+        provenance,
+        record: bound('tickets', 'r1'),
+      });
+      const mover = { author: 'mover' };
+      const quiet = await store.replacePageRecord!({
+        id: page.id,
+        expectedVersion: 1,
+        record: bound('tickets', 'r2'),
+        provenance: mover,
+        quiet: true,
+      });
+      expect(quiet).toEqual({ ...page, ...bound('tickets', 'r2'), version: 2 });
+      expect(await read(page.id)).toEqual(quiet);
+      expect(await updates(store, page.id)).toEqual([]);
+
+      const converted = await store.replacePageRecord!({
+        id: page.id,
+        expectedVersion: 2,
+        record: bound('tickets', 'r3', { count: 100 }),
+        provenance: mover,
+      });
+      expect(converted).toMatchObject({ ...bound('tickets', 'r3', { count: 100 }), body: 'text', version: 3 });
+      expect(converted.updatedBy).toMatchObject(mover);
+      expect(await updates(store, page.id)).toHaveLength(1);
+    });
+
+    it('refuses to replace a record from an old version, or with another schema, type or none', async () => {
+      const { store, ordinary, read, parentId } = await setup();
+      const record = bound('tickets', 'r1');
+      const page = await store.createPage({ parentId, name: 'Ticket', provenance, record });
+      const replace = (id: string, next: Record<string, unknown>, expectedVersion = 1) =>
+        store.replacePageRecord!({ id, expectedVersion, record: next, provenance });
+      await expect(replace(page.id, bound('tickets', 'r2'), 2)).rejects.toThrow(KnowledgeConflictError);
+      const { schemaBinding: _, ...unbound } = record;
+      for (const next of [bound('other', 'r1'), { ...record, type: 'note' }, unbound, {}])
+        await expect(replace(page.id, next)).rejects.toThrow(/binding/);
+      await expect(replace(ordinary.id, record)).rejects.toThrow(/binding/);
+      // A normal edit still can't change the definition.
+      await expect(
+        store.updatePage({ id: page.id, expectedVersion: 1, provenance, record: bound('tickets', 'r2') }),
+      ).rejects.toThrow(/binding/);
+      expect(await read(page.id)).toEqual(page);
+      expect(await read(ordinary.id)).toEqual(ordinary);
+    });
+
     it('writes page records in a batch, and refuses a batched update that would drop one', async () => {
       const { store, ordinary, read, parentId } = await setup();
       if (!store.applyPageWrites) return;
