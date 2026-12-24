@@ -57,6 +57,7 @@ it('keeps saving pages while the definitions table is missing or read-only', asy
     database,
     user,
     password,
+    allowPublicKeyRetrieval: true,
   });
   const open = async () => {
     const store = new KnowledgeMySQL({
