@@ -12412,6 +12412,81 @@ describe('review status comment lifecycle', () => {
     expect(conversation.comments()[0]!.body).toContain('Review finished');
   });
 
+  /** The lost review's run is still live in this process, and a re-claim is watching it. */
+  async function watchedReplay(
+    key: string,
+    options: (
+      review: Awaited<ReturnType<typeof lostReview>>,
+    ) => Partial<ConstructorParameters<typeof FactoryDecisionDispatcher>[0]> = () => ({}),
+  ) {
+    const review = await lostReview(key);
+    const { storage, lostAt, conversation, transitionService } = review;
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, emitAgentEnd, getAgentEndListenerCount } = createSession(undefined, {
+      initialDeliveredSignalIds: [record!.id],
+    });
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: 'thread-1' }]);
+    const tick = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-2',
+      boards: autoStartingBoards(),
+      reportReviewStatus: conversation.reportReviewStatus,
+      ...options(review),
+    }).runOnce(new Date(lostAt.getTime() + 2_000));
+    await vi.waitFor(() => expect(getAgentEndListenerCount()).toBe(1));
+    const leave = () => controller.listActiveThreadRuns.mockReturnValue([]);
+    const decision = async () => (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0];
+    return { ...review, tick, leave, emitAgentEnd, decision };
+  }
+
+  it('runs a replayed review again when its live run aborts without a verdict', async () => {
+    const { tick, leave, emitAgentEnd, decision } = await watchedReplay('review-replay-aborted');
+    leave();
+    emitAgentEnd('aborted');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'retry', failureCode: 'session_unavailable' });
+  });
+
+  it('runs a replayed review again when its live run vanishes without an end', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { tick, leave, decision } = await watchedReplay('review-replay-vanished');
+      leave();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await tick;
+      expect(await decision()).toMatchObject({ status: 'retry', failureCode: 'session_unavailable' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not run a replayed review again once a person stopped it', async () => {
+    const { storage, tick, leave, emitAgentEnd, decision } = await watchedReplay('review-replay-stopped');
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    leave();
+    emitAgentEnd('aborted');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'superseded', failureCode: null });
+  });
+
+  it('finalizes a replayed review on a verdict that persists after its run ends', async () => {
+    const { conversation, tick, leave, emitAgentEnd, decision } = await watchedReplay(
+      'review-replay-late-verdict',
+      ({ recordVerdict }) => ({
+        reconcileRunBinding: async () => {
+          await recordVerdict();
+        },
+      }),
+    );
+    leave();
+    emitAgentEnd('complete');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'succeeded' });
+    expect(conversation.events).toEqual([expect.objectContaining({ phase: 'completed', replayed: true })]);
+  });
+
   it('never lets a re-claim that fails before its replay guard speak over the live run', async () => {
     const { storage, lostAt, conversation, reclaim } = await lostReview('review-status-reclaim-fails');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

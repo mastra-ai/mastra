@@ -1647,10 +1647,11 @@ export class FactoryDecisionDispatcher {
     record: FactoryDeferredDecisionRecord,
     decision: unknown,
     session: Pick<DispatcherSession, 'subscribe' | 'respondToToolSuspension'>,
+    binding: FactoryRunBindingRecord,
     runStillActive: () => boolean,
   ): Promise<void> {
     if (!(await this.#isReviewRun(record, decision))) return;
-    let sawEnd = false;
+    let completed = false;
     if (runStillActive()) {
       const run = watchRun(session, {
         timeoutMs: this.#skillCompletionObservationTimeoutMs,
@@ -1659,18 +1660,20 @@ export class FactoryDecisionDispatcher {
       });
       try {
         if (runStillActive()) {
-          await run.wait();
-          sawEnd = true;
+          completed = (await run.wait()) && run.endReason() === 'complete';
         }
       } finally {
         run.close();
       }
     }
+    // The verdict's tool result can persist after agent_end.
+    await this.#reconcileRunBinding?.(binding);
     const { role } = decision as { role: string };
     if (!(await this.#reviewedSince(record, decision)) && !(await this.#roleSuperseded(record, role))) {
+      if (await this.#runStopRequested(record.orgId, binding.id)) throw new FactoryRunStopped();
       // The landed run is over, so a retry may speak over its status.
       this.#reviewQueued.add(record);
-      throw sawEnd
+      throw completed
         ? new FactoryDispatchError('run_incomplete', 'Factory review run ended before recording a verdict.')
         : new FactoryDispatchError('session_unavailable', 'Factory review run was lost before recording a verdict.');
     }
@@ -2133,7 +2136,7 @@ export class FactoryDecisionDispatcher {
           }
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
-            return this.#replayLanded(record, decision, session, runStillActive);
+            return this.#replayLanded(record, decision, session, binding, runStillActive);
           }
           if (await kickoffStale()) throw new FactoryDecisionSuperseded();
           const resuming = deliveryId !== kickoffId;
@@ -2180,7 +2183,7 @@ export class FactoryDecisionDispatcher {
           // The description read is async storage I/O; the card can move while it runs.
           if (await kickoffLanded()) {
             if (decision.goal) await this.#startPhaseGoal(record, decision.goal, session, binding, requestContext);
-            return this.#replayLanded(record, decision, session, runStillActive);
+            return this.#replayLanded(record, decision, session, binding, runStillActive);
           }
           if (await kickoffStale()) throw new FactoryDecisionSuperseded();
           if (!resuming) await this.#reviewQueuedOnce(record, decision);
