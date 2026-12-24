@@ -37,7 +37,7 @@ const ACTIONS: Record<string, string> = {
 class NoAnswerError extends Error {}
 
 function knowledgeClient(instanceId: string, apiKey: string) {
-  const base = (process.env.MASTRA_KNOWLEDGE_API_URL ?? 'https://knowledge-api.mastra.ai').replace(/\/+$/, '');
+  const base = (process.env.MASTRA_KNOWLEDGE_API_URL?.trim() || 'https://knowledge-api.mastra.ai').replace(/\/+$/, '');
   return async <T extends Plan>(operation: string, input: object): Promise<T> => {
     let response: Response;
     let body: { result?: T; detail?: unknown } | undefined;
@@ -103,7 +103,7 @@ export async function applyScopes(_opts: unknown, command: Command) {
     : await loadDefinitions(opts.file);
   const input = { source: app, rollback: Boolean(opts.rollback), ...definitions };
   const call = knowledgeClient(instanceId, apiKey);
-  const plan = await call<Plan & { previewId: string }>('previewCodeDefinitions', input);
+  let plan: Plan & { previewId?: string } = await call<Plan & { previewId: string }>('previewCodeDefinitions', input);
 
   const text = planText(plan);
   if (!opts.json && text) console.info(text);
@@ -142,10 +142,18 @@ export async function applyScopes(_opts: unknown, command: Command) {
     ({ configVersion } = await call('applyCodeDefinitions', { ...input, previewId: plan.previewId }));
   } catch (error) {
     if (!(error instanceof NoAnswerError)) throw error;
-    // Look before writing again: once it landed, a new preview has nothing left to change.
+    // Look before writing again. Once the changes landed, a new preview neither lists nor refuses them.
     const now = await call<Plan>('previewCodeDefinitions', input).catch(() => undefined);
     if (!now) throw new Error(`${error.message} The changes may be applied. Run this again to check; it is safe.`);
-    if (now.changes.length) throw new Error(`${error.message} The set was not applied. Run this again.`);
+    const sent = new Set(plan.changes.map(({ path }) => path));
+    const missing = now.changes.length > 0 || now.refused.some(({ path }) => !opts.rollback || sent.has(path));
+    plan = { ...plan, refused: now.refused };
+    const left = planText({ ...now, warning: undefined });
+    if (!opts.json && left) console.info(left);
+    if (missing) {
+      // The first request may still finish, so this can't say that it never will.
+      stop(`${error.message} These changes are not in place yet. Run this again.`);
+    }
     configVersion = now.configVersion;
   }
   report(true, configVersion);
