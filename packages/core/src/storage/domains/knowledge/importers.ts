@@ -187,7 +187,9 @@ export interface KnowledgePageFillRecord {
  * no longer waits under this token, or was deleted.
  */
 export type KnowledgePageFillResult =
-  { status: 'filled'; page: KnowledgePage } | { status: 'edited' } | { status: 'stale' };
+  | { status: 'filled'; page: KnowledgePage }
+  | { status: 'edited' }
+  | { status: 'stale' };
 
 /** A binding was registered again with a different importer or target. */
 export class KnowledgeImporterBindingConflictError extends Error {
