@@ -152,8 +152,9 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
-    // One more than a plain save: the stored property schemas are read once.
-    expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(62);
+    // Four more than a plain save: reading the stored property schemas, then keeping the definition of
+    // the one schema used (reading the schemas, checking for the table, inserting).
+    expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(65);
   });
 
   it('saves pages whose name more than 99 pages share in as few statements', async () => {

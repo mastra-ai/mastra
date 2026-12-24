@@ -363,6 +363,15 @@ You can edit a schema that pages already use. For example, after you add an opti
 
 This applies to schemas in `propertySchemas`. A schema that an importer declares is stricter: without a `revision` you can add types to it, but changing an existing type's properties makes the next run fail, so declare a new type. With a `revision`, any change makes the next run fail, so declare it under a new name.
 
+Each page records which definition it was saved with, and Knowledge stores that definition in the database the first time a page uses it. Stored definitions are never changed or replaced. New databases have storage for them. To add it to a database created by an earlier version, run this once:
+
+```typescript
+const knowledgeStorage = await storage.getStore('knowledge')
+await knowledgeStorage?.createSchemaDefinitionStorage?.()
+```
+
+You can run it again safely. Until you do, pages save as before and Knowledge doesn't store their definitions. Definitions used before you run it are stored the next time a page is saved with them.
+
 Set `requireStrictPages: true` when creating a collection to require each direct child to use a strict schema with a reviewed revision. This rule also applies to pages moved into the collection. Only the host can set the rule, and only at creation. Structured writes require a store with `pageRecordsV1` support, such as `InMemoryStore`.
 
 #### `removePage()`

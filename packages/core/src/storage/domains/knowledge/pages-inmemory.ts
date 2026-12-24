@@ -52,6 +52,7 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
+import type { KnowledgePropertySchema } from './schemas';
 import { checkKnowledgeSearchProperties } from './sequences';
 
 type Store = KnowledgePageStore;
@@ -111,6 +112,7 @@ export interface InMemoryKnowledgePageSnapshot {
   pins: Map<string, KnowledgePin>;
   activity: KnowledgePageActivityEvent[];
   bodyLinks: Map<string, KnowledgePageBodyLink[]>;
+  definitions: Map<string, KnowledgePropertySchema>;
 }
 
 /** How the page store tells the sequences a child page arrived, moved, was renamed, merged or deleted. */
@@ -136,6 +138,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #pins = new Map<string, KnowledgePin>();
   #activity: KnowledgePageActivityEvent[] = [];
   #bodyLinks = new Map<string, KnowledgePageBodyLink[]>();
+  /** By JSON of [name, fingerprint]. */
+  #definitions = new Map<string, KnowledgePropertySchema>();
   #clock = 0;
   /** Insertion counter behind each event's `position`; never reset, so a held position can't be reused. */
   #activitySeq = 0;
@@ -148,6 +152,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       pins: this.#pins,
       activity: this.#activity,
       bodyLinks: this.#bodyLinks,
+      definitions: this.#definitions,
     });
   }
 
@@ -159,6 +164,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#pins = copy.pins;
     this.#activity = copy.activity;
     this.#bodyLinks = copy.bodyLinks;
+    this.#definitions = copy.definitions;
     // A snapshot where any event lacks a position (taken before positions existed) gets every event
     // renumbered in stored order, past every position issued so far: a held position then rereads
     // events instead of skipping them, and the feed's order matches the stored order.
@@ -178,7 +184,22 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#notes.clear();
     this.#pins.clear();
     this.#bodyLinks.clear();
+    this.#definitions.clear();
     this.#activity = [];
+  }
+
+  async saveSchemaDefinition(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<boolean> {
+    const key = JSON.stringify([input.name, input.fingerprint]);
+    if (!this.#definitions.has(key)) this.#definitions.set(key, structuredClone(input.definition));
+    return true;
+  }
+
+  async getSchemaDefinition(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
+    return structuredClone(this.#definitions.get(JSON.stringify([input.name, input.fingerprint])) ?? null);
   }
 
   /** Strictly increasing timestamps keep newest-first orderings deterministic within one millisecond. */

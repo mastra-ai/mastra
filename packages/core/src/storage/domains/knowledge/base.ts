@@ -653,6 +653,35 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return { saved };
   }
 
+  /**
+   * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
+   * still leads to the definition it was saved with after the schema changes. A definition already
+   * saved under the same name and fingerprint stays as it is. Returns false, saving nothing, on a
+   * database without storage for definitions ({@link createSchemaDefinitionStorage}).
+   *
+   * @experimental
+   */
+  saveSchemaDefinition?(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<boolean>;
+
+  /**
+   * The definition saved under a name and fingerprint, or null when there is none.
+   *
+   * @experimental
+   */
+  getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
+
+  /**
+   * Adds storage for schema definitions to an existing database. A new database gets it from `init`,
+   * which never adds it to one that already holds Knowledge. Safe to run again.
+   *
+   * @experimental
+   */
+  createSchemaDefinitionStorage?(): Promise<void>;
+
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
   materializeScope(

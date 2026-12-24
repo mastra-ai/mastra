@@ -378,6 +378,16 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pageStore.saveSchemaDefinition(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#pageStore.getSchemaDefinition(input);
+  }
+
+  override async createSchemaDefinitionStorage(): Promise<void> {}
+
   async lockEmbeddingSource() {
     // The storage transaction already serializes writers.
   }

@@ -32,6 +32,7 @@ import {
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
+import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, LibSQLKnowledgeSchemaDefinitions } from './schema-definitions';
 import {
   KNOWLEDGE_SEQUENCE_DDL,
   LIBSQL_KNOWLEDGE_SEQUENCE_TABLES,
@@ -112,6 +113,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
+  readonly #definitions: LibSQLKnowledgeSchemaDefinitions;
   readonly #inTransaction?: Transaction;
   readonly #importers?: LibSQLKnowledgeImporters;
   readonly #sequences?: LibSQLKnowledgeSequences;
@@ -133,6 +135,9 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       maxRetries: config.maxRetries,
       initialBackoffMs: config.initialBackoffMs,
       getLogger: () => this.logger,
+    });
+    this.#definitions = new LibSQLKnowledgeSchemaDefinitions({
+      execute: statement => this.#transaction(tx => tx.execute(statement)),
     });
     this.#pages = new LibSQLKnowledgePages({
       pageDepth: this.knowledgeLimits?.pageDepth,
@@ -222,6 +227,19 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
 
   override async dangerouslyClearAll(): Promise<void> {
     await this.#pages.clearAll(this.#sequences?.clearTables);
+    await this.#definitions.clear();
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#definitions.get(input);
+  }
+
+  override async createSchemaDefinitionStorage(): Promise<void> {
+    await this.#transaction(tx => tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL));
   }
 
   /**
@@ -262,12 +280,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override async init(): Promise<void> {
     await this.#transaction(async tx => {
       // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
-      for (const table of legacyKnowledgeTablesToDrop(await this.#pagesSnapshot(tx))) {
+      const before = await this.#pagesSnapshot(tx);
+      for (const table of legacyKnowledgeTablesToDrop(before)) {
         await tx.execute(`DROP TABLE IF EXISTS "${table}"`);
       }
       const inspection = await this.#inspectPages(tx);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
+      // An existing database gets this table only from `createSchemaDefinitionStorage`.
+      if (!before.tableNames.includes(KNOWLEDGE_PAGE_TABLES.pages)) await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
       if (this.#sequences) {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
         await upgradeKnowledgeSequenceItemColumns(tx);

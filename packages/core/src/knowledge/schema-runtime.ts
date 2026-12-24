@@ -40,6 +40,8 @@ export class KnowledgeSchemaRuntime {
   #stored?: { readAt: number; schemas: Promise<Record<string, KnowledgePropertySchema>> };
   /** Store entries already warned about, by name and reason, so a bad entry warns once, not every read. */
   readonly #warned = new Set<string>();
+  /** Definitions the root store holds, or null when it has no storage for them; asked again after a short window. */
+  #definitions: { readAt: number; saved: Set<string> | null } = { readAt: -Infinity, saved: null };
 
   constructor(
     config: Record<string, KnowledgePropertySchema>,
@@ -71,14 +73,7 @@ export class KnowledgeSchemaRuntime {
     if (type !== null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
       throw new KnowledgeSequenceSchemaInvalidError('type', 'must be a local type key.');
     const path = `propertySchemas.${name}`;
-    const stored = await (await this.getStorage()).getSchemas();
-    const registered = Object.hasOwn(stored, name) ? readKnowledgeRegistration(stored[name], path) : undefined;
-    const configured = Object.hasOwn(this.#config, name) ? checkKnowledgeSchema(this.#config[name], path) : undefined;
-    if (registered && configured && knowledgeSchemaFingerprint(registered) !== knowledgeSchemaFingerprint(configured)) {
-      throw new KnowledgeSequenceSchemaInvalidError(path, 'has conflicting configured and stored definitions.');
-    }
-    const resolved = configured ?? registered;
-    if (!resolved) throw new KnowledgeSequenceSchemaInvalidError(path, 'has no definition.');
+    const resolved = this.#current(name, await (await this.getStorage()).getSchemas());
     if (options.protected && (!resolved.strict || !resolved.revision)) {
       throw new KnowledgeSequenceSchemaInvalidError(path, 'requires a strict definition with a reviewed revision.');
     }
@@ -102,6 +97,55 @@ export class KnowledgeSchemaRuntime {
     }
     // A definition edited under the same revision still applies: the caller checks the values against it.
     return { resolved, binding: previous ?? binding };
+  }
+
+  /** The definition record writes use, from config or the store's schemas. */
+  #current(name: string, stored: Record<string, unknown>): KnowledgePropertySchema {
+    const path = `propertySchemas.${name}`;
+    const registered = Object.hasOwn(stored, name) ? readKnowledgeRegistration(stored[name], path) : undefined;
+    const configured = Object.hasOwn(this.#config, name) ? checkKnowledgeSchema(this.#config[name], path) : undefined;
+    if (registered && configured && knowledgeSchemaFingerprint(registered) !== knowledgeSchemaFingerprint(configured)) {
+      throw new KnowledgeSequenceSchemaInvalidError(path, 'has conflicting configured and stored definitions.');
+    }
+    const resolved = configured ?? registered;
+    if (!resolved) throw new KnowledgeSequenceSchemaInvalidError(path, 'has no definition.');
+    return resolved;
+  }
+
+  /**
+   * Keeps the current definitions of these schemas in the store, before a page is saved with one. A
+   * definition whose page then isn't saved does no harm. A name without a usable definition is
+   * skipped: the record check refuses it.
+   */
+  async saveDefinitions(storage: KnowledgeStorage, names: Iterable<string>): Promise<void> {
+    if (!storage.saveSchemaDefinition) return;
+    // Only what the root store saved is remembered: a transaction can still roll back.
+    const root = storage === (await this.getStorage());
+    const now = Date.now();
+    if (now < this.#definitions.readAt || now - this.#definitions.readAt >= KNOWLEDGE_STORE_SCHEMAS_TTL_MS) {
+      this.#definitions = { readAt: now, saved: new Set() };
+    }
+    const known = root ? this.#definitions : { readAt: now, saved: new Set<string>() };
+    if (!known.saved) return;
+    const stored = await storage.getSchemas();
+    // Sorted, so two transactions saving the same definitions never wait for each other in a circle.
+    for (const name of [...new Set(names)].sort()) {
+      let definition: KnowledgePropertySchema;
+      try {
+        definition = this.#current(name, stored);
+      } catch (error) {
+        if (error instanceof KnowledgeSequenceSchemaInvalidError) continue;
+        throw error;
+      }
+      const fingerprint = knowledgeSchemaFingerprint(definition);
+      const key = `${name}\0${fingerprint}`;
+      if (known.saved.has(key)) continue;
+      if (!(await storage.saveSchemaDefinition({ name, fingerprint, definition }))) {
+        known.saved = null;
+        return;
+      }
+      known.saved.add(key);
+    }
   }
 
   /** Every schema name config and the store declare, config first. */

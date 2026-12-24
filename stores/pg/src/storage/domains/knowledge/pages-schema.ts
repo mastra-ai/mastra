@@ -9,6 +9,7 @@ import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-co
 
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
+import { pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
 import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<DbClient, 'query'> | Pick<TxClient, 'query'>;
@@ -75,6 +76,10 @@ async function setupPages(
       !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links),
     ))
       await ddl(statement);
+    // An existing database gets this table only from `createSchemaDefinitionStorage`.
+    if (!existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.pages)) {
+      await ddl(pgKnowledgeSchemaDefinitionsDDL(schemaName));
+    }
     await ddl(pgKnowledgeStateInsert(schemaName));
   });
 }

@@ -13,6 +13,7 @@ import {
   knowledgePageKeyProblem,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
   checkPageRecordPlacement,
@@ -294,6 +295,39 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     }
   }
 
+  async #definitions(): Promise<Collection<Document>> {
+    return (await this.#connector.getCollection(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) as Collection<Document>;
+  }
+
+  /** Definitions are only added, never changed. A write would create a missing collection, so it is asked for first. */
+  async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<boolean> {
+    if (!(await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS))) return false;
+    const { name, fingerprint } = input;
+    try {
+      await (
+        await this.#definitions()
+      ).updateOne(
+        { name, fingerprint },
+        // As JSON: MongoDB gives property names with "." or "$" a meaning of their own.
+        { $setOnInsert: { name, fingerprint, definition: JSON.stringify(input.definition), savedAt: new Date() } },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+    }
+    return true;
+  }
+
+  async getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    const { name, fingerprint } = input;
+    const row = await (await this.#definitions()).findOne({ name, fingerprint });
+    return row ? JSON.parse(String(row.definition)) : null;
+  }
+
+  async createSchemaDefinitionStorage(): Promise<void> {
+    await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
+  }
+
   async init(): Promise<void> {
     // Knowledge before schema 4 was experimental and is not migrated: drop its collections, documents
     // included. Mongo has no DDL lock, so processes starting together may act on each other's
@@ -302,7 +336,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     // without a version. A stale drop of the reused activity collection only loses activity written in
     // that window. Pages, notes and pins are never dropped.
     const stateName = MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state;
-    for (const name of legacyKnowledgeTablesToDrop(await this.#snapshot())) {
+    const before = await this.#snapshot();
+    for (const name of legacyKnowledgeTablesToDrop(before)) {
       if (name === stateName) {
         await (await this.#c('state')).deleteMany({ schemaVersion: { $ne: KNOWLEDGE_PAGES_SCHEMA_VERSION } });
       } else {
@@ -318,6 +353,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
+    // An existing database gets this collection only from `createSchemaDefinitionStorage`.
+    if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages))
+      await this.createSchemaDefinitionStorage();
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),
@@ -2155,6 +2193,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         await (await this.#c(name)).deleteMany({}, { session });
       }
     });
+    if (await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      await (await this.#definitions()).deleteMany({});
+    }
   }
 
   async addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {

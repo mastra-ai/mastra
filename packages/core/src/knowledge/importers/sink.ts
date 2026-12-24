@@ -509,6 +509,9 @@ class StaleAnchor extends Error {}
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
+  // Outside the savepoints below: a refused item must not take back a definition a later page uses.
+  const schemas = ops.flatMap(op => (op.op !== 'remove' && op.item.schema ? [op.item.schema] : []));
+  if (schemas.length) await input.schemas?.saveDefinitions(input.storage, schemas);
   if (input.binding.anchorPageId) {
     try {
       return await applyPageOps({ ...input, ops }, false);
@@ -625,7 +628,12 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
     if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, schemas, item, { current, parent, expectedVersion: current?.version });
+      return await pageRecord(storage, schemas, item, {
+        current,
+        parent,
+        expectedVersion: current?.version,
+        definitionsSaved: true,
+      });
     } catch (error) {
       if (
         !(
