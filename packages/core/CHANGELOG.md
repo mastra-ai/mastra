@@ -1,5 +1,26 @@
 # @mastra/core
 
+## 1.92.0-alpha.17
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43))
+
+- Added `processorId` to the AgentController `error` event. When `finishReason` is `'tripwire'`, it names the processor that stopped the run. ([#34432](https://github.com/mastra-ai/mastra/pull/34432))
+
+  ```ts
+  session.subscribe(event => {
+    if (event.type === 'error' && event.finishReason === 'tripwire') {
+      console.log(`Stopped by ${event.processorId}`);
+    }
+  });
+  ```
+
+- Fixed messages that arrive on a memory thread while a reply is being finished. ([#34385](https://github.com/mastra-ai/mastra/pull/34385))
+
+  - A `stream()` or `generate()` call that arrives while the previous reply is being saved now waits for it. Before, it started at once and the model didn't see that reply.
+  - A message sent while `structuredOutput` with `useAgent: true` is making the object is now answered and saved. Before, it was reported as delivered and then lost.
+
 ## 1.92.0-alpha.16
 
 ### Minor Changes

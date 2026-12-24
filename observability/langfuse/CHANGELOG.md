@@ -1,5 +1,14 @@
 # @mastra/langfuse
 
+## 1.8.2-alpha.14
+
+### Patch Changes
+
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/observability@1.26.0-alpha.14
+  - @mastra/core@1.92.0-alpha.17
+  - @mastra/otel-exporter@1.7.2-alpha.14
+
 ## 1.8.2-alpha.13
 
 ### Patch Changes
