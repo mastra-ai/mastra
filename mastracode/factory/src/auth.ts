@@ -672,6 +672,7 @@ export function bearerTokenOrgClaim(token: string | undefined): string | undefin
  * header, and the verify endpoint otherwise reports the user's default org).
  * Either must name an org the user belongs to, else `false` — never fall back
  * to another org than the one asked for. With neither, bootstraps the user's org.
+ * The claim is ignored when WorkOS is pinned to one org; the header is still checked.
  */
 async function applyRequestedOrganization(
   provider: IMastraAuthProvider,
@@ -679,7 +680,13 @@ async function applyRequestedOrganization(
   token: string | undefined,
   user: FactoryAuthUser,
 ): Promise<boolean> {
-  const requested = (token ? c.req.header(ORGANIZATION_ID_HEADER)?.trim() : undefined) || bearerTokenOrgClaim(token);
+  // A pinned WorkOS provider already placed the user in its org, whichever org their token was issued for.
+  const pinned = authProviders(provider).some(
+    p => p instanceof MastraAuthWorkos && p.pinnedOrganizationId && p.pinnedOrganizationId === user.organizationId,
+  );
+  const requested =
+    (token ? c.req.header(ORGANIZATION_ID_HEADER)?.trim() : undefined) ||
+    (pinned ? undefined : bearerTokenOrgClaim(token));
   if (requested) return selectRequestedOrganization(user, requested);
   await ensureUserOrg(provider, user);
   return true;

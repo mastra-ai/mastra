@@ -310,6 +310,32 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
     });
   });
 
+  it.each([
+    ['WorkOS', (workos: MastraAuthWorkos) => workos],
+    ['WorkOS in a CompositeAuth', (workos: MastraAuthWorkos) => new CompositeAuth([workos as never])],
+  ])('with %s pinned, admits a member whose token was issued for another organization', async (_name, wrap) => {
+    const workos = Object.assign(new MastraAuthWorkos(), { pinnedOrganizationId: 'org_pinned' });
+    vi.mocked(workos.authenticateToken).mockResolvedValue({
+      workosId: 'user_1',
+      organizationId: 'org_pinned',
+      memberships: [{ organizationId: 'org_pinned', role: { slug: 'member' } }],
+    } as never);
+    const app = new Hono();
+    mountFactoryAuth(app, { provider: wrap(workos) as unknown as IMastraAuthProvider });
+    app.get('/web/whoami', c => c.json(factoryAuthTenant(c)));
+    const claims = Buffer.from(JSON.stringify({ sub: 'user_1', org_id: 'org_other' })).toString('base64url');
+    const whoami = (headers: Record<string, string> = {}) =>
+      app.request('/web/whoami', {
+        headers: { Accept: 'application/json', Authorization: `Bearer h.${claims}.s`, ...headers },
+      });
+
+    const res = await whoami();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ orgId: 'org_pinned', userId: 'user_1' });
+    // Asking for another organization outright is still refused.
+    expect((await whoami({ 'X-Mastra-Organization-Id': 'org_other' })).status).toBe(403);
+  });
+
   it('gates protected routes through provider.authenticateToken and stashes the tenant', async () => {
     const provider = fakeProvider();
     const app = new Hono();
