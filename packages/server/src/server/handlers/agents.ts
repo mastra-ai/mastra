@@ -252,13 +252,27 @@ function stripClientAuthoredTurnMarksFromBody(body: object): void {
   }
 }
 
+/**
+ * Execution options only server code may set. Processors in a call replace the agent's own,
+ * so a body with `inputProcessors: []` would turn its guardrails off.
+ */
+const SERVER_ONLY_EXECUTION_OPTIONS = [
+  'tools',
+  'actor',
+  'scopes',
+  'inputProcessors',
+  'outputProcessors',
+  'errorProcessors',
+];
+
 function normalizePublicExecutionOptions(
   options: Record<string, unknown> | undefined,
   serverRequestContext: RequestContext,
 ): Record<string, unknown> | undefined {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined;
 
-  const { actor: _actor, scopes: _scopes, requestContext, ...normalized } = options;
+  const { requestContext, ...normalized } = options;
+  sanitizeBody(normalized, SERVER_ONLY_EXECUTION_OPTIONS);
   stripClientCredentialHeaders(normalized);
   stripClientAuthoredTurnMarks(normalized.context);
   mergeBodyRequestContext(serverRequestContext, requestContext);
@@ -2110,7 +2124,7 @@ export const GENERATE_AGENT_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
@@ -2218,7 +2232,7 @@ export const GENERATE_LEGACY_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
@@ -2287,7 +2301,7 @@ export const STREAM_GENERATE_LEGACY_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
@@ -2543,7 +2557,7 @@ export const STREAM_GENERATE_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
@@ -3709,7 +3723,7 @@ export const STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute({
     try {
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, ...rest } = params;
@@ -4024,7 +4038,7 @@ export const APPROVE_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4115,7 +4129,7 @@ export const SEND_TOOL_APPROVAL_ROUTE = createRoute({
       }
 
       mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
       const normalizedStreamOptions = normalizePublicExecutionOptions(
@@ -4242,7 +4256,7 @@ export const DECLINE_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4289,7 +4303,7 @@ export const RESUME_STREAM_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Run id is required' });
       }
 
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
 
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
@@ -4497,7 +4511,7 @@ export const RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute({
         throw new HTTPException(400, { message: 'Run id is required' });
       }
 
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
 
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
@@ -4641,7 +4655,7 @@ export const APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4698,7 +4712,7 @@ export const DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4748,7 +4762,7 @@ export const STREAM_NETWORK_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
 
       validateBody({ messages });
@@ -4803,7 +4817,7 @@ export const APPROVE_NETWORK_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 
@@ -4845,7 +4859,7 @@ export const DECLINE_NETWORK_TOOL_CALL_ROUTE = createRoute({
 
       // UI Frameworks may send "client tools" in the body,
       // but it interferes with llm providers tool handling, so we remove them
-      sanitizeBody(params, ['tools', 'actor', 'scopes']);
+      sanitizeBody(params, SERVER_ONLY_EXECUTION_OPTIONS);
       stripClientCredentialHeaders(params);
       stripClientAuthoredTurnMarksFromBody(params);
 

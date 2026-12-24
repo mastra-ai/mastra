@@ -945,7 +945,10 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
       // Trusted server-side fields are never taken from a browser body, matching /agents/:agentId/stream.
-      for (const key of ['tools', 'actor', 'scopes']) delete (params as Record<string, unknown>)[key];
+      // Processors in a call replace the agent's own, so `inputProcessors: []` would turn its guardrails off.
+      for (const key of ['tools', 'actor', 'scopes', 'inputProcessors', 'outputProcessors', 'errorProcessors']) {
+        delete (params as Record<string, unknown>)[key];
+      }
       // A JSON body carries requestContext as a plain object, not a RequestContext.
       // Keys only trusted server code may set are dropped, matching the server's reserved-key policy.
       const bodyRequestContext: unknown = params.requestContext;
