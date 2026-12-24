@@ -88,6 +88,8 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /** Oldest-first activity can filter by folderId and report the last position scanned. */
+  supportsActivityFolder?: boolean;
   /**
    * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
    * it, since a path change renames the page's key; adapters without it refuse those items.

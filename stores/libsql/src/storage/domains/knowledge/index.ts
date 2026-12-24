@@ -225,6 +225,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,
     } as const;

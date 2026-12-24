@@ -283,12 +283,20 @@ function provenance(raw: unknown): KnowledgeProvenance {
   return JSON.parse(String(raw)) as KnowledgeProvenance;
 }
 
+/**
+ * Property text can hold half of a surrogate pair, which MySQL's JSON parser refuses. Both sides of a
+ * comparison write that escape as U+0001 and the code. U+0001 itself becomes U+0001 and `0001`, so
+ * different texts stay different. An escape follows an even number of backslashes: after an odd one,
+ * `ud800` is ordinary text.
+ */
+const COMPARED_ESCAPE = String.raw`(?<!\\)((?:\\\\)*)\\u(0001|d[89a-f][0-9a-f]{2})`;
+
 function pageFilter(properties: SearchKnowledgePagesInput['properties'], args: InValue[]) {
   if (!properties) return '';
-  const json = JSON.stringify(properties);
-  args.push(json, json);
+  const json = JSON.stringify(properties).replace(new RegExp(COMPARED_ESCAPE, 'g'), '$1\\u0001$2');
+  args.push(json, COMPARED_ESCAPE, '$1\\\\u0001$2', json);
   return ` AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(JSON_KEYS(?), '$[*]' COLUMNS (k TEXT PATH '$')) f
-    WHERE NOT (JSON_EXTRACT(p.pageRecord, CONCAT('$.properties.', JSON_QUOTE(f.k))) <=> JSON_EXTRACT(?, CONCAT('$.', JSON_QUOTE(f.k)))))`;
+    WHERE NOT (JSON_EXTRACT(REGEXP_REPLACE(p.pageRecord, ?, ?, 1, 0, 'c'), CONCAT('$.properties.', JSON_QUOTE(f.k))) <=> JSON_EXTRACT(?, CONCAT('$.', JSON_QUOTE(f.k)))))`;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -1870,7 +1878,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
     // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
-    if (input.order === 'asc' || input.after !== undefined) {
+    if (input.order === 'asc' || input.after !== undefined || input.folderId !== undefined) {
       throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
     }
     const core = await loadPagesCore();

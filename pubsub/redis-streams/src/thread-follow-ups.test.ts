@@ -57,9 +57,9 @@ const followUpAtTheDoor = async (
 };
 
 /** The follow-up is over: dropped, or, as before the fix, it made its own request. */
-const dropped = ({ d, runId }: Door, who = 'Q') =>
+const dropped = ({ d, runId }: Door) =>
   until(
-    () => d.events('input-gone').some(event => event.runId === runId) || d.events('model-open', who).length > 1,
+    () => d.events('input-gone').some(event => event.runId === runId) || d.events('model-open', 'Q').length > 1,
     'the follow-up to be dropped',
     120_000,
   );
@@ -72,26 +72,33 @@ const threadGoesOn = async (d: Deployment, on: Server) => {
 
 describe.concurrent.each(TWO_ENGINES)('%s: a follow-up of a stored message', engine => {
   // The direct turn takes the thread first and answers the message; the follow-up then finds it taken and stops.
-  it.for([
-    ['queued', 'an instance'],
-    ['sent', 'a function'],
-  ])(
-    'a message %s for the next turn is answered once when a direct turn takes it first (memory is %s)',
-    async ([how, memoryIs], ctx) => {
-      const d = await startDeployment(ctx, engine, MEMORY[memoryIs!]);
-      const door = await followUpAtTheDoor(d, { how });
-      expect(await door.two.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).toMatchObject({
-        reply: 'queued answered',
-      });
-      d.release('admit');
-      await dropped(door);
-      await threadGoesOn(d, door.two);
-      expect(d.events('model-open').map(call => call.who)).toEqual(['first', 'Q', 'L']);
-      expect(await d.storedCount(QUESTION)).toBe(1);
-      expect(await d.storedCount('queued answered')).toBe(1);
-    },
-    180_000,
-  );
+  it('a message sent for the next turn is answered once when a direct turn takes it first', async ctx => {
+    const d = await startDeployment(ctx, engine, MEMORY['a function']);
+    const door = await followUpAtTheDoor(d, { how: 'sent' });
+    expect(await door.two.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).toMatchObject({
+      reply: 'queued answered',
+    });
+    d.release('admit');
+    await dropped(door);
+    await threadGoesOn(d, door.two);
+    expect(d.events('model-open').map(call => call.who)).toEqual(['first', 'Q', 'L']);
+    expect(await d.storedCount(QUESTION)).toBe(1);
+    expect(await d.storedCount('queued answered')).toBe(1);
+  }, 180_000);
+
+  // A queued message has a turn of its own, as its sender, so the direct turn leaves it alone (#32782). The end of that
+  // turn starts it on the direct turn's server, and the follow-up then finds it taken.
+  it('a message queued for the next turn is answered once when a direct turn gets the thread first', async ctx => {
+    const d = await startDeployment(ctx, engine, MEMORY['an instance']);
+    const { one, two } = await followUpAtTheDoor(d);
+    expect(await two.ask({ cmd: 'stream', text: 'direct: hello' }, 'done')).toMatchObject({ reply: 'B aPaid=false' });
+    d.release('admit');
+    await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
+    await threadGoesOn(d, one);
+    expect(d.events('model-open').map(call => call.who)).toEqual(['first', 'B', 'Q', 'L']);
+    expect(await d.storedCount(QUESTION)).toBe(1);
+    expect(await d.storedCount('queued answered')).toBe(1);
+  }, 180_000);
 
   // The other order: the follow-up gets the thread and answers, and the direct turn waits for it.
   it('a message is answered once when its follow-up gets the thread before the direct turn', async ctx => {
@@ -139,7 +146,7 @@ describe.concurrent.each(TWO_ENGINES)('%s: a follow-up of a stored message', eng
     'a message %s behind a dropped follow-up is answered once',
     async ([, sender, cmd], ctx) => {
       const d = await startDeployment(ctx, engine);
-      const door = await followUpAtTheDoor(d);
+      const door = await followUpAtTheDoor(d, { how: 'sent' });
       d.hold('Q');
       door.two.send({ cmd: 'stream', text: 'direct: hello' });
       await d.opened('Q');
@@ -161,26 +168,27 @@ describe.concurrent.each(TWO_ENGINES)('%s: a follow-up of a stored message', eng
     180_000,
   );
 
-  // The other turn took the message and waits for an approval. The follow-up neither takes the thread from it nor
-  // starts a turn with what was sent to it since.
-  it('a dropped follow-up leaves a turn waiting for an approval, and the message sent to that turn, alone', async ctx => {
+  // Another turn got the thread first and waits for an approval. The follow-up neither takes the thread from it nor
+  // starts a turn with what was sent to it since: the queued message is answered once the approved turn ended.
+  it('a follow-up leaves a turn waiting for an approval, and the message sent to that turn, alone', async ctx => {
     const d = await startDeployment(ctx, engine);
-    const door = await followUpAtTheDoor(d, { text: 'a note for the next turn' });
-    const { one, two } = door;
+    const { one, two, runId: followUpRunId } = await followUpAtTheDoor(d);
     const { runId } = await two.ask({ cmd: 'park', text: 'pay: the invoice' }, 'parked');
     const sent = await two.ask({ cmd: 'signal', text: 'TRANSIENT_S: a note for the approval' }, 'signal');
     expect(sent).toMatchObject({ accepted: { action: 'deliver', runId } });
     d.release('admit');
-    await dropped(door, 'other');
-    // The follow-up is reported dropped before its server has cleaned up behind it.
-    await until(async () => (await d.memoryFence(runId)).retired, 'the fence to be retired', 5_000);
+    await until(
+      () => one.all('admission-refused').some(event => event.runId === followUpRunId),
+      'the follow-up to be refused',
+    );
     expect(await two.ask({ cmd: 'approve', runId }, 'approved')).toMatchObject({ reply: 'A paid' });
+    await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the queued message');
     await threadGoesOn(d, one);
     const calls = d.events('model-open');
-    expect(calls.map(call => call.who)).toEqual(['first', 'A-ask', 'A-resumed', 'L']);
-    expect(calls.map(call => call.transient)).toEqual([false, false, true, true]);
+    expect(calls.map(call => call.who)).toEqual(['first', 'A-ask', 'A-resumed', 'Q', 'L']);
+    expect(calls.map(call => call.transient)).toEqual([false, false, true, true, true]);
     expect(d.events('admitted-past')).toEqual([]);
-    expect(await d.storedCount('a note for the next turn')).toBe(1);
+    expect(await d.storedCount(QUESTION)).toBe(1);
     expect(await d.storedCount('a note for the approval')).toBe(1);
   }, 180_000);
 
@@ -270,7 +278,9 @@ describe.concurrent.each([
   // the one that started the turn: on evented the follow-up's server runs no steps.
   it('a message another turn took and left unanswered when its server died is answered once', async ctx => {
     const d = await startDeployment(ctx, engine, env);
-    const door = await followUpAtTheDoor(d, engine === 'evented' ? { oneEnv: { NO_WORKERS: '1' } } : {});
+    // Only a sent message is taken by another turn. A queued one always has its own.
+    const oneEnv = engine === 'evented' ? { NO_WORKERS: '1' } : undefined;
+    const door = await followUpAtTheDoor(d, { how: 'sent', oneEnv });
     const { two, runId } = door;
     d.hold('Q');
     two.send({ cmd: 'stream', text: 'direct: hello' });

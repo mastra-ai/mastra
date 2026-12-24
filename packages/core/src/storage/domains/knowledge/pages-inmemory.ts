@@ -1357,6 +1357,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const ascending = input.order === 'asc';
     if (ascending) {
       // Writes here are synchronous, so insertion order is commit order.
@@ -1370,10 +1373,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       );
       const items = matched.slice(0, size);
       const last = items[items.length - 1];
-      return {
-        events: items.map(clone),
-        ...(matched.length > size && last ? { nextCursor: last.position! } : {}),
-      };
+      if (matched.length > size && last) return { events: items.map(clone), nextCursor: last.position! };
+      const checked = this.#activity[this.#activity.length - 1];
+      const scannedTo =
+        input.until === undefined && checked && (after === undefined || Number(checked.position) > after)
+          ? checked.position!
+          : undefined;
+      return { events: items.map(clone), ...(scannedTo ? { scannedTo } : {}) };
     }
     const events = this.#activity
       .filter(
@@ -1388,11 +1394,23 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     };
   }
 
+  /** The page is `folderId` or under it, deleted pages included. */
+  #isUnder(page: KnowledgePage, folderId: string): boolean {
+    let at: KnowledgePage | undefined = page;
+    for (let depth = 0; at && depth <= EXTENDED_KNOWLEDGE_LIMITS.pageDepth; depth++) {
+      if (at.id === folderId) return true;
+      if (at.isScope) break;
+      at = at.parentId ? this.#pages.get(at.parentId) : undefined;
+    }
+    return false;
+  }
+
   #activityMatches(event: KnowledgePageActivityEvent, input: Parameters<Store['listPageActivity']>[0]): boolean {
     const page = this.#pages.get(event.pageId);
     if (!page || !this.#pageReadable(page, input.read)) return false;
     if (input.pageId !== undefined && event.pageId !== input.pageId) return false;
     if (input.scopeId !== undefined && page.scopeId !== input.scopeId) return false;
+    if (input.folderId !== undefined && !this.#isUnder(page, input.folderId)) return false;
     if (event.noteId !== undefined) {
       const note = this.#notes.get(event.noteId);
       if (!note || !this.#noteVisible(note, input.read)) return false;

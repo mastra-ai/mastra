@@ -29,16 +29,16 @@
     "hf:zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
+    "hf:openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
     "hf:thinkingmachines/Inkling-2-Mini": [
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "hf:zai-org/GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "hf:zai-org/GLM-5.3-Flash": [
@@ -53,16 +53,22 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "hf:moonshotai/Kimi-K3.1-Pro": [
+    "hf:zai-org/GLM-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214": [
+    "hf:Amazon-FMR/Ergo": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "hf:moonshotai/Kimi-K3.1-Pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "hf:Qwen/Qwen3.8-27B": [
@@ -71,16 +77,10 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "hf:openai/gpt-oss-120b": [
+    "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "hf:Amazon-FMR/Ergo": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "xhigh", "max"]
       }
     ]
   }

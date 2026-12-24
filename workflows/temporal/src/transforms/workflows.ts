@@ -405,6 +405,22 @@ function getWorkflowStepName(node: t.Node | null | undefined, stepBindings: Map<
   return getCreateStepId(node);
 }
 
+/** A nested workflow as the entry the runtime starts as a child Workflow; null for anything else. */
+function getChildWorkflowEntry(
+  node: t.Node | null | undefined,
+  workflowBindings: Map<string, WorkflowBinding>,
+): t.ObjectExpression | null {
+  const binding = t.isIdentifier(node) ? workflowBindings.get(node.name) : undefined;
+  if (!binding) {
+    return null;
+  }
+  return t.objectExpression([
+    t.objectProperty(t.identifier('type'), t.stringLiteral('childWorkflow')),
+    t.objectProperty(t.identifier('workflowType'), t.stringLiteral(binding.workflowType)),
+    t.objectProperty(t.identifier('id'), t.stringLiteral(binding.workflowId)),
+  ]);
+}
+
 /**
  * Normalizes fluent workflow builder calls into the simpler Temporal runtime shape.
  *
@@ -431,6 +447,16 @@ function rewriteChainMethod(
         ? [first]
         : [first, t.objectExpression([t.objectProperty(t.identifier('id'), t.stringLiteral(id))])],
     );
+  };
+
+  // A step becomes its id, a nested workflow its child Workflow entry.
+  const targetOf = (node: t.Node | null | undefined): t.Expression | null => {
+    const child = getChildWorkflowEntry(node, workflowBindings);
+    if (child) {
+      return child;
+    }
+    const stepName = getWorkflowStepName(node, stepBindings);
+    return stepName ? t.stringLiteral(stepName) : null;
   };
 
   // Each case translates an AST representation of a builder call into the exact
@@ -495,15 +521,9 @@ function rewriteChainMethod(
         throw new Error(`.parallel() in ${workflowName} (${filePath}) requires an array literal argument`);
       }
       const entries = arg.elements.map(element => {
-        if (t.isIdentifier(element)) {
-          const binding = workflowBindings.get(element.name);
-          if (binding) {
-            return t.objectExpression([
-              t.objectProperty(t.identifier('type'), t.stringLiteral('childWorkflow')),
-              t.objectProperty(t.identifier('workflowType'), t.stringLiteral(binding.workflowType)),
-              t.objectProperty(t.identifier('id'), t.stringLiteral(binding.workflowId)),
-            ]);
-          }
+        const child = getChildWorkflowEntry(element, workflowBindings);
+        if (child) {
+          return child;
         }
 
         const stepId = getWorkflowStepName(element, stepBindings);
@@ -536,31 +556,31 @@ function rewriteChainMethod(
           );
         }
         const condName = getWorkflowStepName(pair.elements[0], stepBindings);
-        const stepName = getWorkflowStepName(pair.elements[1], stepBindings);
-        if (!condName || !stepName) {
+        const target = targetOf(pair.elements[1]);
+        if (!condName || !target) {
           throw new Error(`.branch() condition and step in ${workflowName} (${filePath}) must be identifiers`);
         }
-        return t.arrayExpression([t.stringLiteral(condName), t.stringLiteral(stepName)]);
+        return t.arrayExpression([t.stringLiteral(condName), target]);
       });
       return rewritten([t.arrayExpression(pairs)]);
     }
 
     case 'dowhile':
     case 'dountil': {
-      const stepName = getWorkflowStepName(argNode(0), stepBindings);
+      const target = targetOf(argNode(0));
       const condName = getWorkflowStepName(argNode(1), stepBindings);
-      if (!stepName || !condName) {
+      if (!target || !condName) {
         throw new Error(`.${method.name}() in ${workflowName} (${filePath}) must take (step, condition) identifiers`);
       }
-      return rewritten([t.stringLiteral(stepName), t.stringLiteral(condName)]);
+      return rewritten([target, t.stringLiteral(condName)]);
     }
 
     case 'foreach': {
-      const stepName = getWorkflowStepName(argNode(0), stepBindings);
-      if (!stepName) {
-        throw new Error(`.foreach() in ${workflowName} (${filePath}) must take a step identifier`);
+      const target = targetOf(argNode(0));
+      if (!target) {
+        throw new Error(`.foreach() in ${workflowName} (${filePath}) must take a step or workflow identifier`);
       }
-      const args: t.Expression[] = [t.stringLiteral(stepName)];
+      const args: t.Expression[] = [target];
       const optsArg = method.args[1];
       if (optsArg && t.isExpression(optsArg)) {
         args.push(t.cloneNode(optsArg, true));

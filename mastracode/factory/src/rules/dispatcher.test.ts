@@ -99,6 +99,8 @@ function createSession(
     omObservationError?: string;
     /** Emitted as the run's `error` event just before an `agent_end: 'error'`, as the session does. */
     runError?: string | Error;
+    /** The processor whose tripwire caused `runError`. */
+    trippedBy?: string;
     /** Models a signal queued onto an in-flight run that ends before draining it. */
     dropDeliveredSignal?: boolean;
     /** The run that swallowed the dropped signal ends, freeing the session. */
@@ -162,6 +164,7 @@ function createSession(
         listener({
           type: 'error',
           error: options.runError instanceof Error ? options.runError : new Error(options.runError),
+          ...(options.trippedBy ? { finishReason: 'tripwire', processorId: options.trippedBy } : {}),
         });
       }
     }
@@ -11484,7 +11487,10 @@ describe('provider-limited run (#28696)', () => {
       requestBodyValues: { model: 'claude-opus-4-5' },
     });
 
-  async function seedProviderLimitedRun(runError: string | Error) {
+  async function seedProviderLimitedRun(
+    runError: string | Error,
+    extra: NonNullable<Parameters<typeof createSession>[1]> = {},
+  ) {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
       type: 'invokeSkill',
@@ -11493,7 +11499,11 @@ describe('provider-limited run (#28696)', () => {
       idempotencyKey: `skill-provider-limit-${randomUUID()}`,
     });
     await bindWorkRun(storage, item.id);
-    const sessionOptions: NonNullable<Parameters<typeof createSession>[1]> = { agentEndReason: 'error', runError };
+    const sessionOptions: NonNullable<Parameters<typeof createSession>[1]> = {
+      agentEndReason: 'error',
+      runError,
+      ...extra,
+    };
     const { controller } = createSession(undefined, sessionOptions);
     const dispatcher = new FactoryDecisionDispatcher({
       controller: controller as never,
@@ -11538,6 +11548,43 @@ describe('provider-limited run (#28696)', () => {
       failedDecisionAttentionSpec,
     );
     expect(await provider.counts({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toMatchObject({ open: 1 });
+  });
+
+  const NO_CREDENTIAL = 'No usable openai credential is available for openai/gpt-5.5.';
+  const signInRequired = () =>
+    Object.assign(new Error('Not logged in to OpenAI.'), { name: 'ProviderAuthRequiredError' });
+
+  it.each([
+    ['a missing sign-in', signInRequired(), {}, 'run_sign_in_required'],
+    ['a guardrail stop', 'Spending limit reached', { trippedBy: 'token-cost-control' }, 'run_stopped_by_processor'],
+    ['memory without a credential', NO_CREDENTIAL, { trippedBy: 'observational-memory' }, 'run_sign_in_required'],
+    [
+      'an abort by memory without a credential',
+      NO_CREDENTIAL,
+      { agentEndReason: 'aborted', omObservationError: NO_CREDENTIAL },
+      'run_sign_in_required',
+    ],
+  ] as const)('parks %s after one attempt (#30749)', async (_label, runError, extra, failureCode) => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(runError, extra);
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+
+    const decisions = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ status: 'failed', attempts: 1, failureCode });
+  });
+
+  it('still retries a run that memory stopped on a storage failure', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun('database is locked', {
+      trippedBy: 'observational-memory',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(decision).toMatchObject({ status: 'retry', attempts: 1, failureCode: 'run_failed' });
   });
 
   it('parks a provider quota failure the same way, on the first attempt', async () => {

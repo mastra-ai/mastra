@@ -407,6 +407,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       pageRecordsV1: true,
       supportsBatchedPageRecords: true,
       supportsPageRekey: true,
