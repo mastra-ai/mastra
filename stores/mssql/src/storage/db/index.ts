@@ -109,6 +109,7 @@ export function resolveMssqlConfig(config: MssqlDomainConfig): {
 }
 
 const ERR_OBJECT_EXISTS = 2714;
+const ERR_COLUMN_EXISTS = 2705;
 
 /**
  * SQL Server reports a lost `CREATE SCHEMA` race as error 2759 ("failed due to previous errors");
@@ -896,7 +897,12 @@ export class MssqlDB extends MastraBase {
             const parsedColumnName = parseSqlIdentifier(columnName, 'column name');
             const alterSql =
               `ALTER TABLE ${fullTableName} ADD [${parsedColumnName}] ${sqlType} ${nullable} ${defaultValue}`.trim();
-            await this.pool.request().query(alterSql);
+            try {
+              await this.pool.request().query(alterSql);
+            } catch (error) {
+              // Another server starting at the same time can add the column between the check and the ALTER.
+              if ((error as { number?: number }).number !== ERR_COLUMN_EXISTS) throw error;
+            }
             this.logger?.debug?.(`Ensured column ${parsedColumnName} exists in table ${fullTableName}`);
           }
         }
