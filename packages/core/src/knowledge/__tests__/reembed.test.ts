@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { APICallError } from '@internal/ai-sdk-v5';
 import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraVector } from '../../vector';
 import type {
@@ -231,6 +232,12 @@ describe('Knowledge reembed()', () => {
     expect(sequence).not.toHaveBeenCalled();
     expect(counts).toHaveBeenCalledTimes(1);
     expect(summaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reads notes when a store cannot count them', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    vi.spyOn(store, 'countNotes').mockRejectedValue(new KnowledgeUnsupportedCapabilityError('countNotes'));
+    expect((await knowledge.reembed({ limit: 6 })).embedded.notes).toBe(1);
   });
 
   describe('mixed embedding batches', () => {
