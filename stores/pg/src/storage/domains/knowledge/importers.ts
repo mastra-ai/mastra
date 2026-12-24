@@ -13,12 +13,6 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
-import {
-  canUsePgKnowledgePageFills,
-  inspectPgKnowledgePageFills,
-  pgKnowledgePageFillsDDL,
-  pgKnowledgePageFillsTable,
-} from './page-fills';
 import { missingStatements, runKnowledgeSetup } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -32,6 +26,7 @@ export const PG_KNOWLEDGE_IMPORTER_TABLES = {
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
   refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -137,6 +132,18 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (binding_id, source_id, external_id)
     )`,
+    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
+      page_id text PRIMARY KEY,
+      owner text NOT NULL,
+      binding_id text NOT NULL,
+      source_id text NOT NULL,
+      token text NOT NULL,
+      body_hash text NOT NULL,
+      state text NOT NULL
+    )`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
       source_id text NOT NULL,
@@ -228,14 +235,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #setupLockTimeoutMs?: number;
   readonly #t: ReturnType<typeof tables>;
 
-  readonly #warn?: (message: string) => void;
-  constructor(config: {
-    warn?: (message: string) => void;
-    client: DbClient;
-    schemaName?: string;
-    setupLockTimeoutMs?: number;
-  }) {
-    this.#warn = config.warn;
+  constructor(config: { client: DbClient; schemaName?: string; setupLockTimeoutMs?: number }) {
     this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
@@ -247,38 +247,17 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      const layout = await inspectPgKnowledgePageFills(tx, this.#schemaName);
       const statements = pgKnowledgeImportersDDL(this.#schemaName);
-      // Only build indexes on the new, empty table, never on an existing relation.
-      if (!layout.exists && layout.canCreate) statements.push(...pgKnowledgePageFillsDDL(this.#schemaName));
-      else if (!layout.allowed || layout.missingColumns.length || layout.missingIndexes.length) {
-        const reason = !layout.exists
-          ? 'the role lacks CREATE'
-          : !layout.allowed
-            ? 'the role lacks row access. Grant the app SELECT, INSERT, UPDATE and DELETE'
-            : `missing or incompatible: ${[...layout.missingColumns, ...layout.missingIndexes].join(', ')}`;
-        this.#warn?.(
-          `Page fills disabled for ${pgKnowledgePageFillsTable(this.#schemaName)}: ${reason}. Check KnowledgePG.getPageFillsExportDDL().`,
-        );
-      }
       for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
-  }
-
-  /** Empties the page fills table, which an older database can lack. */
-  async #clearPageFills(db: Queryable): Promise<void> {
-    const table = pgKnowledgePageFillsTable(this.#schemaName);
-    // DELETE, not TRUNCATE: another role can own this table, and the app is granted only row access.
-    if (await canUsePgKnowledgePageFills(db, this.#schemaName)) await db.query(`DELETE FROM ${table}`);
   }
 
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      await this.#clearPageFills(tx);
       const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
       await tx.query(
-        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -293,10 +272,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    await this.#clearPageFills(this.#client);
     const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
     await this.#client.query(
-      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.pageFills}, ${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }

@@ -13,12 +13,6 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import {
-  hasKnowledgePageFills,
-  inspectKnowledgePageFills,
-  KNOWLEDGE_PAGE_FILLS_DDL,
-  LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE,
-} from './page-fills';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -33,6 +27,7 @@ export const LIBSQL_KNOWLEDGE_IMPORTER_TABLES = {
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
   refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -117,6 +112,18 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     firstRefusedAt INTEGER NOT NULL, refusedAt INTEGER NOT NULL,
     PRIMARY KEY (bindingId, sourceId, externalId)
   )`,
+  `CREATE TABLE IF NOT EXISTS "${T.pageFills}" (
+    pageId TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    bindingId TEXT NOT NULL,
+    sourceId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    bodyHash TEXT NOT NULL,
+    state TEXT NOT NULL
+  )`,
+  // One waiting page for each source item. Its earlier pages can still have rows in another state.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
+  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
   `CREATE TABLE IF NOT EXISTS "${T.changes}" (
     ord INTEGER PRIMARY KEY AUTOINCREMENT,
     runId TEXT NOT NULL REFERENCES "${T.runs}" (id) ON DELETE CASCADE,
@@ -221,14 +228,11 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
   readonly #provisioned: { importerNodeColumns: boolean };
 
-  readonly #warn?: (message: string) => void;
   constructor(config: {
-    warn?: (message: string) => void;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean };
   }) {
-    this.#warn = config.warn;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
@@ -249,19 +253,6 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async init(): Promise<void> {
     await this.#transaction(async tx => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      const existing = await tx.execute(
-        `SELECT 1 FROM sqlite_master WHERE name = '${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}' COLLATE NOCASE`,
-      );
-      if (existing.rows.length === 0) {
-        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
-      } else {
-        const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(tx);
-        const missing = [...missingColumns, ...missingIndexes];
-        if (missing.length)
-          this.#warn?.(
-            `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} lacks ${missing.join(', ')}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
-          );
-      }
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
       for (const column of OPTIONAL_NODE_COLUMNS) {
@@ -274,22 +265,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     this.#provisioned.importerNodeColumns = true;
   }
 
-  /** Tables an older database can lack. */
-  static async #optionalTables(read: Executor): Promise<string[]> {
+  static async #refusalTables(read: Executor): Promise<string[]> {
     const found = await read.execute({
-      sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`,
-      args: [T.refusals, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE],
+      sql: `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
+      args: [T.refusals],
     });
-    const names = found.rows.map(row => String(row.name));
-    return (await hasKnowledgePageFills(read))
-      ? names
-      : names.filter(name => name !== LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE);
+    return found.rows.length ? [T.refusals] : [];
   }
 
   async dangerouslyClearAll(): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
-        ...(await LibSQLKnowledgeImporters.#optionalTables(tx)),
+        ...(await LibSQLKnowledgeImporters.#refusalTables(tx)),
+        T.pageFills,
         T.changes,
         T.flushes,
         T.runs,
@@ -316,7 +304,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     if (provisioned.rows.length === 0) return [];
     return [
       ...[
-        ...(await LibSQLKnowledgeImporters.#optionalTables(read)),
+        ...(await LibSQLKnowledgeImporters.#refusalTables(read)),
+        T.pageFills,
         T.changes,
         T.flushes,
         T.runs,
