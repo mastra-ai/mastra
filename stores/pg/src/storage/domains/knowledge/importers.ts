@@ -294,16 +294,28 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return table;
   }
 
+  /** Locks the rows in page ID order, so two statements over the same pages wait instead of deadlocking. */
+  #lockedPageFills(table: string, where: string): string {
+    return `WITH locked AS MATERIALIZED (SELECT page_id FROM ${table} WHERE ${where} ORDER BY page_id FOR UPDATE)`;
+  }
+
   async textSaved(tx: Queryable, pageIds: string[]): Promise<void> {
     const table = await this.#pageFills(tx);
     if (!table) return;
-    await tx.query(`UPDATE ${table} SET state = 'edited' WHERE page_id = ANY ($1::text[]) AND state = 'waiting'`, [
-      pageIds,
-    ]);
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[]) AND state = 'waiting'`)}
+       UPDATE ${table} f SET state = 'edited' FROM locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
   }
   async pagesDeleted(tx: Queryable, pageIds: string[]): Promise<void> {
     const table = await this.#pageFills(tx);
-    if (table) await tx.query(`DELETE FROM ${table} WHERE page_id = ANY ($1::text[])`, [pageIds]);
+    if (!table) return;
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[])`)}
+       DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
   }
 
   async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
@@ -440,7 +452,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     await this.#client.tx(async tx => {
       await tx.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
       const table = await this.#pageFills(tx);
-      if (table) await tx.none(`DELETE FROM ${table} WHERE owner = 'core' AND binding_id = $1`, [id]);
+      if (!table) return;
+      await tx.none(
+        `${this.#lockedPageFills(table, `owner = 'core' AND binding_id = $1`)}
+         DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+        [id],
+      );
     });
   }
 
