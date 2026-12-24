@@ -13,7 +13,6 @@ import {
   knowledgePageKeyProblem,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
-  knowledgeDefinitionSetupWarning,
   TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
@@ -300,9 +299,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return (await this.#connector.getCollection(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) as Collection<Document>;
   }
 
-  /** Definitions are only added, never changed. A write would create a missing collection, so it is asked for first. */
+  /** Definitions are only added, never changed. */
   async saveSchemaDefinition(input: { name: string; fingerprint: string; definition: object }): Promise<boolean> {
-    if (!(await this.#connector.collectionExists(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS))) return false;
     const { name, fingerprint } = input;
     try {
       await (
@@ -314,7 +312,6 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         { upsert: true },
       );
     } catch (error) {
-      if (isDefinitionAccessDenied(error)) return false;
       if (!isDuplicateKey(error)) throw error;
     }
     return true;
@@ -322,13 +319,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async getSchemaDefinition(input: { name: string; fingerprint: string }) {
     const { name, fingerprint } = input;
-    try {
-      const row = await (await this.#definitions()).findOne({ name, fingerprint });
-      return row ? JSON.parse(String(row.definition)) : null;
-    } catch (error) {
-      if (isDefinitionAccessDenied(error)) return null;
-      throw error;
-    }
+    const row = await (await this.#definitions()).findOne({ name, fingerprint });
+    return row ? JSON.parse(String(row.definition)) : null;
   }
 
   async listSchemaDefinitions(input: { name: string }) {
@@ -336,7 +328,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
   }
 
-  async init(warn?: (message: string) => void): Promise<void> {
+  async init(): Promise<void> {
     // Knowledge before schema 4 was experimental and is not migrated: drop its collections, documents
     // included. Mongo has no DDL lock, so processes starting together may act on each other's
     // snapshots: the reused state collection is emptied of non-schema-4 rows rather than dropped, and
@@ -362,17 +354,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
     if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-      try {
-        await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
-      } catch (error) {
-        if (!before.tableNames.includes(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages) || !warn) throw error;
-        warn(
-          knowledgeDefinitionSetupWarning(
-            error,
-            `db.${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}.createIndex({name: 1, fingerprint: 1}, {unique: true})`,
-          ),
-        );
-      }
+      await (await this.#definitions()).createIndex({ name: 1, fingerprint: 1 }, { unique: true });
     }
     const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
@@ -2423,8 +2405,4 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       ...(total === undefined ? {} : { total }),
     };
   }
-}
-
-function isDefinitionAccessDenied(error: unknown) {
-  return error instanceof Error && 'codeName' in error && error.codeName === 'Unauthorized';
 }

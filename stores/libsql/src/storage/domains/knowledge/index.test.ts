@@ -21,7 +21,6 @@ import {
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
-  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -70,28 +69,6 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
-it('warns only once when definitions are missing across transaction views', async () => {
-  const client = createClient({ url: 'file::memory:' });
-  const store = new KnowledgeLibSQL({ client });
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    await store.init();
-    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
-    for (let i = 0; i < 2; i++)
-      await store.transaction(async tx => {
-        expect(await tx.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: { types: {} } })).toBe(
-          false,
-        );
-      });
-    expect(
-      warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
-    ).toHaveLength(1);
-  } finally {
-    warn.mockRestore();
-    client.close();
-  }
-});
-
 it('propagates a failed definitions CREATE like other startup failures', async () => {
   const client = createClient({ url: 'file::memory:' });
   try {
@@ -99,20 +76,6 @@ it('propagates a failed definitions CREATE like other startup failures', async (
     await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
     await client.execute('CREATE INDEX mastra_knowledge_schema_definitions ON mastra_knowledge_pages(id)');
     await expect(new KnowledgeLibSQL({ client }).init()).rejects.toThrow(/index/i);
-  } finally {
-    client.close();
-  }
-});
-
-it('saves pages with init disabled and starts saving definitions after the exported SQL runs', async () => {
-  const client = createClient({ url: 'file::memory:' });
-  try {
-    await new KnowledgeLibSQL({ client }).init();
-    await client.execute('DROP TABLE mastra_knowledge_schema_definitions');
-    const writer = new KnowledgeLibSQL({ client });
-    expect(await saveKnowledgeDefinitionPage(writer, 'before')).toBeNull();
-    await client.execute(KnowledgeLibSQL.getSchemaDefinitionsExportDDL()[0]!);
-    expect(await saveKnowledgeDefinitionPage(writer, 'after')).not.toBeNull();
   } finally {
     client.close();
   }

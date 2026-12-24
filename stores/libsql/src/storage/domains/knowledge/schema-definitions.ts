@@ -13,20 +13,11 @@ export const KNOWLEDGE_SCHEMA_DEFINITIONS_DDL = `CREATE TABLE IF NOT EXISTS "${T
   PRIMARY KEY (name, fingerprint)
 )`;
 
-/** Rows are only added, never changed. The table may be missing: the app may not have permission to create it. */
+/** Rows are only added, never changed. */
 export class LibSQLKnowledgeSchemaDefinitions {
   constructor(private readonly db: Executor) {}
 
-  async #exists(): Promise<boolean> {
-    const { rows } = await this.db.execute({
-      sql: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-      args: [TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS],
-    });
-    return rows.length > 0;
-  }
-
   async save(input: { name: string; fingerprint: string; definition: KnowledgePropertySchema }): Promise<boolean> {
-    if (!(await this.#exists())) return false;
     await this.db.execute({
       sql: `INSERT OR IGNORE INTO ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} (name, fingerprint, definition, savedAt) VALUES (?, ?, ?, ?)`,
       args: [input.name, input.fingerprint, JSON.stringify(input.definition), new Date().toISOString()],
@@ -35,7 +26,6 @@ export class LibSQLKnowledgeSchemaDefinitions {
   }
 
   async get(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null> {
-    if (!(await this.#exists())) return null;
     const { rows } = await this.db.execute({
       sql: `SELECT definition FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} WHERE name = ? AND fingerprint = ?`,
       args: [input.name, input.fingerprint],
@@ -44,7 +34,6 @@ export class LibSQLKnowledgeSchemaDefinitions {
   }
 
   async list(input: { name: string }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]> {
-    if (!(await this.#exists())) return [];
     const { rows } = await this.db.execute({
       sql: `SELECT fingerprint, definition FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} WHERE name = ?`,
       args: [input.name],
@@ -53,8 +42,6 @@ export class LibSQLKnowledgeSchemaDefinitions {
   }
 
   async clear(): Promise<void> {
-    if (await this.#exists()) {
-      await this.db.execute({ sql: `DELETE FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}`, args: [] });
-    }
+    await this.db.execute({ sql: `DELETE FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}`, args: [] });
   }
 }

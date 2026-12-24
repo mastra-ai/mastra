@@ -79,28 +79,6 @@ export const TABLE_KNOWLEDGE_PAGES_STATE = 'mastra_knowledge_access_state';
 /** Each property schema definition pages were saved with, by name and fingerprint. Older databases lack it. */
 export const TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS = 'mastra_knowledge_schema_definitions';
 
-/** Share this callback with transaction views so an unavailable table doesn't log on every page save. */
-export function knowledgeDefinitionWarning(warn: (message: string) => void) {
-  let reported = false;
-  return (message?: string) => {
-    if (reported) return;
-    reported = true;
-    warn(
-      message ??
-        `Cannot write to ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}. Check that it exists and the app has permission to use it. Pages still save without definitions.`,
-    );
-  };
-}
-
-/** Driver messages can include a database URL or a keyword connection string. Never log either. */
-export function knowledgeDefinitionSetupWarning(error: unknown, command: string): string {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error';
-  const cause = message
-    .split(/(?:[a-z][\w+.-]*:\/\/|\b(?:host|port|user|password|dbname|authToken|token)\s*=|\bfile:)/i, 1)[0]!
-    .trim();
-  return `Could not create ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}: ${cause || 'Connection details omitted'}. Pages still save without definitions. If the app cannot create storage, ask an administrator to run ${command}.`;
-}
-
 export const KNOWLEDGE_PAGES_TABLE_NAMES = [
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_NOTES,

@@ -16,7 +16,6 @@ import {
   checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
-  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -390,94 +389,24 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
-it('warns why creating definition storage failed', async () => {
-  const schemaName = `definitions_failure_${process.pid}`;
-  const store = new KnowledgePG({ pool, schemaName });
-  await pool.query(`CREATE SCHEMA "${schemaName}"`);
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    await store.init();
-    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
-    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
-    await store.init();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringMatching(/Could not create mastra_knowledge_schema_definitions.*already exists/i),
-    );
-  } finally {
-    warn.mockRestore();
-    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
-  }
-});
-
 createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
 );
-it('saves definitions only when the connected role can use the table another role added', async () => {
-  const schemaName = `definitions_role_${randomUUID().slice(0, 8)}`;
-  const definitions = `"${schemaName}".mastra_knowledge_schema_definitions`;
-  await pool.query(`CREATE ROLE "${schemaName}" LOGIN PASSWORD 'definitions'`);
-  const url = new URL(connectionString);
-  url.username = schemaName;
-  url.password = 'definitions';
-  const appPool = new Pool({ connectionString: url.toString(), max: 2 });
+it('propagates the database error if definition storage cannot be created', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
   try {
-    await pool.query(`CREATE SCHEMA "${schemaName}" AUTHORIZATION "${schemaName}"`);
-    const open = async () => {
-      const store = new KnowledgePG({ pool: appPool, schemaName });
-      await store.init();
-      return store;
-    };
-    const save = saveKnowledgeDefinitionPage;
-    await open();
-    await pool.query(`DROP TABLE ${definitions}`);
-    await pool.query(`ALTER SCHEMA "${schemaName}" OWNER TO CURRENT_USER`);
-    await pool.query(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${schemaName}"`);
-    await pool.query(`REVOKE CREATE ON SCHEMA "${schemaName}" FROM "${schemaName}"`);
-    const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-    try {
-      const restricted = await open();
-      expect(await save(restricted, 'without-table')).toBeNull();
-      expect(await save(restricted, 'still-without-table')).toBeNull();
-      expect(
-        warn.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
-      ).toHaveLength(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('getSchemaDefinitionsExportDDL'));
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no CREATE'));
-    } finally {
-      warn.mockRestore();
-    }
-    await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
-
-    const refused = await open();
-    const denied = vi.spyOn(ConsoleLogger.prototype, 'warn');
-    try {
-      expect(await save(refused, 'one')).toBeNull();
-      await refused.transaction(async tx => {
-        expect(await tx.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: { types: {} } })).toBe(
-          false,
-        );
-        expect(await tx.getScopesByAddress(['docs:acme'])).toHaveLength(1);
-      });
-      expect(
-        denied.mock.calls.filter(([message]) => String(message).includes('mastra_knowledge_schema_definitions')),
-      ).toHaveLength(1);
-    } finally {
-      denied.mockRestore();
-    }
-    await refused.dangerouslyClearAll();
-
-    await pool.query(`GRANT SELECT, INSERT, DELETE ON ${definitions} TO "${schemaName}"`);
-    const granted = await open();
-    expect(await save(granted, 'two')).not.toBeNull();
-    await granted.dangerouslyClearAll();
-    expect((await pool.query(`SELECT 1 FROM ${definitions}`)).rows).toEqual([]);
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
+    await expect(store.init()).rejects.toThrow(/already exists/i);
   } finally {
-    await appPool.end();
-    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-    await pool.query(`DROP ROLE "${schemaName}"`);
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
   }
 });
+
 it('commits the other writes when a caller catches a failed definition save', async () => {
   const schemaName = `definitions_failure_${randomUUID().slice(0, 8)}`;
   await pool.query(`CREATE SCHEMA "${schemaName}"`);

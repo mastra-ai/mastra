@@ -1,5 +1,4 @@
 import {
-  knowledgeDefinitionWarning,
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
@@ -8,7 +7,6 @@ import {
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_PAGES_STATE,
-  knowledgeDefinitionSetupWarning,
   TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -21,8 +19,6 @@ import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from
 import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, MySQLKnowledgeSchemaDefinitions } from './schema-definitions';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
-  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
-
   static getSchemaDefinitionsExportDDL(): string[] {
     return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
   }
@@ -141,21 +137,9 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       }
       const inspection = await this.#inspectPages(connection);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
-      // MySQL checks CREATE privileges even for IF NOT EXISTS on an existing table.
-      const current = await this.#pagesSnapshot(connection);
-      for (const statement of KNOWLEDGE_PAGE_DDL) {
-        const table = /^CREATE TABLE IF NOT EXISTS `?(\w+)`? /i.exec(statement)?.[1];
-        if (!table || !current.tableNames.includes(table)) await connection.query(statement);
-      }
-      if (!current.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
-        try {
-          await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
-        } catch (error) {
-          if (!current.tableNames.includes(TABLE_KNOWLEDGE_PAGES)) throw error;
-          this.#warnDefinition(
-            knowledgeDefinitionSetupWarning(error, `the SQL from KnowledgeMySQL.getSchemaDefinitionsExportDDL()`),
-          );
-        }
+      for (const statement of KNOWLEDGE_PAGE_DDL) await connection.query(statement);
+      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        await connection.query(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
       }
       await connection.query(
         `INSERT IGNORE INTO \`${TABLE_KNOWLEDGE_PAGES_STATE}\` (id, schemaVersion) VALUES ('knowledge', ?)`,
@@ -396,10 +380,8 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     await this.#definitions.clear();
   }
 
-  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    const saved = await this.#definitions.save(input);
-    if (!saved) this.#warnDefinition();
-    return saved;
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {

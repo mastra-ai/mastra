@@ -1,18 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
 import {
   createKnowledgeKeepApartTests,
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
-  saveKnowledgeDefinitionPage,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
-import { ConsoleLogger } from '@mastra/core/logger';
 import { KnowledgeConflictError } from '@mastra/core/storage';
-import { createPool } from 'mysql2/promise';
-import type { RowDataPacket } from 'mysql2/promise';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
@@ -44,82 +39,6 @@ function afterSnapshot(count: number, resume: () => Promise<unknown>) {
     });
   }
 }
-
-it('keeps saving pages while the definitions table is missing or read-only', async () => {
-  const user = `definitions_${randomUUID().slice(0, 8)}`;
-  const password = randomUUID();
-  const table = 'mastra_knowledge_schema_definitions';
-  await createStore().dangerouslyReset();
-  await pool.query(`DROP TABLE ${table}`);
-  const restricted = createPool({
-    host: process.env.MYSQL_HOST || 'localhost',
-    port: Number(process.env.MYSQL_PORT) || 3306,
-    database,
-    user,
-    password,
-    allowPublicKeyRetrieval: true,
-  });
-  const open = async () => {
-    const store = new KnowledgeMySQL({
-      pool: restricted,
-      operations: new StoreOperationsMySQL({ pool: restricted, database }),
-    });
-    await store.init();
-    return store;
-  };
-  await pool.query(`CREATE USER '${user}' IDENTIFIED BY ?`, [password]);
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    const [rows] = await pool.query<RowDataPacket[]>(
-      'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE()',
-    );
-    for (const { name } of rows)
-      await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${database}\`.\`${name}\` TO '${user}'`);
-    expect(await saveKnowledgeDefinitionPage(await open(), 'missing')).toBeNull();
-    await pool.query(KnowledgeMySQL.getSchemaDefinitionsExportDDL().join(''));
-    await pool.query(`GRANT SELECT ON ${database}.${table} TO '${user}'`);
-    warn.mockClear();
-    const store = await open();
-    expect(await saveKnowledgeDefinitionPage(store, 'readonly')).toBeNull();
-    expect(await saveKnowledgeDefinitionPage(store, 'again')).toBeNull();
-    expect(warn.mock.calls.filter(([message]) => String(message).includes(table))).toHaveLength(1);
-    await pool.query(`GRANT INSERT, UPDATE, DELETE ON ${database}.${table} TO '${user}'`);
-    expect(await saveKnowledgeDefinitionPage(store, 'granted')).not.toBeNull();
-  } finally {
-    warn.mockRestore();
-    await restricted.end();
-    await pool.query(`DROP USER '${user}'`);
-  }
-});
-
-it('warns why creating definition storage failed', async () => {
-  const store = createStore();
-  await store.dangerouslyReset();
-  await pool.query('DROP TABLE mastra_knowledge_schema_definitions');
-  const connection = await pool.getConnection();
-  const query = connection.query.bind(connection);
-  const acquire = vi.spyOn(pool, 'getConnection').mockResolvedValueOnce(
-    new Proxy(connection, {
-      get(target, key) {
-        if (key !== 'query') return Reflect.get(target, key);
-        return (sql: string, values?: unknown[]) => {
-          if (/^CREATE TABLE.*mastra_knowledge_schema_definitions/.test(sql))
-            throw new Error('Disk full at mysql://app:private@example.org/db');
-          return query(sql, values);
-        };
-      },
-    }),
-  );
-  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
-  try {
-    await store.init();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Disk full'));
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('example.org');
-  } finally {
-    warn.mockRestore();
-    acquire.mockRestore();
-  }
-});
 
 createKnowledgeSchemaDefinitionTests(createStore, () => pool.query('DROP TABLE mastra_knowledge_schema_definitions'));
 

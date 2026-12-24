@@ -5,7 +5,6 @@ import type {
   KnowledgeIndexRecord,
 } from '@internal/core/knowledge-compat';
 import {
-  knowledgeDefinitionWarning,
   checkIndexRequest,
   matchesIndexVersions,
   INDEX_MANIFEST,
@@ -26,8 +25,6 @@ const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () =
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeMongoDB extends KnowledgeStorage {
-  #warnDefinition = knowledgeDefinitionWarning(message => this.logger.warn(message));
-
   static readonly MANAGED_COLLECTIONS = [
     ...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS),
     INDEX_MANIFEST,
@@ -130,7 +127,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   async init(): Promise<void> {
     this.#supportsExpectedParent = false;
-    await this.#pages.init(this.#warnDefinition);
+    await this.#pages.init();
     this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
@@ -147,10 +144,8 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     if (this.#supportsExpectedParent) await (await this.#manifest()).deleteMany({});
   }
 
-  override async saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
-    const saved = await this.#pages.saveSchemaDefinition(input);
-    if (!saved) this.#warnDefinition();
-    return saved;
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pages.saveSchemaDefinition(input);
   }
 
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {
