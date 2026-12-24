@@ -1,5 +1,41 @@
 type CleanupTimer = ReturnType<typeof setTimeout>;
 
+interface SegmentStreamParts<TOutput extends object> {
+  output: TOutput;
+  cleanup: () => void;
+}
+
+/**
+ * The stream a segment's cleanup closes. Held weakly once the segment settles, so a pending cleanup timer does not
+ * keep the finished output in memory. Closures that outlive the segment must reach the output only through this:
+ * closures created in one scope share everything any of them captures.
+ */
+export class SegmentStream<TOutput extends object> {
+  #held: SegmentStreamParts<TOutput> | undefined;
+  #output: WeakRef<TOutput> | undefined;
+  #cleanup: WeakRef<() => void> | undefined;
+  #settled = false;
+
+  set(output: TOutput, cleanup: () => void): void {
+    this.#output = new WeakRef(output);
+    this.#cleanup = new WeakRef(cleanup);
+    if (!this.#settled) this.#held = { output, cleanup };
+  }
+
+  get output(): TOutput | undefined {
+    return this.#output?.deref();
+  }
+
+  cleanup(): void {
+    this.#cleanup?.deref()?.();
+  }
+
+  settle(): void {
+    this.#settled = true;
+    this.#held = undefined;
+  }
+}
+
 /**
  * Release of the state a durable run segment (stream, resume, recover,
  * generate, observe) holds, run at most once: either by the auto-cleanup timer
@@ -21,9 +57,16 @@ export interface CreateRunCleanupOptions {
   release: () => void;
   /** What the timer releases when it differs from {@link release}. */
   releaseOnTimer?: () => void;
+  /** The segment's stream, held weakly from the time the timer is armed. */
+  stream?: SegmentStream<object>;
 }
 
-export function createRunCleanup({ scheduleTimer, release, releaseOnTimer }: CreateRunCleanupOptions): RunCleanup {
+export function createRunCleanup({
+  scheduleTimer,
+  release,
+  releaseOnTimer,
+  stream,
+}: CreateRunCleanupOptions): RunCleanup {
   let done = false;
   let timer: CleanupTimer | null = null;
 
@@ -51,6 +94,7 @@ export function createRunCleanup({ scheduleTimer, release, releaseOnTimer }: Cre
     },
     run,
     schedule() {
+      stream?.settle();
       if (timer || done) return;
       timer = scheduleTimer(onTimer) ?? null;
     },

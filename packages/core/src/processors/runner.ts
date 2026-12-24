@@ -35,6 +35,7 @@ import { executeWithContext } from '../observability/utils';
 import { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import type { MastraModelOutput } from '../stream/base/output';
+import { slimProgressChunk } from '../stream/strip-model-snapshots';
 import type { LanguageModelUsage, ProviderMetadata } from '../stream/types';
 import { residentStepResults } from '../workflows/run-journal';
 import type { OutputWriter } from '../workflows/types';
@@ -259,7 +260,8 @@ export class ProcessorState<OUTPUT = undefined> {
     if (part.type === 'text-delta') {
       this.inputAccumulatedText += part.payload.text;
     }
-    this.streamParts.push(part);
+    // Kept for the whole run, and each agent step's chunk repeats the requests of all steps before it.
+    this.streamParts.push(slimProgressChunk(part));
 
     if (this.span) {
       this.span.input = {

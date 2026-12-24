@@ -282,6 +282,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsBatchedPageRecords: true,
       supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
@@ -562,6 +563,12 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
     return this.#pages.getPageSubtrees(input);
+  }
+
+  override getPagesWrittenOnlyBy(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>> {
+    return this.#pages.getPagesWrittenOnlyBy(input);
   }
 
   override listNotesByPages(

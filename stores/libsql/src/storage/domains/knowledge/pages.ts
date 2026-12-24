@@ -23,6 +23,7 @@ import {
   knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
   checkPageRecordPlacement,
+  isStrictPageRecord,
   checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type {
@@ -1712,6 +1713,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return (await this.#hydrateNotes(this.#read, rows))[0] ?? null;
   }
 
+  /** The pages only `author` wrote, from their history in the order it was saved. */
+  async getPagesWrittenOnlyBy(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]> {
+    if (!input.pageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pageId FROM "${T.activity}" WHERE pageId IN (SELECT value FROM json_each(?1))
+       GROUP BY pageId
+       HAVING MAX(CASE WHEN (action = 'page-created' AND json_extract(provenance, '$.author') = ?3)
+           OR (action = 'note-added' AND noteId IN (SELECT value FROM json_each(?2))) THEN seq END)
+         > COALESCE(MAX(CASE WHEN (action = 'page-updated' OR (action = 'note-removed' AND noteId LIKE 'knowledge-import-original:%')) AND json_extract(provenance, '$.author') IS NOT ?3 THEN seq END), 0)`,
+      [jsonList(input.pageIds), jsonList(input.noteIds), input.author],
+    );
+    return rows.map(row => String(row.pageId));
+  }
+
   /** Every live note {@link listNotes} returns for each page, all pages of them: one note query plus stamps and mentions. */
   async listNotesByPages(input: {
     pageIds: string[];
@@ -1883,14 +1899,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           (
             await this.#query(
               tx,
-              `SELECT id, path FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?)) ${this.#pageRecords ? "AND json_extract(pageRecord, '$.requireStrictPages') IS NOT 1" : ''}`,
+              `SELECT id, path${this.#pageRecords ? ", json_extract(pageRecord, '$.requireStrictPages') AS strict" : ''} FROM "${T.pages}" WHERE id IN (SELECT value FROM json_each(?))`,
               [json(outside)],
             )
-          ).map(row => [String(row.id), String(row.path)]),
+          ).map(row => [String(row.id), { path: String(row.path), strict: Number(row.strict) === 1 }]),
         );
+        const records = pending.some(w => w.record);
         const rows = pending.map(w => {
-          const parentPath = created.get(w.parentId) ?? paths.get(w.parentId);
-          if (parentPath === undefined) throw new KnowledgeConflictError(w.parentId);
+          const outer = paths.get(w.parentId);
+          const parentPath = created.get(w.parentId) ?? outer?.path;
+          if (parentPath === undefined || (outer?.strict && !isStrictPageRecord(w.record)))
+            throw new KnowledgeConflictError(w.parentId);
           const path = `${parentPath}${w.id}/`;
           created.set(w.id, path);
           return {
@@ -1907,16 +1926,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
             body: w.body ?? null,
             by: json(w.provenance),
             occurred: w.occurredAt ? w.occurredAt.toISOString() : null,
+            record: w.record ? json(w.record) : null,
           };
         });
         pending.length = 0;
         await conflictOnKey(rows[0]!.id, () =>
           tx.execute({
-            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''})
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''}${records ? ', pageRecord' : ''})
                   SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
                     json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
                     json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
-                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''} FROM json_each(?) ORDER BY key`,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''}${records ? ", json_extract(value, '$.record')" : ''} FROM json_each(?) ORDER BY key`,
             args: [now, now, json(rows)],
           }),
         );
@@ -1934,7 +1954,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         const root = rows.find(row => String(row.id) === write.id);
         const parent = rows.find(row => String(row.id) === write.parentId);
         if (!root || !parent) throw new KnowledgeConflictError(write.id);
-        checkPageRecordPlacement(undefined, toPage(parent), toPage(root));
+        checkPageRecordPlacement(write.record, toPage(parent), toPage(root));
         if (!formerParents.has(write.id)) {
           formerParents.set(write.id, root.parentId == null ? null : String(root.parentId));
         }
@@ -1979,6 +1999,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         (rounds[round] ??= []).push(write);
       }
       for (const round of rounds) {
+        const records = round.some(w => w.record);
         const rows = await this.#query(
           tx,
           `UPDATE "${T.pages}" AS p SET
@@ -1987,9 +2008,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
              description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
              body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
              ${times ? "occurredAt = CASE WHEN json_type(v.value, '$.occurred') IS NULL THEN p.occurredAt ELSE json_extract(v.value, '$.occurred') END," : ''}
+             ${records ? "pageRecord = COALESCE(json_extract(v.value, '$.record'), p.pageRecord)," : ''}
              version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
            FROM json_each(?2) AS v
-           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL ${this.#pageRecords ? 'AND p.pageRecord IS NULL' : ''}
+           WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL ${this.#pageRecords ? "AND (p.pageRecord IS NULL OR json_type(v.value, '$.record') IS NOT NULL)" : ''}
            RETURNING id`,
           [
             now,
@@ -2003,6 +2025,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
                 body: w.body,
                 by: json(w.provenance),
                 occurred: w.occurredAt === undefined ? undefined : (w.occurredAt?.toISOString() ?? null),
+                record: w.record && json(w.record),
               })),
             ),
           ],

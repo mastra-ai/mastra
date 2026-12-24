@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { getCallbackUrlCandidates } from '@mastra/mcp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadMcpConfig } from '../config.js';
@@ -18,7 +19,8 @@ const mcpMocks = vi.hoisted(() => {
 });
 
 // Mock @mastra/mcp before importing manager
-vi.mock('@mastra/mcp', () => {
+vi.mock('@mastra/mcp', async importOriginal => {
+  const { getCallbackUrlCandidates } = await importOriginal<typeof import('@mastra/mcp')>();
   /**
    * The real client calls `onServerSettled` once per server as discovery settles.
    * Emulate that from whatever aggregate result a test's listing mock returns, and
@@ -54,7 +56,7 @@ vi.mock('@mastra/mcp', () => {
       },
     });
   };
-  return { ...mcpMocks, MCPClient, MCP_DISCOVERY_TIMEOUT_CODE: 'MCP_DISCOVERY_TIMEOUT' };
+  return { ...mcpMocks, MCPClient, getCallbackUrlCandidates, MCP_DISCOVERY_TIMEOUT_CODE: 'MCP_DISCOVERY_TIMEOUT' };
 });
 
 // Mock config module to control what loadMcpConfig returns
@@ -296,7 +298,7 @@ describe('createMcpManager', () => {
         expect.objectContaining({
           redirectUrl: 'http://localhost:3000/oauth/callback',
           clientMetadata: {
-            redirect_uris: ['http://localhost:3000/oauth/callback'],
+            redirect_uris: expect.arrayContaining(['http://localhost:3000/oauth/callback']),
             client_name: 'Remote MCP',
             grant_types: ['authorization_code', 'refresh_token'],
             response_types: ['code'],
@@ -336,7 +338,7 @@ describe('createMcpManager', () => {
         expect.objectContaining({
           redirectUrl: 'http://localhost:3118/callback',
           clientMetadata: expect.objectContaining({
-            redirect_uris: ['http://localhost:3118/callback'],
+            redirect_uris: expect.arrayContaining(['http://localhost:3118/callback']),
           }),
         }),
       );
@@ -1317,7 +1319,10 @@ describe('createMcpManager', () => {
       expect(MockedMCPOAuthClientProvider).toHaveBeenCalledTimes(1);
       const options = MockedMCPOAuthClientProvider.mock.calls[0]![0]!;
       expect(options.redirectUrl).toBe('http://127.0.0.1:1458/oauth/callback');
-      expect(options.clientMetadata.redirect_uris).toEqual(['http://127.0.0.1:1458/oauth/callback']);
+      // Every port the callback server may fall back to is registered.
+      expect(options.clientMetadata.redirect_uris).toEqual(
+        getCallbackUrlCandidates('http://127.0.0.1:1458/oauth/callback').map(String),
+      );
       // No pre-registered client: the Client ID Metadata Document is the identity.
       expect(options.clientInformation).toBeUndefined();
       expect(options.clientMetadataUrl).toBe('https://code.mastra.ai/.well-known/oauth-client/mastracode.json');

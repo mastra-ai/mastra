@@ -46,6 +46,11 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
+  /**
+   * `applyPageWrites` saves the page record a write carries. Adapters from before it don't report it,
+   * and would drop the record, so core saves typed pages one at a time on them.
+   */
+  supportsBatchedPageRecords?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
@@ -777,6 +782,17 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * Of these pages, the ones nobody but `author` has written since `author` created them, or since
+   * one of `noteIds` was added to them. Moves, merges and notes don't count as writing, with one
+   * exception: someone else removing a note whose id starts with `knowledge-import-original:`. That
+   * note said whose text the page holds. A page whose history doesn't show where that started is left
+   * out. Order edits as they were saved, not by their timestamps: one that waited for the page's lock
+   * can carry the earlier time.
+   *
+   * @experimental
+   */
+  getPagesWrittenOnlyBy?(input: { pageIds: string[]; noteIds: string[]; author: string }): Promise<string[]>;
   /**
    * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
    * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
