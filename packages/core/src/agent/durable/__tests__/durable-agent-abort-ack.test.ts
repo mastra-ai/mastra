@@ -16,6 +16,7 @@ import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 import type { RunRegistryEntry } from '../types';
+import { clearRunEnded, markRunEnded } from '../workflows/shared/background-results';
 
 /**
  * `requestAcknowledgedAbort` lets a process that does not own a run (e.g. the
@@ -67,6 +68,25 @@ describe.each(transports)('requestAcknowledgedAbort over $name', ({ setup }) => 
 
     await expect(requestAcknowledgedAbort(requester, runId)).resolves.toBe(true);
     expect(entry.abortSignal!.aborted).toBe(true);
+  });
+
+  // The executing process marks the run ended before it publishes FINISH, then keeps its listener through title
+  // generation. The reader that sets `entry.ended` may live in another process, so the mark is all this one has.
+  it('resolves false once the process executing the run has ended it', async () => {
+    const { owner, requester } = await setup();
+    const runId = `ended-run-${globalThis.crypto.randomUUID()}`;
+    const entry = { isPlaceholder: true } as RunRegistryEntry;
+    globalRunRegistry.set(runId, entry);
+    cleanups.push(async () => {
+      entry.cleanup?.();
+      globalRunRegistry.delete(runId);
+      clearRunEnded(runId, undefined);
+    });
+    await ensureRemoteAbortListener(owner, runId);
+    markRunEnded(runId, undefined);
+
+    await expect(requestAcknowledgedAbort(requester, runId, 300)).resolves.toBe(false);
+    expect(entry.abortSignal!.aborted).toBe(false);
   });
 
   it('resolves false when no process is executing the run', async () => {

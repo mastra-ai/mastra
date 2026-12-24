@@ -5,7 +5,7 @@
  * Vitest project, which flips the defaults, doesn't run it: these tests pin the
  * defaults users get.
  */
-import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
+import type { LanguageModelV2, LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -29,27 +29,35 @@ const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
  */
 function createModel({ answerAfterTool = false } = {}) {
   let nextCallId = 1;
+  const toolCall = () => ({
+    type: 'tool-call' as const,
+    toolCallId: `call-${nextCallId++}`,
+    toolName: 'approvalTool',
+    input: '{}',
+    providerExecuted: false,
+  });
+  const answers = (prompt: LanguageModelV2Prompt) => answerAfterTool && prompt.some(message => message.role === 'tool');
   return new MockLanguageModelV2({
+    doGenerate: async ({ prompt }) => {
+      const answered = answers(prompt);
+      return {
+        content: answered ? [{ type: 'text', text: 'done' }] : [toolCall()],
+        finishReason: answered ? 'stop' : 'tool-calls',
+        usage,
+        response: { id: 'id-1', modelId: 'mock-model-id', timestamp: new Date(0) },
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
     doStream: async ({ prompt }) => {
-      const answered = answerAfterTool && prompt.some(message => message.role === 'tool');
-      const parts = answered
+      const parts = answers(prompt)
         ? [
             { type: 'text-start', id: 'text-1' },
             { type: 'text-delta', id: 'text-1', delta: 'done' },
             { type: 'text-end', id: 'text-1' },
             { type: 'finish', finishReason: 'stop', usage },
           ]
-        : [
-            {
-              type: 'tool-call',
-              toolCallType: 'function',
-              toolCallId: `call-${nextCallId++}`,
-              toolName: 'approvalTool',
-              input: '{}',
-              providerExecuted: false,
-            },
-            { type: 'finish', finishReason: 'tool-calls', usage },
-          ];
+        : [toolCall(), { type: 'finish', finishReason: 'tool-calls', usage }];
       return {
         stream: convertArrayToReadableStream([
           { type: 'stream-start', warnings: [] },
@@ -300,7 +308,7 @@ describe.each(['default', 'evented'] as const)('native %s durable step limit', e
     'makes $expected model requests with the configured step limit',
     async ({ defaultMaxSteps, callMaxSteps, expected }) => {
       const model = createModel();
-      const requests = vi.spyOn(model, 'doStream');
+      const requests = vi.spyOn(model, 'doGenerate');
       const agent = new Agent({
         id: 'limited-agent',
         name: 'Limited Agent',

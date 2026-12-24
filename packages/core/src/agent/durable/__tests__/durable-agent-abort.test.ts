@@ -19,6 +19,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { InMemoryStore } from '../../../storage';
+import { createMockModel } from '../../../test-utils/llm-mock';
 import { Agent } from '../../agent';
 import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { createDurableAgent } from '../create-durable-agent';
@@ -545,4 +546,40 @@ describe('DurableAgent abort signal', () => {
       cleanup();
     },
   );
+
+  // A finished run stays readable by run ID until its cleanup window ends. A caller aborting it in that window must
+  // learn there was nothing left to stop, rather than be told it stopped a run that already answered.
+  it.each([
+    ['durable', 'generate', createDurableAgent],
+    ['durable', 'stream', createDurableAgent],
+    ['evented', 'generate', createEventedAgent],
+    ['evented', 'stream', createEventedAgent],
+  ] as const)('%s abortRunStream reports nothing to stop once a %s run finished', async (kind, method, createAgent) => {
+    const baseAgent = new Agent({
+      id: `finished-run-abort-${kind}-${method}`,
+      name: 'Finished Run Abort Agent',
+      instructions: 'Test',
+      model: createMockModel({ mockText: 'done' }),
+    });
+    const durableAgent = createAgent({ agent: baseAgent, pubsub });
+    new Mastra({ agents: { durableAgent }, storage: new InMemoryStore(), pubsub, logger: false });
+
+    let runId: string;
+    let cleanup: (() => void) | undefined;
+    if (method === 'generate') {
+      const result = await durableAgent.generate('Go');
+      expect(result.text).toBe('done');
+      runId = result.runId!;
+    } else {
+      const result = await durableAgent.stream('Go');
+      expect((await result.output.getFullOutput()).text).toBe('done');
+      runId = result.runId;
+      cleanup = result.cleanup;
+    }
+
+    expect(durableAgent.abortRunStream(runId)).toBe(false);
+    await expect(durableAgent.__abortRunAcknowledged(runId)).resolves.toBe(false);
+
+    cleanup?.();
+  });
 });
