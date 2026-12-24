@@ -1895,13 +1895,18 @@ export class ObservationalMemory {
     record: ObservationalMemoryRecord,
     messages: MastraDBMessage[],
   ): Promise<ObservedMessageCursor | undefined> {
-    if (!record.lastObservedAt || !record.threadId) return undefined;
+    if (!record.lastObservedAt) return undefined;
     const boundary = new Date(record.lastObservedAt).toISOString();
     const observedIds = new Set([...getListedMessageIds(record), ...getDurableObservedMessageIds(record)]);
     const unlisted = messages.filter(
       msg => msg.createdAt && new Date(msg.createdAt).toISOString() === boundary && !observedIds.has(msg.id),
     );
     if (unlisted.length === 0) return undefined;
+
+    const listed = [...observedIds];
+    const listedCursor = listed.length > 0 ? { createdAt: boundary, id: listed[0]!, ids: listed } : undefined;
+    // A resource record has no thread to hold a position, and is never activated from a buffer.
+    if (!record.threadId) return listedCursor;
 
     const seen = this.boundaryCursors.get(record.threadId);
     if (
@@ -1913,11 +1918,7 @@ export class ObservationalMemory {
     }
     const thread = await this.storage.getThreadById({ threadId: record.threadId });
     const cursor = getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
-    if (!cursor) {
-      // Only the ids the record lists say what was observed. They count even when those messages are not here.
-      const ids = [...observedIds];
-      return ids.length > 0 ? { createdAt: boundary, id: ids[0]!, ids } : undefined;
-    }
+    if (!cursor) return listedCursor;
     this.rememberBoundaryCursor(record, cursor);
     return cursor;
   }
