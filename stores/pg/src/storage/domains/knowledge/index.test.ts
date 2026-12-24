@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
@@ -24,8 +26,7 @@ import {
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
-import type { MastraCompositeStore } from '@mastra/core/storage';
-import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import { MastraCompositeStore, parseKnowledgeSequenceTime } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -371,6 +372,58 @@ createKnowledgeSchemaDefinitionTests(
   () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
   () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
 );
+it('saves definitions only when the connected role can use the table another role added', async () => {
+  const schemaName = `definitions_role_${randomUUID().slice(0, 8)}`;
+  const definitions = `"${schemaName}".mastra_knowledge_schema_definitions`;
+  await pool.query(`CREATE ROLE "${schemaName}" LOGIN PASSWORD 'definitions'`);
+  const url = new URL(connectionString);
+  url.username = schemaName;
+  url.password = 'definitions';
+  const appPool = new Pool({ connectionString: url.toString(), max: 2 });
+  try {
+    await pool.query(`CREATE SCHEMA "${schemaName}" AUTHORIZATION "${schemaName}"`);
+    const open = async () => {
+      const store = new KnowledgePG({ pool: appPool, schemaName });
+      await store.init();
+      return store;
+    };
+    const save = async (store: KnowledgePG, path: string) => {
+      const books = { types: { book: { propertiesSchema: { type: 'object' as const, properties: {} } } } };
+      const knowledge = new Knowledge({
+        storage: new MastraCompositeStore({ id: 'definitions-role', domains: { knowledge: store } }),
+        scopes: { 'docs:$id': {} },
+        propertySchemas: { books },
+      });
+      const { page } = await knowledge.upsertPage({
+        scope: 'docs:acme',
+        path,
+        name: path,
+        schema: 'books',
+        type: 'book',
+        properties: {},
+      });
+      const { name, fingerprint } = page.schemaBinding!;
+      return store.getSchemaDefinition({ name, fingerprint });
+    };
+    await open();
+    await pool.query(`DROP TABLE ${definitions}`);
+    await new KnowledgePG({ pool, schemaName }).createSchemaDefinitionStorage();
+
+    const refused = await open();
+    expect(await save(refused, 'one')).toBeNull();
+    await refused.dangerouslyClearAll();
+
+    await pool.query(`GRANT SELECT, INSERT, DELETE ON ${definitions} TO "${schemaName}"`);
+    const granted = await open();
+    expect(await save(granted, 'two')).not.toBeNull();
+    await granted.dangerouslyClearAll();
+    expect((await pool.query(`SELECT 1 FROM ${definitions}`)).rows).toEqual([]);
+  } finally {
+    await appPool.end();
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.query(`DROP ROLE "${schemaName}"`);
+  }
+});
 createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
