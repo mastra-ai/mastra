@@ -1,5 +1,21 @@
 # @mastra/server
 
+## 1.92.0-alpha.15
+
+### Patch Changes
+
+- Fixed `GET /workflows/:workflowId/runs` loading every run of a workflow at once. The route now returns at most 100 runs per page, and uses that size when no page size is sent. A `perPage` or `limit` above 100 returns a 400 error. The agent builder runs route follows the same limits. ([#34412](https://github.com/mastra-ai/mastra/pull/34412))
+
+  To read more than 100 runs, request each page:
+
+  ```ts
+  const { runs, total } = await client.getWorkflow('my-workflow').runs({ page: 1, perPage: 100 });
+  ```
+
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`8754dc9`](https://github.com/mastra-ai/mastra/commit/8754dc9beb98115cd3051d53feedd7c56312e987), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+  - @mastra/mcp@2.13.3-alpha.7
+
 ## 1.92.0-alpha.14
 
 ### Patch Changes
