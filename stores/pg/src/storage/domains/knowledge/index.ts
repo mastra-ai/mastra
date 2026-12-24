@@ -241,8 +241,7 @@ export class KnowledgePG extends KnowledgeStorage {
         client,
         schemaName,
         setupLockTimeoutMs: this.#setupLockTimeoutMs,
-        // Outside a transaction view the page would be written on another connection.
-        updatePage: client instanceof TransactionDbClient ? input => this.#pages.updatePage(input) : undefined,
+        inTransaction: client instanceof TransactionDbClient,
       });
     this.#pages = new PgKnowledgePages({
       client,

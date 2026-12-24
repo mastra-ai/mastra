@@ -8,7 +8,6 @@
  *
  * @experimental
  */
-import type { KnowledgePage, KnowledgeProvenance, UpdateKnowledgePageInput } from './pages';
 
 export interface KnowledgeImporterBindingRecord {
   id: string;
@@ -183,13 +182,10 @@ export interface KnowledgePageFillRecord {
 }
 
 /**
- * What a fill did. `edited`: someone saved the page's text first, so it was kept. `stale`: the page
- * no longer waits under this token, or was deleted.
+ * Whether a page's first text may still be written: `waiting` when nobody saved its text, `edited`
+ * when someone did, and `stale` when no page waits under that token.
  */
-export type KnowledgePageFillResult =
-  | { status: 'filled'; page: KnowledgePage }
-  | { status: 'edited' }
-  | { status: 'stale' };
+export type KnowledgePageFillState = 'waiting' | 'edited' | 'stale';
 
 /** A binding was registered again with a different importer or target. */
 export class KnowledgeImporterBindingConflictError extends Error {
@@ -415,28 +411,22 @@ export abstract class KnowledgeImportersStorage {
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
 
   /**
-   * Inside the transaction that created the page: records that its text is still to come. Until then,
-   * any save of the page's text ends the wait, even one that leaves the text the same.
+   * Inside the transaction that created the pages: records that their text is still to come. Until
+   * then, any save of a page's text ends its wait, even one that leaves the text the same.
    *
    * @experimental
    */
-  declarePageFill?(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void>;
+  declarePageFills?(input: KnowledgePageFillQueue & { pages: KnowledgePageFillRecord[] }): Promise<void>;
   /**
-   * Inside a transaction: writes a waiting page's first text, unless someone saved its text since.
-   * The check and the write hold the page's lock, so neither can overwrite the other.
+   * Inside a transaction: locks the pages and their waits, and says for each, in the order given,
+   * whether its text may be written. The locks hold until the transaction ends, so in it write only
+   * the text of `waiting` pages, then end the waits that are done with `dropPageFills`.
    *
    * @experimental
    */
-  fillPage?(
-    input: KnowledgePageFillQueue & {
-      pageId: string;
-      token: string;
-      body: string;
-      /** As `updatePage`'s: a page with a record needs it, checked by the caller. */
-      record?: UpdateKnowledgePageInput['record'];
-      provenance: KnowledgeProvenance;
-    },
-  ): Promise<KnowledgePageFillResult>;
+  lockPageFills?(
+    input: KnowledgePageFillQueue & { pages: Pick<KnowledgePageFillRecord, 'pageId' | 'token'>[] },
+  ): Promise<KnowledgePageFillState[]>;
   /**
    * Pages still waiting, in source ID order. Deleted pages are left out.
    *

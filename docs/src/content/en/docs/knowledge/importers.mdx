@@ -186,7 +186,7 @@ Upsert the same `sourceId` later to give it a body. Items can also link to each 
 
 ## Save the page tree before its text
 
-When a source lists its pages quickly but serves their text slowly, save the whole tree first and fill in the text over as many runs as it takes. Knowledge keeps the list of pages that still wait, so your importer doesn't need one. This API is experimental.
+When a source can list its pages in one run but needs several to serve their text, save the whole tree first and fill in the text over as many runs as it takes. Knowledge keeps the list of pages that still wait, so your importer doesn't need one. This API is experimental.
 
 `ctx.items.bodies.declare()` places a page whose text is still to come. `list()` returns the pages that still wait, from this run or an earlier one, each with a ticket. `fill()` takes the ticket and writes the page's first text:
 
@@ -220,7 +220,7 @@ export class Wiki extends KnowledgeImporter({ id: 'wiki', label: 'Wiki' }) {
 
 Don't fill a page when fetching its text fails. The page keeps waiting, and the next run lists it again. Fill a page with an empty string only when the source has no text for it.
 
-If someone saves the page's text before the fill arrives, their text stays, even when they saved it empty. Renaming or moving the page doesn't count as saving its text. The run result reports this in `counts.bodies`: `filled` pages, `skippedEdited` pages someone wrote first, and `stale` tickets for pages that no longer wait. This protects only the first text. A later `ctx.items.upsert()` replaces the page's text, as for any item.
+Text that someone saves before the fill arrives stays, even when they saved it empty, while a page they only renamed or moved is still filled. The run result reports this in `counts.bodies`: `filled` pages, `skippedEdited` pages someone wrote first, and `stale` tickets for pages that no longer wait. This protects only the first text. A later `ctx.items.upsert()` replaces the page's text, as for any item.
 
 `bodies.declare()` is refused with the reason `occupied` when someone else's page is already at the item's place. Declaring a page again never clears its text or makes it wait again.
 

@@ -11,6 +11,7 @@ import type {
   KnowledgeImporterNodeLink,
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
+  KnowledgePageFillState,
 } from '../../storage/domains/knowledge/importers';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
@@ -516,6 +517,9 @@ class RefusedFlush extends Error {
 
 class StaleAnchor extends Error {}
 
+/** A fill, with what its ticket names and this binding's node for that page. */
+type BodyFill = KnowledgeImportBodyFill & { token: string; pageId: string; node?: KnowledgeImporterNodeRecord };
+
 /** A page's wait for its text, as `ctx.items.bodies.list` hands it out. */
 export const knowledgeImportBodyTicket = (page: { pageId: string; token: string }) => `${page.token}.${page.pageId}`;
 
@@ -527,8 +531,11 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const result = await applyPages(input);
   const { drop, declared } = result.waits;
   if (drop.length) await importers.dropPageFills?.([...new Set(drop)]);
-  for (const page of declared) {
-    await importers.declarePageFill!({ ...knowledgeImportBodyQueue(binding.id), ...page, token: randomUUID() });
+  if (declared.length) {
+    await importers.declarePageFills!({
+      ...knowledgeImportBodyQueue(binding.id),
+      pages: declared.map(page => ({ ...page, token: randomUUID() })),
+    });
   }
   if (!fills.length) return result;
   // The page ops may have made the binding's folder.
@@ -541,6 +548,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   result.embeds.push(...filled.embeds);
   result.applied ||= filled.applied;
   result.bodies = filled.bodies;
+  if (filled.fallback) result.fallback ??= filled.fallback;
   return result;
 }
 
@@ -1770,26 +1778,40 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
       } catch (error) {
         const reason = refusalFor(error);
         if (!reason) throw error;
-        result.refused.push({ sourceId, reason });
+        const field = error instanceof KnowledgeImportRefusalError ? error.field : undefined;
+        result.refused.push({ sourceId, reason, ...(field && { field }) });
       }
     }
   };
 
-  /** Writes the first text of pages declared before it. A ticket that names no waiting page is stale. */
-  const runFills = async (fills: KnowledgeImportBodyFill[]) => {
+  /**
+   * Writes the first text of pages declared before it. A ticket that names no waiting page is stale.
+   * With `lockAll`, the first fill locks every page's wait at once: the caller holds the pages already.
+   */
+  const runFills = async (fills: BodyFill[], lockAll: boolean) => {
     const bodies: KnowledgeImportBodyCounts = { filled: 0, skippedEdited: 0, stale: 0 };
     result.bodies = bodies;
+    const known = fills.filter(fill => fill.node);
+    const states = new Map<string, KnowledgePageFillState>();
+    const stateOfWait = async (fill: BodyFill) => {
+      if (!states.has(fill.ticket)) {
+        const pages = lockAll ? known : [fill];
+        const locked = await input.importers.lockPageFills!({ ...knowledgeImportBodyQueue(binding.id), pages });
+        pages.forEach((page, i) => states.set(page.ticket, locked[i]!));
+      }
+      return states.get(fill.ticket)!;
+    };
+    const done = new Set<string>();
     for (const fill of fills) {
-      const at = fill.ticket.indexOf('.');
-      const [token, pageId] = [fill.ticket.slice(0, at), fill.ticket.slice(at + 1)];
-      const node = at > 0 ? await importers.getNodeByPage(pageId) : null;
-      if (!node || node.bindingId !== binding.id) {
+      const { node, pageId } = fill;
+      if (!node || done.has(pageId)) {
         bodies.stale++;
         continue;
       }
       const { sourceId } = node;
       if ((await stateOf(node)) !== 'live') {
         bodies.stale++;
+        done.add(pageId);
         result.waits.drop.push(pageId);
         continue;
       }
@@ -1801,20 +1823,20 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
         continue;
       }
       try {
-        const filled = await storage.transaction(async tx => {
+        const written = await storage.transaction(async tx => {
           await tx.lockStructure();
           const current = await owned(pageId, sourceId);
+          const state = await stateOfWait(fill);
+          if (state !== 'waiting') return { state };
           const rendered = await renderBody(item);
           const record = await preserve(current.page);
-          const out = await importers.fillPage!({
-            ...knowledgeImportBodyQueue(binding.id),
-            pageId,
-            token,
+          const page = await storage.updatePage({
+            id: pageId,
+            expectedVersion: current.page.version,
             body: rendered.body,
             ...(record && { record }),
             provenance,
           });
-          if (out.status !== 'filled') return out;
           await importers.saveNode({
             ...node,
             links: rendered.links,
@@ -1822,21 +1844,27 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
             unresolvedLinks: rendered.unresolved,
             template: rendered.template,
             fingerprint: fill.fingerprint ?? null,
-            bodyHash: knowledgeImportBodyHash(out.page.body ?? ''),
+            bodyHash: knowledgeImportBodyHash(page.body ?? ''),
             unsettled: node.unsettled || rendered.unresolved.length > 0,
           });
-          await links(out.page);
-          return { ...out, path: ref(current.keys) };
+          await links(page);
+          return { state, title: page.name, path: ref(current.keys) };
         });
-        if (filled.status !== 'filled') {
-          bodies[filled.status === 'edited' ? 'skippedEdited' : 'stale']++;
+        if (written.state === 'stale') {
+          bodies.stale++;
+          continue;
+        }
+        done.add(pageId);
+        result.waits.drop.push(pageId);
+        if (written.state === 'edited') {
+          bodies.skippedEdited++;
           continue;
         }
         bodies.filled++;
         result.applied = true;
         result.accepted.push({ sourceId });
         result.embeds.push({ kind: 'index', pageId });
-        result.changes.push({ sourceId, pageId, change: 'updated', title: filled.page.name, path: filled.path });
+        result.changes.push({ sourceId, pageId, change: 'updated', title: written.title!, path: written.path! });
       } catch (error) {
         const reason = refusalFor(error);
         if (!reason) throw error;
@@ -1846,12 +1874,44 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     }
   };
 
+  /** Fills pages in a few set-based statements where the store can, else one by one. */
+  const saveFills = async (fills: KnowledgeImportBodyFill[]) => {
+    const tickets = fills.map(fill => {
+      const at = fill.ticket.indexOf('.');
+      return { ...fill, token: fill.ticket.slice(0, at), pageId: at > 0 ? fill.ticket.slice(at + 1) : '' };
+    });
+    const pageIds = [...new Set(tickets.flatMap(fill => fill.pageId || []))];
+    const found = importers.getNodesByPages
+      ? await importers.getNodesByPages(pageIds)
+      : (await Promise.all(pageIds.map(id => importers.getNodeByPage(id)))).filter(node => !!node);
+    const nodes = new Map(found.filter(node => node.bindingId === binding.id).map(node => [node.pageId, node]));
+    const known: BodyFill[] = tickets.map(fill => ({ ...fill, node: nodes.get(fill.pageId) }));
+    const sourceIds = new Set([...nodes.values()].map(node => node.sourceId));
+    if (!sourceIds.size) return runFills(known, false);
+    for (const { node, links } of known) if (node) for (const link of links ?? []) sourceIds.add(link.sourceId);
+    if (canBatchImportFlush(input.storage, input.importers)) {
+      const plan = () => ({
+        paths: [],
+        positions: [],
+        notes: [],
+        subtrees: [],
+        linkTargets: [],
+        bindings: false,
+        inPlace: true,
+      });
+      const fallback = await batchedOver(anchorPage, sourceIds, plan, () => runFills(known, true));
+      if (!fallback) return;
+      result.fallback = fallback;
+    }
+    await runFills(known, false);
+  };
+
   const structured = !batchedRecords && ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
   if (structured || !canBatchImportFlush(input.storage, input.importers)) {
     if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
     await runOps(ops);
   } else if (ops.length) await saveGroup(ops);
-  if (input.fills) await runFills(input.fills);
+  if (input.fills) await saveFills(input.fills);
 
   // A gather that overflowed has rolled back its savepoint. Split in execution order inside
   // the same flush transaction. Resolve removal depths once, before any group moves a page.
