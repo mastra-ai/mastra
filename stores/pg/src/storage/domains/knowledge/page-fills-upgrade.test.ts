@@ -90,35 +90,13 @@ it('gives a new database the table with its importer tables', async () => {
   expect(tableNames(await layout())).toContain(TABLE);
 });
 
-it('leaves the schema of an existing database unchanged when a store opens', async () => {
-  await openExisting();
-  const before = await layout();
-  await open();
-  await open();
-  expect(await layout()).toEqual(before);
-  expect(tableNames(before)).not.toContain(TABLE);
-});
-
-it('names the store and the exact upgrade call when the table is missing', async () => {
-  await openExisting();
-  const knowledge = await open();
-  const error = await knowledge.verifyPageFills().catch((e: Error) => e);
-  expect(error).toBeInstanceOf(Error);
-  const { message } = error as Error;
-  expect(message).toContain(`KnowledgePG (schema "${schemaName}")`);
-  expect(message).toContain(
-    `await KnowledgePG.migrateKnowledgePageFills({ connectionString, schemaName: "${schemaName}" })`,
-  );
-  expect(message).toContain(`KnowledgePG.getPageFillsExportDDL("${schemaName}")`);
-});
-
-it('upgrades an existing database to the layout of a new one, and keeps its rows when run again', async () => {
+it('opens an existing database and brings it to the layout of a new one, and keeps its rows when run again', async () => {
   const fresh = await createSchema();
   await open(fresh);
   await openExisting();
   const before = await layout();
 
-  await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
+  await open();
   const upgraded = await layout();
   const rows = (of: Awaited<ReturnType<typeof layout>>) => Object.values(of).flat();
   const isTable = (row: unknown) => JSON.stringify(row).includes(TABLE);
@@ -130,13 +108,13 @@ it('upgrades an existing database to the layout of a new one, and keeps its rows
   await pool.query(
     `INSERT INTO "${schemaName}"."${TABLE}" (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ('p', 'core', 'b', 's', 't', 'h', 'waiting')`,
   );
-  await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
+  await open();
   expect(await layout()).toEqual(upgraded);
   expect((await pool.query(`SELECT page_id FROM "${schemaName}"."${TABLE}"`)).rows).toEqual([{ page_id: 'p' }]);
   await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
 });
 
-it('upgrades from two processes at once', async () => {
+it('opens from two processes at once', async () => {
   await openExisting();
   const workers = Array.from({ length: 2 }, () =>
     fork(new URL('./page-fills-upgrade.fixture.mts', import.meta.url), [schemaName], {
@@ -146,7 +124,6 @@ it('upgrades from two processes at once', async () => {
   );
   await Promise.all(workers.map(worker => once(worker, 'message')));
   const results = workers.map(worker => once(worker, 'message'));
-  // The upgrade closes the pool it opened, so each process ends by itself.
   const exits = workers.map(worker => once(worker, 'exit'));
   for (const worker of workers) worker.send('upgrade');
   expect((await Promise.all(results)).map(([message]) => message)).toEqual(['upgraded', 'upgraded']);
@@ -154,30 +131,32 @@ it('upgrades from two processes at once', async () => {
   await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
 });
 
-it('does not wait for open saves of pages or importer items', async () => {
+it('adds the table while writes to every existing Knowledge table are uncommitted', async () => {
   await openExisting();
-  await runImport(schemaName, [{ sourceId: 'a', body: 'one' }]);
-  const save = await pool.connect();
+  const writer = await pool.connect();
   try {
-    await save.query('BEGIN');
-    await save.query(`UPDATE "${schemaName}".mastra_knowledge_pages SET "version" = "version"`);
-    await save.query(`UPDATE "${schemaName}".mastra_knowledge_importer_nodes SET stub = stub`);
-    await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName }, { lockTimeoutMs: 200 });
+    await writer.query('BEGIN');
+    const { rows } = await writer.query(
+      `SELECT format('DELETE FROM %I.%I WHERE false', schemaname, tablename) AS sql FROM pg_tables WHERE schemaname=$1 AND starts_with(tablename,'mastra_knowledge_')`,
+      [schemaName],
+    );
+    expect(rows.length).toBeGreaterThan(1);
+    for (const { sql } of rows) await writer.query(sql);
+    const store = new PostgresStore({ id: 'opening', pool, schemaName, knowledgeSetupLockTimeoutMs: 200 });
+    await store.initKnowledge();
+    await expect(((await store.getStore('knowledge')) as KnowledgePG).verifyPageFills()).resolves.toBeUndefined();
+    for (const { sql } of rows) await writer.query(sql);
   } finally {
-    await save.query('ROLLBACK');
-    save.release();
+    await writer.query('ROLLBACK');
+    writer.release();
   }
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported until the upgrade runs again', async index => {
+it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
   const knowledge = await open();
   await pool.query(`DROP INDEX "${schemaName}"."${index}"`);
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
-  await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -193,12 +172,12 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await expect(add('second', 'waiting')).rejects.toThrow('unique');
 });
 
-it('refuses a table with other columns, and changes nothing in it', async () => {
+it('opens a database with other columns, and changes nothing in it', async () => {
   const knowledge = await open();
   await pool.query(`ALTER TABLE "${schemaName}"."${TABLE}" DROP COLUMN body_hash`);
   const before = await layout();
   await expect(knowledge.verifyPageFills()).rejects.toThrow('body_hash');
-  await expect(KnowledgePG.migrateKnowledgePageFills({ pool, schemaName })).rejects.toThrow('body_hash');
+  await open();
   expect(await layout()).toEqual(before);
 });
 
@@ -223,7 +202,10 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
     for (const { name } of functions.rows) await pool.query(`ALTER FUNCTION ${name} OWNER TO "${role}"`);
     const store = new PostgresStore({ id: 'app', pool: app, schemaName, disableInit: true });
     const knowledge = (await store.getStore('knowledge')) as KnowledgePG;
-    await expect(KnowledgePG.migrateKnowledgePageFills({ pool: app, schemaName })).rejects.toThrow('permission denied');
+    const warn = vi.spyOn(knowledge['logger'], 'warn');
+    await store.initKnowledge();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('getPageFillsExportDDL'));
+    await expect(knowledge.verifyPageFills()).rejects.toThrow(TABLE);
 
     for (let i = 0; i < 2; i++) {
       for (const statement of KnowledgePG.getPageFillsExportDDL(schemaName)) await pool.query(statement);
@@ -247,27 +229,27 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
   }
 });
 
-it('keeps the table out of the importer SQL people already run', () => {
-  expect(KnowledgePG.getImportersExportDDL(schemaName).join('\n')).not.toContain(TABLE);
+it('includes the table in the exported importer SQL', () => {
+  expect(KnowledgePG.getImportersExportDDL(schemaName).join('\n')).toContain(TABLE);
 });
 
-it('runs existing importers the same before and after the upgrade', async () => {
-  const never = await createSchema();
-  await openExisting(never);
+it('runs existing importers the same after a reopen', async () => {
+  const control = await createSchema();
+  await openExisting(control);
   await openExisting();
   const first = [
     { sourceId: 'a', body: 'one' },
     { sourceId: 'b', body: 'two' },
   ];
-  expect(await runImport(schemaName, first)).toEqual(await runImport(never, first));
+  expect(await runImport(schemaName, first)).toEqual(await runImport(control, first));
 
-  await KnowledgePG.migrateKnowledgePageFills({ pool, schemaName });
+  await open();
   const second = [
     { sourceId: 'a', body: 'changed' },
     { sourceId: 'c', body: 'three' },
   ];
   const upgraded = await runImport(schemaName, second);
-  expect(upgraded).toEqual(await runImport(never, second));
+  expect(upgraded).toEqual(await runImport(control, second));
   expect(upgraded).toMatchObject({ outcome: 'succeeded', counts: { created: 1, updated: 1 } });
 });
 
