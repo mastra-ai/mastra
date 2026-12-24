@@ -575,9 +575,10 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(tx => this.#manifest(tx).commit(input));
   }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
-  async clearAll(): Promise<void> {
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
+        ...alsoClear,
         INDEX_MANIFEST,
         T.activity,
         T.pinAudiences,
