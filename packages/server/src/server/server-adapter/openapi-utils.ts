@@ -263,10 +263,21 @@ const SCHEMA_KEYWORDS = new Set([
   'else',
 ]);
 
-type SchemaVisitor = (schema: any, name: string) => any;
+/** Visits a schema. `location` names where it sits, such as `GetOrdersResponse200_Items`. */
+type SchemaVisitor = (schema: any, location: string) => any;
+
+const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
+
+/** Upper-cases the first letter of each word and drops what separates them: `/orders/{id}` → `OrdersId`. */
+function toPascalCase(text: string): string {
+  return text
+    .split(/[^a-zA-Z0-9]+/)
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('');
+}
 
 /** Rebuilds a schema from its visited subschemas. Data such as `default` and `enum` is kept as is. */
-function mapSubschemas(schema: any, name: string, visit: SchemaVisitor): any {
+function mapSubschemas(schema: any, location: string, visit: SchemaVisitor): any {
   if (!schema || typeof schema !== 'object') return schema;
   // An `$id` sets a new base URI, so refs to the document's components don't resolve inside it.
   if (typeof schema.$id === 'string') return schema;
@@ -274,10 +285,17 @@ function mapSubschemas(schema: any, name: string, visit: SchemaVisitor): any {
   for (const [keyword, value] of Object.entries<any>(schema)) {
     if (SCHEMA_MAP_KEYWORDS.has(keyword) && value && typeof value === 'object') {
       const entries = Object.create(null);
-      for (const [key, child] of Object.entries(value)) entries[key] = visit(child, key);
+      for (const [key, child] of Object.entries(value)) {
+        // A pattern makes a poor name, so name its schema after the keyword.
+        const segment = keyword === 'patternProperties' ? 'PatternProperty' : toPascalCase(key);
+        entries[key] = visit(child, `${location}_${segment}`);
+      }
       result[keyword] = entries;
     } else if (SCHEMA_KEYWORDS.has(keyword)) {
-      result[keyword] = Array.isArray(value) ? value.map(child => visit(child, name)) : visit(value, name);
+      const segment = `${location}_${toPascalCase(keyword)}`;
+      result[keyword] = Array.isArray(value)
+        ? value.map((child, index) => visit(child, `${segment}${index}`))
+        : visit(value, segment);
     } else {
       result[keyword] = value;
     }
@@ -285,30 +303,54 @@ function mapSubschemas(schema: any, name: string, visit: SchemaVisitor): any {
   return result;
 }
 
+/** Rebuilds a list of parameters from their visited schemas. */
+function mapParameterSchemas(parameters: unknown, location: string, visit: SchemaVisitor): unknown {
+  if (!Array.isArray(parameters)) return parameters;
+  return parameters.map((parameter: any) => {
+    if (!parameter?.schema) return parameter;
+    const name = toPascalCase(String(parameter.name ?? ''));
+    // Without a path or a parameter name, the location says nothing about the schema.
+    const parameterLocation = location || name ? `${location}Param${name ? `_${name}` : ''}` : '';
+    return { ...parameter, schema: visit(parameter.schema, parameterLocation) };
+  });
+}
+
 /** Rebuilds an operation from its visited parameter, request body and response schemas. */
-function mapOperationSchemas(operation: any, visit: SchemaVisitor): any {
-  const mapContent = (holder: any) => {
+function mapOperationSchemas(operation: any, location: string, visit: SchemaVisitor): any {
+  const mapContent = (holder: any, holderLocation: string) => {
     if (!holder?.content) return holder;
     const content: Record<string, any> = {};
     for (const [mediaType, media] of Object.entries<any>(holder.content)) {
-      content[mediaType] = media?.schema ? { ...media, schema: visit(media.schema, 'Schema') } : media;
+      content[mediaType] = media?.schema ? { ...media, schema: visit(media.schema, holderLocation) } : media;
     }
     return { ...holder, content };
   };
 
   const result = { ...operation };
-  if (result.parameters) {
-    result.parameters = result.parameters.map((parameter: any) =>
-      parameter?.schema ? { ...parameter, schema: visit(parameter.schema, parameter.name ?? 'Schema') } : parameter,
-    );
-  }
-  if (result.requestBody) result.requestBody = mapContent(result.requestBody);
+  if (result.parameters) result.parameters = mapParameterSchemas(result.parameters, location, visit);
+  if (result.requestBody) result.requestBody = mapContent(result.requestBody, `${location}Body`);
   if (result.responses) {
     result.responses = Object.fromEntries(
-      Object.entries(result.responses).map(([status, response]) => [status, mapContent(response)]),
+      Object.entries(result.responses).map(([status, response]) => [
+        status,
+        mapContent(response, `${location}Response${toPascalCase(status)}`),
+      ]),
     );
   }
   return result;
+}
+
+/**
+ * Names the component for a shared schema after the schema itself: its `title`, else where it
+ * first sits. Returns undefined when neither gives a usable name.
+ */
+function sharedComponentName(schema: any, location: string): string | undefined {
+  for (const candidate of [schema.title, location]) {
+    if (typeof candidate !== 'string') continue;
+    const name = candidate.replace(/[^a-zA-Z0-9.\-_]/g, '_').replace(/^_+/, '');
+    if (/[a-zA-Z0-9]/.test(name)) return name;
+  }
+  return undefined;
 }
 
 /** Undoes the URI escaping of a ref. */
@@ -363,11 +405,22 @@ export function shareRepeatedSchemas(document: any): void {
     const visitedComponents = existing.map(([name, schema]) => [name, mapSubschemas(schema, name, visit)] as const);
     const sharedPaths = Object.entries(paths).filter(([path]) => !pinned.has(`/paths/${path}`));
     const visitedPaths = sharedPaths.map(([path, item]) => {
+      if (!item || typeof item !== 'object') return [path, item] as const;
+      const pathName = toPascalCase(path);
       const visited = Object.create(null);
-      for (const [method, operation] of Object.entries<any>(item)) {
-        // A path also holds lists and text, such as `servers` and `summary`.
-        const isOperation = operation && typeof operation === 'object' && !Array.isArray(operation);
-        visited[method] = isOperation ? mapOperationSchemas(operation, visit) : operation;
+      for (const [field, value] of Object.entries<any>(item)) {
+        if (field === 'parameters') {
+          visited[field] = mapParameterSchemas(value, pathName, visit);
+        } else if (HTTP_METHODS.has(field) && value && typeof value === 'object' && !Array.isArray(value)) {
+          const operationName =
+            typeof value.operationId === 'string' && value.operationId
+              ? toPascalCase(value.operationId)
+              : `${toPascalCase(field)}${pathName}`;
+          visited[field] = mapOperationSchemas(value, operationName, visit);
+        } else {
+          // Everything else, such as `summary`, `servers`, `$ref` and `x-` extensions, stays as it is.
+          visited[field] = value;
+        }
       }
       return [path, visited] as const;
     });
@@ -377,29 +430,35 @@ export function shareRepeatedSchemas(document: any): void {
   // Look inside only the first copy, so a schema that repeats just because its parent does isn't shared.
   const seen = new Set<string>();
   const repeated = new Set<string>();
-  const count: SchemaVisitor = (schema, name) => {
+  const count: SchemaVisitor = (schema, location) => {
     const key = keyOf(schema);
     if (key && (seen.has(key) || names.has(key))) {
       repeated.add(key);
       return schema;
     }
     if (key) seen.add(key);
-    mapSubschemas(schema, name, count);
+    mapSubschemas(schema, location, count);
     return schema;
   };
   visitAll(count);
 
-  const share: SchemaVisitor = (schema, name) => {
+  const share: SchemaVisitor = (schema, location) => {
     const key = keyOf(schema);
-    if (!key || !repeated.has(key)) return mapSubschemas(schema, name, share);
+    if (!key || !repeated.has(key)) return mapSubschemas(schema, location, share);
     let component = names.get(key);
     if (!component) {
-      const base = toComponentName(name);
-      component = base;
-      for (let suffix = 2; component in components; suffix++) component = `${base}_${suffix}`;
+      const base = sharedComponentName(schema, location);
+      if (base) {
+        component = base;
+        for (let suffix = 2; component in components; suffix++) component = `${base}_${suffix}`;
+      } else {
+        component = 'SharedSchema1';
+        for (let counter = 2; component in components; counter++) component = `SharedSchema${counter}`;
+      }
       names.set(key, component);
       components[component] = {}; // Reserve the name while the nested schemas are visited.
-      components[component] = mapSubschemas(schema, name, share);
+      // Nested schemas now sit in this component, so they're named after it.
+      components[component] = mapSubschemas(schema, component, share);
     }
     return { $ref: componentRef(component) };
   };

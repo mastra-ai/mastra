@@ -155,10 +155,105 @@ describe('shared OpenAPI schemas (#33659)', () => {
 
   it('keeps what a path holds besides its operations', () => {
     const document = documentOf([], [rawRoute('/orders', order())]);
-    const fields = { servers: [{ url: '/' }], summary: 'Orders', description: 'All orders' };
-    Object.assign(document.paths['/orders'], fields);
-    shareRepeatedSchemas(document);
+    const fields = {
+      servers: [{ url: '/' }],
+      summary: 'Orders',
+      description: 'All orders',
+      $ref: '#/components/pathItems/Orders',
+      'x-meta': { parameters: 'text', responses: { 200: order() } },
+    };
+    Object.assign(document.paths['/orders'], structuredClone(fields));
+    expect(() => shareRepeatedSchemas(document)).not.toThrow();
     expect(document.paths['/orders']).toMatchObject(fields);
+  });
+
+  it('shares schemas repeated in path-level parameters', () => {
+    const filter = z.toJSONSchema(z.object({ shipping: address() }));
+    const document = documentOf([], [rawRoute('/orders', order())]);
+    document.paths['/orders'].parameters = [{ name: 'filter', in: 'query', schema: structuredClone(filter) }];
+    document.paths['/customers'] = {
+      parameters: [{ name: 'filter', in: 'query', schema: structuredClone(filter) }],
+    };
+    shareRepeatedSchemas(document);
+    const ref = { $ref: '#/components/schemas/OrdersParam_Filter' };
+    expect(document.paths['/orders'].parameters[0].schema).toEqual(ref);
+    expect(document.paths['/customers'].parameters[0].schema).toEqual(ref);
+    expect(inline(ref, document.components.schemas).properties.shipping.properties.city.type).toBe('string');
+  });
+
+  describe('component names', () => {
+    const post = (operationId: string, body: unknown) => ({
+      post: {
+        operationId,
+        requestBody: { content: { 'application/json': { schema: structuredClone(body) } } },
+        responses: { 200: { description: 'ok' } },
+      },
+    });
+    const shared = (paths: Record<string, any>, schemas: Record<string, any> = {}) => {
+      const document: any = { paths, components: { schemas } };
+      shareRepeatedSchemas(document);
+      return document;
+    };
+    const addressList = { type: 'array', items: z.toJSONSchema(address()) };
+
+    it('prefers the title of a schema', () => {
+      const titled = { title: 'Postal Address', ...z.toJSONSchema(address()) };
+      const { components } = shared({ '/a': post('createA', titled), '/b': post('createB', titled) });
+      expect(Object.keys(components.schemas)).toEqual(['Postal_Address']);
+    });
+
+    it('names a schema after the operation and where it sits', () => {
+      const list = { type: 'object', properties: { addresses: addressList } };
+      const document = shared({
+        '/a': post('createOrder', list),
+        '/b': post('createInvoice', { type: 'object', properties: { previous: addressList } }),
+        '/c': post('createCustomer', addressList),
+        '/d': post('createAddress', addressList.items),
+      });
+      // The list repeats and so does the address in it; neither is named after the other's parent.
+      expect(Object.keys(document.components.schemas).sort()).toEqual([
+        'CreateOrderBody_Addresses',
+        'CreateOrderBody_Addresses_Items',
+      ]);
+      expect(document.paths['/c'].post.requestBody.content['application/json'].schema).toEqual({
+        $ref: '#/components/schemas/CreateOrderBody_Addresses',
+      });
+    });
+
+    it('names a schema in a component after the component and where it sits', () => {
+      const document = shared(
+        { '/a': post('createA', addressList.items) },
+        { Schema_3: { anyOf: [addressList.items, { type: 'null' }] } },
+      );
+      expect(document.components.schemas.Schema_3.anyOf[0]).toEqual({ $ref: '#/components/schemas/Schema_3_AnyOf0' });
+      expect(Object.keys(document.components.schemas)).toEqual(['Schema_3', 'Schema_3_AnyOf0']);
+    });
+
+    it('derives the operation name from the method and path without an operationId', () => {
+      const { paths } = documentOf([], [rawRoute('/orders/:id', order())]);
+      expect(responseSchemaOf(paths, '/orders/{id}').properties.billing).toEqual({
+        $ref: '#/components/schemas/GetOrdersIdResponse200_Billing',
+      });
+    });
+
+    it('keeps names unique and the same on every run', () => {
+      const paths = () => ({
+        '/a': post('createOrder', addressList),
+        '/b': post('createOrder', addressList),
+      });
+      const first = shared(paths(), { CreateOrderBody: { type: 'string' } });
+      expect(Object.keys(first.components.schemas)).toEqual(['CreateOrderBody', 'CreateOrderBody_2']);
+      expect(shared(paths(), { CreateOrderBody: { type: 'string' } })).toEqual(first);
+    });
+
+    it('falls back to a neutral name', () => {
+      const titled = { title: '住所', ...z.toJSONSchema(address()) };
+      const { components } = shared({
+        '/': { parameters: [{ schema: titled }] },
+        '/b': { parameters: [{ schema: titled }] },
+      });
+      expect(Object.keys(components.schemas)).toEqual(['SharedSchema1']);
+    });
   });
 
   it('keeps schemas under an $id inline', () => {
