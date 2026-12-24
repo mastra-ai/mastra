@@ -26,7 +26,7 @@ import type {
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
-import { runKnowledgeSetup, schemaLockKey } from './setup';
+import { missingStatements, runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -380,7 +380,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         this.#schemaName ?? null,
       ]);
       const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
-      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present)) await ddl(statement);
+      const statements = pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present);
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;

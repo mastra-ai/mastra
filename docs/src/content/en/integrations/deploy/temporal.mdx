@@ -279,9 +279,9 @@ The worker build reads each workflow chain statically, so arguments must be reso
 | - | - |
 | `.then()` | A step or workflow |
 | `.parallel()` | An array literal of steps or workflows |
-| `.branch()` | An array literal of `[condition, step]` pairs |
-| `.dowhile()`, `.dountil()` | A step and a condition |
-| `.foreach()` | A step and an optional options object |
+| `.branch()` | An array literal of `[condition, step or workflow]` pairs |
+| `.dowhile()`, `.dountil()` | A step or workflow and a condition |
+| `.foreach()` | A step or workflow and an optional options object |
 | `.sleep()` | A numeric literal or a function identifier |
 | `.sleepUntil()` | A `new Date(...)` expression, a string or number literal, or a function identifier |
 | `.map()` | An inline function or a top-level function identifier. Declarative object mappings aren't supported |
@@ -290,7 +290,7 @@ The worker build reads each workflow chain statically, so arguments must be reso
 
 Condition functions and `.sleep()` or `.sleepUntil()` function identifiers are called as activities named after the identifier, but the plugin only generates activities for steps and `.map()` callbacks. Register these functions yourself in `Worker.create({ activities })`, or the run fails when it reaches them. These functions receive `inputData`, `runId`, `workflowId`, `resourceId`, and `requestContext` as a plain object. They don't receive `getInitData()`.
 
-Nested workflows passed to `.then()` or `.parallel()` run as Temporal child workflows. Each one is registered as its own workflow type and shows up as a separate execution in the Temporal UI. A suspended step inside a child workflow can't be resumed through the parent run.
+Nested workflows passed to `.then()`, `.parallel()`, `.branch()`, `.dowhile()`, `.dountil()`, or `.foreach()` run as Temporal child workflows. Each one is registered as its own workflow type and shows up as a separate execution in the Temporal UI. A suspended step inside a child workflow can't be resumed through the parent run.
 
 An unsupported construct stops the worker build with an error that names the workflow and file:
 

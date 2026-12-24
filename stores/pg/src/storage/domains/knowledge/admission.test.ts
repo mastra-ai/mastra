@@ -293,13 +293,20 @@ describe('Knowledge setup lock waits', () => {
     15000,
   );
 
-  it.each(['pages', 'notes', 'sequence_items', 'importer_nodes'])(
-    'bounds waits on %s and succeeds after release',
-    async suffix => {
+  it.each([
+    ['pages', 'occurredAt'],
+    ['notes', 'noteRecord'],
+    ['sequence_items', 'placementIdentity'],
+    ['importer_nodes', 'fingerprint'],
+  ])(
+    'bounds waits to add a missing column to %s and succeeds after release',
+    async (suffix, column) => {
       const table = `mastra_knowledge_${suffix}`;
       const initial = new KnowledgePG(config);
       await initial.init();
       await initial.importers!.init();
+      // Setup waits only for a table it has something to add to.
+      await pool.query(`ALTER TABLE ${schemaName}.${table} DROP COLUMN "${column}"`);
       const store = new PostgresStore({
         ...config,
         id: 'lock-wait',

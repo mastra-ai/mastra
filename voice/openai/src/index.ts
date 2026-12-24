@@ -5,7 +5,7 @@ import OpenAI from 'openai';
 import type { ClientOptions } from 'openai';
 
 type OpenAIVoiceId = 'alloy' | 'echo' | 'fable' | 'onyx' | 'nova' | 'shimmer' | 'ash' | 'coral' | 'sage';
-type OpenAIModel = 'tts-1' | 'tts-1-hd' | 'whisper-1';
+type OpenAIModel = 'tts-1' | 'tts-1-hd' | 'gpt-transcribe' | 'whisper-1';
 
 export interface OpenAIConfig {
   name?: OpenAIModel;
@@ -21,7 +21,7 @@ export interface OpenAIVoiceConfig {
     options?: Omit<ClientOptions, 'apiKey'>;
   };
   listening?: {
-    model: 'whisper-1';
+    model: 'gpt-transcribe' | 'whisper-1';
     apiKey?: string;
     options?: Omit<ClientOptions, 'apiKey'>;
   };
@@ -55,7 +55,7 @@ export class OpenAIVoice extends MastraVoice {
       apiKey: defaultApiKey,
     };
     const defaultListeningModel = {
-      name: 'whisper-1',
+      name: 'gpt-transcribe',
       apiKey: defaultApiKey,
     };
 
@@ -208,13 +208,18 @@ export class OpenAIVoice extends MastraVoice {
     }
     const audioBuffer = Buffer.concat(chunks);
 
-    const { filetype, ...otherOptions } = options || {};
+    const { filetype, language, ...otherOptions } = options || {};
+    const model = otherOptions.model ?? this.listeningModel?.name ?? 'gpt-transcribe';
+    // gpt-transcribe rejects `language` and takes a `languages` list instead.
+    const languageOptions =
+      language === undefined ? {} : model === 'gpt-transcribe' ? { languages: [language] } : { language };
     const file = new File([audioBuffer], `audio.${filetype || 'mp3'}`);
 
     const response = await this.listeningClient!.audio.transcriptions.create({
-      model: this.listeningModel?.name || 'whisper-1',
       file: file as any,
+      ...languageOptions,
       ...otherOptions,
+      model,
     });
 
     return response.text;

@@ -20,7 +20,7 @@ const voice = new OpenAIVoice({
     apiKey: 'your-api-key', // Optional, can use OPENAI_API_KEY env var
   },
   listeningModel: {
-    name: 'whisper-1',
+    name: 'gpt-transcribe',
     apiKey: 'your-api-key', // Optional, can use OPENAI_API_KEY env var
   },
   speaker: 'alloy', // Default voice
@@ -38,7 +38,7 @@ const speechVoice = new OpenAIVoice({
 // Or create listening-only voice
 const listeningVoice = new OpenAIVoice({
   listeningModel: {
-    name: 'whisper-1',
+    name: 'gpt-transcribe',
     apiKey: 'your-api-key',
   },
 });
