@@ -25,7 +25,7 @@ import type {
 
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
-import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
+import { comparableJson, escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
 import { runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -1138,7 +1138,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.properties) {
       // Compare each value rather than using containment, which can match array elements.
       where.push(
-        `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(input.properties))}::jsonb) f WHERE (e."properties" -> f.key) IS DISTINCT FROM f.value)`,
+        `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(comparableJson(input.properties))}::jsonb) f WHERE (e."properties" -> f.key) IS DISTINCT FROM f.value)`,
       );
     }
     const matched = patterns.map(pattern => `(CASE WHEN e."searchText" LIKE ${pattern} THEN 1 ELSE 0 END)`).join(' + ');

@@ -480,12 +480,25 @@ function parseJson<T>(value: unknown): T {
   return (typeof value === 'string' ? JSON.parse(value) : value) as T;
 }
 
+/**
+ * Property text can hold a NUL character or half of a surrogate pair, which jsonb refuses. Both sides
+ * of a comparison swap those escapes for a private-use character and the code, so each stays distinct.
+ */
+export function comparableJson(value: unknown): string {
+  return JSON.stringify(value).replace(/\\u(0000|d[89a-f][0-9a-f]{2})/g, '\\uf8ff$1');
+}
+
+/** {@link comparableJson} for JSON text the database holds, as jsonb. */
+function comparableJsonb(text: string): string {
+  return `(CASE WHEN strpos(${text}, '\\u') > 0 THEN regexp_replace(${text}, '\\\\u(0000|d[89a-f][0-9a-f]{2})', '\\\\uf8ff\\1', 'g') ELSE ${text} END)::jsonb`;
+}
+
 function pageMatches(
   alias: 'p' | 'np',
   params: Params,
   properties: NonNullable<SearchKnowledgePagesInput['properties']>,
 ) {
-  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(properties))}::jsonb) f WHERE (${alias}."pageRecord"::jsonb -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
+  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(comparableJson(properties))}::jsonb) f WHERE (${comparableJsonb(`${alias}."pageRecord"`)} -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -2402,7 +2415,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const placedSql = placements.length
         ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[], $${placedAt + 2}::boolean[]) AS v("id", "from", strict)
              JOIN ${this.#pages} p ON p."id" = v."id"
-             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND (to_jsonb(dest)->>'pageRecord')::jsonb->>'requireStrictPages' = 'true')
+             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND ${comparableJsonb(`(to_jsonb(dest)->>'pageRecord')`)}->>'requireStrictPages' = 'true')
              ${sequences ? `OR EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")` : ''}
              LIMIT 1`
         : null;
