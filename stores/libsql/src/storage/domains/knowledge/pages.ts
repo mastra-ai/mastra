@@ -2820,7 +2820,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     }
     if (input.folderId !== undefined) {
       // The folder and every page under it, deleted ones included, worked out once per read.
-      filters += ` AND e.pageId IN (WITH RECURSIVE d(id, n) AS (SELECT ?, 0 UNION ALL SELECT c.id, d.n + 1 FROM "${T.pages}" c JOIN d ON c.parentId = d.id WHERE d.n < ${MAX_FOLDER_DEPTH}) SELECT id FROM d)`;
+      filters += ` AND e.pageId IN (WITH RECURSIVE d(id, n) AS (SELECT ?, 0 UNION ALL SELECT c.id, d.n + 1 FROM "${T.pages}" c JOIN d ON c.parentId = d.id WHERE c.isScope = 0 AND d.n < ${MAX_FOLDER_DEPTH}) SELECT id FROM d)`;
       args.push(input.folderId);
     }
     if (input.since !== undefined) {

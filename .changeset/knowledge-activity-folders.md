@@ -1,5 +1,6 @@
 ---
 '@mastra/core': minor
+'@mastra/platform': patch
 '@mastra/pg': patch
 '@mastra/libsql': patch
 '@mastra/mysql': patch
@@ -18,4 +19,4 @@ const { events, nextCursor, scannedTo } = await storage.listPageActivity({
 savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
 ```
 
-`folderId` works only with `order: 'asc'`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+`folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.

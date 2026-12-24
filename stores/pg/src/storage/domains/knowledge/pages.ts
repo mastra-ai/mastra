@@ -3285,11 +3285,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // A scalar subquery, like the other oldest-first checks, keeps the walk of the feed in order.
       const folder = params.add(input.folderId);
       where.push(
-        `COALESCE((WITH RECURSIVE up("id", "parentId", "n") AS (
-           SELECT u."id", u."parentId", 0 FROM ${this.#pages} u WHERE u."id" = a."pageId"
+        `COALESCE((WITH RECURSIVE up("id", "parentId", "isScope", "n") AS (
+           SELECT u."id", u."parentId", u."isScope", 0 FROM ${this.#pages} u WHERE u."id" = a."pageId"
            UNION ALL
-           SELECT u."id", u."parentId", up."n" + 1 FROM ${this.#pages} u JOIN up ON u."id" = up."parentId"
-           WHERE up."id" <> ${folder} AND up."n" < ${MAX_FOLDER_DEPTH}
+           SELECT u."id", u."parentId", u."isScope", up."n" + 1 FROM ${this.#pages} u JOIN up ON u."id" = up."parentId"
+           WHERE NOT up."isScope" AND up."id" <> ${folder} AND up."n" < ${MAX_FOLDER_DEPTH}
          ) SELECT true FROM up WHERE up."id" = ${folder} LIMIT 1), false)`,
       );
     }

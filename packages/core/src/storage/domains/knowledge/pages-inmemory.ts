@@ -1372,6 +1372,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     let at: KnowledgePage | undefined = page;
     for (let depth = 0; at && depth <= EXTENDED_KNOWLEDGE_LIMITS.pageDepth; depth++) {
       if (at.id === folderId) return true;
+      if (at.isScope) break;
       at = at.parentId ? this.#pages.get(at.parentId) : undefined;
     }
     return false;
