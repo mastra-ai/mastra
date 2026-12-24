@@ -117,6 +117,7 @@ export class MastraAuthWorkos
   protected jwtClaimOptions?: MastraAuthWorkosOptions['jwtClaims'];
   protected mapJwtPayloadToUser?: MastraAuthWorkosOptions['mapJwtPayloadToUser'];
   protected membershipCache: LRUCache<string, OrganizationMembership[]>;
+  private outsidePinnedOrganization = new WeakSet<Request>();
 
   constructor(options?: MastraAuthWorkosOptions) {
     super({ name: options?.name ?? 'workos' });
@@ -221,12 +222,14 @@ export class MastraAuthWorkos
           }
         }
 
-        return await this.pinToOrganization({
+        const user = await this.pinToOrganization({
           ...mapWorkOSUserToEEUser(auth.user),
           workosId: auth.user.id,
           organizationId,
           memberships,
         });
+        if (!user && webRequest) this.outsidePinnedOrganization.add(webRequest);
+        return user;
       }
 
       // Fall back to JWT verification for bearer tokens
@@ -283,6 +286,14 @@ export class MastraAuthWorkos
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Whether `authenticateToken()` turned this request down because its session
+   * belongs to someone who isn't an active member of the pinned organization.
+   */
+  isOutsidePinnedOrganization(request: Request): boolean {
+    return this.outsidePinnedOrganization.has(request);
   }
 
   /**

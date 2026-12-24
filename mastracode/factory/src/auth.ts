@@ -1345,8 +1345,15 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
 
     if (isNavigationRequest(path, c.req.header('Accept'))) {
       const url = new URL(c.req.url);
-      const returnTo = sanitizeReturnTo(url.pathname + url.search);
-      return c.redirect(`/signin?returnTo=${encodeURIComponent(returnTo)}`);
+      const params = new URLSearchParams({ returnTo: sanitizeReturnTo(url.pathname + url.search) });
+      // They did sign in, so say why they are back on the sign-in page.
+      if (
+        authProviders(provider).some(p => p instanceof MastraAuthWorkos && p.isOutsidePinnedOrganization(c.req.raw))
+      ) {
+        params.set('error', 'access_denied');
+        params.set('error_description', "Your account isn't an active member of this Factory's organization.");
+      }
+      return c.redirect(`/signin?${params}`);
     }
 
     return c.json({ error: 'unauthorized' }, 401);

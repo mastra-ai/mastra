@@ -1083,6 +1083,20 @@ describe('MastraAuthWorkos organization pin', () => {
     vi.unstubAllEnvs();
   });
 
+  it('tells a non-member apart from a failed membership lookup', async () => {
+    const auth = createAuth({ organizationId: PINNED }, OTHER);
+    const turnedDown = async () => {
+      const request = cookieRequest();
+      expect(await auth.authenticateToken('', request as never)).toBeNull();
+      return auth.isOutsidePinnedOrganization(request);
+    };
+
+    listOrganizationMemberships.mockRejectedValue(new Error('WorkOS is down'));
+    expect(await turnedDown()).toBe(false);
+    memberOf(membership(OTHER));
+    expect(await turnedDown()).toBe(true);
+  });
+
   describe.each(signIns)('%s', (_name, signIn) => {
     it('serves a member in the pinned organization, whichever one their session is on', async () => {
       memberOf(membership(OTHER), membership(PINNED));

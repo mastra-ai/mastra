@@ -1,4 +1,5 @@
 import { MastraAuthWorkos } from '@mastra/auth-workos';
+import { CompositeAuth } from '@mastra/core/server';
 import type { IMastraAuthProvider } from '@mastra/core/server';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +30,7 @@ vi.mock('@mastra/auth-workos', () => ({
     name = 'workos';
     authenticateToken = vi.fn(async () => null);
     authorizeUser = async () => true;
+    isOutsidePinnedOrganization = vi.fn(() => false);
     getLoginUrl = vi.fn(() => 'https://workos.example/login');
     handleCallback = vi.fn();
   },
@@ -285,6 +287,27 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
     const res = await app.request('/auth/login?returnTo=/chat');
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/signin?returnTo=%2Fchat');
+  });
+
+  it.each([
+    ['WorkOS', (workos: IMastraAuthProvider) => workos],
+    ['WorkOS inside CompositeAuth', (workos: IMastraAuthProvider) => new CompositeAuth([workos as never])],
+  ])('with %s, tells a non-member of the pinned organization why they cannot sign in', async (_name, wrap) => {
+    const workos = new MastraAuthWorkos();
+    const app = new Hono();
+    mountFactoryAuth(app, { provider: wrap(workos as unknown as IMastraAuthProvider) });
+    const signInParams = async () => {
+      const res = await app.request('/chat?tab=1', { headers: { Accept: 'text/html' } });
+      return Object.fromEntries(new URL(res.headers.get('location')!, 'http://localhost').searchParams);
+    };
+
+    expect(await signInParams()).toEqual({ returnTo: '/chat?tab=1' });
+    vi.mocked(workos.isOutsidePinnedOrganization).mockReturnValue(true);
+    expect(await signInParams()).toEqual({
+      returnTo: '/chat?tab=1',
+      error: 'access_denied',
+      error_description: "Your account isn't an active member of this Factory's organization.",
+    });
   });
 
   it('gates protected routes through provider.authenticateToken and stashes the tenant', async () => {
