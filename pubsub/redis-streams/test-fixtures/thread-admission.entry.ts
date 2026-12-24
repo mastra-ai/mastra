@@ -51,7 +51,8 @@
  * With WORKFLOWS_IN_MEMORY, only the agents' memory is in Postgres: Mastra gets no `storage`, so each server keeps its
  * own workflows in memory.
  * While `hold-admit` exists, the next turn that asks for the thread on a server with HOLD_ADMIT is reported as admitting
- * {runId} and waits for `release-admit`; `hold-claim` and `hold-close` hold the next claim and the next close of the
+ * {runId} and waits for `release-admit`; while `hold-refusal` exists, the next turn told that another run has the thread
+ * hears it only once `release-refusal` exists (reported as refusal-held {runId}); `hold-claim` and `hold-close` hold the next claim and the next close of the
  * thread's signals on any server, reported as claim-held and close-held. A follow-up refused because its stored message
  * no longer waits is reported as input-gone {runId}. With HOLD_PREPARE, while `hold-prepare` exists, the next
  * turn whose input processor runs, after it got the thread, is reported as preparing and waits for `release-prepare`,
@@ -627,9 +628,10 @@ if (env.NOT_ADMITTED) {
     if (env.HOLD_ADMIT) await heldOnce('admit', 'admitting', args[0]?.fence?.runId);
     const result = await admit(...args);
     if (result?.inputGone) emit('input-gone', { runId: args[0]?.fence?.runId });
-    else if (!result?.acquired)
+    else if (!result?.acquired) {
       emit('admission-refused', { holder: result?.holder ?? null, runId: args[0]?.fence?.runId });
-    else if (args[0]?.predecessor) {
+      await heldOnce('refusal', 'refusal-held', args[0]?.fence?.runId);
+    } else if (args[0]?.predecessor) {
       emit('admitted-past', { holder: args[0].predecessor.fence.runId, runId: args[0]?.fence?.runId });
     }
     return result;
@@ -742,10 +744,11 @@ const commands: Record<string, (cmd: any) => Promise<void>> = {
     process.stdout.write('', () => process.exit(0));
   },
   async queue(cmd) {
-    const queued = agent.queueMessage(cmd.text, {
-      ...target,
-      ...(env.FUNCTION_MEMORY ? { ifIdle: { streamOptions: caller() } } : {}),
-    });
+    const options = { ...target, ...(env.FUNCTION_MEMORY ? { ifIdle: { streamOptions: caller() } } : {}) };
+    // With an id, as a client that may send it again.
+    const queued = cmd.id
+      ? agent.queueSignal({ id: cmd.id, type: 'user', contents: cmd.text }, options)
+      : agent.queueMessage(cmd.text, options);
     emit('queued', { id: queued.signal.id, accepted: decision(await queued.accepted) });
   },
   async cancel(cmd) {
