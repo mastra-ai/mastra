@@ -21,6 +21,7 @@ import {
   hasKnowledgePageFills,
   KNOWLEDGE_PAGE_FILLS_DDL,
   LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE,
+  inspectKnowledgePageFills,
   PAGE_FILLS_UNAVAILABLE,
 } from './page-fills';
 
@@ -228,13 +229,16 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #provisioned: { importerNodeColumns: boolean; pageFills: boolean };
   readonly #inTransaction: boolean;
 
+  readonly #warn?: (message: string) => void;
   constructor(config: {
+    warn?: (message: string) => void;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean; pageFills: boolean };
     /** Whether this client runs inside a transaction, which page fills need. */
     inTransaction?: boolean;
   }) {
+    this.#warn = config.warn;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false, pageFills: false };
@@ -255,10 +259,20 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
 
   async init(): Promise<void> {
     await this.#transaction(async tx => {
-      const existing = await tx.execute(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${T.bindings}'`);
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      // An existing database gets this table only from an explicit upgrade.
-      if (existing.rows.length === 0) for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+      const existing = await tx.execute(
+        `SELECT 1 FROM sqlite_master WHERE name = '${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}' COLLATE NOCASE`,
+      );
+      if (existing.rows.length === 0) {
+        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
+      } else {
+        const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(tx);
+        const missing = [...missingColumns, ...missingIndexes];
+        if (missing.length)
+          this.#warn?.(
+            `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} lacks ${missing.join(', ')}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
+          );
+      }
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
       for (const column of OPTIONAL_NODE_COLUMNS) {
@@ -277,7 +291,10 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`,
       args: [T.refusals, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE],
     });
-    return found.rows.map(row => String(row.name));
+    const names = found.rows.map(row => String(row.name));
+    return (await hasKnowledgePageFills(read))
+      ? names
+      : names.filter(name => name !== LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE);
   }
 
   async dangerouslyClearAll(): Promise<void> {

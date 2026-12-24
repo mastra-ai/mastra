@@ -5,8 +5,6 @@ type Queryable = Pick<TxClient, 'one' | 'any'>;
 
 /**
  * Pages an importer saved before their text: one row per page, from the save until its text arrives.
- * Separate from the other importer tables because an existing database gets it only through
- * `KnowledgePG.migrateKnowledgePageFills()`, never because a store opened.
  */
 export const PG_KNOWLEDGE_PAGE_FILLS_TABLE = 'mastra_knowledge_importer_page_fills';
 const TABLE = PG_KNOWLEDGE_PAGE_FILLS_TABLE;
@@ -39,40 +37,37 @@ export function pgKnowledgePageFillsDDL(schemaName?: string): string[] {
 
 export interface PageFillsLayout {
   exists: boolean;
+  canCreate: boolean;
+  allowed: boolean;
   missingColumns: string[];
   missingIndexes: string[];
 }
 
+/** Check layout and privileges together, without querying or locking the table's rows. */
 export async function inspectPgKnowledgePageFills(db: Queryable, schemaName?: string): Promise<PageFillsLayout> {
-  const table = pgKnowledgePageFillsTable(schemaName);
-  const columns = await db.any(
-    `SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped`,
-    [table],
-  );
-  const indexes = await db.any(
-    `SELECT c.relname, i.indisunique FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass($1) AND i.indisvalid`,
-    [table],
+  const row = await db.one(
+    `SELECT t IS NOT NULL AS present, has_schema_privilege(COALESCE($2, current_schema()), 'CREATE') AS create_allowed,
+       (SELECT bool_and(has_table_privilege(t::oid, privilege)) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS privilege) AS allowed,
+       ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid=t AND attnum>0 AND NOT attisdropped AND atttypid='text'::regtype AND attnotnull) AS columns,
+       ARRAY(SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid=t AND i.indisvalid AND i.indisunique) AS unique_indexes,
+       ARRAY(SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid=t AND i.indisvalid AND NOT i.indisunique) AS indexes
+     FROM (SELECT to_regclass($1) AS t) AS relation`,
+    [pgKnowledgePageFillsTable(schemaName), schemaName ?? null],
   );
   return {
-    exists: columns.length > 0,
-    missingColumns: COLUMNS.filter(column => !columns.some(row => row.attname === column)),
+    exists: row.present,
+    canCreate: row.create_allowed,
+    allowed: row.allowed === true,
+    missingColumns: COLUMNS.filter(column => !row.columns.includes(column)),
     missingIndexes: Object.entries(INDEXES)
-      .filter(([name, unique]) => !indexes.some(row => row.relname === name && row.indisunique === unique))
+      .filter(([name, unique]) => !(unique ? row.unique_indexes : row.indexes).includes(name))
       .map(([name]) => name),
   };
 }
 
-/**
- * Whether the table is there with every column and the connected role can use it: exported SQL run by
- * another role grants it nothing.
- */
 export async function canUsePgKnowledgePageFills(db: Queryable, schemaName?: string): Promise<boolean> {
-  const row = await db.one(
-    `SELECT (SELECT bool_and(has_table_privilege(to_regclass($1)::oid, privilege)) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS privilege)
-       AND (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = ANY ($2::text[]) AND NOT attisdropped) = cardinality($2::text[]) AS usable`,
-    [pgKnowledgePageFillsTable(schemaName), COLUMNS],
-  );
-  return row.usable === true;
+  const layout = await inspectPgKnowledgePageFills(db, schemaName);
+  return layout.allowed && !layout.missingColumns.length && !layout.missingIndexes.length;
 }
 
 /** Fingerprint of a page's stored text; no text and empty text are the same. */

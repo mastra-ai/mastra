@@ -50,8 +50,9 @@ async function open(database = url) {
 
 /** A database from before the table: everything else is in place. */
 async function openExisting(database = url) {
-  await open(database);
+  const knowledge = await open(database);
   await sql(database, `DROP TABLE IF EXISTS "${TABLE}"`);
+  return knowledge;
 }
 
 const layout = (database = url) =>
@@ -85,52 +86,33 @@ it('gives a new database the table with its importer tables', async () => {
   expect((await layout()).map(row => row.name)).toContain(TABLE);
 });
 
-it('leaves the schema of an existing database unchanged when a store opens', async () => {
-  await openExisting();
-  const before = await layout();
-  await open();
-  await open();
-  expect(await layout()).toEqual(before);
-  expect(before.map(row => row.name)).not.toContain(TABLE);
-});
-
-it('names the store and the exact upgrade call when the table is missing', async () => {
-  await openExisting();
-  const error = await (await open()).verifyPageFills().catch((e: Error) => e);
-  expect(error).toBeInstanceOf(Error);
-  const { message } = error as Error;
-  expect(message).toContain(`KnowledgeLibSQL (${url})`);
-  expect(message).toContain(`await KnowledgeLibSQL.migrateKnowledgePageFills({ url: "${url}" })`);
-  expect(message).toContain('KnowledgeLibSQL.getPageFillsExportDDL()');
-});
-
 it('names a remote database without its credentials', async () => {
   await openExisting();
   const client = createClient({ url });
   const remote = new KnowledgeLibSQL({ client, databaseUrl: 'libsql://user:hunter2@db.example.com?authToken=hunter2' });
   const { message } = (await remote.verifyPageFills().catch((e: Error) => e)) as Error;
   client.close();
-  expect(message).toContain('migrateKnowledgePageFills({ url: "libsql://db.example.com", authToken })');
+  expect(message).toContain('libsql://db.example.com');
   expect(message).not.toContain('hunter2');
 });
 
-it('upgrades an existing database to the layout of a new one, and keeps its rows when run again', async () => {
+it('opens an existing database and brings it to the layout of a new one, and keeps its rows when run again', async () => {
   const fresh = newUrl();
   await open(fresh);
   await openExisting();
 
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
+  await open();
   const upgraded = await layout();
   expect(upgraded).toEqual(await layout(fresh));
 
   await sql(url, waiting);
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
+  await open();
   expect(await layout()).toEqual(upgraded);
   expect(await sql(url, `SELECT pageId FROM "${TABLE}"`)).toEqual([{ pageId: 'p' }]);
   await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
 });
 
-it('upgrades from two processes at once', async () => {
+it('opens from two processes at once', async () => {
   await openExisting();
   const workers = Array.from({ length: 2 }, () =>
     fork(new URL('./page-fills-upgrade.fixture.mts', import.meta.url), [url], { execArgv: ['--import', 'tsx'] }),
@@ -144,14 +126,11 @@ it('upgrades from two processes at once', async () => {
   await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported until the upgrade runs again', async index => {
+it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
   const knowledge = await open();
   await sql(url, `DROP INDEX "${index}"`);
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('migrateKnowledgePageFills');
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -167,12 +146,18 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await expect(add('second', 'waiting')).rejects.toThrow('UNIQUE');
 });
 
-it('refuses a table with other columns, and changes nothing in it', async () => {
+it('opens a database with other columns, and changes nothing in it', async () => {
   const knowledge = await open();
   await sql(url, `ALTER TABLE "${TABLE}" DROP COLUMN bodyHash`);
   const before = await layout();
   await expect(knowledge.verifyPageFills()).rejects.toThrow('bodyHash');
-  await expect(KnowledgeLibSQL.migrateKnowledgePageFills({ url })).rejects.toThrow('bodyHash');
+  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
+  try {
+    await knowledge.importers!.init();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('bodyHash'));
+  } finally {
+    warn.mockRestore();
+  }
   expect(await layout()).toEqual(before);
 });
 
@@ -181,25 +166,14 @@ it.each([
   ['the unique rule', INDEXES[0]!, (ddl: string) => ddl.replace('CREATE UNIQUE INDEX', 'CREATE INDEX')],
 ])('refuses a table without %s, and changes nothing in it', async (_, missing, change) => {
   await openExisting();
-  // Without the last index, so the upgrade still has something to add.
+  // Leave the last index out to detect an attempted repair.
   const changed = KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2).map(change);
   expect(changed).not.toEqual(KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2));
   await sql(url, ...changed);
   const before = await layout();
   await expect((await open()).verifyPageFills()).rejects.toThrow(missing);
-  await expect(KnowledgeLibSQL.migrateKnowledgePageFills({ url })).rejects.toThrow(missing);
   expect(await layout()).toEqual(before);
 });
-
-it.each(['libsql://user:hunter2@db.example.com', 'libsql//db.example.com?authToken=hunter2'])(
-  'refuses a URL it cannot use without repeating its login: %s',
-  async badUrl => {
-    const error = await KnowledgeLibSQL.migrateKnowledgePageFills({ url: badUrl }).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(String(error)).toContain('LibSQL database URL');
-    for (let e = error; e instanceof Error; e = e.cause) expect(`${e.message} ${e.stack}`).not.toContain('hunter2');
-  },
-);
 
 it('works from the exported SQL alone, for an app that cannot change tables', async () => {
   await openExisting();
@@ -210,31 +184,31 @@ it('works from the exported SQL alone, for an app that cannot change tables', as
   expect(await layout()).toEqual(exported);
 });
 
-it('keeps the table out of the importer SQL people already run', () => {
-  expect(KnowledgeLibSQL.getImportersExportDDL().join('\n')).not.toContain(TABLE);
+it('includes the table in the exported importer SQL', () => {
+  expect(KnowledgeLibSQL.getImportersExportDDL().join('\n')).toContain(TABLE);
 });
 
-it('runs existing importers the same before and after the upgrade', async () => {
-  const never = newUrl();
-  await openExisting(never);
+it('runs existing importers the same after a reopen', async () => {
+  const control = newUrl();
+  await openExisting(control);
   await openExisting();
   const first = [
     { sourceId: 'a', body: 'one' },
     { sourceId: 'b', body: 'two' },
   ];
-  expect(await runImport(url, first)).toEqual(await runImport(never, first));
+  expect(await runImport(url, first)).toEqual(await runImport(control, first));
 
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
+  await open();
   const second = [
     { sourceId: 'a', body: 'changed' },
     { sourceId: 'c', body: 'three' },
   ];
   const upgraded = await runImport(url, second);
-  expect(upgraded).toEqual(await runImport(never, second));
+  expect(upgraded).toEqual(await runImport(control, second));
   expect(upgraded).toMatchObject({ outcome: 'succeeded', counts: { created: 1, updated: 1 } });
 });
 
-it('offers tree-first imports only once the database is upgraded', async () => {
+it('offers tree-first imports only when page fill storage is available', async () => {
   await openExisting();
   const offered: boolean[] = [];
   class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
@@ -246,7 +220,7 @@ it('offers tree-first imports only once the database is upgraded', async () => {
   const start = () => {
     const knowledge = new Knowledge({
       scopes: { 'docs:$orgId': {} },
-      storage: new LibSQLStore({ id: 'page-fills-tree', url }),
+      storage: new LibSQLStore({ id: 'page-fills-tree', disableInit: true, url }),
       importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
     });
     return { knowledge, host: createKnowledgeImporterHost(knowledge, { bindings: [binding] }) };
@@ -266,7 +240,7 @@ it('offers tree-first imports only once the database is upgraded', async () => {
   await expect(send([{ op: 'declare', item }])).resolves.toMatchObject({ created: 1 });
   await host.finishRun({ runId, generation, outcome: 'succeeded', backlog: false, lastSeq: 1 });
 
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
+  await open();
   await knowledge.importers!.run('b1');
   expect(offered).toEqual([false, true]);
 });
@@ -312,11 +286,10 @@ async function waitingPage(knowledge: KnowledgeLibSQL) {
 }
 
 it('keeps text saved by a version that does not know the table, even after a move', async () => {
-  await openExisting();
-  const knowledge = await open();
+  const knowledge = await openExisting();
   const { wait, fill } = await waitingPage(knowledge);
   await expect(wait('one')).rejects.toThrow('verifyPageFills()');
-  await KnowledgeLibSQL.migrateKnowledgePageFills({ url });
+  await open();
   // The store opened before the upgrade sees the table without reopening.
   const page = await wait('one');
   // That version writes the page and leaves the waiting row as it is.
@@ -352,8 +325,7 @@ it('lets a source item wait again after a version that does not know the table d
 });
 
 it('saves and deletes pages as before on a database without the table', async () => {
-  await openExisting();
-  const knowledge = await open();
+  const knowledge = await openExisting();
   const who = { author: 'ada' };
   const { scope } = await knowledge.materializeScope({
     address: 'docs:acme',

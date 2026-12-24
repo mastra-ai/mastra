@@ -196,7 +196,7 @@ import { KnowledgeImporter } from '@mastra/core/knowledge'
 export class Wiki extends KnowledgeImporter({ id: 'wiki', label: 'Wiki' }) {
   async import(ctx) {
     const { bodies } = ctx.items
-    if (!bodies) throw new Error('This database needs the page fills upgrade.')
+    if (!bodies) throw new Error('This host does not support page fills.')
 
     if ((await ctx.state.get('tree')) !== 'done') {
       for await (const page of listPages(ctx)) {
@@ -224,7 +224,7 @@ Text that someone saves before the fill arrives stays, even when they saved it e
 
 `bodies.declare()` is refused with the reason `occupied` when someone else's page is already at the item's place. Declaring a page again never clears its text or makes it wait again.
 
-`ctx.items.bodies` is `undefined` when the storage doesn't support it. PostgreSQL, LibSQL and in-memory storage do. A PostgreSQL or LibSQL database created with an earlier version [needs an upgrade first](#upgrade-an-existing-database).
+`ctx.items.bodies` is `undefined` when the storage doesn't support it. PostgreSQL, LibSQL and in-memory storage do. See [page fill storage](#page-fill-storage) for setup and permissions.
 
 ## Read back what you imported
 
@@ -349,27 +349,15 @@ When someone merges an imported page into another page, the importer leaves it a
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 
-## Upgrade an existing database
+## Page fill storage
 
 [Saving the page tree before its text](#save-the-page-tree-before-its-text) needs the `mastra_knowledge_importer_page_fills` table, which keeps the list of pages that still wait.
 
-PostgreSQL and LibSQL databases created with the current adapter version already have the table. Opening a store never adds it to an existing database. Without it, `ctx.items.bodies` is `undefined`, and other importers and everything else in Knowledge keep working.
+PostgreSQL and LibSQL create the empty table and its indexes during Knowledge setup. This applies to new and existing databases. Setup doesn't change an existing table or add indexes to it.
 
-Run the upgrade once for each existing database, or once for each PostgreSQL schema:
+Setup warns if the table has a different layout. On an existing PostgreSQL database, setup also warns if the app can't create the table. Existing importers still work. For LibSQL apps without permission to create tables, apply the exported SQL and set `disableInit: true`. Call `verifyPageFills()` on the Knowledge store to check the layout.
 
-```ts
-import { KnowledgePG } from '@mastra/pg'
-import { KnowledgeLibSQL } from '@mastra/libsql'
-
-await KnowledgePG.migrateKnowledgePageFills({ connectionString, schemaName })
-await KnowledgeLibSQL.migrateKnowledgePageFills({ url, authToken })
-```
-
-The upgrade adds one empty table with its indexes and doesn't change your pages. You can run it more than once, from several processes, and while your app is running. For a LibSQL embedded replica, pass the URL of the primary database.
-
-If your app can't change tables, run the SQL from `KnowledgePG.getPageFillsExportDDL(schemaName)` or `KnowledgeLibSQL.getPageFillsExportDDL()` with a role that can. On PostgreSQL, then grant your app's role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table. `getImportersExportDDL()` doesn't include this table.
-
-To check a database, call `verifyPageFills()` on its Knowledge store. It throws an error that names the store and the upgrade to run when the table is missing or incomplete.
+If you manage tables separately, `getImportersExportDDL()` includes this table. For the table alone, use `KnowledgePG.getPageFillsExportDDL(schemaName)` or `KnowledgeLibSQL.getPageFillsExportDDL()`. On PostgreSQL, grant your app's role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table.
 
 ## Next steps
 
