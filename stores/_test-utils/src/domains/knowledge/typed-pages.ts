@@ -1,5 +1,10 @@
-import type { KnowledgeStorage } from '@mastra/core/storage';
-import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
+import {
+  KnowledgeConflictError,
+  KnowledgeUnsupportedCapabilityError,
+  MastraCompositeStore,
+} from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
 export function createKnowledgeTypedPageTests(
@@ -25,6 +30,73 @@ export function createKnowledgeTypedPageTests(
       expect(await read(ordinary.id)).toEqual(ordinary);
       return { store, ordinary, read, parentId: scope.id };
     }
+    it('writes page records in a batch, and refuses a batched update that would drop one', async () => {
+      const { store, ordinary, read, parentId } = await setup();
+      if (!store.applyPageWrites) return;
+      expect(store.getCapabilities().supportsBatchedPageRecords).toBe(true);
+      const record = { type: 'issue', properties: { status: 'open', 'a.b': null } };
+      const typed = await store.createPage({ parentId, name: 'Typed', provenance, record });
+      const create = (id: string, position: string) => ({
+        op: 'create' as const,
+        id,
+        scopeId: parentId,
+        parentId,
+        name: id,
+        position,
+        depth: 1,
+        provenance,
+      });
+      await store.applyPageWrites({
+        writes: [
+          { ...create('batch-typed', 'x1'), record },
+          create('batch-plain', 'x2'),
+          {
+            op: 'update',
+            id: typed.id,
+            scopeId: parentId,
+            expectedVersion: 1,
+            body: 'edited',
+            provenance,
+            record: { ...record, properties: { status: 'closed' } },
+          },
+          { op: 'update', id: ordinary.id, scopeId: parentId, expectedVersion: 1, body: 'edited', provenance },
+        ],
+      });
+      expect(await read('batch-typed')).toMatchObject({ ...record, version: 1 });
+      const plain = await read('batch-plain');
+      expect(plain).toMatchObject({ name: 'batch-plain' });
+      expect(plain).not.toHaveProperty('properties');
+      expect(await read(typed.id)).toMatchObject({ type: 'issue', properties: { status: 'closed' }, version: 2 });
+      expect(await read(ordinary.id)).toMatchObject({ body: 'edited' });
+      await store.applyPageWrites({
+        writes: [
+          {
+            op: 'move',
+            id: 'batch-typed',
+            fromScopeId: parentId,
+            scopeId: parentId,
+            parentId: ordinary.id,
+            expectedVersion: 1,
+            depth: 2,
+            position: 'a0',
+            provenance,
+            record,
+          },
+        ],
+      });
+      expect(await read('batch-typed')).toMatchObject({ ...record, parentId: ordinary.id, version: 2 });
+      // An older Core sends no records: a strict collection stays closed to its batches.
+      const queue = await store.createPage({
+        parentId,
+        name: 'Queue',
+        provenance,
+        record: { requireStrictPages: true },
+      });
+      await expect(
+        store.applyPageWrites({ writes: [{ ...create('stray', 'a0'), parentId: queue.id, depth: 2 }] }),
+      ).rejects.toThrow();
+      expect(await read('stray')).toBeNull();
+    });
     it('filters readable pages and their notes by exact properties before ranking and pagination', async () => {
       const { store, parentId } = await setup();
       const properties = { status: 'open', threadId: 't1', 'a.b': false, due: null };
@@ -90,6 +162,40 @@ export function createKnowledgeTypedPageTests(
         properties: { title: 'New' },
       });
       expect(await read(ordinary.id)).not.toHaveProperty('properties');
+    });
+    it('edits and moves a page saved before an optional property was added, without rebinding it', async () => {
+      const { store } = await setup();
+      const define = (properties: Record<string, { type: 'number' | 'string' }>): KnowledgePropertySchema => ({
+        strict: true,
+        revision: 'v1',
+        types: { book: { propertiesSchema: { type: 'object', properties, required: ['price'] } } },
+      });
+      const facts = { schema: 'books', type: 'book', properties: { price: 1 } };
+      const before = define({ price: { type: 'number' } });
+      const after = define({ price: { type: 'number' }, note: { type: 'string' } });
+      const storage = new MastraCompositeStore({ id: 'typed-pages', domains: { knowledge: store } });
+      const at = (path: string) => ({ scope: 'org:acme', path, name: path });
+      const open = (books: KnowledgePropertySchema) =>
+        new Knowledge({
+          storage,
+          scopes: { ...knowledgeMemoryScopes(), 'docs:$id': {} },
+          propertySchemas: { books },
+        });
+      const { page } = await open(before).upsertPage({ ...at('story'), ...facts });
+      const knowledge = open(after);
+      const { page: edited } = await knowledge.upsertPage({
+        ...at('story'),
+        properties: { price: 2, note: 'signed' },
+        expected: { id: page.id, version: page.version },
+      });
+      await knowledge.upsertPage({ ...at('reviewed'), requireStrictPages: true });
+      const moved = await knowledge.movePage({ scope: 'org:acme', path: 'story', parent: 'reviewed' });
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+        parentId: moved.parentId,
+        version: edited.version + 1,
+        properties: { price: 2, note: 'signed' },
+        schemaBinding: page.schemaBinding,
+      });
     });
     it('accepts only one competing replacement at a shared version', async () => {
       const { store, parentId, read } = await setup();

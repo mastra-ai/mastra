@@ -65,6 +65,26 @@ describe('SessionModel.syncFromPersisted', () => {
     expect(replica.model.get()).toBe('anthropic/claude-opus-4-6');
   });
 
+  it.each(['getSession', 'createSession'] as const)(
+    'returns a cached session from %s with the model another replica selected',
+    async method => {
+      const { controller, session } = await buildController(storage);
+      const thread = await session.thread.create();
+      const { session: replica } = await buildController(storage, 'replica-session');
+      await replica.thread.switch({ threadId: thread.id });
+      await replica.model.switch('anthropic/claude-opus-4-6');
+      expect(session.model.get()).not.toBe('anthropic/claude-opus-4-6');
+
+      const cached =
+        method === 'getSession'
+          ? await controller.getSession('test-session')
+          : await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+
+      expect(cached).toBe(session);
+      expect(session.model.get()).toBe('anthropic/claude-opus-4-6');
+    },
+  );
+
   it('migrates a legacy current-mode model over the create-time seed', async () => {
     const { session } = await buildController(storage);
     const thread = await session.thread.create();

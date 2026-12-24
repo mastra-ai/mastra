@@ -874,12 +874,20 @@ export async function runStreamingDriver({
       // instead; nullish / blank / `stream` results fall back to the built-in
       // card so the approval always stays actionable (mirrors the static
       // driver's `renderToolEvent`).
-      let approvalMessage: PostableMessage = formatToolApproval(enr.displayName, enr.argsSummary, enr.toolCallId, true);
+      const { delegatedToolCallId } = chunk.payload;
+      let approvalMessage: PostableMessage = formatToolApproval(
+        enr.displayName,
+        enr.argsSummary,
+        enr.toolCallId,
+        true,
+        delegatedToolCallId,
+      );
       let privateTo: string | undefined;
       if (toolDisplayFn) {
         const approvalEvent: ToolDisplayEvent = {
           kind: 'approval',
           toolCallId: enr.toolCallId,
+          delegatedToolCallId,
           toolName: enr.toolName,
           displayName: enr.displayName,
           argsSummary: enr.argsSummary,
@@ -930,6 +938,7 @@ export async function runStreamingDriver({
         argsSummary: enr.argsSummary,
         startedAt: Date.now(),
         runId: (chunk as { runId?: string }).runId,
+        delegatedToolCallId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
         private: !!messageId && privateIds.has(messageId),

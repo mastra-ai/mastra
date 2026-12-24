@@ -42,7 +42,7 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.3": [
+    "zai-org/GLM-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -51,7 +51,7 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.4": [
+    "zai-org/GLM-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
