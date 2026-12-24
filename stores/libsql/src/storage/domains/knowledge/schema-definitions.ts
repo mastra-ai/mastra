@@ -39,8 +39,4 @@ export class LibSQLKnowledgeSchemaDefinitions {
     });
     return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
   }
-
-  async clear(): Promise<void> {
-    await this.db.execute({ sql: `DELETE FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS}`, args: [] });
-  }
 }
