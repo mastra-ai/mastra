@@ -73,6 +73,22 @@ export function createKnowledgeTypedPageTests(
       expect(await store.listPagesBySchema!({ schema: 'missing', limit: 3 })).toEqual([]);
     });
 
+    it.each([
+      ['a NUL character', '\u0000'],
+      ['half of a surrogate pair', '\ud800'],
+    ])('lists the pages of a schema when a page holds %s', async (_, text) => {
+      const { store, parentId } = await setup();
+      const create = (name: string, record: ReturnType<typeof bound>) =>
+        store.createPage({ parentId, name, provenance, record });
+      const ticket = await create('Ticket', bound('tickets', 'r1', { note: text }));
+      // These name the schema in a value, so a batch can hold rows that turn out not to match.
+      for (let i = 0; i < 3; i++) await create(`Other ${i}`, bound('other', 'r1', { note: text, about: 'tickets' }));
+      const plain = await create('Second ticket', bound('tickets', 'r1'));
+      const listed = await store.listPagesBySchema!({ schema: 'tickets', limit: 2 });
+      expect(new Set(listed.map(page => page.id))).toEqual(new Set([ticket.id, plain.id]));
+      expect(listed.find(page => page.id === ticket.id)!.properties).toEqual({ note: text });
+    });
+
     it('replaces the record of one page, and changes nothing else when quiet', async () => {
       const { store, read, parentId } = await setup();
       const page = await store.createPage({
@@ -103,6 +119,16 @@ export function createKnowledgeTypedPageTests(
       expect(converted).toMatchObject({ ...bound('tickets', 'r3', { count: 100 }), body: 'text', version: 3 });
       expect(converted.updatedBy).toMatchObject(mover);
       expect(await updates(store, page.id)).toHaveLength(1);
+    });
+
+    it('drops the properties a replacing record leaves out', async () => {
+      const { store, read, parentId } = await setup();
+      const page = await store.createPage({ parentId, name: 'Ticket', provenance, record: bound('tickets', 'r1') });
+      const { properties: _, ...record } = bound('tickets', 'r2');
+      await store.replacePageRecord!({ id: page.id, expectedVersion: 1, record, provenance });
+      const replaced = await read(page.id);
+      expect(replaced!.schemaBinding).toEqual(record.schemaBinding);
+      expect(replaced!.properties).toBeUndefined();
     });
 
     it('refuses to replace a record from an old version, or with another schema, type or none', async () => {

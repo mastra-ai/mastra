@@ -1618,12 +1618,24 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async listPagesBySchema(input: { schema: string; after?: string; limit: number }): Promise<KnowledgePage[]> {
-    const rows = await this.#rows(
-      this.#client,
-      `SELECT * FROM ${this.#pages} WHERE "id" > $1 AND "deletedAt" IS NULL AND ("pageRecord"::jsonb)->>'schema' = $2 ORDER BY "id" LIMIT $3`,
-      [input.after ?? '', input.schema, input.limit],
-    );
-    return rows.map(toPage);
+    const pages: KnowledgePage[] = [];
+    // The record is JSON text, and the database's JSON parser refuses some strings it can hold. So a
+    // text match narrows the read, and the parsed record decides.
+    const named = JSON.stringify(input.schema);
+    for (let after = input.after ?? ''; ;) {
+      const rows = await this.#rows(
+        this.#client,
+        `SELECT * FROM ${this.#pages} WHERE "id" > $1 AND "deletedAt" IS NULL AND strpos("pageRecord", $2) > 0 ORDER BY "id" LIMIT $3`,
+        [after, named, input.limit],
+      );
+      for (const row of rows) {
+        const page = toPage(row);
+        if (page.schema === input.schema) pages.push(page);
+        if (pages.length === input.limit) return pages;
+        after = page.id;
+      }
+      if (!rows.length || rows.length < input.limit) return pages;
+    }
   }
 
   replacePageRecord({ quiet, ...input }: ReplaceKnowledgePageRecordInput): Promise<KnowledgePage> {

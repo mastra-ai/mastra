@@ -963,6 +963,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const parent = page.parentId ? this.#livePage(page.parentId) : undefined;
     if (replace) checkPageRecordReplacement(input.record!, parent, page);
     else checkPageRecordPlacement(input.record, parent, page);
+    if (replace) {
+      delete page.properties;
+      delete page.requireStrictPages;
+    }
     if (input.record) Object.assign(page, clone(input.record));
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
