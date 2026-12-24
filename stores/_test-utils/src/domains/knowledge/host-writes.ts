@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 const faq = { scope: 'org:acme', path: 'guides/faq', name: 'FAQ' };
 const conflict = { name: 'KnowledgeConflictError' };
+type Tools = Record<string, { execute?: (input: never, context: never) => unknown }>;
 
 /**
  * `Knowledge.upsertPage` with `expected` against a real adapter: it updates only the page the host
@@ -21,7 +22,7 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await store.init();
       await store.dangerouslyClearAll();
       const storage = new MastraCompositeStore({ id: 'host-writes', domains: { knowledge: store } });
-      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
     });
 
     /**
@@ -117,6 +118,14 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
         );
         const merge = { sourceId: other.id, sourceVersion: other.version, targetId: page.id, provenance: odd };
         await expect(store.mergePages(merge)).rejects.toMatchObject(refused('provenance'));
+        const restamp = { id: note.id, expectedVersion: note.version, stampScopeIds: [page.scopeId], provenance: odd };
+        await expect(store.restampNote(restamp)).rejects.toMatchObject(refused('provenance'));
+        if (store.restoreDeletedPage) {
+          const deleted = (await knowledge.upsertPage({ ...faq, path: 'guides/deleted' })).page;
+          const { version } = await store.deletePage({ id: deleted.id, expectedVersion: 1, deletedBy: 'ana' });
+          const restore = { id: deleted.id, expectedVersion: version, provenance: odd, validate: async () => {} };
+          await expect(store.restoreDeletedPage(restore)).rejects.toMatchObject(refused('provenance'));
+        }
 
         for (const id of [page.id, other.id]) {
           const live = await store.getPage({ id, read: 'all' });
@@ -124,6 +133,19 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
           expect(live?.deletedAt).toBeFalsy();
         }
         expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toMatchObject([{ id: note.id }]);
+      });
+
+      // A run creates a thread's scope only when it first writes there.
+      it.each([
+        ['name', 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: text }],
+        ['body', 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Leaf', body: text }],
+        ['text', 'knowledge_note', { op: 'add', page: 'org:acme#guides/faq', scope: ['thread:t-1'], text }],
+      ])('refuses it in the %s of a %s call before creating a scope: %j', async (field, tool, input) => {
+        await knowledge.upsertPage(faq);
+        const tools = knowledge.createTools({ principals: ['org:acme', 'thread:t-1'] }) as Tools;
+        const call = async () => tools[tool]!.execute!(input as never, {} as never);
+        await expect(call()).rejects.toMatchObject(refused(field));
+        expect(await store.getScopesByAddress(['thread:t-1'])).toEqual([]);
       });
 
       it('refuses it in a page id, a position, a link and a pin', async () => {
@@ -479,7 +501,7 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await store.init();
       await store.dangerouslyClearAll();
       const storage = new MastraCompositeStore({ id: 'host-tree-deletes', domains: { knowledge: store } });
-      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
     });
 
     /** Root, two children and one grandchild under `org:acme#wiki`, plus a page linking to the grandchild. */
