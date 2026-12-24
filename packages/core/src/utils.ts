@@ -502,13 +502,14 @@ export function refreshStepToolsForCaller<T extends Record<string, unknown>>(
   callerTools: Record<string, unknown>,
   requestContext: RequestContext,
 ): T {
-  const next: Record<string, unknown> = {};
+  // No prototype: a dropped tool named `toString` must not resolve to an inherited member.
+  const next: Record<string, unknown> = Object.create(null);
   for (const [name, tool] of Object.entries(stepTools)) {
     const rebind = (tool as { [rebindToRequestContext]?: (rc: RequestContext) => unknown } | undefined)?.[
       rebindToRequestContext
     ];
     if (rebind) next[name] = rebind(requestContext);
-    else if (name in callerTools) next[name] = callerTools[name];
+    else if (Object.hasOwn(callerTools, name)) next[name] = callerTools[name];
   }
   return next as T;
 }
