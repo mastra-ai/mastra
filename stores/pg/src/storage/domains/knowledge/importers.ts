@@ -21,6 +21,7 @@ import type { DbClient, TxClient } from '../../client';
 import {
   bodyHash,
   canUsePgKnowledgePageFills,
+  inspectPgKnowledgePageFills,
   PAGE_FILLS_UNAVAILABLE,
   pgKnowledgePageFillsDDL,
   pgKnowledgePageFillsTable,
@@ -237,7 +238,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #pages: string;
   readonly #fills: { usable: boolean; committed?: { usable: boolean } } = { usable: false };
 
+  readonly #warn?: (message: string) => void;
   constructor(config: {
+    warn?: (message: string) => void;
     client: DbClient;
     schemaName?: string;
     setupLockTimeoutMs?: number;
@@ -246,6 +249,7 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }) {
     this.#updatePage = config.updatePage;
     this.#pages = `${config.schemaName ? `"${config.schemaName}".` : ''}"mastra_knowledge_pages"`;
+    this.#warn = config.warn;
     this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
@@ -257,20 +261,29 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importers-schema:${this.#schemaName ?? ''}`,
       ]);
-      const existing = await tx.one('SELECT to_regclass($1) AS t', [this.#t.bindings]);
+      const layout = await inspectPgKnowledgePageFills(tx, this.#schemaName);
       const statements = pgKnowledgeImportersDDL(this.#schemaName);
+      // Only build indexes on the new, empty table, never on an existing relation.
+      if (!layout.exists && layout.canCreate) statements.push(...pgKnowledgePageFillsDDL(this.#schemaName));
+      else if (!layout.allowed || layout.missingColumns.length || layout.missingIndexes.length) {
+        const reason = !layout.exists
+          ? 'the role lacks CREATE'
+          : !layout.allowed
+            ? 'the role lacks row access. Grant the app SELECT, INSERT, UPDATE and DELETE'
+            : `missing or incompatible: ${[...layout.missingColumns, ...layout.missingIndexes].join(', ')}`;
+        this.#warn?.(
+          `Page fills disabled for ${pgKnowledgePageFillsTable(this.#schemaName)}: ${reason}. Check KnowledgePG.getPageFillsExportDDL().`,
+        );
+      }
       for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
-      // An existing database gets this table only from an explicit upgrade.
-      if (!existing.t) for (const statement of pgKnowledgePageFillsDDL(this.#schemaName)) await ddl(statement);
     });
   }
 
   /** Empties the page fills table, which an older database can lack. */
   async #clearPageFills(db: Queryable): Promise<void> {
     const table = pgKnowledgePageFillsTable(this.#schemaName);
-    const found = await db.one('SELECT to_regclass($1) AS t', [table]);
     // DELETE, not TRUNCATE: another role can own this table, and the app is granted only row access.
-    if (found.t) await db.query(`DELETE FROM ${table}`);
+    if (await canUsePgKnowledgePageFills(db, this.#schemaName)) await db.query(`DELETE FROM ${table}`);
   }
 
   /** A transaction view reads what its store knows, but a table it finds can still roll back. */

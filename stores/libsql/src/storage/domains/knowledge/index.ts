@@ -75,16 +75,6 @@ function withoutCredentials(url: string): string {
   return url.startsWith('file:') || url === ':memory:' ? url : url.replace(/[?#].*$/, '').replace(/\/\/[^/]*@/, '//');
 }
 
-/** The LibSQL client repeats a URL it can't use in its errors, with any login in it. */
-function assertUrlWithoutLogin(url: string): void {
-  if (url.startsWith('file:') || url === ':memory:') return;
-  if (!URL.canParse(url)) throw new Error("The LibSQL database URL isn't valid.");
-  const { username, password } = new URL(url);
-  if (username || password) {
-    throw new Error("A LibSQL database URL can't contain a user or password. Pass the token as authToken.");
-  }
-}
-
 const unidentifiedClientIsolationKey = {};
 
 export function getLibSQLKnowledgeIsolationKey(
@@ -142,58 +132,23 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
-    return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
+    return [...KNOWLEDGE_IMPORTER_DDL, ...KNOWLEDGE_PAGE_FILLS_DDL].map(statement => `${statement};`);
   }
 
-  /**
-   * The SQL that `migrateKnowledgePageFills()` runs, for upgrading a database whose app can't change
-   * tables. Safe to run more than once.
-   */
+  /** Standalone SQL for installations where the app cannot create tables. */
   static getPageFillsExportDDL(): string[] {
     return KNOWLEDGE_PAGE_FILLS_DDL.map(statement => `${statement};`);
   }
 
-  /**
-   * Adds the table that lets importers save pages before their text to an existing database. New
-   * databases already have it, and opening a store never adds it. Safe to run more than once. For an
-   * embedded replica, pass the primary database's `url`.
-   */
-  static async migrateKnowledgePageFills(config: LibSQLDomainConfig): Promise<void> {
-    if ('url' in config) assertUrlWithoutLogin(config.url);
-    const store = new KnowledgeLibSQL(config);
-    try {
-      await store.#transaction(async tx => {
-        const refuse = (missing: string[]) => {
-          throw new Error(
-            `"${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" exists with a different layout (missing ${missing.join(', ')}), so the upgrade changed nothing. Compare it with KnowledgeLibSQL.getPageFillsExportDDL().`,
-          );
-        };
-        const before = await inspectKnowledgePageFills(tx);
-        const missing = [...before.missingColumns, ...before.missingIndexes];
-        if (missing.length === 0) return;
-        if (before.exists && before.missingColumns.length > 0) refuse(missing);
-        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
-        const after = await inspectKnowledgePageFills(tx);
-        if (after.missingIndexes.length > 0) refuse(after.missingIndexes);
-      });
-    } finally {
-      if (!('client' in config)) await store.#client.close();
-    }
-  }
-
-  /** Throws, naming the upgrade to run, unless importers can save pages before their text here. */
+  /** Throws if this database cannot save pages before their text. */
   async verifyPageFills(): Promise<void> {
     const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(this.#inTransaction ?? this.#client);
     const missing = [...missingColumns, ...missingIndexes];
     if (missing.length === 0) return;
     const url = this.#databaseUrl && withoutCredentials(this.#databaseUrl);
-    const target = url
-      ? `{ url: ${JSON.stringify(url)}${url.startsWith('file:') || url === ':memory:' ? '' : ', authToken'} }`
-      : '{ client }';
     throw new Error(
       `KnowledgeLibSQL${url ? ` (${url})` : ''} can't save imported pages before their text: "${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" is missing or incomplete (${missing.join(', ')}). ` +
-        `Run this once: await KnowledgeLibSQL.migrateKnowledgePageFills(${target}). ` +
-        `If your app can't change tables, run the SQL from KnowledgeLibSQL.getPageFillsExportDDL() instead.`,
+        `Compare the layout with KnowledgeLibSQL.getPageFillsExportDDL().`,
     );
   }
 
@@ -240,6 +195,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     if (coreFeatures.has('knowledge-importers')) {
       const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
+        warn: message => this.logger.warn(message),
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
         // A view's schema changes commit only with the enclosing transaction, so a view reads the
