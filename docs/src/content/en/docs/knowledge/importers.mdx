@@ -136,7 +136,18 @@ const propertySchemas = {
 
 `strict` defaults to `false`. Flexible schemas validate known fields and allow extra metadata. Strict schemas require a declared type with its own properties schema and reject extra fields. A writer can't override strictness.
 
-On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe. Changing a pinned definition, removing its revision, or pinning an existing unversioned definition in place rejects the entire registration. Use a new name or migrate explicitly. Restarting doesn't upgrade stored definitions.
+On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe.
+
+### Change a declared schema
+
+You can change labels and descriptions, add types, and add optional properties to an existing type. The next run saves the change, with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
+
+- **Saved records don't gain the property on their own.** They get it when the importer sends them again.
+- **A flexible schema can hold a conflicting value.** If a saved record already has an undeclared value under the new name and the value doesn't fit, Knowledge refuses a write that keeps the value. The rest of the run continues. A strict schema never has this conflict, because it rejects undeclared properties.
+- **Older versions of the importer keep working.** Knowledge keeps types and optional properties that a later declaration leaves out.
+- **A sensitive type stays sensitive.** You can add `sensitive: true` to an existing type. Once saved, it stays, even if a later declaration leaves it out.
+
+Any other change makes the run fail before it imports anything. Examples are adding a required property, changing an existing property, and changing `strict` or `revision`. Declare a new type or a new schema name instead.
 
 ## Place items in a tree
 
