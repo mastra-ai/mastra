@@ -70,4 +70,25 @@ describe('AgentsMSSQL on a table created before visibility existed', () => {
     expect(listed.agents.map(agent => agent.id).sort()).toEqual(['new-1', 'new-2']);
     expect(listed.total).toBe(2);
   });
+
+  it.each([2, 6])('lets %i servers start at once on a table without the columns', async servers => {
+    const pool = await db.openStore().pool.connect();
+    await pool.request().query(`ALTER TABLE [dbo].[mastra_agents] DROP COLUMN [visibility], [favoriteCount]`);
+    const domains = await Promise.all(
+      Array.from({ length: servers }, async () => {
+        const store = db.openStore();
+        await store.pool.connect();
+        return (await store.getStore('agents'))!;
+      }),
+    );
+
+    await Promise.all(domains.map(agents => agents.init()));
+
+    const { recordset } = await pool
+      .request()
+      .query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'mastra_agents' AND COLUMN_NAME IN ('visibility', 'favoriteCount')`,
+      );
+    expect(recordset).toHaveLength(2);
+  });
 });
