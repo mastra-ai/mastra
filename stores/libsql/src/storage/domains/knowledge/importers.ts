@@ -33,6 +33,21 @@ export const LIBSQL_KNOWLEDGE_IMPORTER_TABLES = {
 
 const T = LIBSQL_KNOWLEDGE_IMPORTER_TABLES;
 
+export const KNOWLEDGE_PAGE_FILLS_DDL = [
+  `CREATE TABLE IF NOT EXISTS "${T.pageFills}" (
+    pageId TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    bindingId TEXT NOT NULL,
+    sourceId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    bodyHash TEXT NOT NULL,
+    state TEXT NOT NULL
+  )`,
+  // One waiting page for each source item. Its earlier pages can still have rows in another state.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
+  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
+];
+
 /**
  * SQLite compares TEXT with BINARY (byte order) unless told otherwise; no column here asks for
  * NOCASE, so source IDs that differ only by case or Unicode form stay distinct.
@@ -112,18 +127,7 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     firstRefusedAt INTEGER NOT NULL, refusedAt INTEGER NOT NULL,
     PRIMARY KEY (bindingId, sourceId, externalId)
   )`,
-  `CREATE TABLE IF NOT EXISTS "${T.pageFills}" (
-    pageId TEXT PRIMARY KEY NOT NULL,
-    owner TEXT NOT NULL,
-    bindingId TEXT NOT NULL,
-    sourceId TEXT NOT NULL,
-    token TEXT NOT NULL,
-    bodyHash TEXT NOT NULL,
-    state TEXT NOT NULL
-  )`,
-  // One waiting page for each source item. Its earlier pages can still have rows in another state.
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
-  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
+  ...KNOWLEDGE_PAGE_FILLS_DDL,
   `CREATE TABLE IF NOT EXISTS "${T.changes}" (
     ord INTEGER PRIMARY KEY AUTOINCREMENT,
     runId TEXT NOT NULL REFERENCES "${T.runs}" (id) ON DELETE CASCADE,
