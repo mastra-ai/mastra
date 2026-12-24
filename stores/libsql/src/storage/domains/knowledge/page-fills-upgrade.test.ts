@@ -75,19 +75,8 @@ async function runImport(database: string, items: { sourceId: string; body: stri
 }
 
 it('gives a new database the table with its importer tables', async () => {
-  const knowledge = await open();
-  await expect(knowledge.verifyPageFills()).resolves.toBeUndefined();
+  await open();
   expect((await layout()).map(row => row.name)).toContain(TABLE);
-});
-
-it('names a remote database without its credentials', async () => {
-  await openExisting();
-  const client = createClient({ url });
-  const remote = new KnowledgeLibSQL({ client, databaseUrl: 'libsql://user:hunter2@db.example.com?authToken=hunter2' });
-  const { message } = (await remote.verifyPageFills().catch((e: Error) => e)) as Error;
-  client.close();
-  expect(message).toContain('libsql://db.example.com');
-  expect(message).not.toContain('hunter2');
 });
 
 it('opens an existing database and brings it to the layout of a new one, and keeps its rows when run again', async () => {
@@ -103,7 +92,7 @@ it('opens an existing database and brings it to the layout of a new one, and kee
   await open();
   expect(await layout()).toEqual(upgraded);
   expect(await sql(url, `SELECT pageId FROM "${TABLE}"`)).toEqual([{ pageId: 'p' }]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect((await layout()).map(row => row.name)).toContain(TABLE);
 });
 
 it('opens from two processes at once', async () => {
@@ -117,14 +106,14 @@ it('opens from two processes at once', async () => {
   for (const worker of workers) worker.send('upgrade');
   expect((await Promise.all(results)).map(([message]) => message)).toEqual(['upgraded', 'upgraded']);
   expect((await Promise.all(exits)).map(([code]) => code)).toEqual([0, 0]);
-  await expect((await open()).verifyPageFills()).resolves.toBeUndefined();
+  expect((await layout()).map(row => row.name)).toContain(TABLE);
 });
 
-it.each(INDEXES)('treats a table without the index %s as unsupported without repairing it', async index => {
-  const knowledge = await open();
+it.each(INDEXES)('creates the missing index %s on open', async index => {
+  await open();
   await sql(url, `DROP INDEX "${index}"`);
   await open();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow(index);
+  expect((await layout()).map(row => row.name)).toContain(index);
 });
 
 it('takes one waiting page for each source item, whatever happened to its earlier pages', async () => {
@@ -138,44 +127,6 @@ it('takes one waiting page for each source item, whatever happened to its earlie
   await add('gone', 'unavailable');
   await add('current', 'waiting');
   await expect(add('second', 'waiting')).rejects.toThrow('UNIQUE');
-});
-
-it('opens a database with other columns, and changes nothing in it', async () => {
-  const knowledge = await open();
-  await sql(url, `ALTER TABLE "${TABLE}" DROP COLUMN bodyHash`);
-  const before = await layout();
-  await expect(knowledge.verifyPageFills()).rejects.toThrow('bodyHash');
-  const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
-  try {
-    await knowledge.importers!.init();
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('bodyHash'));
-  } finally {
-    warn.mockRestore();
-  }
-  expect(await layout()).toEqual(before);
-});
-
-it.each([
-  ['the primary key', 'primary key', (ddl: string) => ddl.replace('PRIMARY KEY', 'NOT NULL')],
-  ['the unique rule', INDEXES[0]!, (ddl: string) => ddl.replace('CREATE UNIQUE INDEX', 'CREATE INDEX')],
-])('refuses a table without %s, and changes nothing in it', async (_, missing, change) => {
-  await openExisting();
-  // Leave the last index out to detect an attempted repair.
-  const changed = KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2).map(change);
-  expect(changed).not.toEqual(KnowledgeLibSQL.getPageFillsExportDDL().slice(0, 2));
-  await sql(url, ...changed);
-  const before = await layout();
-  await expect((await open()).verifyPageFills()).rejects.toThrow(missing);
-  expect(await layout()).toEqual(before);
-});
-
-it('works from the exported SQL alone, for an app that cannot change tables', async () => {
-  await openExisting();
-  for (let i = 0; i < 2; i++) await sql(url, ...KnowledgeLibSQL.getPageFillsExportDDL());
-  const exported = await layout();
-  const store = new LibSQLStore({ id: 'app', url, disableInit: true });
-  await expect(((await store.getStore('knowledge')) as KnowledgeLibSQL).verifyPageFills()).resolves.toBeUndefined();
-  expect(await layout()).toEqual(exported);
 });
 
 it('includes the table in the exported importer SQL', () => {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   KnowledgeImporterBindingRecord,
   KnowledgeImporterFlushRecord,
@@ -18,14 +19,6 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import {
-  bodyHash,
-  hasKnowledgePageFills,
-  KNOWLEDGE_PAGE_FILLS_DDL,
-  LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE,
-  inspectKnowledgePageFills,
-  PAGE_FILLS_UNAVAILABLE,
-} from './page-fills';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -40,6 +33,7 @@ export const LIBSQL_KNOWLEDGE_IMPORTER_TABLES = {
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
   refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -124,6 +118,18 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     firstRefusedAt INTEGER NOT NULL, refusedAt INTEGER NOT NULL,
     PRIMARY KEY (bindingId, sourceId, externalId)
   )`,
+  `CREATE TABLE IF NOT EXISTS "${T.pageFills}" (
+    pageId TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    bindingId TEXT NOT NULL,
+    sourceId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    bodyHash TEXT NOT NULL,
+    state TEXT NOT NULL
+  )`,
+  // One waiting page for each source item. Its earlier pages can still have rows in another state.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_kimp_page_fills_waiting ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'waiting'`,
+  `CREATE INDEX IF NOT EXISTS idx_kimp_page_fills_reported ON "${T.pageFills}" (owner, bindingId, sourceId) WHERE state = 'edited'`,
   `CREATE TABLE IF NOT EXISTS "${T.changes}" (
     ord INTEGER PRIMARY KEY AUTOINCREMENT,
     runId TEXT NOT NULL REFERENCES "${T.runs}" (id) ON DELETE CASCADE,
@@ -214,7 +220,7 @@ const toBinding = (row: Row): KnowledgeImporterBindingRecord => ({
 
 /** Node columns added after the table first shipped; with init disabled an older table can lack them. */
 const OPTIONAL_NODE_COLUMNS = ['template', 'fingerprint', 'bodyHash'] as const;
-const FILLS = LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE;
+
 const PAGES = 'mastra_knowledge_pages';
 type OptionalNodeColumn = (typeof OPTIONAL_NODE_COLUMNS)[number];
 
@@ -228,22 +234,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
-  readonly #provisioned: { importerNodeColumns: boolean; pageFills: boolean };
+  readonly #provisioned: { importerNodeColumns: boolean };
   readonly #updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
 
-  readonly #warn?: (message: string) => void;
   constructor(config: {
-    warn?: (message: string) => void;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
-    provisioned?: { importerNodeColumns: boolean; pageFills: boolean };
+    provisioned?: { importerNodeColumns: boolean };
     /** Writes a page in this transaction; absent outside one. */
     updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
   }) {
-    this.#warn = config.warn;
     this.#read = config.read;
     this.#transaction = config.transaction;
-    this.#provisioned = config.provisioned ?? { importerNodeColumns: false, pageFills: false };
+    this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
     this.#updatePage = config.updatePage;
   }
 
@@ -262,19 +265,6 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async init(): Promise<void> {
     await this.#transaction(async tx => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
-      const existing = await tx.execute(
-        `SELECT 1 FROM sqlite_master WHERE name = '${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}' COLLATE NOCASE`,
-      );
-      if (existing.rows.length === 0) {
-        for (const statement of KNOWLEDGE_PAGE_FILLS_DDL) await tx.execute(statement);
-      } else {
-        const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(tx);
-        const missing = [...missingColumns, ...missingIndexes];
-        if (missing.length)
-          this.#warn?.(
-            `Page fills disabled: ${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE} lacks ${missing.join(', ')}. See KnowledgeLibSQL.getPageFillsExportDDL().`,
-          );
-      }
       // Node tables from before item templates, fingerprints and body hashes.
       const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
       for (const column of OPTIONAL_NODE_COLUMNS) {
@@ -287,22 +277,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     this.#provisioned.importerNodeColumns = true;
   }
 
-  /** Tables an older database can lack. */
-  static async #optionalTables(read: Executor): Promise<string[]> {
+  static async #refusalTables(read: Executor): Promise<string[]> {
     const found = await read.execute({
-      sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`,
-      args: [T.refusals, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE],
+      sql: `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
+      args: [T.refusals],
     });
-    const names = found.rows.map(row => String(row.name));
-    return (await hasKnowledgePageFills(read))
-      ? names
-      : names.filter(name => name !== LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE);
+    return found.rows.length ? [T.refusals] : [];
   }
 
   async dangerouslyClearAll(): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
-        ...(await LibSQLKnowledgeImporters.#optionalTables(tx)),
+        ...(await LibSQLKnowledgeImporters.#refusalTables(tx)),
+        T.pageFills,
         T.changes,
         T.flushes,
         T.runs,
@@ -329,7 +316,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     if (provisioned.rows.length === 0) return [];
     return [
       ...[
-        ...(await LibSQLKnowledgeImporters.#optionalTables(read)),
+        ...(await LibSQLKnowledgeImporters.#refusalTables(read)),
+        T.pageFills,
         T.changes,
         T.flushes,
         T.runs,
@@ -397,33 +385,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       ]) {
         await tx.execute({ sql, args: [id] });
       }
-      if (await this.#hasPageFills(tx))
-        await tx.execute({ sql: `DELETE FROM "${FILLS}" WHERE owner = 'core' AND bindingId = ?`, args: [id] });
+      await tx.execute({ sql: `DELETE FROM "${T.pageFills}" WHERE owner = 'core' AND bindingId = ?`, args: [id] });
     });
   }
 
-  /**
-   * Whether this database has the page fills table. Once there it stays, and is looked up until then:
-   * another process can add it at any time.
-   */
-  async #hasPageFills(tx: Executor): Promise<boolean> {
-    if (this.#provisioned.pageFills) return true;
-    const found = await hasKnowledgePageFills(tx);
-    if (found) this.#provisioned.pageFills = true;
-    return found;
-  }
-
   async textSaved(tx: Executor, pageIds: string[]): Promise<void> {
-    if (!(await this.#hasPageFills(tx))) return;
     await tx.execute({
-      sql: `UPDATE "${FILLS}" SET state = 'edited' WHERE pageId IN (SELECT value FROM json_each(?)) AND state = 'waiting'`,
+      sql: `UPDATE "${T.pageFills}" SET state = 'edited' WHERE pageId IN (SELECT value FROM json_each(?)) AND state = 'waiting'`,
       args: [JSON.stringify(pageIds)],
     });
   }
   async pagesDeleted(tx: Executor, pageIds: string[]): Promise<void> {
-    if (!(await this.#hasPageFills(tx))) return;
     await tx.execute({
-      sql: `DELETE FROM "${FILLS}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+      sql: `DELETE FROM "${T.pageFills}" WHERE pageId IN (SELECT value FROM json_each(?))`,
       args: [JSON.stringify(pageIds)],
     });
   }
@@ -431,7 +405,6 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
     if (!this.#updatePage) throw new Error('declarePageFill must run inside a transaction');
     await this.#transaction(async tx => {
-      if (!(await this.#hasPageFills(tx))) throw new Error(PAGE_FILLS_UNAVAILABLE);
       const page = await tx.execute({
         sql: `SELECT body FROM "${PAGES}" WHERE id = ? AND deletedAt IS NULL`,
         args: [input.pageId],
@@ -439,12 +412,12 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       if (!page.rows[0]) throw new Error(`Knowledge page ${input.pageId} not found`);
       // A version without this table can delete a waiting page and leave its row.
       await tx.execute({
-        sql: `DELETE FROM "${FILLS}" WHERE owner = ? AND bindingId = ? AND sourceId = ? AND state = 'waiting'
+        sql: `DELETE FROM "${T.pageFills}" WHERE owner = ? AND bindingId = ? AND sourceId = ? AND state = 'waiting'
                 AND pageId NOT IN (SELECT id FROM "${PAGES}" WHERE id = pageId AND deletedAt IS NULL)`,
         args: [input.owner, input.bindingId, input.sourceId],
       });
       await tx.execute({
-        sql: `INSERT INTO "${FILLS}" (pageId, owner, bindingId, sourceId, token, bodyHash, state) VALUES (?, ?, ?, ?, ?, ?, 'waiting')`,
+        sql: `INSERT INTO "${T.pageFills}" (pageId, owner, bindingId, sourceId, token, bodyHash, state) VALUES (?, ?, ?, ?, ?, ?, 'waiting')`,
         args: [input.pageId, input.owner, input.bindingId, input.sourceId, input.token, bodyHash(page.rows[0].body)],
       });
     });
@@ -456,7 +429,6 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     const updatePage = this.#updatePage;
     if (!updatePage) throw new Error('fillPage must run inside a transaction');
     return this.#transaction(async tx => {
-      if (!(await this.#hasPageFills(tx))) throw new Error(PAGE_FILLS_UNAVAILABLE);
       const page = (
         await tx.execute({
           sql: `SELECT body, version FROM "${PAGES}" WHERE id = ? AND deletedAt IS NULL`,
@@ -465,7 +437,7 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
       ).rows[0];
       const row = (
         await tx.execute({
-          sql: `DELETE FROM "${FILLS}" WHERE pageId = ? AND owner = ? AND bindingId = ? AND token = ? AND state IN ('waiting', 'edited') RETURNING state, bodyHash`,
+          sql: `DELETE FROM "${T.pageFills}" WHERE pageId = ? AND owner = ? AND bindingId = ? AND token = ? AND state IN ('waiting', 'edited') RETURNING state, bodyHash`,
           args: [input.pageId, input.owner, input.bindingId, input.token],
         })
       ).rows[0];
@@ -487,10 +459,9 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async listPageFills(
     input: KnowledgePageFillQueue & { after?: string; limit?: number },
   ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
-    if (!(await this.#hasPageFills(this.#read))) throw new Error(PAGE_FILLS_UNAVAILABLE);
     const limit = input.limit ?? 500;
     const { rows } = await this.#read.execute({
-      sql: `SELECT f.pageId, f.sourceId, f.token FROM "${FILLS}" f JOIN "${PAGES}" p ON p.id = f.pageId AND p.deletedAt IS NULL
+      sql: `SELECT f.pageId, f.sourceId, f.token FROM "${T.pageFills}" f JOIN "${PAGES}" p ON p.id = f.pageId AND p.deletedAt IS NULL
             WHERE f.owner = ? AND f.bindingId = ? AND f.state = 'waiting' ${input.after === undefined ? '' : 'AND f.sourceId > ?'}
             ORDER BY f.sourceId LIMIT ?`,
       args: [input.owner, input.bindingId, ...(input.after === undefined ? [] : [input.after]), limit + 1],
@@ -1067,3 +1038,9 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     });
   }
 }
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');

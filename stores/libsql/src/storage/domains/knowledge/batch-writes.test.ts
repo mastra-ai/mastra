@@ -120,8 +120,6 @@ describe('KnowledgeLibSQL batch writes', () => {
   });
 
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
-    // The first save looks for the page fills table; later ones know it is there.
-    await store.importers!.listPageFills!({ owner: 'core', bindingId: 'none' });
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));
     // Parent paths, insert, update, waiting pages whose text was saved, notes, stamps, mentions, link delete, link insert, the check that

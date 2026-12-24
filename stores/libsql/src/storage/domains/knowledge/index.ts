@@ -22,7 +22,6 @@ import type {
 } from '../../db/client';
 import { withClientWriteLock } from '../../db/write-lock';
 import { KNOWLEDGE_IMPORTER_DDL, LibSQLKnowledgeImporters } from './importers';
-import { inspectKnowledgePageFills, KNOWLEDGE_PAGE_FILLS_DDL, LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE } from './page-fills';
 import {
   KNOWLEDGE_PAGE_DDL,
   KNOWLEDGE_PAGE_TABLES,
@@ -70,11 +69,6 @@ function canonicalizeLibSQLUrl(url: string): string | undefined {
   }
 }
 
-/** A remote URL can carry a token or password; errors must not. */
-function withoutCredentials(url: string): string {
-  return url.startsWith('file:') || url === ':memory:' ? url : url.replace(/[?#].*$/, '').replace(/\/\/[^/]*@/, '//');
-}
-
 const unidentifiedClientIsolationKey = {};
 
 export function getLibSQLKnowledgeIsolationKey(
@@ -104,16 +98,10 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
 }
 
 /** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
-interface Provisioned {
-  sequences: boolean;
-  importerNodeColumns: boolean;
-  pageFills: boolean;
-}
-const provisionedByClient = new WeakMap<object, Provisioned>();
-function sequenceTables(client: object): Provisioned {
+const provisionedByClient = new WeakMap<object, { sequences: boolean; importerNodeColumns: boolean }>();
+function sequenceTables(client: object): { sequences: boolean; importerNodeColumns: boolean } {
   let state = provisionedByClient.get(client);
-  if (!state)
-    provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false, pageFills: false }));
+  if (!state) provisionedByClient.set(client, (state = { sequences: false, importerNodeColumns: false }));
   return state;
 }
 
@@ -125,46 +113,21 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
   readonly #inTransaction?: Transaction;
-  readonly #databaseUrl?: string;
   readonly #importers?: LibSQLKnowledgeImporters;
   readonly #sequences?: LibSQLKnowledgeSequences;
   #savepoints = 0;
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
-    return [...KNOWLEDGE_IMPORTER_DDL, ...KNOWLEDGE_PAGE_FILLS_DDL].map(statement => `${statement};`);
+    return KNOWLEDGE_IMPORTER_DDL.map(statement => `${statement};`);
   }
 
-  /** Standalone SQL for installations where the app cannot create tables. */
-  static getPageFillsExportDDL(): string[] {
-    return KNOWLEDGE_PAGE_FILLS_DDL.map(statement => `${statement};`);
-  }
-
-  /** Throws if this database cannot save pages before their text. */
-  async verifyPageFills(): Promise<void> {
-    const { missingColumns, missingIndexes } = await inspectKnowledgePageFills(this.#inTransaction ?? this.#client);
-    const missing = [...missingColumns, ...missingIndexes];
-    if (missing.length === 0) return;
-    const url = this.#databaseUrl && withoutCredentials(this.#databaseUrl);
-    throw new Error(
-      `KnowledgeLibSQL${url ? ` (${url})` : ''} can't save imported pages before their text: "${LIBSQL_KNOWLEDGE_PAGE_FILLS_TABLE}" is missing or incomplete (${missing.join(', ')}). ` +
-        `Compare the layout with KnowledgeLibSQL.getPageFillsExportDDL().`,
-    );
-  }
-
-  constructor(
-    config: LibSQLDomainConfig & {
-      /** @internal The database behind `client`, for errors. For an embedded replica, its primary. */
-      databaseUrl?: string;
-      [IN_TRANSACTION]?: Transaction;
-    },
-  ) {
+  constructor(config: LibSQLDomainConfig & { [IN_TRANSACTION]?: Transaction }) {
     const client = resolveClient(config);
     const storageIsolationKey = config.storageIsolationKey ?? getLibSQLKnowledgeIsolationKey(config, client);
     super({ storageIsolationKey });
     this.#client = client;
     this.#inTransaction = config[IN_TRANSACTION];
-    this.#databaseUrl = config.databaseUrl ?? ('url' in config ? config.url : undefined);
     this.#db = new LibSQLDB({
       client: this.#client,
       maxRetries: config.maxRetries,
@@ -195,7 +158,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     if (coreFeatures.has('knowledge-importers')) {
       const shared = sequenceTables(this.#client);
       this.#importers = new LibSQLKnowledgeImporters({
-        warn: message => this.logger.warn(message),
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
         // A view's schema changes commit only with the enclosing transaction, so a view reads the
@@ -206,10 +168,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
                 return shared.importerNodeColumns;
               },
               set importerNodeColumns(_value: boolean) {},
-              get pageFills() {
-                return shared.pageFills;
-              },
-              set pageFills(_value: boolean) {},
             }
           : shared,
         // Outside a transaction view the page would be written in another transaction.
@@ -655,7 +613,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       const view = new KnowledgeLibSQL({
         client: this.#client,
         storageIsolationKey: this.getStorageIsolationKey(),
-        databaseUrl: this.#databaseUrl,
         [IN_TRANSACTION]: tx,
       });
       transactions.set(view, tx);
