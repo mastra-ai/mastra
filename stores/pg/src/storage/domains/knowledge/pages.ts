@@ -3260,8 +3260,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const { params, where, join, incarnation } = this.#activityQuery(input.read, ascending, input.scopeId || undefined);
     if (input.pageId) where.push(`a."pageId" = ${params.add(input.pageId)}`);
-    if (input.since) where.push(`a."createdAt" >= ${params.add(iso(input.since))}::timestamptz`);
-    if (input.until) where.push(`a."createdAt" < ${params.add(iso(input.until))}::timestamptz`);
+    // Oldest first walks the feed index and stops at the limit. The added interval keeps PostgreSQL off
+    // the date index, where it would check who can see every event in the range before the first sort.
+    const createdAt = ascending ? `(a."createdAt" + interval '0')` : `a."createdAt"`;
+    if (input.since) where.push(`${createdAt} >= ${params.add(iso(input.since))}::timestamptz`);
+    if (input.until) where.push(`${createdAt} < ${params.add(iso(input.until))}::timestamptz`);
     const toEvent = (row: Row): KnowledgePageActivityEvent => ({
       id: String(row.id),
       action: String(row.action) as KnowledgePageActivityAction,
