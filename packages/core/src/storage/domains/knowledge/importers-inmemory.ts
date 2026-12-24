@@ -108,6 +108,34 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
       return fill.edited ? 'edited' : 'waiting';
     });
   }
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    for (const id of pageIds) this.#s.fills.delete(id);
+  }
+  async takeEditedPageFills(queue: KnowledgePageFillQueue): Promise<number> {
+    let taken = 0;
+    for (const [id, fill] of this.#s.fills) {
+      if (!fill.edited || !inQueue(fill, queue)) continue;
+      this.#s.fills.delete(id);
+      taken++;
+    }
+    return taken;
+  }
+  async listPageFills(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
+    const limit = input.limit ?? 500;
+    const found = [...this.#s.fills.values()]
+      .filter(
+        fill =>
+          !fill.edited &&
+          inQueue(fill, input) &&
+          (input.after === undefined || byteOrder(fill.sourceId, input.after) > 0),
+      )
+      .sort((a, b) => byteOrder(a.sourceId, b.sourceId));
+    const items = found.slice(0, limit).map(({ pageId, sourceId, token }) => ({ pageId, sourceId, token }));
+    return { items, next: found.length > limit ? items[items.length - 1]!.sourceId : null };
+  }
+
   snapshot(): State {
     return structuredClone(this.#s);
   }
