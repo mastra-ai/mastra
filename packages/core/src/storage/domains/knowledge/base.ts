@@ -652,13 +652,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     const declared = checkKnowledgeSchemas(input.propertySchemas);
     let saved: string[] = [];
-    /** Every definition stored for a schema, by the replaced definition it was read after keeping. */
-    const kept = new Map<string, KnowledgePropertySchema[]>();
+    const kept = new Map<string, string>();
     for (;;) {
       const replaced = new Map<string, Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]>();
       await sequences.saveImporterSchemas({
         importer: input.importer,
-        plan: stored => {
+        // A different writer can switch away and back to the same fingerprint between passes.
+        // Remember what we saved, but read its history under the lock on every retry.
+        historyFor: [...kept.keys()],
+        plan: (stored, history) => {
           const write = planKnowledgeImporterSchemas({
             importer: input.importer,
             stored,
@@ -666,9 +668,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
             replaces: (local, definition) => {
               const name = `${input.importer}/${local}`;
               const fingerprint = knowledgeSchemaFingerprint(definition);
-              const key = `${name}\0${fingerprint}`;
-              if (!kept.has(key)) replaced.set(key, { name, fingerprint, definition });
-              return kept.get(key) ?? [];
+              if (kept.get(name) !== fingerprint) {
+                replaced.set(name, { name, fingerprint, definition });
+                return [];
+              }
+              const definitions = history?.get(name);
+              if (!definitions) throw new KnowledgeUnsupportedCapabilityError('listSchemaDefinitions');
+              return definitions;
             },
           });
           // Nothing is written until the definitions this replaces are kept.
@@ -688,11 +694,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
           );
         }
         await this.saveSchemaDefinition(definition);
-        const stored = await this.listSchemaDefinitions({ name: definition.name });
-        kept.set(
-          key,
-          stored.map(entry => entry.definition),
-        );
+        kept.set(key, definition.fingerprint);
       }
     }
   }

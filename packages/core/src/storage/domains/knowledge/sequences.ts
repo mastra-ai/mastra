@@ -666,7 +666,12 @@ export abstract class KnowledgeSequencesStorage {
    */
   abstract saveImporterSchemas(input: {
     importer: string;
-    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+    /** Full names whose definition histories must be read under the same lock as the write. */
+    historyFor?: string[];
+    plan: (
+      stored: Record<string, unknown>,
+      history?: ReadonlyMap<string, KnowledgePropertySchema[]>,
+    ) => Record<string, KnowledgePropertySchema>;
   }): Promise<void>;
 }
 

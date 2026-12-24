@@ -52,6 +52,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   readonly #pageStore = new InMemoryKnowledgePageStore();
   readonly #importers = new InMemoryKnowledgeImportersStorage();
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
+    definitions: name => this.#pageStore.listSchemaDefinitions({ name }).map(entry => entry.definition),
     children: parentId => this.#pageStore.sequenceChildren(parentId),
     reposition: (pageId, position) => this.#pageStore.repositionForSequence(pageId, position),
     logSequenceUpdated: (pageId, provenance) => this.#pageStore.logSequenceUpdated(pageId, provenance),
@@ -386,7 +387,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getSchemaDefinition(input);
   }
 
-  override listSchemaDefinitions(input: { name: string }) {
+  override async listSchemaDefinitions(input: { name: string }) {
     return this.#pageStore.listSchemaDefinitions(input);
   }
 

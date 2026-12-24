@@ -573,6 +573,9 @@ export function riskyKnowledgeSchemaChanges(before: KnowledgePropertySchema, nex
     if (Boolean(was.sensitive) !== Boolean(now.sensitive)) changes.push(`${at} changed sensitive`);
     changes.push(...riskyPropertyChanges(at, was.propertiesSchema, now.propertiesSchema));
   }
+  for (const [type, now] of Object.entries(next.types ?? {})) {
+    if (now.sensitive && !Object.hasOwn(before.types ?? {}, type)) changes.push(`types.${type} changed sensitive`);
+  }
   return changes;
 }
 
