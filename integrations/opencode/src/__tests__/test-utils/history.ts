@@ -406,7 +406,7 @@ function checkpointProblems(input: {
         'number'
       )
         continue;
-      if (coveredByRecord(row, record)) continue;
+      if (coveredByRecord(row, record, rows)) continue;
       const first = row.content.parts.find(part => part.type === 'text') as { text: string } | undefined;
       if (first === undefined || !text.includes(head(first.text))) {
         problems.push(`unit ${row.id} behind checkpoint ${id} is neither in its text nor observed`);

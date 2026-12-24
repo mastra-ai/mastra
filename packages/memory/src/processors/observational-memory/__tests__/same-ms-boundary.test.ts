@@ -69,27 +69,30 @@ describe('#27261 messages saved in the same millisecond as the observation bound
       observation: { model: 'openai/gpt-4o-mini', messageTokens: 1000 },
       reflection: { model: 'openai/gpt-4o-mini', observationTokens: 1000 },
     });
-    const unobserved = (messages: MastraDBMessage[], record: object) =>
-      om.getUnobservedMessages(messages, record as never).map(msg => msg.id);
+    const unobserved = async (messages: MastraDBMessage[], fields: object) => {
+      const record = { id: 'record', threadId: 'thread', ...fields } as never;
+      const fallbackCursor = await om.getBoundaryCursor(record, messages);
+      return om.getUnobservedMessages(messages, record, { fallbackCursor }).map(msg => msg.id);
+    };
 
-    it('includes the tied unobserved message once an observed message identifies the boundary', () => {
-      expect(unobserved([message('a', T), message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] })).toEqual([
-        'b',
-      ]);
+    it('includes the tied unobserved message once an observed message identifies the boundary', async () => {
+      expect(
+        await unobserved([message('a', T), message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] }),
+      ).toEqual(['b']);
     });
 
-    it('includes the tied unobserved message when the observed one is no longer in the list', () => {
-      expect(unobserved([message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] })).toEqual(['b']);
+    it('includes the tied unobserved message when the observed one is no longer in the list', async () => {
+      expect(await unobserved([message('b', T)], { lastObservedAt: T, observedMessageIds: ['a'] })).toEqual(['b']);
     });
 
-    it('agrees with the prune rule when the record lists no ids but the thread cursor is on the boundary', () => {
+    it('agrees with the prune rule when the record lists no ids but the thread cursor is on the boundary', async () => {
       const cursor = { createdAt: T.toISOString(), id: 'a' };
       const record = { lastObservedAt: T, observedMessageIds: [] };
       expect(
         om.getUnobservedMessages([message('b', T)], record as never, { fallbackCursor: cursor }).map(m => m.id),
       ).toEqual(['b']);
       expect(remainingIds([message('b', T)], record, cursor)).toEqual(['b']);
-      expect(unobserved([message('b', T)], record)).toEqual([]);
+      expect(await unobserved([message('b', T)], record)).toEqual([]);
     });
 
     it('leaves out the cursor message when a buffered chunk supplies the only recorded ids', () => {
@@ -107,9 +110,9 @@ describe('#27261 messages saved in the same millisecond as the observation bound
       expect(remaining.map(m => m.id)).toEqual(['b', 'd']);
     });
 
-    it('keeps excluding messages at the boundary when the record lists no observed ids', () => {
-      expect(unobserved([message('x', T)], { lastObservedAt: T })).toEqual([]);
-      expect(unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: [] })).toEqual([]);
+    it('keeps excluding messages at the boundary when the record lists no observed ids', async () => {
+      expect(await unobserved([message('x', T)], { lastObservedAt: T })).toEqual([]);
+      expect(await unobserved([message('x', T)], { lastObservedAt: T, observedMessageIds: [] })).toEqual([]);
     });
   });
 });

@@ -1898,8 +1898,9 @@ export class ObservationalMemory {
     if (!record.lastObservedAt || !record.threadId) return undefined;
     const boundary = new Date(record.lastObservedAt).toISOString();
     const observedIds = new Set([...getListedMessageIds(record), ...getDurableObservedMessageIds(record)]);
-    const atBoundary = messages.filter(msg => msg.createdAt && new Date(msg.createdAt).toISOString() === boundary);
-    const unlisted = atBoundary.filter(msg => !observedIds.has(msg.id));
+    const unlisted = messages.filter(
+      msg => msg.createdAt && new Date(msg.createdAt).toISOString() === boundary && !observedIds.has(msg.id),
+    );
     if (unlisted.length === 0) return undefined;
 
     const seen = this.boundaryCursors.get(record.threadId);
@@ -1912,12 +1913,10 @@ export class ObservationalMemory {
     }
     const thread = await this.storage.getThreadById({ threadId: record.threadId });
     const cursor = getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
-    if (!cursor) return undefined;
-    if (cursor.createdAt < boundary && unlisted.length === atBoundary.length) {
-      // An activation moved the boundary and has not saved its cursor yet, so nothing says which of
-      // these messages it covered. The newest message of its chunk is one of them: offering them would
-      // observe it twice.
-      return { createdAt: boundary, id: unlisted[0]!.id, ids: unlisted.map(msg => msg.id) };
+    if (!cursor) {
+      // Only the ids the record lists say what was observed. They count even when those messages are not here.
+      const ids = [...observedIds];
+      return ids.length > 0 ? { createdAt: boundary, id: ids[0]!, ids } : undefined;
     }
     this.rememberBoundaryCursor(record, cursor);
     return cursor;
@@ -1965,10 +1964,8 @@ export class ObservationalMemory {
     const lastObservedAt = record.lastObservedAt;
     // Safeguard: track message IDs that were already observed to prevent re-observation
     // This handles edge cases like process restarts where lastObservedAt might not capture all messages
-    const observedMessageIds = new Set<string>([
-      ...(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []),
-      ...getDurableObservedMessageIds(record),
-    ]);
+    const listedIds = new Set([...getListedMessageIds(record), ...getDurableObservedMessageIds(record)]);
+    const observedMessageIds = new Set(listedIds);
 
     // Only exclude buffered chunk message IDs when called from the buffering path.
     // The main agent context should still see buffered messages until activation.
@@ -1983,6 +1980,17 @@ export class ObservationalMemory {
       }
     }
 
+    // The boundary is the time of an observed message. Another message in that millisecond is unobserved
+    // only when something names the observed one: the cursor, or an id the record lists. Without either
+    // (an activation adds no ids to the record, and its cursor may not be saved or passed), the message
+    // at the boundary is the observed one.
+    const cursor = opts?.fallbackCursor;
+    const boundary = lastObservedAt ? new Date(lastObservedAt).toISOString() : undefined;
+    const cursorCoversBoundary = cursor !== undefined && boundary !== undefined && cursor.createdAt >= boundary;
+    const listsBoundaryMessage = allMessages.some(
+      msg => listedIds.has(msg.id) && msg.createdAt && new Date(msg.createdAt).toISOString() === boundary,
+    );
+
     const result: MastraDBMessage[] = [];
 
     for (const msg of allMessages) {
@@ -1995,13 +2003,9 @@ export class ObservationalMemory {
         continue;
       }
 
-      // Rely on message IDs to separate equal-timestamp messages only when the record still
-      // carries some, or the thread cursor names the boundary message: an activated generation
-      // deliberately records none, and comparing inclusively there would re-offer the message at
-      // the cursor as unobserved.
-      const coversEqualTimestamps =
-        (observedMessageIds.size > 0 || isBoundaryMessageKnown(record, opts?.fallbackCursor)) &&
-        !(opts?.fallbackCursor && isMessageAtOrBeforeCursor(msg, opts.fallbackCursor));
+      const coversEqualTimestamps = cursorCoversBoundary
+        ? !isMessageAtOrBeforeCursor(msg, cursor!)
+        : listsBoundaryMessage;
 
       // Check if this message has a completed observation
       const endMarkerIndex = findLastCompletedObservationBoundary(msg);
