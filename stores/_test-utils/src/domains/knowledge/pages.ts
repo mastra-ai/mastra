@@ -2786,6 +2786,20 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
             expect(all.events.map(event => event.pageId)).toEqual([stays.id]);
           });
 
+          it('stops folderId at child scopes even when both scopes are readable', async () => {
+            if (!ascending()) return;
+            const parent = await scope('account:acme:1', ACCOUNT);
+            const child = await scope('account:acme:1/internal', ACCOUNT_INTERNAL, parent.id);
+            const own = await page(parent.id, 'own');
+            const nested = await page(child.id, 'nested');
+            const { events } = await store.listPageActivity({ read: 'all', order: 'asc', folderId: parent.id });
+            const ids = events.map(event => event.pageId);
+            expect(ids).toContain(own.id);
+            expect(ids).not.toContain(nested.id);
+            expect(ids).not.toContain(child.id);
+            expect(store.getCapabilities().supportsActivityFolder).toBe(true);
+          });
+
           it('reads a folder and every page under it with folderId, by where pages are now', async () => {
             if (!ascending()) return;
             const acme = await scopeAt('org:acme');
