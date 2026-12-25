@@ -1,6 +1,6 @@
 import type { StoredSkillResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { Button } from '@mastra/playground-ui/components/Button';
+import { Button, CreateButton } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -124,9 +124,9 @@ export default function AgentBuilderSkillsPage() {
                       Browse registry
                     </Button>
                   )}
-                  <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
+                  <CreateButton tooltip="Create a new skill" onClick={goToCreate}>
                     New skill
-                  </Button>
+                  </CreateButton>
                 </ActionRow.End>
               )}
             </ActionRow>

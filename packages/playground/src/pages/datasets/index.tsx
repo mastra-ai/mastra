@@ -44,7 +44,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
 
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
   const createButton = (
-    <CreateButton onClick={onCreateClick} tooltip="Create a dataset" variant="ghost" size="sm">
+    <CreateButton onClick={onCreateClick} tooltip="Create a dataset">
       New dataset
     </CreateButton>
   );

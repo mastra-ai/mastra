@@ -19,7 +19,7 @@ export function DatasetItemsEmpty({ onAdd, onImportCsv, onImportJson }: DatasetI
       actionSlot={
         <div className="flex flex-col items-center gap-2">
           <div className="flex items-center gap-2">
-            <CreateButton variant="primary" onClick={onAdd} tooltip="Add an item">
+            <CreateButton onClick={onAdd} tooltip="Add an item">
               New item
             </CreateButton>
             <Button onClick={onImportCsv} icon={<IconArrowOutOfBox />}>

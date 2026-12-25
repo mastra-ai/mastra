@@ -22,6 +22,17 @@ describe('CreateButton', () => {
     expect(slot?.querySelector('svg')).not.toBeNull();
   });
 
+  it('renders the icon it is given in place of the Plus icon', () => {
+    render(
+      <CreateButton tooltip="Create" icon={<svg data-testid="lock" />}>
+        New item
+      </CreateButton>,
+    );
+
+    const slot = screen.getByRole('button', { name: 'New item' }).querySelector('[data-slot="button-icon"]');
+    expect(slot?.querySelector('[data-testid="lock"]')).not.toBeNull();
+  });
+
   it('triggers onClick when pressing C', () => {
     const onClick = vi.fn();
     render(
