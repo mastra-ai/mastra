@@ -1,0 +1,306 @@
+---
+title: "Vault | Auth"
+description: "Authorize agent tools and sandboxes to call upstream APIs with scoped grants, without exposing credentials to the model, tool code, or sandbox."
+packages:
+  - "@mastra/core"
+  - "@mastra/auth-workos"
+---
+
+# Vault
+
+:::note
+
+Vault requires a Mastra Enterprise Edition (EE) license in production. It works without a license in development. See [what requires an EE license](/docs/license#what-requires-an-ee-license). [Contact sales](https://mastra.ai/contact) for more information.
+
+:::
+
+Vault is a credential broker for agent tools and sandboxes. Tools call `fetch` against an allowed host. Vault checks the caller's session, finds a matching grant, and attaches the credential to the upstream request. The model, tool code, and sandbox never receive the secret.
+
+An agent can act for a signed-in user. The session records the organization, user, and optional agent. Grants scope which hosts that owner may call and which credential to use there.
+
+## Vault compared with agent identity
+
+Use [agent identity](/docs/auth/agent-identity) when an agent must prove who it's to another service. Use Vault when an agent or sandbox must use a credential to call an upstream API.
+
+A grant can use the agent identity credential source to attach the session agent's own token to outbound requests while keeping that token out of tool code. Vault can also use a user's OAuth connection, a static token, or a custom credential source.
+
+## When to use Vault
+
+Use Vault when:
+
+- A tool calls a third-party or internal API and the API token must not appear in prompts, transcripts, or tool input.
+- A user connects their own account, such as GitHub through WorkOS Pipes, and tools should act with that user's permissions.
+- A sandbox needs scoped HTTP access to a set of hosts without receiving upstream credentials.
+- You need a central policy boundary for hosts, owners, organizations, and projects, plus audit records of forwarded requests.
+
+Vault doesn't restrict operations within a host. A grant for `api.github.com` permits the upstream token's full permissions on that host. Grant the narrowest token the workflow needs, keep request destinations fixed in code, and return only the fields the agent needs.
+
+## How a request is authorized
+
+- A tool or sandbox sends a request with a Vault session token, or a tool obtains a scoped client from Mastra.
+- Vault verifies the signed session token and loads the session from storage. Expired or ended sessions fail even if the token signature is valid.
+- Vault checks that the destination is HTTPS on its default port, is allowed, and contains no URL credentials.
+- Vault finds an active grant for the session owner, organization, and optional project or environment. A bound sandbox or server session uses only grants owned by that binding.
+- Vault resolves the grant's credential. Static secrets are decrypted only for a matching grant. Credential sources run at request time.
+- Vault strips Vault and transport headers, attaches the credential headers, and forwards the request. It records an audit entry without query strings or secrets.
+
+Vault checks authorization on every request, including credential cache hits. Ending a session or revoking a grant takes effect without waiting for tokens to expire.
+
+## Set up Vault
+
+Set a stable signing secret of at least 32 characters. If Vault uses persistent storage for static secrets, also set an encryption key of at least 32 characters. Keep both outside the database.
+
+```bash title=".env"
+MASTRA_VAULT_KEY=replace-with-a-long-random-signing-secret
+MASTRA_VAULT_ENCRYPTION_KEY=replace-with-a-different-encryption-secret
+```
+
+Create a `Vault` instance with a storage adapter, configure its credential sources, and pass it to `Mastra`:
+
+```typescript title="src/mastra/vault.ts"
+import { Vault } from '@mastra/core/vault/ee'
+import { InMemoryDB, InMemoryVaultStorage } from '@mastra/core/storage'
+import { WorkOSPipesSource } from '@mastra/auth-workos'
+
+const workos = new WorkOSPipesSource()
+
+export const vault = new Vault({
+  storage: new InMemoryVaultStorage({ db: new InMemoryDB() }),
+  sources: [workos],
+  maxBodyBytes: 1024 * 1024,
+  onAudit: async record => {
+    // Persist the record before returning. Audit entries never include query strings or secrets.
+    await auditStore.append(record)
+  },
+})
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { supportAgent } from './agents/support'
+import { vault } from './vault'
+
+export const mastra = new Mastra({
+  vault,
+  agents: { support: supportAgent },
+})
+```
+
+`Vault` requires a `storage` adapter. `InMemoryVaultStorage` keeps grants and sessions in process memory for development and tests. For production, pass one of the [Vault storage adapters](/reference/auth/vault/storage).
+
+`Vault` also requires a `signer` or `MASTRA_VAULT_KEY`. Its constructor throws when neither is set. Use `new HmacGrantSigner([...])` when you need key rotation or multiple brokers.
+
+## Use Vault from a tool
+
+Mastra supplies each tool with a fetch-only Vault client for the current request. Derive identity from trusted server authentication, not tool input.
+
+```typescript title="src/mastra/tools/github-user.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const githubUser = createTool({
+  id: 'github-user',
+  description: 'Get the signed-in user GitHub login',
+  inputSchema: z.object({}),
+  execute: async (_input, context) => {
+    const client = context?.vault
+    if (!client) throw new Error('Vault is not configured')
+
+    const response = await client.fetch('https://api.github.com/user')
+    if (!response.ok) throw new Error(`GitHub request failed: ${response.status}`)
+
+    const user = await response.json()
+    return { login: user.login }
+  },
+})
+```
+
+The tool client is a restricted `VaultClient` with only `fetch()`. It can't create grants, open sessions, or read credentials. When trusted request context includes a user or agent identity, Mastra requires a trusted `organizationId`, opens a session owned by that tool call, and ends it when the tool finishes. An explicitly supplied Vault session token in the request context is used as-is and isn't ended by the tool.
+
+For a signed-in user, authentication must populate `MASTRA_NORMALIZED_USER_KEY` with the user record and set `organizationId` in the request context. For an agent acting for a user, context also identifies the agent. The organization and user values must come from verified authentication or membership, never from tool arguments.
+
+## Manage grants
+
+A grant gives one owner access to one or more hosts. The owner is either a user or an agent. `vault.grants` manages grants owned by a user or agent in an organization, and bindings manage grants owned by their server or sandbox target. Host entries match an exact hostname or a wildcard such as `*.googleapis.com`.
+
+Grant a user access to a static token in trusted server code:
+
+```typescript
+const grant = await vault.grants.create({
+  orgId: 'org_1',
+  userId: 'user_1',
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  credential: {
+    type: 'static',
+    secret: process.env.GITHUB_TOKEN!,
+    prefix: 'Bearer ',
+  },
+})
+```
+
+A user-owned grant applies only to that user unless it names a `delegateAgentId`. That one agent can use the grant only while acting for the owning user. Without a delegate, agents can't use the user's grants. To give several agents access, create one grant for each agent. An agent-owned grant, created with `agentId` instead of `userId`, is usable only by that agent.
+
+A grant can set `delegateAgentId` only on a user-owned grant:
+
+```typescript
+const delegatedGrant = await vault.grants.create({
+  orgId: 'org_1',
+  userId: 'user_1',
+  delegateAgentId: 'agent_1',
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  credential: {
+    type: 'static',
+    secret: process.env.GITHUB_TOKEN!,
+    prefix: 'Bearer ',
+  },
+})
+```
+
+When a session has no binding, Vault checks grants owned by the agent, then grants owned by the user that delegate to that agent. A bound session uses only grants owned by that binding. Grants don't have an organization owner.
+
+Static grants require `hosts`. Source grants can omit `hosts` to use the credential source's host list, or set hosts that stay within that list. Vault rejects hosts outside the source's list.
+
+Don't create grants on every request. Create them in trusted setup or grant-management code. A grant stores policy and credential metadata; static secrets are encrypted at rest, and source grants store only source parameters.
+
+Revoking a grant removes Vault access. It doesn't revoke the original token at the upstream provider. Personal grant routes also expose create, list, and revoke operations to authenticated users in the current organization. Responses include grant IDs, labels, and hosts, never secrets.
+
+## Connect third-party accounts with WorkOS Pipes
+
+WorkOS Pipes lets users connect third-party accounts such as GitHub. `WorkOSPipesSource` resolves a fresh provider access token for each request. The token never reaches the agent, tool, or sandbox.
+
+Set `WORKOS_API_KEY` and `WORKOS_CLIENT_ID`, add the source to Vault, then create a personal grant from the source's grant template:
+
+```typescript
+await vault.grants.create({
+  orgId: 'org_1',
+  userId: workosUserId,
+  ...workos.github(),
+})
+```
+
+`workos.github()` grants `api.github.com` with bearer authentication. `workos.githubGit()` grants `github.com` separately for Git traffic and uses basic authentication there. GitHub API and Git grants aren't interchangeable.
+
+Pipes uses the session user's WorkOS ID. If the user hasn't connected the integration or must reauthorize it, the source throws `WorkOSPipesConnectionError` and Vault returns a `502` `source_failed` response. Ask the user to reconnect, then retry.
+
+WorkOS organization-owned connections are supported by setting the grant parameter `connectionOwner: 'organization'`. Set `connectedAccountId` to choose one connection when a user has several.
+
+## Add a custom credential source
+
+A credential source implements `CredentialSource`: a unique `id`, the `hosts` its credentials are meant for, an `authorize()` method, and a `resolve()` method returning headers and an optional expiry. Grants reference the source by ID. Vault resolves credentials only when a request matches an active grant.
+
+```typescript
+import type { CredentialSource } from '@mastra/core/vault/ee'
+
+const internalApi: CredentialSource = {
+  id: 'internal-api',
+  hosts: ['api.internal.example'],
+  async authorize({ owner, params }) {
+    return hasConnection(owner.id, String(params.connectionId))
+  },
+  async resolve() {
+    const token = await getServiceToken()
+    return {
+      headers: { authorization: `Bearer ${token}` },
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+    }
+  },
+}
+```
+
+`hosts` declares the hosts the source's credentials can reach. A source grant can omit `hosts` to inherit this list. When the grant sets `hosts`, every pattern must stay within the source's list, and Vault refuses requests to any host outside it.
+
+Vault calls `authorize()` once when a grant is created, with the grant scope, owner, and parameters. Return `true` only when the owner controls the credential named by the parameters. Any other result or a thrown error refuses the grant.
+
+If the source returns an `expiresAt` at least one minute in the future, Vault caches the result for at most 60 seconds and stops using the cached credential one minute before it expires. Credentials without `expiresAt` aren't cached. A matching request still rechecks session and grant authorization before using the cache. An upstream `401` forces a refresh retry when possible. If the source throws, Vault denies the request with `502` and `source_failed` without exposing the error to the caller.
+
+`agentIdentitySource()` is a built-in source that requests the session agent's identity token. Use grant parameters `audience` and `scopes` to request the token for the target service. When the session includes a user, the source asks the identity provider to issue the token on behalf of that user.
+
+## Bind servers and sandboxes
+
+A binding gives a server or sandbox its own Vault session, target identity, and grant set. Bindings are the way to let processes outside the trusted broker use Vault without receiving broker credentials or grant-management access.
+
+Create a binding in trusted host code with an authenticated organization and user or agent:
+
+```typescript
+const binding = await vault.bind({
+  target: { type: 'sandbox', sandboxId: 'box_1' },
+  orgId: 'org_1',
+  userId: 'user_1',
+  proxyUrl: 'https://vault.example.com/vault/proxy',
+  delivery: { type: 'remote' },
+})
+```
+
+Bindings require `onAudit` on the `Vault` instance and enforce their own grants. Binding grants are owned by the binding and can't use user delegation. Pass the returned binding configuration to the sandbox. Bindings start with no grants, even when the user has personal grants. Manage a binding's grants from trusted host code:
+
+```typescript
+const grant = await binding.grants.add(workos.github())
+await binding.grants.list()
+await binding.grants.refresh({ grantId: grant.id })
+await binding.grants.revoke({ grantId: grant.id })
+```
+
+Sessions default to a five-minute lease. Before `binding.refreshAtMs`, call `await binding.renew()` and apply the replacement configuration to the running sandbox. Renewal invalidates the previous session but keeps the binding's grants. If you lose the binding handle, creating a new binding for the same target ID starts with no grants.
+
+If you still have the binding handle but lost the delivered token, trusted broker code can call `await vault.recoverBindingToken({ ...bindingOptions, bindingId: binding.id })` to reissue a token for the current session without extending its lease. It returns `null` after the session expires, so call `renew()` instead. Never expose this method to sandbox or tool code.
+
+Delivery options differ by runtime:
+
+- `local` and `remote` return a short-lived Vault bearer token in the environment. Sandbox code can read it, and direct requests that bypass the proxy aren't intercepted.
+- `egressProxy` configures a TLS proxy address and credentials. Vault tokens must fit the proxy password limit of 255 bytes.
+- `e2b` returns network rules that inject the Vault token header when traffic leaves the sandbox for allowed hosts.
+- `daytona` provisions a host-restricted secret through `createSecret`. Provide `removeSecret` so another host can clean up the secret after a restart.
+
+Call `await binding.revoke()` during cleanup, including when sandbox creation fails. To stop a compromised binding, call `await binding.taint({ reason })`. Taint ends the session, prevents renewal, and revokes the binding's grants. It doesn't disconnect the user's third-party account or stop a trusted host from creating a new binding for the same target.
+
+Server targets use `{ type: 'server', serverId: 'worker_1' }` and can omit `delivery` or use `local` or `remote` delivery.
+
+## Proxy requests from servers and sandboxes
+
+Run `vaultProxyRoutes()` on a server that can reach Vault. Generic proxy requests use `ALL /vault/proxy/:host/*` and forward to `https://:host/*`. The `:host` parameter must be a bare hostname with no scheme, port, path, or credentials.
+
+```typescript
+import { Mastra } from '@mastra/core/mastra'
+import { vaultProxyRoutes } from '@mastra/core/vault/ee'
+import { vault } from './vault'
+
+export const mastra = new Mastra({
+  vault,
+  server: {
+    apiRoutes: [...vaultProxyRoutes({ vault })],
+  },
+})
+```
+
+The proxy routes don't use Mastra's normal request authentication because the Vault session token in the `x-mastra-vault-token` header is the credential. Treat session tokens as bearer credentials. Use HTTPS for the proxy and restrict network egress so sandboxes can't bypass Vault with direct connections.
+
+Vault removes caller-supplied `authorization`, `cookie`, `proxy-authorization`, and Vault transport headers before forwarding. It doesn't follow upstream redirects. Request bodies are capped at 1 MiB by default. Configure `maxBodyBytes` to change the limit. Oversized requests return `413`.
+
+For sandboxes that need GitHub CLI access, enable `githubCli: true` on a dedicated proxy and merge `githubVaultCliEnv({ proxyUrl })` into the sandbox environment. The CLI receives a placeholder token and routes GitHub API, GraphQL, and constrained Git smart HTTP requests through Vault. Apply this only when egress injects the Vault token for the proxy host. Remove inherited GitHub token environment variables.
+
+## Audit forwarded requests
+
+Configure `onAudit` on the Vault broker. Vault emits a `forward` record when authorization succeeds and a `result` record after the upstream request finishes. For bound requests, Vault waits for the `forward` handler before each upstream attempt.
+
+A `forward` record with status `200` means Vault authorized the request, not that the upstream succeeded. Records include the method, host, path without query string, status, organization, session, binding, and grant identifiers when available. They never include query strings, request bodies, headers, or resolved credentials. A rejection includes a reason such as `missing_token`, `inactive`, `host_not_allowed`, `policy_denied`, or `source_failed`.
+
+Persist audit records before their handler promise resolves. If audit storage fails, don't treat the request as authorized for compliance purposes.
+
+## Security boundaries
+
+- Keep the Vault broker and its signing key, encryption key, and credential sources out of execution servers when tools or sandboxes are untrusted. Use a separate proxy and remote `VaultClient`.
+- A Vault session token authorizes requests as its session while the session is active. Protect it like a password and scope it to one principal.
+- `allowedHosts` and `authorization` policy resolvers add deployment-level restrictions. A policy resolver can approve only source grants and can't inject raw credentials.
+- Credentials remain hidden only when traffic goes through Vault. Restrict direct egress, and grant access only to upstreams that won't echo credentials in response bodies.
+- Revoking a Vault grant doesn't revoke the upstream token. Revoke or rotate the upstream credential separately when needed.
+
+## Related
+
+- [Vault reference](/reference/auth/vault/overview)
+- [Vault credential sources](/reference/auth/vault/credential-sources)
+- [Vault bindings](/reference/auth/vault/bindings)
+- [Vault storage](/reference/auth/vault/storage)
+- [Agent identity](/docs/auth/agent-identity)
+- [Platform Vault](/docs/mastra-platform/vault): managed credentials for Mastra platform agents and sandboxes
