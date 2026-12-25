@@ -265,6 +265,7 @@ describe('timeTravel into a multi-condition .branch() — #29757', () => {
 
   it.each(conditions)('keeps the branch output through a .dowhile() wrapper with %i condition(s)', async count => {
     const executed: string[] = [];
+    const conditionInputs: unknown[] = [];
     const mid = midWorkflow(count, executed);
     const after = passThroughStep('after', executed);
 
@@ -275,7 +276,7 @@ describe('timeTravel into a multi-condition .branch() — #29757', () => {
       steps: [mid, after],
     })
       .dowhile(mid, async ({ inputData }: { inputData: unknown }) => {
-        void inputData;
+        conditionInputs.push(inputData);
         return false;
       })
       .then(after)
@@ -290,6 +291,41 @@ describe('timeTravel into a multi-condition .branch() — #29757', () => {
 
     expect(result.status).toBe('success');
     expect(executed).toEqual(['flaky', 'flaky', 'report', 'audit', 'after']);
+    expect(conditionInputs).toEqual([{ report: { flaky: { x: 1 } }, audit: { flaky: { x: 1 } } }]);
     expect(result.result).toEqual({ report: { flaky: { x: 1 } }, audit: { flaky: { x: 1 } } });
+  });
+
+  it('runs the arm the condition now selects when it differs from the time-travel target', async () => {
+    const executed: string[] = [];
+    let pickFlaky = true;
+    const flaky = flakyStep(executed);
+    const other = otherStep(executed);
+    const after = passThroughStep('after', executed);
+
+    const workflow = createWorkflow({
+      id: 'tt-conditional-arm-flip',
+      inputSchema: num,
+      outputSchema: z.any(),
+      steps: [flaky, other, after],
+    })
+      .branch([
+        [async () => pickFlaky, flaky],
+        [async () => !pickFlaky, other],
+      ])
+      .then(after)
+      .commit();
+
+    new Mastra({ logger: false, storage: new MockStore(), workflows: { workflow } });
+
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: { x: 0 } })).status).toBe('failed');
+
+    pickFlaky = false;
+    const result = await run.timeTravel({ step: 'flaky' });
+
+    expect(result.status).toBe('success');
+    expect(executed).toEqual(['flaky', 'other', 'after']);
+    expect(result.steps.flaky?.status).toBe('skipped');
+    expect(result.result).toEqual({ other: { x: -1 } });
   });
 });
