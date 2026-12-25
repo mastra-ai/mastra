@@ -154,14 +154,9 @@ The storage implementation handles schema creation and updates automatically. It
 
 ### Upgrade servers that share a database
 
-Upgrade all servers that share the database together. Once upgraded, evented agents store new runs in version 2 by default. An older version of `@mastra/mssql` can't find these runs, and a late step result from it creates a second run with the same ID. To upgrade one server at a time, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` on `Mastra` until every server runs the new version:
+Upgrade all servers that share the database together, and stop the old servers before the new ones take traffic. Evented agents store new runs with version 2, which an older version of `@mastra/mssql` can't read.
 
-```typescript title="src/mastra/index.ts"
-export const mastra = new Mastra({
-  storage,
-  durable: { storageVersion: 1 },
-})
-```
+If you can't stop the old servers first, set [`durable.storageVersion: 1`](/reference/agents/durable-agent) on `Mastra`, and remove it once every server is upgraded. This option covers runs only. Until every server is upgraded, an older one doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
 
 Pending signals and version 2 runs need a database compatibility level of 130 or higher. A database restored from an older SQL Server can have a lower level. This query shows it:
 

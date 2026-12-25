@@ -41,7 +41,7 @@ await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'use
 
 **Upgrading**
 
-- Upgrade all servers that share the database together. An older version can't find the runs evented agents now store, and can create a second run with the same ID. To upgrade one server at a time, set `durable: { storageVersion: 1 }` on `Mastra` until all are done.
+- Upgrade all servers that share the database together, and stop the old servers before the new ones take traffic. Evented agents now store new runs with version 2, which an older version can't read. If you can't stop the old servers first, set `durable.storageVersion: 1` on `Mastra`, and remove it once every server is upgraded. That option covers runs only: until then, an older server doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
 - `init()` adds two tables and one nullable column. If you set `disableInit: true`, run `init()` once before you deploy this version.
 - Pending signals and `storageVersion: 2` need a database compatibility level of 130 or higher.
 - `saveMessages` now fails when any thread in the batch is missing. Before, it checked only the first message's thread.
