@@ -279,6 +279,11 @@ export class SemanticManifest {
       // A subsequent search or write retries the durable ticket.
     }
   }
+  async pagePrefixes(indexName: string, ids: string[]) {
+    const keys = ids.map(id => `source:${indexName}:${sourceKey({ kind: 'page', id })}`);
+    const batches = (await this.read(keys)).map(row => JSON.parse(row.value) as Batch);
+    return new Map(batches.map(batch => [batch.source.id, batch]));
+  }
   async active(source: Source, indexName: string) {
     const key = `source:${indexName}:${sourceKey(source)}`;
     const [row] = await this.read([key]);
@@ -585,12 +590,15 @@ export class SemanticManifest {
   async publishTogether(
     entries: { revision: Revision; embeddings: number[][]; offset: number }[],
     isLive: (revisions: Revision[]) => Promise<boolean[]>,
+    expectedGeneration?: string,
   ): Promise<Set<number>> {
     const settled = new Set<number>();
     const dimension = entries[0]!.embeddings[0]!.length;
     const keys = new Set(entries.map(e => sourceKey(e.revision.source)));
     if (keys.size < entries.length || entries.some(e => e.embeddings.some(v => v.length !== dimension))) return settled;
-    const state = await this.open(dimension);
+    const state = expectedGeneration ? (await this.state())?.state : await this.open(dimension);
+    if (!state || (expectedGeneration && state.generation !== expectedGeneration)) return settled;
+    if (state.dimension !== dimension) throw new Error(MIGRATE);
     if (this.scan) this.scan.first = false;
     const { indexName } = state;
     if (state.ready) await this.maintain();
@@ -658,7 +666,7 @@ export class SemanticManifest {
       if (!reservation) continue;
       try {
         const live = async () => (await isLive([entry.revision]))[0]!;
-        await this.finish({ ...entry, live, reservation, returned: own }, indexName);
+        await this.finish({ ...entry, live, reservation, returned: own }, indexName, expectedGeneration);
         settled.add(entry.at);
       } catch {
         // The caller publishes this source again on its own, and reports what still fails.
