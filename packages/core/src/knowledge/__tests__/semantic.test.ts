@@ -100,6 +100,25 @@ describe('Knowledge semantic search', () => {
       expect(embedder.calls).toBe(calls);
     }
   });
+  it('stops targeted refresh on a disabled generation or a pause before sending the next batch', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: conceptEmbedder(embedder) });
+    const host = new Knowledge({ storage: composite, scopes });
+    const page = { scope: 'org:acme', name: 'seed', path: 'seed', body: 'seed' };
+    await index.upsertPage(page);
+    const pageIds = [];
+    for (const path of ['p0', 'p1']) pageIds.push((await host.upsertPage({ ...page, path, name: path })).page.id);
+    const before = embedder.calls;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async () => [] })).indexed).toEqual([]);
+    expect(embedder.calls).toBe(before);
+    embedder.fail = true;
+    const result = await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids, pauseOnError: () => true });
+    expect(result.paused).toBe(true);
+    expect(embedder.calls - before).toBe(1);
+    embedder.fail = false;
+    expect((await index.reconcileSearchPages({ pageIds, isCurrent: async ids => ids })).indexed).toEqual(pageIds);
+  });
+
   it.each(['same', 'lease', 'edit', 'rejected'])('refreshes pending pages together: %s', async mode => {
     const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 20 });
     const scopes = knowledgeMemoryScopes();
