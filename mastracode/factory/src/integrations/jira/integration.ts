@@ -62,7 +62,6 @@ export interface JiraIntegrationConfig {
   email: string;
   /** API token from id.atlassian.com → Security → API tokens. */
   apiToken: string;
-
 }
 
 /** Hard stop for comment pagination so a misbehaving `total` can't loop forever. */
@@ -457,7 +456,9 @@ export class JiraIntegration implements FactoryIntegration {
    * ingress, and files the issues nobody has carded yet. Registered only when
    * reconciliation is enabled.
    */
+  requestDiscovery?: () => Promise<void>;
   workers(ctx: IntegrationContext): MastraWorker[] {
+    if (this.requestDiscovery) return [];
     const reconcile = attachJiraIssueReconciler(this, ctx);
     if (!reconcile) return [];
     const intervalMs = jiraReconciliationInterval();

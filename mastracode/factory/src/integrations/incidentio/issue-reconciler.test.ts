@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../boards/index.js';
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { INCIDENTIO_FOLLOW_UPS_SOURCE_ID, INCIDENTIO_INCIDENTS_SOURCE_ID } from './intake.js';
 import { IncidentioIntegration } from './integration.js';
-import { attachIncidentioIssueReconciler } from './issue-reconciler.js';
+import { attachIncidentioIssueReconciler, incidentioIntake } from './issue-reconciler.js';
 
 const incident = {
   id: 'incident-1',
@@ -90,13 +93,23 @@ describe('incident.io issue reconciler', () => {
       expect.arrayContaining([
         expect.objectContaining({
           externalSource: expect.objectContaining({ externalId: 'incidentio:incident:incident-1' }),
-          workItem: expect.objectContaining({ metadata: expect.objectContaining({incidentioItemType: 'incident', incidentioState: 'Learning', incidentioStateType: 'started', incidentioDescription: 'Requests are failing.', priority: 'Major', author: 'Ada Lovelace', labels: ['Major', 'Production outage', 'standard']}) }),
+          workItem: expect.objectContaining({
+            metadata: expect.objectContaining({
+              incidentioItemType: 'incident',
+              incidentioState: 'Learning',
+              incidentioStateType: 'started',
+              incidentioDescription: 'Requests are failing.',
+              priority: 'Major',
+              author: 'Ada Lovelace',
+              labels: ['Major', 'Production outage', 'standard'],
+            }),
+          }),
         }),
         // Close handling is a rules-ingress commit, not a metadata patch: the
         // stale metadata stays until the dispatcher applies the transition.
         expect.objectContaining({
           externalSource: expect.objectContaining({ externalId: 'incidentio:follow-up:follow-up-1' }),
-          workItem: expect.objectContaining({ metadata: expect.objectContaining({labels: ['stale']}) }),
+          workItem: expect.objectContaining({ metadata: expect.objectContaining({ labels: ['stale'] }) }),
         }),
       ]),
     );
@@ -111,6 +124,7 @@ describe('incident.io first-sight intake', () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/v2/incidents')) return json({ incidents: [incident] });
+      if (url.pathname.endsWith('/v3/follow_ups/follow-up-1')) return json({ follow_up: followUp });
       if (url.pathname.endsWith('/v3/follow_ups')) return listFollowUps(url.searchParams.get('after'));
       throw new Error(`Unexpected request: ${url.href}`);
     });
@@ -139,10 +153,70 @@ describe('incident.io first-sight intake', () => {
         entry => (entry.decision as { sourceKey?: string }).sourceKey,
       );
     const sweep = attachIncidentioIssueReconciler(integration, context)!;
-    return { integration, context, fetchImpl, project, filed, sweep };
+    return { integration, context, fetchImpl, project, filed, sweep, seeded };
   }
   const outstanding = { ...followUp, status: 'outstanding' as const };
 
+  it('fences an older queued listing behind a newer tracked closure', async () => {
+    const { integration, context, seeded, project } = await setup(() =>
+      json({ follow_ups: [{ ...outstanding, updated_at: '2026-09-02T11:00:00Z' }], pagination_meta: {} }),
+    );
+    const factoryProjectId = await project('org-1', sources);
+    await seeded.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId,
+      input: {
+        externalSource: {
+          integrationId: 'incidentio',
+          type: 'issue',
+          externalId: 'incidentio:follow-up:follow-up-1',
+          url: 'https://app.incident.io',
+        },
+        title: 'Tracked',
+        stages: ['execute'],
+        sessions: {},
+        metadata: { stateType: 'unstarted' },
+      },
+    });
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = incidentioIntake(integration, context, receipts, 300000)!;
+    for (const target of await adapter.source.targets())
+      await adapter.source.scan('issues', target, async () => {}, 'test');
+    const workflow = createIntakeWorkflow(receipts, adapter.evaluate);
+    for (const outcome of ['committed', 'stale']) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const id = ids[0]!;
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result: outcome });
+    }
+  });
+
+  it.each(['selected', 'disabled', 'deselected'])('rechecks follow-up selection: %s', async mode => {
+    const { integration, context, seeded, project, filed } = await setup(() =>
+      json({ follow_ups: [outstanding], pagination_meta: {} }),
+    );
+    const id = await project('org-1', sources);
+    const receipts = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = incidentioIntake(integration, context, receipts, 300000)!;
+    for (const target of await adapter.source.targets())
+      await adapter.source.scan('issues', target, async () => {}, 'test');
+    expect(await filed('org-1', id)).toEqual([]);
+    const ids = await receipts.claim(3);
+    expect(ids).toHaveLength(1);
+    const pending = await receipts.resolve(ids[0]!);
+    expect(pending?.event.incidentio?.incident).toBe('incident-1');
+    const revoked = mode !== 'selected';
+    if (revoked)
+      await seeded.intake.saveConfig({
+        orgId: 'org-1',
+        config: { incidentio: { enabled: mode !== 'disabled', sourceIds: mode === 'disabled' ? sources : [] } },
+      });
+    await adapter.evaluate(pending!.event, null);
+    await adapter.evaluate(pending!.event, null);
+    expect(await filed('org-1', id)).toEqual(revoked ? [] : ['incidentio:follow-up:follow-up-1']);
+  });
   it('files a follow-up on the sweep, once, only where a selected source is bound', async () => {
     const { project, filed, sweep, fetchImpl } = await setup(() =>
       json({ follow_ups: [outstanding], pagination_meta: {} }),

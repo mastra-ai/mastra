@@ -13,8 +13,45 @@ export const intakeTarget = z.object({
 
 export const intakeEvent = z
   .object({
-    integrationId: z.enum(['github', 'gitlab', 'linear']),
+    integrationId: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio']),
     trackedCardId: identity.optional(),
+    jira: z
+      .object({
+        id: identity,
+        identifier: identity,
+        title: z.string(),
+        url: z.string(),
+        state: z.string(),
+        stateType: z.string(),
+        priorityLabel: z.string(),
+        assignee: z.string().nullable(),
+        author: z.string().nullable(),
+        project: z.string().nullable(),
+        site: z.string().nullable(),
+        labels: z.array(z.string()),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+        sourceId: identity,
+      })
+      .optional(),
+    incidentio: z
+      .object({
+        id: identity,
+        identifier: identity,
+        title: z.string(),
+        url: z.string(),
+        state: z.string(),
+        stateType: z.string(),
+        priorityLabel: z.string(),
+        assignee: z.string().nullable(),
+        author: z.string().nullable(),
+        incident: z.string().nullable(),
+        labels: z.array(z.string()),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+        sourceId: identity,
+      })
+      .optional(),
     linear: z
       .object({
         id: identity,
@@ -108,12 +145,14 @@ export const intakeEvent = z
   })
   .refine(event =>
     event.trackedCardId
-      ? ['gitlab', 'linear'].includes(event.integrationId) &&
+      ? ['gitlab', 'linear', 'jira', 'incidentio'].includes(event.integrationId) &&
         !event.gitlab &&
         !event.change &&
         event.targets.length === 1
       : (event.integrationId === 'gitlab') === Boolean(event.gitlab),
   )
+  .refine(event => (event.integrationId === 'incidentio' && !event.trackedCardId) === Boolean(event.incidentio))
+  .refine(event => (event.integrationId === 'jira' && !event.trackedCardId) === Boolean(event.jira))
   .refine(event => (event.integrationId === 'linear' && !event.trackedCardId) === Boolean(event.linear))
   .refine(event => (event.kind === 'pull-request' && !event.trackedCardId) === Boolean(event.pullRequest))
   .refine(event => Buffer.byteLength(JSON.stringify(event)) <= 256 * 1024, 'Intake observation too large');
