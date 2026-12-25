@@ -28,6 +28,8 @@ import {
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { createPlaintextFactorySecretEncryption } from '../../secret-encryption.js';
+import { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import {
   asProjectWithDerivedIntakeOrder,
@@ -38,10 +40,12 @@ import {
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
+import { createIntakeWorkflow } from '../intake-workflow.js';
 import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
+import { GithubIssueIntake } from './intake.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import {
   createGithubPullRequestDiscovery,
@@ -826,6 +830,176 @@ describe('GithubRules', () => {
     expect(decisions).toHaveLength(1);
     expect(decisions[0]?.actor).toMatchObject({ type: 'github', login: 'maintainer', trusted: true });
     expect(decisions[0]?.decision).toMatchObject({ type: 'upsertLinkedWorkItem', source: 'github-issue' });
+  });
+
+  it('finishes a permanently missing snapshot without closing or blocking its successor', async () => {
+    const env = await setup('write');
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    let missing = true;
+    const adapter = new GithubIssueIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => missing ? null : { state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author: 'maintainer' },
+    );
+    const workflow = createIntakeWorkflow(receipts, (event, previous) => adapter.evaluate(event, previous));
+    await adapter.accept(opened, true);
+    await adapter.accept({ ...opened, deliveryId: 'later' }, true);
+    for (const result of ['ignored', 'committed']) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const id = ids[0]!;
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ status: 'success', result });
+      missing = false;
+    }
+  });
+
+  it.each(['maintainer', undefined])('verifies the snapshot author, not the sender (%s)', async author => {
+    const seen: FactoryGithubRuleContext[] = [];
+    const env = await setup('write', {
+      issueOpened(context) {
+        seen.push(context);
+        return defaultGithubRules.issueOpened(context);
+      },
+    });
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    const adapter = new GithubIssueIntake(
+      { ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1' },
+      receipts,
+      async () => ({ state: 'open', title: 'Issue 42', url: opened.payload.issue.html_url, author }),
+    );
+    await adapter.accept(opened, true);
+    const [id] = await receipts.claim(1);
+    const pending = await receipts.resolve(id!);
+    await adapter.evaluate(pending!.event, null);
+    expect(seen[0]?.actor).toMatchObject({ login: author ?? '__unknown__', trusted: !!author, human: false });
+  });
+
+  it('preserves queued opening and edit facts but files the current issue', async () => {
+    const seen: FactoryGithubRuleContext[] = [];
+    const env = await setup('write', {
+      issueOpened(context) {
+        seen.push(context);
+        if (context.issue?.title === 'Issue 42') return defaultGithubRules.issueOpened(context);
+      },
+      issueEdited(context) {
+        seen.push(context);
+      },
+    });
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const opened = issueOpened();
+    const first = opened.payload.issue.created_at;
+    const second = '2030-01-01T00:01:00Z';
+    const live: ReconcileIssueState = {
+      state: 'open',
+      title: 'Edited',
+      url: opened.payload.issue.html_url,
+      labels: ['new'],
+      updatedAt: second,
+    };
+    const adapter = new GithubIssueIntake(
+      {
+        ...env,
+        storage: env.workItems,
+        boards: createTriageWorkRegistry(),
+        configVersion: 'factory-config-v1',
+      },
+      receipts,
+      async () => live,
+    );
+    const issue = { ...opened.payload.issue, state: 'open', updated_at: first, labels: ['old'] };
+    await adapter.accept({ ...opened, payload: { ...opened.payload, issue } });
+    await adapter.accept({
+      ...opened,
+      deliveryId: 'edit',
+      payload: {
+        ...opened.payload,
+        action: 'edited',
+        sender: { login: 'editor' },
+        changes: { title: {} },
+        issue: { ...issue, title: live.title, labels: live.labels, updated_at: second },
+      },
+    });
+    for (const previous of [null, Date.parse(first)]) {
+      const ids = await receipts.claim(2);
+      expect(ids).toHaveLength(1);
+      const pending = await receipts.resolve(ids[0]!);
+      expect(pending?.previousRevision).toBe(previous);
+      const result = await adapter.evaluate(pending!.event, previous);
+      expect(result.status).toBe('committed');
+      await receipts.finish(ids[0]!, result.revision);
+    }
+    expect(seen).toMatchObject([
+      { event: 'issueOpened', actor: { login: 'maintainer' }, issue: { title: 'Issue 42', labels: ['old'] } },
+      { event: 'issueEdited', actor: { login: 'editor' }, issue: { title: 'Edited', labels: ['new'] } },
+    ]);
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+      { decision: { type: 'upsertLinkedWorkItem', title: 'Edited', metadata: { labels: ['new'] } } },
+    ]);
+  });
+
+  it('repairs issue metadata, retries failed authoritative reads and deduplicates a committed closure', async () => {
+    const env = await setup('write');
+    const card = await createLinkedIssue(env.workItems, env.project.id);
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const read = vi.fn<() => Promise<ReconcileIssueState>>();
+    const adapter = new GithubIssueIntake({
+      ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
+    }, receipts, read);
+    const state: ReconcileIssueState = {
+      title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42', state: 'open',
+      assignees: ['one'], labels: ['bug'], author: 'maintainer', updatedAt: new Date().toISOString(),
+    };
+    await adapter.accept(issueOpened(), true);
+    const [id] = await receipts.claim(1);
+    const pending = await receipts.resolve(id!);
+    read.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(state);
+    await expect(adapter.evaluate(pending!.event, null)).rejects.toThrow('offline');
+    expect(await receipts.resolve(id!)).toBeTruthy();
+    const repaired = await adapter.evaluate(pending!.event, null);
+    expect(read).toHaveBeenLastCalledWith({ installationId: 7, repository: 'acme/repo', number: 42 });
+    await receipts.finish(id!, repaired.revision);
+    const updated = await env.workItems.get({ orgId: 'org-1', id: card.id });
+    expect(updated?.workItem.metadata).toMatchObject({ githubRepositoryId: 10, labels: ['bug'], assignees: ['one'] });
+    await adapter.accept(issueClosed('closed', 'completed'), true);
+    const [closeId] = await receipts.claim(1);
+    const closure = await receipts.resolve(closeId!);
+    read.mockResolvedValue({ ...state, state: 'closed', stateReason: 'completed' });
+    expect(await adapter.evaluate(closure!.event, repaired.revision)).toMatchObject({ status: 'committed' });
+    expect(await adapter.evaluate(closure!.event, repaired.revision)).toMatchObject({ status: 'replayed' });
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toMatchObject([
+      { actor: { trusted: false }, decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } } },
+    ]);
+  });
+
+  it('does not repeat an expired closure or attribute a newer closed revision to an old delivery', async () => {
+    const env = await setup('write');
+    await createLinkedIssue(env.workItems, env.project.id);
+    const receipts = new IntakeDeliveries(env.storage, createPlaintextFactorySecretEncryption());
+    const updatedAt = new Date(Date.now() - 10 * 86400_000).toISOString();
+    const issue = { title: 'Issue 42', url: 'https://github.com/acme/repo/issues/42' };
+    const read = vi.fn<() => Promise<ReconcileIssueState>>().mockResolvedValue({ ...issue, state: 'closed', stateReason: 'completed', updatedAt });
+    const adapter = new GithubIssueIntake({
+      ...env, storage: env.workItems, boards: createTriageWorkRegistry(), configVersion: 'factory-config-v1',
+    }, receipts, read);
+    async function deliver(key: string) {
+      const message = issueClosed(key, 'completed');
+      await adapter.accept({ ...message, payload: { ...message.payload, issue: { ...message.payload.issue, updated_at: updatedAt } } });
+      const [id] = await receipts.claim(1);
+      const pending = await receipts.resolve(id!);
+      expect(pending?.previousRevision).toBeNull();
+      const result = await adapter.evaluate(pending!.event, pending!.previousRevision);
+      await receipts.finish(id!, result.revision);
+      await receipts.prune(Date.now() + 8 * 86400_000);
+      return result.status;
+    }
+    expect(await deliver('first')).toBe('committed');
+    expect(await deliver('first')).toBe('replayed');
+    read.mockResolvedValue({ ...issue, state: 'closed', stateReason: 'not_planned', updatedAt: new Date().toISOString() });
+    expect(await deliver('delayed')).toBe('stale');
+    expect(await env.workItems.listDeferredDecisions('org-1', env.project.id)).toHaveLength(1);
   });
 
   it('ingests an event only into the projects of the orgs it was delivered for', async () => {
