@@ -16,7 +16,7 @@ export const DB_NOW_MS = `DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME
 const ERR_DEADLOCK_VICTIM = 1205;
 const ERR_UNIQUE_INDEX = 2601;
 const ERR_PRIMARY_KEY = 2627;
-const MAX_CLAIM_ATTEMPTS = 5;
+const MAX_ATTEMPTS = 10;
 
 /**
  * The check half of a fenced write; call it first inside the write's
@@ -42,22 +42,28 @@ export async function assertRunFence(
   }
 }
 
-/** Runs `fn` in a transaction. */
-export async function inTransaction<T>(
+/**
+ * Runs `fn` in a READ COMMITTED transaction. `fn` runs again when the transaction lost a write race
+ * (see `retryWriteRace`), so it must not have effects outside the transaction. Databases with
+ * read-committed snapshot on read row versions, so a read that decides a write needs a lock hint.
+ */
+export function inTransaction<T>(
   pool: sql.ConnectionPool,
   fn: (transaction: sql.Transaction) => Promise<T>,
 ): Promise<T> {
-  const transaction = pool.transaction();
-  await transaction.begin();
-  try {
-    const result = await fn(transaction);
-    await transaction.commit();
-    return result;
-  } catch (error) {
-    // The server has already rolled back a deadlock victim's transaction.
-    await transaction.rollback().catch(() => {});
-    throw error;
-  }
+  return retryWriteRace(async () => {
+    const transaction = pool.transaction();
+    await transaction.begin();
+    try {
+      const result = await fn(transaction);
+      await transaction.commit();
+      return result;
+    } catch (error) {
+      // The server has already rolled back a deadlock victim's transaction.
+      await transaction.rollback().catch(() => {});
+      throw error;
+    }
+  });
 }
 
 /**
@@ -78,34 +84,30 @@ export function withRunFence<T>(
   });
 }
 
-/**
- * Runs a transaction that creates or updates a run's claim row, retrying when
- * two first claims race to insert it. Claims read the row with
- * `UPDLOCK, HOLDLOCK`, which locks the key range of a missing row, so racing
- * first claims normally queue; the retry covers a deadlock victim or a
- * duplicate key if they don't. On retry the row exists and the claim
- * serializes behind its row lock.
- */
-export function claimTransaction<T>(
-  pool: sql.ConnectionPool,
-  fn: (transaction: sql.Transaction) => Promise<T>,
-): Promise<T> {
-  return retryWriteRace(() => inTransaction(pool, fn));
+/** Whether `error`, or the driver error it wraps, is a duplicate key. */
+export function isDuplicateKeyError(error: unknown): boolean {
+  const number = sqlErrorNumber(error);
+  return number === ERR_PRIMARY_KEY || number === ERR_UNIQUE_INDEX;
+}
+
+function sqlErrorNumber(error: unknown): number | undefined {
+  const { number, cause } = (error ?? {}) as { number?: number; cause?: unknown };
+  return number ?? (cause as { number?: number } | undefined)?.number;
 }
 
 /**
- * Runs `write` again when it lost a race to insert the same row: a deadlock
- * victim or a duplicate key. `write` must be a whole statement or
- * transaction, since a deadlock victim's transaction has already ended.
+ * Runs `write` again when it lost a race: a deadlock victim, or a duplicate key because another
+ * writer inserted the same row first. `write` must be a whole statement or transaction, since a
+ * deadlock victim's transaction has already ended. A read can be a deadlock victim too.
  */
 export async function retryWriteRace<T>(write: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await write();
     } catch (error) {
-      const number = (error as { number?: number }).number;
-      const retryable = number === ERR_DEADLOCK_VICTIM || number === ERR_PRIMARY_KEY || number === ERR_UNIQUE_INDEX;
-      if (attempt >= MAX_CLAIM_ATTEMPTS || !retryable) throw error;
+      const retryable = sqlErrorNumber(error) === ERR_DEADLOCK_VICTIM || isDuplicateKeyError(error);
+      if (attempt >= MAX_ATTEMPTS || !retryable) throw error;
     }
+    await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(100, 5 * 2 ** attempt)));
   }
 }

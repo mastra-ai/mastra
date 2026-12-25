@@ -54,7 +54,7 @@ import type {
 import sql from 'mssql';
 import { MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import { assertRunFence, claimTransaction, DB_NOW_MS, inTransaction, withRunFence } from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, inTransaction, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getTableName, getSchemaName, buildDateRangeFilter, prepareWhereClause } from '../utils';
 import { MssqlObservationalMemory } from './observational-memory';
@@ -205,7 +205,7 @@ export class MemoryMSSQL extends MemoryStorage {
   override async raiseRunFence(fence: RunFence): Promise<boolean> {
     const table = this.#runFencesTable;
     try {
-      return await claimTransaction(this.pool, async transaction => {
+      return await inTransaction(this.pool, async transaction => {
         const result = await transaction
           .request()
           .input('runId', fence.runId)

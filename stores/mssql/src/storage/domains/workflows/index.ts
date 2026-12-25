@@ -1,7 +1,9 @@
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
+  assertWorkflowStepGuard,
   createStorageErrorId,
   isRunFenceConflictError,
+  isWorkflowStepConflictError,
   matchesExpectedWorkflowStatus,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
@@ -31,23 +33,19 @@ import type {
   PruneResult,
   RetentionTablesDescriptor,
   TableRetentionPolicy,
+  WorkflowStepCompletionGuard,
+  WorkflowStepStartGuard,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
 import sql from 'mssql';
 import { MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import {
-  assertRunFence,
-  claimTransaction,
-  DB_NOW_MS,
-  inTransaction,
-  retryWriteRace,
-  withRunFence,
-} from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, inTransaction, retryWriteRace, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getSchemaName, getTableName } from '../utils';
+import { continuedResult, retiredPreviousStep } from './step-guards';
 
-const RUN_OWNER_COLUMNS = `[generation], [ownerId], [leaseExpiresAt], ${DB_NOW_MS} AS [nowMs]`;
+const RUN_OWNER_COLUMNS = `[generation], [ownerId], [leaseExpiresAt], [updatedAt], ${DB_NOW_MS} AS [nowMs]`;
 /** Run ids per query in `getRunOwnerships`, well under SQL Server's 2,100 parameters per request. */
 const RUN_OWNERSHIP_BATCH_SIZE = 500;
 
@@ -81,6 +79,7 @@ function toRunOwnershipRecord(runId: string, row: Record<string, unknown>): RunO
     ownerId: String(row.ownerId),
     leaseExpiresAt: leaseExpiresAt === null ? null : new Date(leaseExpiresAt),
     live: leaseExpiresAt !== null && leaseExpiresAt > Number(row.nowMs),
+    updatedAt: new Date(Number(row.updatedAt)),
   };
 }
 
@@ -123,6 +122,14 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   }
 
   supportsConcurrentUpdates(): boolean {
+    return true;
+  }
+
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
+  supportsWorkflowStepGuards(): boolean {
     return true;
   }
 
@@ -237,7 +244,7 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   }: ClaimRunOwnershipInput): Promise<ClaimRunOwnershipResult> {
     const table = this.#runOwnersTable;
     try {
-      return await claimTransaction(this.pool, async transaction => {
+      return await inTransaction(this.pool, async transaction => {
         const existing = await transaction
           .request()
           .input('runId', runId)
@@ -397,6 +404,45 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     };
   }
 
+  get #snapshotTable(): string {
+    return getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
+  }
+
+  /** The run's v1 snapshot, locked until the transaction ends, or null when it isn't stored. */
+  async #lockSnapshot(
+    transaction: sql.Transaction,
+    workflowName: string,
+    runId: string,
+  ): Promise<WorkflowRunState | null> {
+    const result = await transaction
+      .request()
+      .input('workflow_name', workflowName)
+      .input('run_id', runId)
+      .query(
+        `SELECT snapshot FROM ${this.#snapshotTable} WITH (UPDLOCK, HOLDLOCK) WHERE workflow_name = @workflow_name AND run_id = @run_id`,
+      );
+    const row = result.recordset[0];
+    return row ? JSON.parse(row.snapshot) : null;
+  }
+
+  /** Replaces the snapshot of a run `#lockSnapshot` returned. */
+  async #writeSnapshot(
+    transaction: sql.Transaction,
+    workflowName: string,
+    runId: string,
+    snapshot: WorkflowRunState,
+  ): Promise<void> {
+    await transaction
+      .request()
+      .input('snapshot', JSON.stringify(snapshot))
+      .input('workflow_name', workflowName)
+      .input('run_id', runId)
+      .input('updatedAt', sql.DateTime2, new Date())
+      .query(
+        `UPDATE ${this.#snapshotTable} SET snapshot = @snapshot, [updatedAt] = @updatedAt WHERE workflow_name = @workflow_name AND run_id = @run_id`,
+      );
+  }
+
   async updateWorkflowResults({
     workflowName,
     runId,
@@ -405,6 +451,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     requestContext,
     state,
     fence: explicitFence,
+    startGuard,
+    completionGuard,
   }: {
     workflowName: string;
     runId: string;
@@ -413,80 +461,37 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     requestContext: Record<string, any>;
     state?: Record<string, any>;
     fence?: RunFence;
+    startGuard?: WorkflowStepStartGuard;
+    completionGuard?: WorkflowStepCompletionGuard;
   }): Promise<Record<string, StepResult<any, any, any, any>>> {
-    const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
     const fence = resolveRunFence(this, explicitFence, runId);
-    const transaction = this.pool.transaction();
 
     try {
-      await transaction.begin();
-      if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowResults');
+      return await inTransaction(this.pool, async transaction => {
+        if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowResults');
 
-      // Load existing snapshot within transaction with exclusive lock to prevent race conditions
-      const selectRequest = new sql.Request(transaction);
-      selectRequest.input('workflow_name', workflowName);
-      selectRequest.input('run_id', runId);
+        const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
+        assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
+        // A late write must not bring a deleted run back.
+        if (!snapshot) return {};
 
-      const existingSnapshotResult = await selectRequest.query(
-        `SELECT snapshot FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE workflow_name = @workflow_name AND run_id = @run_id`,
-      );
+        if (completionGuard?.pruneOnly) {
+          snapshot.context[stepId] = continuedResult(snapshot.context[stepId], result);
+        } else {
+          snapshot.context[stepId] = result;
+          if (state !== undefined) {
+            (snapshot.context as Record<string, unknown>).__state = state;
+          }
+          snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
+        }
+        const retired = retiredPreviousStep(snapshot.context, stepId, startGuard);
+        if (retired) snapshot.context[retired[0]] = retired[1];
 
-      let snapshot: WorkflowRunState;
-      if (!existingSnapshotResult.recordset || existingSnapshotResult.recordset.length === 0) {
-        // Create new snapshot if none exists
-        snapshot = {
-          context: {},
-          activePaths: [],
-          activeStepsPath: {},
-          timestamp: Date.now(),
-          suspendedPaths: {},
-          resumeLabels: {},
-          serializedStepGraph: [],
-          status: 'pending',
-          value: {},
-          waitingPaths: {},
-          runId: runId,
-          requestContext: {},
-        } as WorkflowRunState;
-      } else {
-        // Parse existing snapshot
-        const existingSnapshot = existingSnapshotResult.recordset[0].snapshot;
-        snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
-      }
-
-      // Merge the new step result and request context
-      snapshot.context[stepId] = result;
-      if (state !== undefined) {
-        (snapshot.context as Record<string, unknown>).__state = state;
-      }
-      snapshot.requestContext = { ...snapshot.requestContext, ...requestContext };
-
-      // Upsert within the same transaction to handle both insert and update
-      const upsertReq = new sql.Request(transaction);
-      upsertReq.input('workflow_name', workflowName);
-      upsertReq.input('run_id', runId);
-      upsertReq.input('snapshot', JSON.stringify(snapshot));
-      upsertReq.input('createdAt', sql.DateTime2, new Date());
-      upsertReq.input('updatedAt', sql.DateTime2, new Date());
-
-      await upsertReq.query(
-        `MERGE ${table} AS target
-         USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src
-           ON target.workflow_name = src.workflow_name AND target.run_id = src.run_id
-         WHEN MATCHED THEN UPDATE SET snapshot = @snapshot, [updatedAt] = @updatedAt
-         WHEN NOT MATCHED THEN INSERT (workflow_name, run_id, snapshot, [createdAt], [updatedAt])
-           VALUES (@workflow_name, @run_id, @snapshot, @createdAt, @updatedAt);`,
-      );
-
-      await transaction.commit();
-      return snapshot.context;
+        await this.#writeSnapshot(transaction, workflowName, runId, snapshot);
+        return snapshot.context;
+      });
     } catch (error) {
-      try {
-        await transaction.rollback();
-      } catch {
-        // Ignore rollback errors
-      }
-      if (isRunFenceConflictError(error)) throw error;
+      if (isRunFenceConflictError(error) || isWorkflowStepConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'UPDATE_WORKFLOW_RESULTS', 'FAILED'),
@@ -514,76 +519,38 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     opts: UpdateWorkflowStateOptions;
     fence?: RunFence;
   }): Promise<WorkflowRunState | undefined> {
-    const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
     const fence = resolveRunFence(this, explicitFence, runId);
-    const transaction = this.pool.transaction();
 
     try {
-      await transaction.begin();
-      if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowState');
+      return await inTransaction(this.pool, async transaction => {
+        if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowState');
 
-      // Load existing snapshot within transaction with exclusive lock to prevent race conditions
-      const selectRequest = new sql.Request(transaction);
-      selectRequest.input('workflow_name', workflowName);
-      selectRequest.input('run_id', runId);
-
-      const existingSnapshotResult = await selectRequest.query(
-        `SELECT snapshot FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE workflow_name = @workflow_name AND run_id = @run_id`,
-      );
-
-      if (!existingSnapshotResult.recordset || existingSnapshotResult.recordset.length === 0) {
-        await transaction.rollback();
-        return undefined;
-      }
-
-      // Parse existing snapshot
-      const existingSnapshot = existingSnapshotResult.recordset[0].snapshot;
-      const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
-
-      if (!snapshot || !snapshot?.context) {
-        await transaction.rollback();
-        throw new MastraError(
-          {
-            id: createStorageErrorId('MSSQL', 'UPDATE_WORKFLOW_STATE', 'SNAPSHOT_NOT_FOUND'),
-            domain: ErrorDomain.STORAGE,
-            category: ErrorCategory.SYSTEM,
-            details: {
-              workflowName,
-              runId,
+        const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
+        if (!snapshot) return undefined;
+        if (!snapshot.context) {
+          throw new MastraError(
+            {
+              id: createStorageErrorId('MSSQL', 'UPDATE_WORKFLOW_STATE', 'SNAPSHOT_NOT_FOUND'),
+              domain: ErrorDomain.STORAGE,
+              category: ErrorCategory.SYSTEM,
+              details: {
+                workflowName,
+                runId,
+              },
             },
-          },
-          new Error(`Snapshot not found for runId ${runId}`),
-        );
-      }
+            new Error(`Snapshot not found for runId ${runId}`),
+          );
+        }
 
-      const { expectedStatus, ...state } = opts;
-      if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) {
-        await transaction.rollback();
-        return undefined;
-      }
+        const { expectedStatus, ...state } = opts;
+        if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) return undefined;
 
-      // Merge the new options with the existing snapshot
-      const updatedSnapshot = { ...snapshot, ...state };
-
-      // Update the snapshot within the same transaction
-      const updateRequest = new sql.Request(transaction);
-      updateRequest.input('snapshot', JSON.stringify(updatedSnapshot));
-      updateRequest.input('workflow_name', workflowName);
-      updateRequest.input('run_id', runId);
-      updateRequest.input('updatedAt', sql.DateTime2, new Date());
-
-      await updateRequest.query(
-        `UPDATE ${table} SET snapshot = @snapshot, [updatedAt] = @updatedAt WHERE workflow_name = @workflow_name AND run_id = @run_id`,
-      );
-
-      await transaction.commit();
-      return updatedSnapshot;
+        // Merge the new options with the existing snapshot
+        const updatedSnapshot = { ...snapshot, ...state } as WorkflowRunState;
+        await this.#writeSnapshot(transaction, workflowName, runId, updatedSnapshot);
+        return updatedSnapshot;
+      });
     } catch (error) {
-      try {
-        await transaction.rollback();
-      } catch {
-        // Ignore rollback errors
-      }
       if (error instanceof MastraError) throw error;
       throw new MastraError(
         {
@@ -609,6 +576,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -618,18 +587,25 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
-    const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
     const now = new Date();
     const expectedStatuses =
       expectedStatus === undefined ? undefined : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
-    const guard =
+    let guard =
       expectedStatuses === undefined
         ? ''
         : expectedStatuses.length === 0
           ? ' AND 1 = 0'
           : ` AND JSON_VALUE(target.[snapshot], '$.status') IN (${expectedStatuses.map((_, i) => `@expectedStatus${i}`).join(', ')})`;
+    if (expectedLastTriggerEventId !== undefined) {
+      // INTERSECT matches two NULLs, which `=` does not.
+      guard += ` AND EXISTS (
+        SELECT (SELECT TOP (1) [value] FROM OPENJSON(target.[snapshot], '$.appliedTriggerEventIds') ORDER BY CAST([key] AS INT) DESC)
+        INTERSECT SELECT @expectedLastTriggerEventId)`;
+    }
     try {
       // Two first writes of a run can both take `WHEN NOT MATCHED`; the loser
       // gets a duplicate key (or a deadlock) and its retry takes `WHEN MATCHED`.
@@ -648,15 +624,22 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
             request.input('createdAt', sql.DateTime2, createdAt ?? now);
             request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
             expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
-            const mergeSql = `MERGE INTO ${table} AS target
+            if (expectedLastTriggerEventId !== undefined) {
+              request.input('expectedLastTriggerEventId', sql.NVarChar, expectedLastTriggerEventId);
+            }
+            const mergeSql = `MERGE INTO ${this.#snapshotTable} AS target
             USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src
             ON target.workflow_name = src.workflow_name AND target.run_id = src.run_id
             WHEN MATCHED${guard} THEN UPDATE SET
-              resourceId = @resourceId,
+              resourceId = COALESCE(@resourceId, target.resourceId),
               snapshot = @snapshot,
               [updatedAt] = @updatedAt
-            WHEN NOT MATCHED THEN INSERT (workflow_name, run_id, resourceId, snapshot, [createdAt], [updatedAt])
-              VALUES (@workflow_name, @run_id, @resourceId, @snapshot, @createdAt, @updatedAt);`;
+            ${
+              requireStoredRun
+                ? ''
+                : `WHEN NOT MATCHED THEN INSERT (workflow_name, run_id, resourceId, snapshot, [createdAt], [updatedAt])
+              VALUES (@workflow_name, @run_id, @resourceId, @snapshot, @createdAt, @updatedAt)`
+            };`;
             const result = await request.query(mergeSql);
             return (result.rowsAffected[0] ?? 0) > 0;
           },
@@ -795,26 +778,34 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async deleteWorkflowRunById({
     runId,
     workflowName,
-    fence,
+    fence: explicitFence,
+    expectedStatus,
+    expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void> {
-    const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
+    const fence = resolveRunFence(this, explicitFence, runId);
+    const guarded = expectedStatus !== undefined || expectedGuardedOnlySnapshotId !== undefined;
+    const matches = (stored: Pick<WorkflowRunState, 'status' | 'guardedOnlySnapshotId'>) =>
+      matchesExpectedWorkflowStatus(stored.status, expectedStatus) &&
+      (expectedGuardedOnlySnapshotId === undefined || stored.guardedOnlySnapshotId === expectedGuardedOnlySnapshotId);
     try {
-      await withRunFence(
-        this.pool,
-        this.#runOwnersTable,
-        resolveRunFence(this, fence, runId),
-        'deleteWorkflowRunById',
-        q =>
-          q
-            .request()
-            .input('workflow_name', workflowName)
-            .input('run_id', runId)
-            .query(`DELETE FROM ${table} WHERE workflow_name = @workflow_name AND run_id = @run_id`),
-      );
+      await inTransaction(this.pool, async transaction => {
+        if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'deleteWorkflowRunById');
+        if (guarded) {
+          const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
+          if (snapshot && !matches(snapshot)) return;
+        }
+        await transaction
+          .request()
+          .input('workflow_name', workflowName)
+          .input('run_id', runId)
+          .query(`DELETE FROM ${this.#snapshotTable} WHERE workflow_name = @workflow_name AND run_id = @run_id`);
+      });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
