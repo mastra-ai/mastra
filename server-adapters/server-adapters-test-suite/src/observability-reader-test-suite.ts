@@ -362,6 +362,13 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     expect(calls[0]!.body).toBe('');
   });
 
+  it('keeps an ID that contains an encoded slash apart from one that contains a slash', async () => {
+    const { url, calls } = await start();
+    await fetch(`${url}/api/observability/feedback/${encodeURIComponent('f/1')}`);
+    await fetch(`${url}/api/observability/feedback/${encodeURIComponent('f%2F1')}`);
+    expect(calls.map(call => call.path)).toEqual(['/feedback/f%2F1', '/feedback/f%252F1']);
+  });
+
   it("passes the reader's error status and body through, without its cookies", async () => {
     const { url, respondWith } = await start();
     respondWith(() =>
