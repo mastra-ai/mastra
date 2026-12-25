@@ -116,6 +116,41 @@ export function createKnowledgeSchemaDefinitionTests(
       ]);
     });
 
+    it('switches revision in place only on an explicit versioned rewrite, even with identical values', async () => {
+      const store = await setup();
+      const old = open(store, { ...first, revision: 'r1' });
+      const { page } = await old.upsertPage({ ...at('one'), ...facts });
+      const child = await old.upsertPage(at('one/child'));
+      const next = open(store, { ...first, revision: 'r3' });
+      const input = { ...at('one'), ...facts, expected: { id: page.id, version: page.version } };
+      expect((await next.upsertPage(input)).page.schemaBinding?.revision).toBe('r1');
+      const rewrite = { ...input, rewrite: true };
+      const result = await next.upsertPage(rewrite);
+      expect(result.status).toBe('updated');
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+        ...facts,
+        version: page.version + 1,
+        schemaBinding: { revision: 'r3' },
+        parentId: page.parentId,
+      });
+      expect(await store.getPage({ id: child.page.id, read: 'all' })).toMatchObject({ parentId: page.id });
+      await expect(next.upsertPage(rewrite)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    });
+
+    it('requires explicit clearing of a populated target optional property', async () => {
+      const store = await setup();
+      const { page } = await open(store, { ...second, revision: 'r1' }).upsertPage({
+        ...at('one'),
+        ...facts,
+        properties: { price: 1, note: 'keep' },
+      });
+      const next = open(store, { ...second, revision: 'r3' });
+      const rewrite = { ...at('one'), ...facts, rewrite: true, expected: { id: page.id, version: page.version } };
+      await expect(next.upsertPage(rewrite)).rejects.toThrow(/note/);
+      const cleared = { ...rewrite, clear: ['note'] };
+      expect((await next.upsertPage(cleared)).page.properties).toEqual({ price: 1 });
+    });
+
     it('keeps pages on an earlier revision editable by their own definitions', async () => {
       const store = await setup();
       const revised = (revision: string, definition: KnowledgePropertySchema) => ({
