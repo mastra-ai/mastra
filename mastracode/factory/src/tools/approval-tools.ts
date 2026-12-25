@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import type { IntegrationTools } from '../integrations/base.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
+import { rewriteApprover } from '../session/rewrite-approval.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryMessaging } from './messaging-tools.js';
@@ -23,7 +24,12 @@ export interface FactoryApprovalToolDependencies {
 interface ApprovalGateSession {
   approval: { list(): Array<{ toolCallId: string; toolName: string }> };
   displayState: {
-    get(): { pendingSuspensions: Map<string, { toolCallId: string; toolName: string; resumeSchema?: string }> };
+    get(): {
+      pendingSuspensions: Map<
+        string,
+        { toolCallId: string; toolName: string; resumeSchema?: string; suspendPayload?: unknown }
+      >;
+    };
   };
   respondToToolApproval(input: {
     decision: 'approve' | 'decline';
@@ -38,7 +44,7 @@ interface ApprovalGateSession {
   ): { accepted: true; address: SuspensionAddress; claimKey: string } | { accepted: false; reason: string };
   releaseToolResponse(claimKey: string): void;
   respondToToolSuspension(input: {
-    resumeData: { action: 'approved' | 'rejected'; feedback?: string };
+    resumeData: { action: 'approved' | 'rejected'; feedback?: string; proposalId?: string };
     address: SuspensionAddress;
     requestContext?: RequestContext;
   }): Promise<void>;
@@ -52,6 +58,7 @@ interface WaitingApproval {
   toolName: string;
   /** `gate`: the call has not run yet. `resume`: the tool paused itself to ask. */
   channel: 'gate' | 'resume';
+  suspendPayload?: unknown;
 }
 
 function waitingApprovals(live: ApprovalGateSession): WaitingApproval[] {
@@ -59,8 +66,16 @@ function waitingApprovals(live: ApprovalGateSession): WaitingApproval[] {
     ...live.approval.list().map(({ toolCallId, toolName }) => ({ toolCallId, toolName, channel: 'gate' as const })),
     // Keyed by run address, not tool call id: read the id off each entry.
     ...[...live.displayState.get().pendingSuspensions.values()]
-      .filter(suspension => resumesOnDecision(suspension.resumeSchema))
-      .map(({ toolCallId, toolName }) => ({ toolCallId, toolName, channel: 'resume' as const })),
+      .filter(
+        suspension =>
+          suspension.toolName === 'source_control_rewrite_branch' || resumesOnDecision(suspension.resumeSchema),
+      )
+      .map(({ toolCallId, toolName, suspendPayload }) => ({
+        toolCallId,
+        toolName,
+        suspendPayload,
+        channel: 'resume' as const,
+      })),
   ];
 }
 
@@ -74,8 +89,9 @@ function waitingApprovals(live: ApprovalGateSession): WaitingApproval[] {
 export async function answerParkedCall(
   deps: Pick<FactoryApprovalToolDependencies, 'messaging'>,
   input: {
-    session: { sessionId: string; userId: string; orgId: string };
+    session: { sessionId: string; userId: string; orgId: string; visibility?: string };
     toolCallId?: string;
+    proposalId?: string;
     decision: 'approve' | 'decline';
     declineReason: string;
   },
@@ -101,6 +117,17 @@ export async function answerParkedCall(
     );
   }
   const { toolCallId, toolName } = call;
+  // Do not let an agent or a follower spend the owner's pending prompt.
+  const rewrite = toolName === 'source_control_rewrite_branch';
+  if (rewrite) {
+    if (decision === 'approve') rewriteApprover(session, toolCallId, input.proposalId, 'check');
+    const pending = z.object({ id: z.string().uuid() }).safeParse(call.suspendPayload);
+    if (!input.toolCallId || !pending.success || pending.data.id !== input.proposalId) {
+      throw new Error('Review the current rewrite proposal before answering.');
+    }
+  } else if (input.proposalId !== undefined) {
+    throw new Error('This call is not waiting on a rewrite proposal.');
+  }
   const requestContext = new RequestContext();
   requestContext.set('user', { workosId: session.userId, organizationId: session.orgId });
   if (call.channel === 'resume') {
@@ -109,7 +136,11 @@ export async function answerParkedCall(
     if (!claim.accepted) throw new Error(ALREADY_ANSWERED);
     try {
       await live.respondToToolSuspension({
-        resumeData: decision === 'approve' ? { action: 'approved' } : { action: 'rejected', feedback: declineReason },
+        resumeData: {
+          action: decision === 'approve' ? 'approved' : 'rejected',
+          ...(decision === 'decline' ? { feedback: declineReason } : {}),
+          ...(rewrite ? { proposalId: input.proposalId } : {}),
+        },
         address: claim.address,
         requestContext,
       });
