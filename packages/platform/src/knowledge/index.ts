@@ -398,6 +398,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   // missing operation leaves the others usable; a service without getSequence has no sequences at all.
   #missingSequenceOps = new Set<string>();
 
+  #pageRewrites = false;
   #noActivityRange = false;
   #noItemSearchOptions = false;
   #noExpectedParent = false;
@@ -420,12 +421,18 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         });
       } else if (operation === 'createPage' || operation === 'updatePage' || operation === 'movePage') {
         own(this, operation, async (input: Parameters<KnowledgeStorage[PageWrite]>[0]) => {
+          const rewrite = 'rewrite' in input && input.rewrite === true;
+          if (rewrite && !this.#pageRewrites) throw new KnowledgeUnsupportedCapabilityError('pageRewrites');
           if (!input.record) return this.request(operation, input);
           const { schema, type, properties, requireStrictPages } = input.record;
           if (operation === 'createPage' && requireStrictPages !== undefined)
             throw new KnowledgeUnsupportedCapabilityError('requireStrictPages');
           // The service binds the schema. Keep caller properties as JSON, not transport dates.
-          const record = { schema, type, properties: properties && JSON.parse(JSON.stringify(properties)) };
+          const record = {
+            schema,
+            type: rewrite ? (type ?? null) : type,
+            properties: properties && JSON.parse(JSON.stringify(properties)),
+          };
           return this.request(operation, { ...input, record });
         });
       } else {
@@ -594,11 +601,13 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       throw Object.assign(new Error(message), { status: response.status });
     }
     if (pageResults.has(operation)) return decodePages(text);
-    const { result, pinnedMaxTokens, requireExpectedVersion } = decode<{
+    const { result, pinnedMaxTokens, requireExpectedVersion, pageRewrites } = decode<{
+      pageRewrites?: unknown;
       result?: unknown;
       pinnedMaxTokens?: unknown;
       requireExpectedVersion?: unknown;
     }>(text);
+    if (operation === 'getScopeDeclarations') this.#pageRewrites = pageRewrites === true;
     if (operation === 'getScopeDeclarations' && typeof requireExpectedVersion === 'boolean') {
       this.requireExpectedVersion = requireExpectedVersion;
     }
@@ -848,6 +857,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
       pageRecordsV1: true,
+      pageRewrites: this.#pageRewrites,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
     } as const;

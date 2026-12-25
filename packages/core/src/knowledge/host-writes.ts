@@ -359,6 +359,8 @@ export async function upsertKnowledgePage(
       'Strictness belongs to the property schema.',
     );
   refuseUnstorableText(await host.getStorage(), input, ['scope', 'path', 'name', 'description', 'body', 'author']);
+  if (input.rewrite && !input.expected)
+    throw new PageRecordInvalidError('expected', 'A rewrite requires the page ID and version you read.');
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
   if (hasPageFacts(input)) {
     const store = await host.getStorage();
@@ -436,13 +438,18 @@ async function updateExpectedPage(
     current: page,
     expectedVersion: expected.version,
   });
-  if (isDeepStrictEqual(record?.properties, page.properties) && unchanged(fields, page))
+  if (
+    (!input.rewrite || (record?.type === page.type && isDeepStrictEqual(record?.schemaBinding, page.schemaBinding))) &&
+    isDeepStrictEqual(record?.properties, page.properties) &&
+    unchanged(fields, page)
+  )
     return { page, status: 'unchanged' };
   let updated: KnowledgePage;
   try {
     updated = await storage.updatePage({
       id: page.id,
       expectedVersion: expected.version,
+      ...(input.rewrite && { rewrite: true, clear: input.clear }),
       ...(record && { record }),
       ...fields,
       provenance,

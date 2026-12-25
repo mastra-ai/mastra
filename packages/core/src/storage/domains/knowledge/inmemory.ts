@@ -411,6 +411,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityAscending: true,
       supportsActivityFolder: true,
       pageRecordsV1: true,
+      pageRewrites: true,
       supportsBatchedPageRecords: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at

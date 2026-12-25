@@ -12,6 +12,8 @@ export interface KnowledgeImportLink {
 
 /** Puts an item in the tree before its body is fetched (search skips it until the body lands). */
 export interface KnowledgeImportDeclaration {
+  /** Switch only these predecessor bindings to the declared schema and type. Supply complete properties. */
+  rewriteFrom?: { revision: string | null; type: string | null }[];
   schema?: string;
   type?: string;
   properties?: Record<string, unknown>;

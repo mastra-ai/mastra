@@ -96,7 +96,7 @@ export class KnowledgeSchemaRuntime {
     const binding: KnowledgeRecordBinding = {
       name,
       version: 1,
-      revision: resolved.revision,
+      ...(resolved.revision !== undefined && { revision: resolved.revision }),
       fingerprint: knowledgeSchemaFingerprint(resolved),
       typeId: type === null ? null : `${name}:${type}`,
     };

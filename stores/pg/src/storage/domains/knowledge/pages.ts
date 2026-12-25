@@ -1688,6 +1688,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         input.record,
         parentId ? await this.#requireLivePage(tx, parentId, false) : undefined,
         page,
+        input.rewrite,
       );
       const now = new Date();
       const sets = [`"version" = "version" + 1`, `"updatedAt" = $2`, `"updatedBy" = $3::jsonb`];

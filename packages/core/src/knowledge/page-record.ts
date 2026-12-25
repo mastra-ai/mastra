@@ -5,6 +5,7 @@ import type { KnowledgePage, KnowledgePageFacts } from '../storage/domains/knowl
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import {
   checkKnowledgeProperties,
+  knowledgePropertiesSchemaFor,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgeSequenceItemPropertiesError,
   KnowledgeSequenceSchemaInvalidError,
@@ -38,7 +39,7 @@ export async function validateKnowledgePageRecord({
 }: {
   storage: KnowledgeStorage;
   propertySchemas: Record<string, KnowledgePropertySchema>;
-  input: Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties'>;
+  input: Omit<PageFactsInput, 'requireStrictPages'>;
   current?: KnowledgePage;
   parent?: KnowledgePage;
   expectedVersion?: number;
@@ -65,10 +66,46 @@ export async function validateKnowledgePageRecord({
   }
 }
 
-export type PageFactsInput = Pick<KnowledgePageFacts, 'schema' | 'type' | 'properties' | 'requireStrictPages'>;
+export type PageFactsInput = Pick<KnowledgePageFacts, 'schema' | 'properties' | 'requireStrictPages'> & {
+  type?: string | null;
+  /** Replace all properties against the current declaration, on a versioned edit only. */
+  rewrite?: boolean;
+  /** Optional properties deliberately omitted from the replacement. */
+  clear?: string[];
+};
+
+function checkReplacement(
+  definition: KnowledgePropertySchema,
+  type: string | null,
+  current: KnowledgePage,
+  properties: Record<string, unknown>,
+  clear: string[],
+  importer: boolean,
+) {
+  if (type !== null && !Object.hasOwn(definition.types ?? {}, type))
+    throw new PageRecordInvalidError('type', 'Unknown target page type.');
+  const shape = knowledgePropertiesSchemaFor(definition, type);
+  const declared = (key: string) => !shape || Object.hasOwn(shape.properties, key);
+  for (const key of clear) {
+    if (
+      !declared(key) ||
+      (!shape && !Object.hasOwn(current.properties ?? {}, key)) ||
+      shape?.required?.includes(key) ||
+      Object.hasOwn(properties, key)
+    )
+      throw new PageRecordInvalidError(`properties.${key}`, `Cannot clear properties.${key}.`);
+  }
+  if (importer) return;
+  for (const key of Object.keys(current.properties ?? {})) {
+    if (declared(key) && !Object.hasOwn(properties, key) && !clear.includes(key))
+      throw new PageRecordInvalidError(`properties.${key}`, `Supply properties.${key} or explicitly clear it.`);
+  }
+}
 
 export function hasPageFacts(input: PageFactsInput): boolean {
   return (
+    input.rewrite === true ||
+    input.clear !== undefined ||
     input.schema !== undefined ||
     input.type !== undefined ||
     input.properties !== undefined ||
@@ -103,6 +140,7 @@ export async function pageRecord(
     current?: KnowledgePage;
     parent?: KnowledgePage;
     host?: boolean;
+    importer?: boolean;
     expectedVersion?: number;
     /** Collects the definition the page was checked against, for the caller to save; without it, it is saved here. */
     definitions?: Map<string, KnowledgePropertySchema>;
@@ -122,13 +160,29 @@ export async function pageRecord(
   if (current && input.properties !== undefined && options.expectedVersion !== current.version) {
     throw new PageRecordInvalidError('expectedVersion', 'Replacing properties requires the expected page version.');
   }
+  const rewrite = input.rewrite === true;
+  if (
+    input.clear !== undefined &&
+    (!rewrite || !Array.isArray(input.clear) || input.clear.some(k => typeof k !== 'string'))
+  )
+    throw new PageRecordInvalidError('clear', 'clear requires a rewrite and a list of optional property names.');
+  if (rewrite) {
+    if (!storage.getCapabilities().pageRewrites) throw new KnowledgeUnsupportedCapabilityError('pageRewrites');
+    if (!current?.schemaBinding || !input.schema || input.schema !== current.schema)
+      throw new PageRecordInvalidError('schema', 'A rewrite requires the existing page schema.');
+    if (input.properties === undefined)
+      throw new PageRecordInvalidError('properties', 'A rewrite requires complete properties.');
+    if (current.type && input.type === undefined && !options.importer)
+      throw new PageRecordInvalidError('type', 'Supply type or use null to remove it.');
+  }
   for (const key of ['schema', 'type'] as const) {
+    if (rewrite && key === 'type' && (input.type == null || typeof input.type === 'string')) continue;
     if (input[key] !== undefined && (typeof input[key] !== 'string' || (current && input[key] !== current[key]))) {
       throw new PageRecordInvalidError(key, `Cannot remove or change page ${key} without migration.`);
     }
   }
   const schema = input.schema ?? current?.schema;
-  const type = input.type ?? current?.type;
+  const type = rewrite ? (input.type ?? undefined) : (input.type ?? current?.type);
   if (type !== undefined && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
     throw new PageRecordInvalidError('type', 'Invalid page type.');
   const properties =
@@ -158,9 +212,11 @@ export async function pageRecord(
       throw new PageRecordInvalidError('schema', 'Missing page schema binding.');
     const { definitions, binding, stored } = await schemas.record(schema, type ?? null, {
       protected: parent?.requireStrictPages,
-      binding: current?.schemaBinding,
+      binding: rewrite ? undefined : current?.schemaBinding,
     });
     const resolved = fittingDefinition(definitions, type ?? null, facts.properties ?? null);
+    if (rewrite && current && properties)
+      checkReplacement(resolved, type ?? null, current, properties, input.clear ?? [], !!options.importer);
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
     if (stored) return facts;

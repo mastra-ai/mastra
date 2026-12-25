@@ -946,7 +946,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (input.name !== undefined && !input.name.trim())
       throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
-    checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
+    checkPageRecordPlacement(
+      input.record,
+      page.parentId ? this.#livePage(page.parentId) : undefined,
+      page,
+      input.rewrite,
+    );
+    if (input.rewrite) delete page.type;
     if (input.record) Object.assign(page, clone(input.record));
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
