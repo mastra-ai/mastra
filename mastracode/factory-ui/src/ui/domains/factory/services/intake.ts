@@ -96,6 +96,11 @@ export interface IntakeSourceBinding {
   labels?: string[] | null;
   /** ISO timestamp; when two label filters match one issue, the older binding takes it. */
   createdAt?: string;
+  /**
+   * ISO timestamp an organization admin last saved it. `null` on a binding of an integration that
+   * needs an admin (Mastra Alerts) means it is inert until one saves it. Absent from older servers.
+   */
+  approvedAt?: string | null;
 }
 
 /** Route one source to a Factory project; `factoryProjectId: null` clears it, omitted `labels` keep the filter. */
@@ -178,13 +183,15 @@ export async function deleteIntakeBinding(
 }
 
 /** `bindings` as they read once `write` is saved; an edited binding keeps its place. */
+const LABEL_ROUTED = new Set(['jira', 'mastra-alerts']);
+
 export function withIntakeBinding(bindings: IntakeSourceBinding[], write: IntakeBindingWrite): IntakeSourceBinding[] {
   const current = bindings.find(
     binding =>
       binding.integrationId === write.integrationId &&
       binding.sourceId === write.sourceId &&
-      // Jira sources feed several factories, so a Jira binding is also told apart by factory.
-      (write.integrationId !== 'jira' || binding.factoryProjectId === write.factoryProjectId),
+      // Jira and Mastra Alerts sources feed several factories, so their bindings are also told apart by factory.
+      (!LABEL_ROUTED.has(write.integrationId) || binding.factoryProjectId === write.factoryProjectId),
   );
   if (write.factoryProjectId === null) return bindings.filter(binding => binding !== current);
   const next: IntakeSourceBinding = {
