@@ -6,7 +6,6 @@ import { iconTones } from './icon-tones';
 import type { IconTone } from './icon-tones';
 import {
   AgentIcon,
-  AiIcon,
   ApiIcon,
   ByteDanceIcon,
   CohereBrandIcon,
@@ -98,7 +97,6 @@ export const CentralIcons: Story = {
 
 const icons = [
   { name: 'AgentIcon', component: AgentIcon },
-  { name: 'AiIcon', component: AiIcon },
   { name: 'ApiIcon', component: ApiIcon },
   { name: 'CheckIcon', component: CheckIcon },
   { name: 'CircleDotIcon', component: CircleDotIcon },

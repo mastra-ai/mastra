@@ -247,8 +247,8 @@ describe('ProviderLogo', () => {
     expect(monogram.style.marginTop).toBe('4px');
   });
 
-  it('draws an empty, hidden tile when there is no provider', () => {
-    render(<ProviderLogo providerId="" />);
+  it.each(['', undefined])('draws an empty, hidden tile for a %j provider', providerId => {
+    render(<ProviderLogo providerId={providerId} />);
     expect(screen.queryByRole('img')).toBeNull();
     const tile = document.querySelector('svg');
     expect(tile?.getAttribute('aria-hidden')).toBe('true');
