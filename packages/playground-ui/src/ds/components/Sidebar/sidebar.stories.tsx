@@ -548,6 +548,36 @@ export const ShowMoreRow: Story = {
   },
 };
 
+const MANY_AGENTS = Array.from({ length: 40 }, (_, i) => `Agent ${i + 1}`);
+
+export const ViewAll: Story = {
+  render: () => (
+    <div className="flex h-screen">
+      <Sidebar>
+        <Sidebar.Nav>
+          <Sidebar.NavSection aria-label="Agents">
+            <Sidebar.NavHeader>Agents</Sidebar.NavHeader>
+            <Sidebar.NavList>
+              {MANY_AGENTS.slice(0, SHOWN_AGENTS).map(name => (
+                <Sidebar.NavLink key={name} link={{ name, url: '#', icon: <IconAgents /> }} />
+              ))}
+            </Sidebar.NavList>
+            <Sidebar.NavViewAll href="#">View all {MANY_AGENTS.length} agents</Sidebar.NavViewAll>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </div>
+  ),
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'For a list too long to unfold in the sidebar, NavViewAll ends it with a link to the page that has all of it. It looks like the `row` NavShowMore it stands in for.',
+      },
+    },
+  },
+};
+
 const GROUPS = [
   {
     key: 'resources',

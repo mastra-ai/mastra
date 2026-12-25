@@ -18,6 +18,7 @@ export { SidebarNavGroup, type SidebarNavGroupProps } from './nav/sidebar-nav-gr
 export { SidebarNavHeader, type SidebarNavHeaderProps } from './nav/sidebar-nav-header';
 export { SidebarNavAction, SidebarNavLink, type SidebarLink, type SidebarNavLinkProps } from './nav/sidebar-nav-link';
 export { SidebarNavShowMore, type SidebarNavShowMoreProps } from './nav/sidebar-nav-show-more';
+export { SidebarNavViewAll, type SidebarNavViewAllProps } from './nav/sidebar-nav-view-all';
 export { navItemClasses, type SidebarNavItemSize } from './nav/sidebar-nav-item-classes';
 export { getIsLinkActive } from './nav/sidebar-link-active';
 export {

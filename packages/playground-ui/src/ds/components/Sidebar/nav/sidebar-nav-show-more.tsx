@@ -1,8 +1,8 @@
 import type { ComponentProps } from 'react';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
-import { navItemLayoutClasses } from './sidebar-nav-item-classes';
-import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { quietRowClasses } from './sidebar-nav-item-classes';
+import { QuietRowGlyph } from './sidebar-nav-quiet-row-glyph';
 import { textStyle } from '@/ds/primitives/text';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -44,18 +44,10 @@ export function SidebarNavShowMore({
         aria-expanded={expanded}
         aria-controls={controls}
         onClick={() => onExpandedChange(!expanded)}
-        className={cn(
-          navItemLayoutClasses({}),
-          // A step quieter than the rows it adds to, brightening on hover like them. Its glyph takes the label's tone.
-          'rounded-lg text-subtle-foreground hover:bg-fill-subtle hover:text-foreground',
-          className,
-        )}
+        className={cn(quietRowClasses, className)}
         {...props}
       >
-        {/* A small glyph centred in the row icon's box, so the label starts where the rows' labels do. */}
-        <span aria-hidden="true" className="flex size-icon-md shrink-0 items-center justify-center">
-          <IconDotGrid1x3Horizontal className="!size-icon-xs" />
-        </span>
+        <QuietRowGlyph />
         <span className="truncate">{label}</span>
       </button>
     );
