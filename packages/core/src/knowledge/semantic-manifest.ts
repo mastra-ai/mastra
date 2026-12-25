@@ -740,9 +740,8 @@ export class SemanticManifest {
         await this.vector.deleteVectors({ indexName, ids });
         if ((await this.vector.hasKnowledgeVectors({ indexName, ids })) === false) {
           const hits = await this.read(ids.map(id => 'hit:' + indexName + ':' + id));
-          // On contention the remaining debt is safe to replay, including after a crash.
-          await this.commit([...records, ...hits].map(drop));
-          return;
+          // A concurrent cleanup may have retired one record. Finish the others individually.
+          if (await this.commit([...records, ...hits].map(drop))) return;
         }
       } catch {
         // A store may reject a large list or delete only some of it.
