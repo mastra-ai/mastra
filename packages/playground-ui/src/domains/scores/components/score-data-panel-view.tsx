@@ -101,7 +101,7 @@ export function ScoreDataPanelView({
                     nextLabel="Go to next score"
                   />
                 )}
-                <DataPanel.CloseButton icon="x" onClick={onClose} label="Close score" tooltip="Close score" />
+                <DataPanel.CloseButton onClick={onClose} label="Close score" tooltip="Close score" />
               </DataPanel.HeaderActions>
             </DataPanel.Header>
 

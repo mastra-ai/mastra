@@ -31,7 +31,7 @@ export function SaveAsDatasetItemDialogRoot({
           <b className="whitespace-nowrap">{breadcrumb}</b>
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
-          <DataPanel.CloseButton icon="x" onClick={onClose} label="Close save as dataset item" tooltip="Close" />
+          <DataPanel.CloseButton onClick={onClose} label="Close save as dataset item" tooltip="Close" />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
 

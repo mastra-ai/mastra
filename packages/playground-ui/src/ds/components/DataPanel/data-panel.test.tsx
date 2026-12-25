@@ -262,12 +262,12 @@ describe('DataPanel', () => {
         <TooltipProvider>
           <DataPanel open title="Trace">
             <DataPanel.Header>
-              <DataPanel.CloseButton onClick={() => {}} />
               <DataPanel.Heading>Trace</DataPanel.Heading>
               <DataPanel.HeaderActions>
                 <Button size="sm" variant="ghost" aria-label="Score trace">
                   Score
                 </Button>
+                <DataPanel.CloseButton onClick={() => {}} />
               </DataPanel.HeaderActions>
             </DataPanel.Header>
           </DataPanel>
@@ -281,11 +281,11 @@ describe('DataPanel', () => {
       expect(heading.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it('renders the close button before the heading', () => {
+    it('renders the close button after the actions', () => {
       renderHeader();
-      const heading = screen.getByRole('heading', { name: 'Trace' });
+      const action = screen.getByRole('button', { name: 'Score trace' });
       const close = screen.getByRole('button', { name: 'Close panel' });
-      expect(heading.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+      expect(action.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it('keeps the divider between the heading and the metadata out of the accessibility tree', () => {

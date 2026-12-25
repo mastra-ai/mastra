@@ -493,7 +493,7 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
                 nestedFadeClass,
               )}
             >
-              {showCloseButton && <DrawerDefaultCloseButton />}
+              {showCloseButton && <DrawerCloseButton className="absolute top-3 right-3 z-10" />}
               {children}
             </div>
             {clearsHomeIndicator && <div aria-hidden data-slot="drawer-bleed" className="h-12 shrink-0" />}
@@ -506,14 +506,15 @@ const DrawerContent = React.forwardRef<HTMLDivElement, DrawerContentProps>(
 );
 DrawerContent.displayName = 'DrawerContent';
 
-const DrawerDefaultCloseButton = () => (
+/** The drawer's X. Goes at the right end of a hand-built `DrawerHeader`; `DrawerContent` already renders one. */
+const DrawerCloseButton = ({ className }: { className?: string }) => (
   <DrawerClose asChild>
-    <Button type="button" variant="ghost" size="icon-sm" className="absolute top-3 right-3 z-10" aria-label="Close">
+    <Button type="button" variant="ghost" size="icon-sm" className={cn('shrink-0', className)} aria-label="Close">
       <IconCrossMedium />
     </Button>
   </DrawerClose>
 );
-DrawerDefaultCloseButton.displayName = 'DrawerDefaultCloseButton';
+DrawerCloseButton.displayName = 'DrawerCloseButton';
 
 type DrawerEdgeProps = React.HTMLAttributes<HTMLDivElement> & {
   /** Draws a rule between this part and the body, which scrolls under it. */
@@ -577,6 +578,7 @@ export {
   Drawer,
   DrawerTrigger,
   DrawerClose,
+  DrawerCloseButton,
   DrawerPortal,
   DrawerBackdrop,
   DrawerViewport,
