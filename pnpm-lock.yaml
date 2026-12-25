@@ -9923,8 +9923,8 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
       typescript-language-server:
-        specifier: ^5.3.0
-        version: 5.3.0
+        specifier: ^6.1.0
+        version: 6.1.0
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.20.8)(typescript@7.0.2))(vite@8.3.8(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -32016,9 +32016,9 @@ packages:
   typescript-event-target@1.1.2:
     resolution: {integrity: sha512-TvkrTUpv7gCPlcnSoEwUVUBwsdheKm+HF5u2tPAKubkIGMfovdSizCTaZRY/NhR8+Ijy8iZZUapbVQAsNrkFrw==}
 
-  typescript-language-server@5.3.0:
-    resolution: {integrity: sha512-5puofxZHgFdAYtfNpmwCAvgtaYgg8wrUnH30m7Ze3QuguId5RNRadKASpOpyDxTyUdAF51FjhTdjntLw/EuWcQ==}
-    engines: {node: '>=20'}
+  typescript-language-server@6.1.0:
+    resolution: {integrity: sha512-/O/dr2CbvDS1W9jKJcBQxk4WagUQ97oBb8k/eq9cOslsbtAuC2BDPpkcULxE2SEZiPIJvVNLeNjLZe9hQl1zCQ==}
+    engines: {node: '>=22.22.2'}
     hasBin: true
 
   typescript@4.9.5:
@@ -58532,7 +58532,7 @@ snapshots:
 
   typescript-event-target@1.1.2: {}
 
-  typescript-language-server@5.3.0:
+  typescript-language-server@6.1.0:
     dependencies:
       vscode-jsonrpc: 5.0.1
       vscode-languageserver-protocol: 3.18.5
