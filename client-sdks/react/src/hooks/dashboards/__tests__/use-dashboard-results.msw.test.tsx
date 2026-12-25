@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MastraClient } from '@mastra/client-js';
+import type { AggregateAnnotationsResponse, MastraClient } from '@mastra/client-js';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
@@ -83,6 +83,32 @@ describe('useDashboardResults', () => {
       await waitFor(() => expect(result.current.first.results[0]?.isLoading).toBe(false));
       expect(result.current.first.results[0]?.data).toEqual({ method: 'getMetricAggregate', data: { value: null } });
       expect(sent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a widget reads annotations', () => {
+    it('posts the aggregate through the page limiter and tags the answer', async () => {
+      const answer: AggregateAnnotationsResponse = {
+        rows: [{ dimensions: { key: 'quality' }, measures: { count: 7 } }],
+        truncated: false,
+      };
+      const bodies: unknown[] = [];
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/annotations/aggregate`, async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json(answer);
+        }),
+      );
+      const args = {
+        timeRange: { from: day.start.toISOString(), to: day.end.toISOString() },
+        groupBy: ['key' as const],
+        measures: ['count' as const],
+      };
+      const { result } = renderResults([{ method: 'aggregateAnnotations', args }]);
+
+      await waitFor(() => expect(result.current.first.results[0]?.isLoading).toBe(false));
+      expect(result.current.first.results[0]?.data).toEqual({ method: 'aggregateAnnotations', data: answer });
+      expect(bodies).toEqual([args]);
     });
   });
 

@@ -41,7 +41,9 @@ describe('DashboardQuery type', () => {
   });
 
   it('discriminates on a closed set of sources', () => {
-    expectTypeOf<DashboardQuery['source']>().toEqualTypeOf<'traceAggregate' | 'spanAggregate' | 'metrics' | 'scores'>();
+    expectTypeOf<DashboardQuery['source']>().toEqualTypeOf<
+      'traceAggregate' | 'spanAggregate' | 'annotationAggregate' | 'metrics' | 'scores'
+    >();
   });
 
   it('gives every source an optional query id', () => {

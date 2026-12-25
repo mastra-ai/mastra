@@ -81,6 +81,8 @@ export type {
   AggregateTracesResponse,
   AggregateSpansArgs,
   AggregateSpansResponse,
+  AggregateAnnotationsArgs,
+  AggregateAnnotationsResponse,
   TraceAggregateDiscovery,
   GetTraceQueryFieldsArgs,
   GetTraceQueryFieldsResponse,

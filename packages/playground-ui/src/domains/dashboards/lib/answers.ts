@@ -1,3 +1,4 @@
+import type { AggregateAnnotationsResponse } from '@mastra/client-js';
 import type { TraceAggregateRow } from '../../metrics/lib/trace-aggregate';
 import type { DashboardAnswer } from './requests';
 
@@ -24,12 +25,19 @@ export type AnswerGroup = {
   costUnit?: string | null;
 };
 
-/** The rows of a trace or span aggregate, else `undefined`. */
-export function rowsOf(
-  answer: DashboardAnswer | undefined,
-): { rows: TraceAggregateRow[]; truncated?: boolean } | undefined {
-  if (answer?.method === 'aggregateTraces' || answer?.method === 'aggregateSpans') return answer.data;
-  return undefined;
+/** A row of a trace, span or annotation aggregate. */
+export type AggregateRow = TraceAggregateRow | AggregateAnnotationsResponse['rows'][number];
+
+/** The rows of a trace, span or annotation aggregate, else `undefined`. */
+export function rowsOf(answer: DashboardAnswer | undefined): { rows: AggregateRow[]; truncated?: boolean } | undefined {
+  switch (answer?.method) {
+    case 'aggregateTraces':
+    case 'aggregateSpans':
+    case 'aggregateAnnotations':
+      return answer.data;
+    default:
+      return undefined;
+  }
 }
 
 /** The series of a metrics or scores time series or percentiles answer, else `undefined`. */

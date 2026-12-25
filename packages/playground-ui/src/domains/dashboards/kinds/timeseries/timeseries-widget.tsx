@@ -20,6 +20,7 @@ import { MetricsCard } from '@/ds/components/MetricsCard';
 import { MetricsLineChart, MetricsLineChartLegend } from '@/ds/components/MetricsLineChart';
 import type { MetricsLineChartSeries } from '@/ds/components/MetricsLineChart';
 import { MetricsStackedBarChart } from '@/ds/components/MetricsStackedBarChart';
+import { Txt } from '@/ds/components/Txt';
 
 type Props = WidgetKindProps<TimeseriesOptions>;
 type ViewProps = Props & {
@@ -170,6 +171,11 @@ function TimeseriesView({
         <MetricsStackedBarChart {...chart} />
       ) : (
         <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
+      )}
+      {shaped.truncated && (
+        <Txt variant="caption" tone="muted" className="mt-2">
+          Reached the row limit: some buckets or groups aren't shown.
+        </Txt>
       )}
     </ChartArea>
   );

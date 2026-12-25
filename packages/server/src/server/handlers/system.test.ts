@@ -45,6 +45,7 @@ const NO_OBSERVABILITY_CAPABILITIES = {
   spanQueryModelFields: false,
   spanQueryOutcomeFields: false,
   spanAggregate: false,
+  annotationAggregate: false,
   spanAggregateModelDimensions: false,
   aggregateTimeToFirstMeasures: false,
   feedback: false,

@@ -1,4 +1,9 @@
-import type { AggregateSpansArgs, AggregateTracesArgs, MastraClient } from '@mastra/client-js';
+import type {
+  AggregateAnnotationsArgs,
+  AggregateSpansArgs,
+  AggregateTracesArgs,
+  MastraClient,
+} from '@mastra/client-js';
 import type { AggregatePriority } from '../metrics/request-limiter';
 
 type Args<M extends keyof MastraClient> = MastraClient[M] extends (args: infer A, ...rest: never[]) => unknown
@@ -8,6 +13,7 @@ type Args<M extends keyof MastraClient> = MastraClient[M] extends (args: infer A
 type Call =
   | { method: 'aggregateTraces'; args: AggregateTracesArgs; priority?: AggregatePriority }
   | { method: 'aggregateSpans'; args: AggregateSpansArgs; priority?: AggregatePriority }
+  | { method: 'aggregateAnnotations'; args: AggregateAnnotationsArgs; priority?: AggregatePriority }
   | { method: 'getMetricAggregate'; args: Args<'getMetricAggregate'> }
   | { method: 'getMetricBreakdown'; args: Args<'getMetricBreakdown'> }
   | { method: 'getMetricTimeSeries'; args: Args<'getMetricTimeSeries'> }
@@ -50,6 +56,7 @@ export function emptyAnswer(method: DashboardRequestMethod): DashboardAnswer {
   switch (method) {
     case 'aggregateTraces':
     case 'aggregateSpans':
+    case 'aggregateAnnotations':
       return { method, data: { rows: [], truncated: false } };
     case 'getMetricAggregate':
     case 'getScoreAggregate':
@@ -75,6 +82,8 @@ export async function sendRequest(client: MastraClient, request: DashboardReques
       return { method: request.method, data: await client.aggregateTraces(request.args) };
     case 'aggregateSpans':
       return { method: request.method, data: await client.aggregateSpans(request.args) };
+    case 'aggregateAnnotations':
+      return { method: request.method, data: await client.aggregateAnnotations(request.args) };
     case 'getMetricAggregate':
       return { method: request.method, data: await client.getMetricAggregate(request.args) };
     case 'getMetricBreakdown':

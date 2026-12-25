@@ -84,6 +84,12 @@ export const observabilityStorageCapabilitiesSchema = z.object({
     .describe(
       'Span aggregation (POST /observability/spans/aggregate). Unlike `spanQuery`, clients should treat a missing value as unavailable.',
     ),
+  annotationAggregate: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Annotation aggregation (POST /observability/annotations/aggregate), which dashboard widgets read. Treat a missing value as unavailable.',
+    ),
   threadQuery: z.boolean().describe('Advanced thread queries (POST /observability/threads/query)'),
   threadQueryRows: z
     .boolean()
