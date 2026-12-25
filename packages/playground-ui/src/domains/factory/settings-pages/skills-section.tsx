@@ -61,44 +61,47 @@ function SkillUses({ uses, Link }: { uses: readonly SettingsSkillUse[]; Link: Li
     );
   }
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+    <div data-slot="skill-uses" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <Txt as="span" variant="meta" tone="muted">
         Runs in
       </Txt>
       {uses.map(use => (
-        <Txt key={use.key} as="span" variant="meta">
+        <Txt key={use.key} as="span" variant="meta" wrap="anywhere" className="min-w-0">
           <Link href={use.href} className={`text-foreground ${linkStyle}`}>
             {use.board} › {use.phase}
           </Link>
         </Txt>
       ))}
-    </span>
+    </div>
   );
 }
 
 function SkillItem({ item, Link }: { item: SettingsSkill; Link: LinkComponent }) {
   const { skill } = item;
+  // The uses sit under the title rather than in `SettingsItem`'s right slot: that slot never shrinks, so a long list
+  // of phases there ran off the card instead of wrapping.
   return (
-    <SettingsItem
-      title={
-        <span className="flex min-w-0 items-center gap-2">
-          <Link href={item.href} className={`truncate ${linkStyle}`}>
-            {skill.name}
-          </Link>
-          {skill.error && <Badge variant="destructive">Failed to load</Badge>}
-          <SkillBadges skill={skill} />
-        </span>
-      }
-      description={
-        skill.error ? (
-          <span className="text-destructive-foreground">Agents cannot load this skill: {skill.error}</span>
-        ) : (
-          skill.description
-        )
-      }
-    >
+    <div className="flex min-w-0 flex-col gap-1">
+      <SettingsItem
+        title={
+          <span className="flex min-w-0 items-center gap-2">
+            <Link href={item.href} className={`truncate ${linkStyle}`}>
+              {skill.name}
+            </Link>
+            {skill.error && <Badge variant="destructive">Failed to load</Badge>}
+            <SkillBadges skill={skill} />
+          </span>
+        }
+        description={
+          skill.error ? (
+            <span className="text-destructive-foreground">Agents cannot load this skill: {skill.error}</span>
+          ) : (
+            skill.description
+          )
+        }
+      />
       {item.uses && <SkillUses uses={item.uses} Link={Link} />}
-    </SettingsItem>
+    </div>
   );
 }
 
