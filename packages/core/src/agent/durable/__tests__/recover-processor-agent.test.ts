@@ -24,6 +24,40 @@ function recordingProcessor(generation: number, calls: HookCall[]) {
   return processor;
 }
 
+function stampingModel() {
+  return new MockLanguageModelV2({
+    doStream: async ({ prompt }) => {
+      const stamped = prompt.some(
+        message => Array.isArray(message.content) && message.content.some(part => part.type === 'tool-result'),
+      );
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          ...(stamped
+            ? [
+                { type: 'text-start' as const, id: 'text' },
+                { type: 'text-delta' as const, id: 'text', delta: 'done' },
+                { type: 'text-end' as const, id: 'text' },
+              ]
+            : [
+                {
+                  type: 'tool-call' as const,
+                  toolName: 'stamp',
+                  toolCallId: 'stamp-1',
+                  input: '{"marker":"m1"}',
+                },
+              ]),
+          {
+            type: 'finish',
+            finishReason: stamped ? 'stop' : 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          },
+        ]),
+      };
+    },
+  });
+}
+
 describe('DurableAgent.recover() processor agent', () => {
   it.each(['durable', 'evented'] as const)('passes the recovered Agent to processor hooks on %s', async kind => {
     const gate = createGate();
@@ -51,37 +85,7 @@ describe('DurableAgent.recover() processor agent', () => {
           tools: { stamp },
           inputProcessors: [processor as any],
           outputProcessors: [processor as any],
-          model: new MockLanguageModelV2({
-            doStream: async ({ prompt }) => {
-              const stamped = prompt.some(
-                message => Array.isArray(message.content) && message.content.some(part => part.type === 'tool-result'),
-              );
-              return {
-                stream: convertArrayToReadableStream([
-                  { type: 'stream-start', warnings: [] },
-                  ...(stamped
-                    ? [
-                        { type: 'text-start' as const, id: 'text' },
-                        { type: 'text-delta' as const, id: 'text', delta: 'done' },
-                        { type: 'text-end' as const, id: 'text' },
-                      ]
-                    : [
-                        {
-                          type: 'tool-call' as const,
-                          toolName: 'stamp',
-                          toolCallId: 'stamp-1',
-                          input: '{"marker":"m1"}',
-                        },
-                      ]),
-                  {
-                    type: 'finish',
-                    finishReason: stamped ? 'stop' : 'tool-calls',
-                    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-                  },
-                ]),
-              };
-            },
-          }),
+          model: stampingModel(),
         });
         agents.set(generation, agent);
         return agent;
@@ -101,6 +105,71 @@ describe('DurableAgent.recover() processor agent', () => {
       const recoveredCalls = calls.filter(call => call.generation === 2);
       expect(new Set(recoveredCalls.map(call => call.hook))).toEqual(new Set(HOOKS));
       for (const call of recoveredCalls) expect(call.agent, call.hook).toBe(agents.get(2));
+    } finally {
+      gate.release();
+      await originalText;
+      await scenario.stop();
+    }
+  });
+});
+
+describe('DurableAgent.recover() processors', () => {
+  const inputRecorder = (id: string, generation: number, ran: string[]) => ({
+    id,
+    processInputStep: async () => {
+      ran.push(`${id}@${generation}`);
+      return {};
+    },
+  });
+
+  // Recovery runs on a process that did not start the run, so it lists the processors the run
+  // started with: the Agent's defaultOptions ones, or none of the Agent's when the call replaced them.
+  it.each([
+    { kind: 'durable', from: 'defaultOptions', expected: ['default-input@2'] },
+    { kind: 'evented', from: 'defaultOptions', expected: ['default-input@2'] },
+    { kind: 'durable', from: 'the call', expected: [] },
+    { kind: 'evented', from: 'the call', expected: [] },
+  ] as const)('runs the input processors the run took from $from on $kind', async ({ kind, from, expected }) => {
+    const gate = createGate();
+    const ran: string[] = [];
+    const scenario = createRestartScenario({
+      kind,
+      storageMode: 'serializing',
+      runId: `recover-processors-${kind}-${from === 'the call' ? 'call' : 'defaults'}`,
+      build: ({ core, generation }) => {
+        const stamp = core.createTool({
+          id: 'stamp',
+          description: 'Stamp a marker',
+          inputSchema: z.object({ marker: z.string() }),
+          execute: async ({ marker }) => {
+            if (generation === 1) await gate.wait();
+            return { stamped: marker };
+          },
+        });
+        return new core.Agent({
+          id: 'recorded',
+          name: 'recorded',
+          instructions: 'Stamp m1, then answer done.',
+          tools: { stamp },
+          inputProcessors: [inputRecorder('agent-input', generation, ran) as any],
+          defaultOptions: { inputProcessors: [inputRecorder('default-input', generation, ran) as any] },
+          model: stampingModel(),
+        });
+      },
+    });
+    let originalText: Promise<string> | undefined;
+    try {
+      const original = await scenario.start(async ({ agent, runId }) => {
+        const callInput = from === 'the call' ? { inputProcessors: [inputRecorder('call-input', 1, ran) as any] } : {};
+        originalText = consumeText(await agent.stream('stamp m1', { runId, ...callInput }));
+        return originalText;
+      });
+      await gate.reached;
+      expect(ran).toEqual([from === 'the call' ? 'call-input@1' : 'default-input@1']);
+      const recovered = await scenario.restart(await original.checkpoint());
+      expect(recovered.executionError).toBeUndefined();
+      expect(recovered.text).toBe('done');
+      expect(ran.filter(entry => entry.endsWith('@2'))).toEqual(expected);
     } finally {
       gate.release();
       await originalText;

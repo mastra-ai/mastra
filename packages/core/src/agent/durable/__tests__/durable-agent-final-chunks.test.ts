@@ -20,12 +20,13 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
 import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
-import { RequestContext } from '../../../request-context';
+import { MASTRA_SCOPES_KEY, RequestContext } from '../../../request-context';
 import { WorkflowsInMemory } from '../../../storage/domains/workflows/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { getRunAgentScopes } from '../../scopes';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
@@ -876,6 +877,42 @@ describe('the goal step on a worker that executed no other step of the run', () 
     // B ran the processor on the signal, as plain's outputWriter does, and the caller's reader did not.
     expect(seen.filter(entry => entry.type === 'goal-signal')).toEqual([{ host: 'B', type: 'goal-signal' }]);
     expect(goalSignalChunks(chunks)).toHaveLength(1);
+  }, 30_000);
+
+  // A run can lose a scope mid-run. The goal step on another process resolves the defaults' output
+  // processors with the scopes the run holds then, not the ones it started with.
+  it("resolves the defaults' output processors with the scopes the run holds now", async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { full, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage, enableMessageHistory: false }),
+        goal: passingGoal(),
+        scopes: ['org:a'],
+        // A's model step drops the run's scope, so every later step runs without it.
+        inputProcessors: [
+          {
+            id: 'drop-scope',
+            processInputStep: async ({ requestContext }) => {
+              requestContext?.delete(MASTRA_SCOPES_KEY);
+            },
+          },
+        ],
+        defaultOptions: ({ requestContext }) => ({
+          outputProcessors: getRunAgentScopes(requestContext).includes('org:a')
+            ? []
+            : [rewriting('redact', 'Paris', '[city]', seen, host)],
+        }),
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toHaveLength(1);
+    expect(seen.filter(entry => entry.type === 'goal-signal')).toEqual([{ host: 'B', type: 'goal-signal' }]);
   }, 30_000);
 
   // The signal must not go out unprocessed for an agent whose processors that process cannot list. The

@@ -158,6 +158,7 @@ import {
   restoreWorkerApprovalPolicy,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
+import { restoreRunDefaults } from '../../utils/run-defaults';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
 import {
@@ -1250,8 +1251,24 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const saveQueueManager = registryEntry?.saveQueueManager ?? rebuiltSaveQueueManager;
       const memory = registryEntry?.memory ?? rebuiltMemory;
       const workspace = registryEntry?.workspace ?? rebuiltWorkspace;
+      const runDefaults = await restoreRunDefaults({
+        mastra: mastra as Mastra | undefined,
+        runId,
+        agentId: initData.agentId,
+        agentVersionId: initData.agentVersionId,
+        options: agentOptions,
+        requestContext: () =>
+          restoreRequestContext(
+            initData.requestContextEntries,
+            requestContext,
+            getLiveRunRequestContext(registryEntry, runId, requestContext),
+            effectiveScopeGrant(),
+          ),
+        stepContext: requestContext,
+        logger,
+      });
       const toolPayloadTransform =
-        getRunRegistryEntry(runId, mastra as Mastra | undefined)?.toolPayloadTransform ??
+        runDefaults.toolPayloadTransform ??
         Object.values(mastra?.listAgents?.() ?? {})
           .find(agent => agent.id === initData.agentId)
           ?.getToolPayloadTransform?.() ??
@@ -1511,7 +1528,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       //    controller rebuilds its policy from the session's saved settings.
       //    Otherwise fall back to the JSON-safe boolean shadow on the
       //    serialized workflow input.
-      const registryRequireToolApproval = registryEntry?.requireToolApproval;
+      const registryRequireToolApproval = registryEntry?.requireToolApproval ?? runDefaults.requireToolApproval;
       // Prefer the live in-process request context. On a cross-process worker
       // (or a resume after restart) the registry is empty, so fall back to the
       // persisted `requestContextEntries` snapshot — the same source the tool
@@ -2266,7 +2283,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           }
           toolRequestContext = context;
         },
-        mcp: registryEntry?.mcp,
+        mcp: registryEntry?.mcp ?? runDefaults.mcp,
         tracingContext: toolTracingContext,
         // Use the actor supplied for this workflow segment. A resumed segment
         // must never recover the initial actor from serialized agent options.
@@ -2734,6 +2751,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 mastra: mastra as Mastra | undefined,
                 runId,
                 input: initData as unknown as DurableAgenticWorkflowInput,
+                scopeGrant: effectiveScopeGrant(),
                 requestContext,
                 logger,
               });

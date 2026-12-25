@@ -5,6 +5,7 @@ import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
 import { Classifier } from '../../classifier';
 import { Mastra } from '../../mastra';
+import { RequestContext } from '../../request-context';
 import { ModelSelectionProcessor } from './model-selection';
 
 function userMessage(text: string): MastraDBMessage {
@@ -93,11 +94,12 @@ async function route(processor: ModelSelectionProcessor<any>, text: string, step
     messages: [userMessage(text)],
     systemMessages: [],
     state,
+    durableState: {},
     abort: (() => {
       throw new Error('aborted');
     }) as never,
   } as any);
-  return processor.processInputStep({ stepNumber, state } as any);
+  return processor.processInputStep({ stepNumber, state, durableState: {} } as any);
 }
 
 describe('ModelSelectionProcessor', () => {
@@ -377,6 +379,7 @@ describe('ModelSelectionProcessor', () => {
       ],
       systemMessages: [],
       state,
+      durableState: {},
       abort: (() => {
         throw new Error('aborted');
       }) as never,
@@ -392,11 +395,16 @@ describe('ModelSelectionProcessor', () => {
 
     const state: Record<string, unknown> = {};
     const configured = { modelId: 'configured' };
-    await processor.processInput({ messages: [userMessage('what is 2+2')], systemMessages: [], state } as any);
-    expect(processor.processInputStep({ stepNumber: 0, state, model: configured } as any)).toEqual({
+    await processor.processInput({
+      messages: [userMessage('what is 2+2')],
+      systemMessages: [],
+      state,
+      durableState: {},
+    } as any);
+    expect(processor.processInputStep({ stepNumber: 0, state, durableState: {}, model: configured } as any)).toEqual({
       model: 'openai/gpt-4o-mini',
     });
-    expect(processor.processInputStep({ stepNumber: 3, state, model: configured } as any)).toEqual({
+    expect(processor.processInputStep({ stepNumber: 3, state, durableState: {}, model: configured } as any)).toEqual({
       model: 'openai/gpt-4o-mini',
     });
   });
@@ -416,7 +424,13 @@ describe('ModelSelectionProcessor', () => {
     const processor = choicesFrom(classifier, {});
 
     const state: Record<string, unknown> = {};
-    const args = { messages: [userMessage('hi')], systemMessages: [], state, abort: (() => {}) as never };
+    const args = {
+      messages: [userMessage('hi')],
+      systemMessages: [],
+      state,
+      durableState: {},
+      abort: (() => {}) as never,
+    };
     await processor.processInput(args as any);
     await processor.processInput(args as any);
 
@@ -437,10 +451,98 @@ describe('ModelSelectionProcessor', () => {
     const processor = choicesFrom(classifier, {});
 
     const state: Record<string, unknown> = {};
-    await processor.processInput({ messages: [], systemMessages: [], state, abort: (() => {}) as never } as any);
+    await processor.processInput({
+      messages: [],
+      systemMessages: [],
+      state,
+      durableState: {},
+      abort: (() => {}) as never,
+    } as any);
 
     expect(evaluate).not.toHaveBeenCalled();
-    expect(processor.processInputStep({ stepNumber: 0, state } as any)).toEqual({});
+    expect(processor.processInputStep({ stepNumber: 0, state, durableState: {} } as any)).toEqual({});
+  });
+
+  describe('on a process that did not run processInput', () => {
+    // A durable run saves each processor's durableState; the process running a later step restores it.
+    const decideOn = async (
+      processor: ModelSelectionProcessor<any>,
+      text: string,
+      durableState: Record<string, unknown>,
+      requestContext = new RequestContext(),
+    ) => {
+      await processor.processInput({
+        messages: [userMessage(text)],
+        systemMessages: [],
+        state: {},
+        durableState,
+        requestContext,
+        abort: (() => {
+          throw new Error('aborted');
+        }) as never,
+      } as any);
+    };
+    const laterStep = (
+      processor: ModelSelectionProcessor<any>,
+      durableState: Record<string, unknown>,
+      requestContext = new RequestContext(),
+    ) =>
+      processor.processInputStep({
+        stepNumber: 1,
+        state: {},
+        durableState: JSON.parse(JSON.stringify(durableState)),
+        requestContext,
+      } as any);
+
+    it('applies the choice made where the run started, without classifying again', async () => {
+      const { classifier, evaluate } = stubClassifier({ complexity: { choice: 'trivial' } });
+      const durableState = {};
+      await decideOn(choicesFrom(classifier), 'what is 2+2', durableState);
+
+      expect(await laterStep(choicesFrom(classifier), durableState)).toEqual({ model: 'openai/gpt-4o-mini' });
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies a model id a select function returned, but cannot carry a model instance', async () => {
+      const { classifier } = stubClassifier({ complexity: { choice: 'complex' } });
+      const byId = {};
+      await decideOn(new ModelSelectionProcessor({ classifier, select: () => 'openai/gpt-4o' }), 'hard', byId);
+      const byInstance = {};
+      const instance = { specificationVersion: 'v2', provider: 'mock', modelId: 'big' } as any;
+      await decideOn(new ModelSelectionProcessor({ classifier, select: () => instance }), 'hard', byInstance);
+
+      const select = () => undefined;
+      expect(await laterStep(new ModelSelectionProcessor({ classifier, select }), byId)).toEqual({
+        model: 'openai/gpt-4o',
+      });
+      expect(await laterStep(new ModelSelectionProcessor({ classifier, select }), byInstance)).toEqual({});
+    });
+
+    it("ignores a decision this router couldn't have made", async () => {
+      const { classifier } = stubClassifier({ complexity: { choice: 'trivial' } });
+      const carrying = (decision: unknown) => ({ __modelSelectionDecision: decision });
+
+      for (const decision of [{ model: 'openai/gpt-4o' }, { choice: 'unlisted' }, { choice: 'constructor' }]) {
+        expect(await laterStep(choicesFrom(classifier), carrying(decision))).toEqual({});
+      }
+      const select = () => undefined;
+      expect(
+        await laterStep(new ModelSelectionProcessor({ classifier, select }), carrying({ choice: 'trivial' })),
+      ).toEqual({});
+    });
+
+    it("keeps two runs' decisions apart when they share a request context", async () => {
+      const trivial = stubClassifier({ complexity: { choice: 'trivial' } }).classifier;
+      const complex = stubClassifier({ complexity: { choice: 'complex' } }).classifier;
+      const requestContext = new RequestContext();
+      const first = {};
+      const second = {};
+      await decideOn(choicesFrom(trivial), 'what is 2+2', first, requestContext);
+      await decideOn(choicesFrom(complex), 'prove the four colour theorem', second, requestContext);
+
+      expect(await laterStep(choicesFrom(trivial), first, requestContext)).toEqual({ model: 'openai/gpt-4o-mini' });
+      expect(await laterStep(choicesFrom(trivial), second, requestContext)).toEqual({ model: 'openai/gpt-4o' });
+    });
   });
 
   describe('validation', () => {

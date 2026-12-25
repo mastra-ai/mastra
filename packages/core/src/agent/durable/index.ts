@@ -239,6 +239,7 @@ export {
   recordCompletedStepsUsage,
 } from './utils/fire-run-hooks';
 export { loadCheckpointScopeGrant } from './utils/checkpoint-scope-grant';
+export { restoreRunDefaults, type RunOptionSources } from './utils/run-defaults';
 
 // Workflow creation
 export {

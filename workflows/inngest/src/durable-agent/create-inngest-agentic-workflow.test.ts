@@ -1,3 +1,4 @@
+import { Agent } from '@mastra/core/agent';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableAgentDefaults, globalRunRegistry } from '@mastra/core/agent/durable';
 
 import { MessageList } from '@mastra/core/agent/message-list';
@@ -222,6 +223,46 @@ describe('createInngestDurableAgenticWorkflow step-finish emission', () => {
 
     expect(published).toEqual([]);
   });
+
+  it.each([
+    { source: 'defaults', stops: true },
+    { source: 'call', stops: false },
+  ] as const)(
+    "applies the Agent's defaultOptions stopWhen on a worker that did not prepare the run, when the run took it from them: $source",
+    async ({ source, stops }) => {
+      const stopWhen = vi.fn(() => true);
+      const mastra = new Mastra({
+        logger: false,
+        agents: {
+          defaultsAgent: new Agent({
+            id: 'defaults-agent',
+            name: 'Defaults agent',
+            instructions: 'Answer.',
+            model: {} as any,
+            defaultOptions: { stopWhen },
+          }),
+        },
+      });
+
+      const result = await conditionFor(5)({
+        inputData: {
+          runId: `run-defaults-stop-when-${source}`,
+          agentId: 'defaults-agent',
+          iterationCount: 1,
+          options: { optionSources: { stopWhen: source } },
+          accumulatedSteps: [{ text: '', toolCalls: [], toolResults: [] }],
+          lastStepResult: { reason: 'tool-calls', isContinued: true, warnings: [] },
+        },
+        mastra,
+        getInitData: () => ({}),
+        engine: { step: { run: async (_id: string, fn: () => Promise<boolean>) => fn() } },
+        [PUBSUB_SYMBOL]: { publish: vi.fn(async () => {}) },
+      });
+
+      expect(stopWhen).toHaveBeenCalledTimes(stops ? 1 : 0);
+      expect(result).toBe(!stops);
+    },
+  );
 });
 
 describe('createInngestDurableAgenticWorkflow tool-call concurrency', () => {
@@ -538,6 +579,70 @@ describe('createInngestDurableAgenticWorkflow final span ends', () => {
     });
 
     expect(result.output).toEqual({ text: 'final answer', usage, steps: accumulatedSteps });
+  });
+});
+
+describe('createInngestDurableAgenticWorkflow finish on a worker that did not prepare the run', () => {
+  it("runs the Agent's defaultOptions output processors with the scopes the run holds now", async () => {
+    const listedWith: unknown[] = [];
+    const finishedWith: unknown[] = [];
+    const mastra = new Mastra({
+      logger: false,
+      agents: {
+        scopedAgent: new Agent({
+          id: 'scoped-agent',
+          name: 'Scoped agent',
+          instructions: 'Answer.',
+          model: {} as any,
+          defaultOptions: ({ requestContext }) => {
+            listedWith.push(requestContext.get('mastra__scopes'));
+            return {
+              outputProcessors: [
+                {
+                  id: 'scope-reader',
+                  processOutputResult: ({ messages, requestContext }) => {
+                    finishedWith.push(requestContext?.get('mastra__scopes'));
+                    return messages;
+                  },
+                },
+              ],
+            };
+          },
+        }),
+      },
+    });
+    const workflow = createInngestDurableAgenticWorkflow({
+      inngest: new Inngest({ id: 'inngest-agentic-workflow-finish-scopes-tests' }),
+    });
+    const entry = findEntry(
+      (workflow as any).executionGraph.steps,
+      entry => entry.type === 'mapping' && entry.id === 'map-final-output',
+    );
+    const runId = 'run-finish-narrowed-scopes';
+
+    await entry.mapConfig({
+      inputData: {
+        runId,
+        accumulatedSteps: [{ text: 'final answer' }],
+        accumulatedUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        lastStepResult: { reason: 'stop', isContinued: false, warnings: [] },
+        messageListState: emptyMessageListState(),
+        // A tool dropped org:b during the run.
+        state: { scopeGrant: { version: 1, scopes: ['org:a'] } },
+      },
+      getInitData: () => ({
+        runId,
+        agentId: 'scoped-agent',
+        options: { optionSources: { outputProcessors: 'defaults' } },
+        requestContextEntries: {},
+        state: { scopeGrant: { version: 1, scopes: ['org:a', 'org:b'] } },
+      }),
+      mastra,
+    });
+
+    expect(listedWith.length).toBeGreaterThan(0);
+    expect(listedWith.every(scopes => JSON.stringify(scopes) === JSON.stringify(['org:a']))).toBe(true);
+    expect(finishedWith).toEqual([['org:a']]);
   });
 });
 
