@@ -9,6 +9,12 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
+    "Qwen/Qwen4-35B-A3B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
     "zai-org/GLM-5.3": [
       {
         "type": "effort",
@@ -19,12 +25,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "Qwen/Qwen4-35B-A3B": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
       }
     ]
   }

@@ -57,6 +57,7 @@ import type {
   KnowledgeImportItemCounts,
   KnowledgeImporterRunReceipt,
 } from './types';
+import { storableText } from './unstorable-text';
 
 /** @experimental */
 export interface LocalKnowledgeImporterHostOptions {
@@ -68,12 +69,16 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * The property schemas a binding's importer declares, by its importer id. Each run start saves them
    * to the store under `<importer id>/<name>` (`saveImporterSchemas`) before the run starts, so any
-   * Knowledge on the store resolves them; a change stored items may no longer meet refuses the start.
+   * Knowledge on the store resolves them; a change other than an addition refuses the start.
    * Each flush asks it again: only a schema the importer declares now wins over a config schema of the
    * same short name, so a rollback stops shadowing config.
    */
   propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
-  /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
+  /**
+   * Recorded as the writer of imported pages, and used to tell a page this binding wrote from anyone
+   * else's. Give each binding its own author, and write nothing else with it: a page at an item's path
+   * with this author is replaced without keeping its text. Default `importer:<bindingId>`.
+   */
   author?: (binding: KnowledgeImporterRunBinding) => string;
   /**
    * How long one flush may spend in its transaction, from the wait for a connection to the last
@@ -1006,8 +1011,8 @@ export function createLocalKnowledgeImporterHost(
                   importer: binding.importer,
                   runId: run.id,
                   refused: refused.map(r => ({
-                    sourceId: r.sourceId,
-                    externalId: r.externalId ?? null,
+                    sourceId: storableText(r.sourceId),
+                    externalId: r.externalId === undefined ? null : storableText(r.externalId),
                     reason: r.reason,
                     field: r.field ?? null,
                   })),
@@ -1018,7 +1023,11 @@ export function createLocalKnowledgeImporterHost(
                       declared: sequenced.declared.has(page.sourceId),
                     })),
                     ...sequenced.accepted,
-                  ],
+                  ].map(r => ({
+                    ...r,
+                    sourceId: storableText(r.sourceId),
+                    externalId: r.externalId === null ? null : storableText(r.externalId),
+                  })),
                 });
               }
               const changes = applied.changes.map(change => ({ runId: run.id, ...change }));
@@ -1029,8 +1038,8 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
                 refused: refused.map(({ sourceId, externalId, reason }) => ({
-                  sourceId,
-                  ...(externalId !== undefined ? { externalId } : {}),
+                  sourceId: storableText(sourceId),
+                  ...(externalId !== undefined ? { externalId: storableText(externalId) } : {}),
                   reason,
                 })),
                 pending: settled?.pending ?? false,

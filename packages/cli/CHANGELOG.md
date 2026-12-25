@@ -1,5 +1,60 @@
 # mastra
 
+## 1.45.0-alpha.19
+
+### Minor Changes
+
+- Added `mastra knowledge scopes apply`, which applies the Knowledge scopes and property schemas your app declares in code to a hosted Knowledge instance. It shows what would change and asks before applying anything, so access rules never change just because a server started. ([#34468](https://github.com/mastra-ai/mastra/pull/34468))
+
+  ```bash
+  mastra knowledge scopes apply --app support --instance <instanceId>
+  ```
+
+  It reads the `knowledge` export of `knowledge.scopes.ts`, made with `defineKnowledgeConfig()`. In CI, save the definitions with `--generate <file>` in the build, then apply that file with `--artifact <file> --yes` in a job that holds the organization API key. Add `--rollback` to apply only the changes that narrow access.
+
+### Patch Changes
+
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`aab409b`](https://github.com/mastra-ai/mastra/commit/aab409bf6e3be382ceca4ba35674834898423c31), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+  - @mastra/deployer@1.92.0-alpha.19
+  - @mastra/platform@0.6.0-alpha.19
+
+## 1.45.0-alpha.18
+
+### Patch Changes
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+  - @mastra/platform@0.6.0-alpha.18
+  - @mastra/deployer@1.92.0-alpha.18
+
+## 1.45.0-alpha.17
+
+### Patch Changes
+
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+  - @mastra/platform@0.6.0-alpha.17
+  - @mastra/deployer@1.92.0-alpha.17
+
+## 1.45.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225), [`21bc8fb`](https://github.com/mastra-ai/mastra/commit/21bc8fb3dcf11ff5c8d06990cad08f9ed4fbd45e), [`f3ec86c`](https://github.com/mastra-ai/mastra/commit/f3ec86ca8183704e44e2e25b8e8c19a942a6eb7c), [`bf34c71`](https://github.com/mastra-ai/mastra/commit/bf34c718777118786b5e986248c79f62d002d183), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`8bd3046`](https://github.com/mastra-ai/mastra/commit/8bd3046aa893ef801dbe00097c1021ba551f9ec6), [`b006b9a`](https://github.com/mastra-ai/mastra/commit/b006b9a7ed0a2cee14c387f14bbec1e0d01b2e4a)]:
+  - @mastra/core@1.92.0-alpha.16
+  - @mastra/deployer@1.92.0-alpha.16
+  - @mastra/platform@0.6.0-alpha.16
+
+## 1.45.0-alpha.15
+
+### Patch Changes
+
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+  - @mastra/deployer@1.92.0-alpha.15
+  - @mastra/platform@0.6.0-alpha.15
+
 ## 1.45.0-alpha.14
 
 ### Patch Changes

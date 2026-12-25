@@ -162,6 +162,7 @@ export type ScenarioName =
   | 'mcp-reload-config'
   | 'mcp-oauth-authenticate'
   | 'mcp-oauth-cancel'
+  | 'mcp-oauth-registration'
   | 'mcp-selector-reconnect'
   | 'mcp-server-config'
   | 'mcp-skipped-validation'

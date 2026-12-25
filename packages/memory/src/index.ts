@@ -118,6 +118,7 @@ import type {
   SummarizeConversationOptions,
   SummarizeConversationResult,
 } from './processors/observational-memory/summarize';
+import { removeThreadObservationState } from './processors/observational-memory/thread-state';
 import { TokenCounter } from './processors/observational-memory/token-counter';
 import type { WidenedObservationalMemoryModel } from './processors/observational-memory/types';
 import { WorkingMemoryExtractor } from './processors/observational-memory/working-memory-extractor';
@@ -4962,7 +4963,9 @@ Notes:
    * @param args.options - Options for filtering which messages to include. Without a filter or
    *   limit, every message is copied.
    * @param args.options.messageLimit - Maximum number of messages to copy (from most recent)
-   * @param args.options.messageFilter - Filter messages by date range or specific IDs
+   * @param args.options.messageFilter - Filter messages by date range or specific IDs. With a filter
+   *   or limit, the source thread's observations are not copied, since they also cover messages
+   *   that were left out.
    * @param args.options.contextWindowOnly - With observational memory, copy only the messages after
    *   `lastObservedAt`, the ones still in the context window. Can't be combined with `messageFilter`
    *   or `messageLimit`.
@@ -5102,6 +5105,7 @@ Notes:
     // Resource-scoped: only clone when the resourceId changes (same resourceId shares OM naturally).
     if (memoryStore.supportsObservationalMemory && sourceResourceId) {
       try {
+        const partialCopy = args.options?.messageFilter !== undefined || !!args.options?.messageLimit;
         await this.cloneObservationalMemory(
           memoryStore,
           args.sourceThreadId,
@@ -5109,6 +5113,7 @@ Notes:
           result,
           contextOM,
           sourceThreadRaw,
+          partialCopy,
         );
       } catch (error) {
         await this.rollbackCopiedThread(memoryStore, result.thread, 'OM clone', false, priorDestinationResourceWm);
@@ -5520,6 +5525,8 @@ Notes:
    * Thread-scoped: always cloned to the new thread.
    * Resource-scoped: cloned only when the resourceId changes (same resourceId shares OM naturally).
    * All stored message/thread IDs are remapped to the cloned IDs.
+   * Not cloned for a `partialCopy` (the caller's own filter or limit): the observations would
+   * describe messages the copy leaves out, and they can't be trimmed to the copied ones.
    */
   private async cloneObservationalMemory(
     memoryStore: MemoryStorage,
@@ -5528,6 +5535,7 @@ Notes:
     result: StorageCopyThreadOutput,
     contextOM: ObservationalMemoryRecord | null,
     sourceThread: StorageThreadType | null,
+    partialCopy: boolean,
   ): Promise<void> {
     // Copy the record that set the message cutoff, so the clone's observations match its messages
     // even if the source changes during the copy. Without a configured engine, look up
@@ -5547,6 +5555,11 @@ Notes:
 
     // Resource-scoped OM with same resourceId: shared naturally, no clone needed
     if (sourceOM.scope === 'resource' && !resourceChanged) return;
+
+    if (partialCopy) {
+      await removeThreadObservationState(memoryStore, clonedThreadId, { extractedValues: true });
+      return;
+    }
 
     // Build source → clone message ID map
     const messageIdMap = result.messageIdMap ?? {};

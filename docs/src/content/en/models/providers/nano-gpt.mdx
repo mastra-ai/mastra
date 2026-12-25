@@ -106,6 +106,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 5
   },
   {
+    "model": "nano-gpt/abliteration-ai/arlen-1",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 3,
+    "outputCost": 10
+  },
+  {
     "model": "nano-gpt/aion-labs/aion-2.0",
     "imageInput": false,
     "audioInput": false,
@@ -671,7 +683,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "nano-gpt/anthropic/claude-sonnet-5.6",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -683,7 +695,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "nano-gpt/anthropic/claude-sonnet-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -1170,8 +1182,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.238238,
-    "outputCost": 0.714714
+    "inputCost": 0.238245,
+    "outputCost": 0.7147
   },
   {
     "model": "nano-gpt/deepseek/deepseek-v4-flash:thinking",
@@ -2621,7 +2633,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 260000,
-    "maxOutput": 65536,
+    "maxOutput": 50000,
     "inputCost": 0.04,
     "outputCost": 0.15
   },
@@ -2644,18 +2656,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.075,
-    "outputCost": 0.22
-  },
-  {
-    "model": "nano-gpt/inclusionai/ling-3.0-flash-sante",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
     "inputCost": 0.075,
@@ -4570,6 +4570,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.6
   },
   {
+    "model": "nano-gpt/orca/orcacyber-glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048064,
+    "maxOutput": 128000,
+    "inputCost": 2.1,
+    "outputCost": 6.6
+  },
+  {
     "model": "nano-gpt/orca/orcacyber-hy4",
     "imageInput": false,
     "audioInput": false,
@@ -6268,7 +6280,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
+    "contextWindow": 1000000,
     "maxOutput": 65536,
     "inputCost": 0.07,
     "outputCost": 0.281
@@ -6310,30 +6322,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1
   },
   {
-    "model": "nano-gpt/thinkingmachines/Inkling-Small",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 524288,
-    "maxOutput": 32768,
-    "inputCost": 0.45,
-    "outputCost": 1.2
-  },
-  {
-    "model": "nano-gpt/thinkingmachines/Inkling-Small:thinking",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 524288,
-    "maxOutput": 32768,
-    "inputCost": 0.45,
-    "outputCost": 1.2
-  },
-  {
     "model": "nano-gpt/thinkingmachines/inkling:thinking",
     "imageInput": true,
     "audioInput": true,
@@ -6344,6 +6332,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 1.35,
     "outputCost": 5.5
+  },
+  {
+    "model": "nano-gpt/uncensoredlabs/mistral-5-nano-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.06,
+    "outputCost": 0.24
   },
   {
     "model": "nano-gpt/universal-summarizer",

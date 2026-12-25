@@ -586,9 +586,15 @@ function checkKeepApart(
  * declared type with params the target can bind, and every rule reach indexable (an address prefix
  * or a `belongsTo` parent).
  *
+ * `checkReferences: false` accepts principals, `belongsTo` and pins on scope types that aren't declared
+ * here, for declarations that will be combined with others before they run.
+ *
  * @experimental
  */
-export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations): CompiledKnowledgeScopes {
+export function compileKnowledgeScopes(
+  declarations: KnowledgeScopeDeclarations,
+  { checkReferences = true }: { checkReferences?: boolean } = {},
+): CompiledKnowledgeScopes {
   const byType = new Map<string, CompiledKnowledgeDeclaration[]>();
   const all = new Map<string, CompiledKnowledgeDeclaration>();
   const concreteEntries: Array<[string, KnowledgeScopeDeclaration]> = [];
@@ -747,7 +753,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
 
   const principalPattern = (principal: string, target: string): KnowledgeScopePattern => {
     const pattern = typedPattern(principal, `Knowledge rule principal on "${target}"`);
-    if (!compiledScopes.match(sampleAddress(pattern))) {
+    if (checkReferences && !compiledScopes.match(sampleAddress(pattern))) {
       throw new KnowledgeDeclarationError(
         `Knowledge rule principal "${principal}" on "${target}" is not a declared scope type; declare it or fix the typo.`,
       );
@@ -841,7 +847,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     const parentDeclaration = compiled.child?.parent.declaration ?? compiled.declaration;
     if (!compiled.child && parentDeclaration.belongsTo) {
       const belongsTo = typedPattern(parentDeclaration.belongsTo, `Knowledge belongsTo on "${compiled.key}"`);
-      if (!compiledScopes.match(sampleAddress(belongsTo))) {
+      if (checkReferences && !compiledScopes.match(sampleAddress(belongsTo))) {
         throw new KnowledgeDeclarationError(
           `Knowledge belongsTo "${parentDeclaration.belongsTo}" on "${compiled.key}" is not a declared scope type.`,
         );
@@ -884,7 +890,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         );
       }
       const pattern = typedPattern(parsed.scope, `Knowledge pinnedContext scope on "${owner}"`);
-      if (!compiledScopes.match(sampleAddress(pattern))) {
+      if (checkReferences && !compiledScopes.match(sampleAddress(pattern))) {
         throw new KnowledgeDeclarationError(
           `Knowledge pinnedContext entry "${ref}" on "${owner}" points at an undeclared scope type; declare it or fix the typo.`,
         );

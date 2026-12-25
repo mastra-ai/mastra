@@ -4,9 +4,8 @@
  * Provides a ready-to-use OAuthClientProvider implementation that can be used
  * with Mastra's MCPClient for connecting to OAuth-protected MCP servers.
  *
- * Client identity is configured, never registered at runtime: the provider is
- * given either pre-registered client information or a Client ID Metadata
- * Document URL (SEP-991), and it never performs dynamic client registration.
+ * Without a pre-registered client, the SDK selects a metadata document
+ * or dynamic registration based on authorization server discovery.
  */
 
 import { validateClientMetadataUrl } from '@modelcontextprotocol/client';
@@ -73,7 +72,9 @@ export class InMemoryOAuthStorage implements OAuthStorage {
  *
  * Exactly one client identity source is required: `clientInformation` for a
  * client pre-registered with the authorization server, or `clientMetadataUrl`
- * for a Client ID Metadata Document the authorization server fetches.
+ * for a Client ID Metadata Document the authorization server fetches. With
+ * `clientMetadataUrl`, servers that don't support metadata documents get a
+ * dynamic registration when they offer one.
  */
 export interface MCPClientMetadata extends OAuthClientMetadata {
   /**
@@ -97,8 +98,7 @@ export interface MCPOAuthClientProviderOptions {
   /**
    * OAuth client metadata (name, redirect URIs, grant types, scope).
    *
-   * Used for scope selection and as the description of this client; it is
-   * never posted to a registration endpoint. With `clientMetadataUrl` it must
+   * Used for scope selection and dynamic registration. With `clientMetadataUrl` it must
    * mirror the hosted document: `client_name` and at least one redirect URI.
    */
   clientMetadata: MCPClientMetadata;
@@ -118,10 +118,10 @@ export interface MCPOAuthClientProviderOptions {
   clientMetadataUrl?: string;
 
   /**
-   * Storage for persisting OAuth data (tokens, discovery state and the PKCE
-   * verifier). Defaults to InMemoryOAuthStorage if not provided.
+   * Storage for persisting OAuth data (tokens, client registrations,
+   * discovery state and the PKCE verifier). Defaults to InMemoryOAuthStorage if not provided.
    *
-   * Tokens are keyed by the authorization server's validated `issuer`, and
+   * Tokens and registrations are keyed by the authorization server's validated `issuer`, and
    * mutation ordering is coordinated only within one provider instance, so
    * give each provider its own storage namespace.
    */
@@ -197,7 +197,7 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
   constructor(options: MCPOAuthClientProviderOptions) {
     if (!options.clientInformation && !options.clientMetadataUrl) {
       throw new Error(
-        'MCPOAuthClientProvider requires a client identity: pass clientInformation for a pre-registered client or clientMetadataUrl for a Client ID Metadata Document. Dynamic client registration is not supported.',
+        'MCPOAuthClientProvider requires a client identity: pass clientInformation for a pre-registered client or clientMetadataUrl for a Client ID Metadata Document. Provide clientMetadataUrl to enable registration fallback.',
       );
     }
     if (options.clientInformation && options.clientMetadataUrl) {
@@ -207,7 +207,10 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     }
     if (options.clientMetadataUrl) {
       validateClientMetadataUrl(options.clientMetadataUrl);
-      if (options.clientMetadata.client_id !== undefined && options.clientMetadata.client_id !== options.clientMetadataUrl) {
+      if (
+        options.clientMetadata.client_id !== undefined &&
+        options.clientMetadata.client_id !== options.clientMetadataUrl
+      ) {
         throw new Error('clientMetadataUrl must match clientMetadata.client_id');
       }
       if (!options.clientMetadata.client_name || options.clientMetadata.redirect_uris.length === 0) {
@@ -219,6 +222,15 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     this._clientMetadata = clientMetadata;
     this._clientMetadataUrl = options.clientMetadataUrl;
     this._clientInfo = options.clientInformation;
+    if (!this._clientInfo) {
+      this.saveClientInformation = (info, ctx) =>
+        this.enqueueCredentialMutation(async () => {
+          const issuer = ctx?.issuer ?? info.issuer;
+          if (!issuer || (info.issuer && info.issuer !== issuer)) throw new Error('Invalid OAuth client issuer');
+          await this.rememberIssuer(issuer);
+          await this.storage.set(this.clientKey(issuer), JSON.stringify({ ...info, issuer }));
+        });
+    }
     this.storage = options.storage ?? new InMemoryOAuthStorage();
     this.onRedirect = options.onRedirectToAuthorization;
     this.generateState = options.stateGenerator ?? (() => crypto.randomUUID());
@@ -301,11 +313,24 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * The client's identity: pre-registered information, or the metadata
-   * document URL used as `client_id`.
+   * Stores the client identity negotiated with an authorization server. Not set
+   * for pre-registered clients, which are never registered dynamically.
    */
-  clientInformation(): OAuthClientInformation {
-    return this._clientInfo ?? { client_id: this._clientMetadataUrl! };
+  readonly saveClientInformation?: OAuthClientProvider['saveClientInformation'];
+
+  private clientKey(issuer: string): string {
+    return `client:${encodeURIComponent(issuer)}`;
+  }
+
+  /**
+   * The pre-registered client, or the identity stored for the issuer in `ctx`.
+   * Undefined until an identity has been negotiated with that issuer.
+   */
+  async clientInformation(ctx?: OAuthClientInformationContext): Promise<OAuthClientInformation | undefined> {
+    if (this._clientInfo) return this._clientInfo;
+    // Returning the document URL before discovery would bypass SDK negotiation.
+    if (!ctx) return undefined;
+    return this.readStored<OAuthClientInformation>(this.clientKey(ctx.issuer), ctx.issuer);
   }
 
   private tokensKey(ctx?: OAuthClientInformationContext): string {
@@ -321,6 +346,13 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
     const operation = this.credentialMutation.catch(() => {}).then(mutation);
     this.credentialMutation = operation;
     return operation;
+  }
+
+  /** Deletes every key before reporting a failure, so no delete outlives its queued mutation. */
+  private async deleteStored(keys: string[]): Promise<void> {
+    const results = await Promise.allSettled(keys.map(async key => this.storage.delete(key)));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   private async readStored<T>(key: string, expectedIssuer?: string): Promise<T | undefined> {
@@ -423,16 +455,20 @@ export class MCPOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Invalidate stored credentials when the server indicates they're no longer valid.
-   * Client identity is configuration, so the `client` scope has nothing to discard.
+   * The `client` scope drops stored registrations; a pre-registered client is
+   * configuration and stays.
    */
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
     await this.enqueueCredentialMutation(async () => {
       const deleteTokens = async () => {
         const issuers = await this.readIssuerIndex();
-        await this.storage.delete('tokens');
-        await Promise.all(issuers.map(issuer => this.storage.delete(this.tokensKey({ issuer }))));
+        await this.deleteStored(['tokens', ...issuers.map(issuer => this.tokensKey({ issuer }))]);
       };
 
+      if (scope === 'all' || scope === 'client') {
+        const issuers = await this.readIssuerIndex();
+        await this.deleteStored(issuers.map(issuer => this.clientKey(issuer)));
+      }
       switch (scope) {
         case 'all':
           await deleteTokens();

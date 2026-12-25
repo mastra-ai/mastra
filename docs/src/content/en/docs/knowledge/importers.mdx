@@ -136,7 +136,48 @@ const propertySchemas = {
 
 `strict` defaults to `false`. Flexible schemas validate known fields and allow extra metadata. Strict schemas require a declared type with its own properties schema and reject extra fields. A writer can't override strictness.
 
-On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe. Changing a pinned definition, removing its revision, or pinning an existing unversioned definition in place rejects the entire registration. Use a new name or migrate explicitly. Restarting doesn't upgrade stored definitions.
+On stores that support importer schemas, the host registers definitions before the import runs. Set `revision` to a nonempty reviewed identifier to pin a definition. Registration stores the format version and a fingerprint alongside the revision. Registering the same definition again is safe.
+
+### Change a declared schema
+
+You can change labels and descriptions, add types, and add optional properties to an existing type. The next run saves the change, with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
+
+- **Saved records don't gain the property on their own.** They get it when the importer sends them again.
+- **A flexible schema can hold a conflicting value.** If a saved record already has an undeclared value under the new name and the value doesn't fit, Knowledge refuses a write that keeps the value. The rest of the run continues. A strict schema never has this conflict, because it rejects undeclared properties.
+- **Older versions of the importer keep working.** Knowledge keeps types and optional properties that a later declaration leaves out.
+- **A sensitive type stays sensitive.** You can add `sensitive: true` to an existing type. Once saved, it stays, even if a later declaration leaves it out.
+
+Any other change under the same `revision` makes the run fail before it imports anything. Examples are adding a required property, changing an existing property, and changing `strict`. To make such a change, set a new `revision`:
+
+```typescript
+const propertySchemas = {
+  tickets: {
+    strict: true,
+    revision: 'review-2',
+    types: {
+      incident: {
+        propertiesSchema: {
+          type: 'object' as const,
+          properties: {
+            severity: { type: 'string' as const },
+            region: { type: 'string' as const },
+          },
+          required: ['severity', 'region'],
+        },
+      },
+    },
+  },
+}
+```
+
+Knowledge keeps the earlier definition and saves the new one. New pages use the new revision. Existing pages stay on theirs:
+
+- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues. To give changed items the new shape, use a new schema name and new source IDs instead.
+- **A revision keeps its meaning.** An earlier version of the importer can run again and go back to its revision. A different definition under a revision used before makes the run fail, so choose a new one.
+- **Sensitive types stay sensitive.** This also applies to a sensitive type that the new revision leaves out.
+- **Timeline and list items have no revision.** Knowledge checks each one against the current definition when it's next written.
+
+The built-in Knowledge stores add [storage for schema definitions](/reference/knowledge/knowledge-class) automatically. To support revision changes, a custom store must implement `saveSchemaDefinition()` and `listSchemaDefinitions()`. Its `sequences.saveImporterSchemas()` must read the history for each name in `historyFor` under the write lock and pass it to `plan`. Without this support, a revision change fails before the import starts.
 
 ## Place items in a tree
 
@@ -214,6 +255,8 @@ A page template key that contains `|` makes `new Knowledge()` throw a `Knowledge
 Call `ctx.items.remove(sourceId)` only when the source says an item is gone, for example archived or deleted. An item that's missing from one run's results is left alone, so a partial read never deletes pages. If someone deletes an imported page by hand while the source still has the item, the next time your importer sends that item it's written again. To keep it gone, remove it in the source.
 
 When a removed item's page still has pages nested under it, Knowledge keeps it as a stub whose body says the item was removed from the source. Its children keep their place. A page your importer took over is never deleted. If the takeover saved its earlier body, the page gets that body back. Otherwise it becomes a stub. No body is saved for a page that was another importer's item when your importer took it over. A page that's another binding's folder is also kept as a stub, with its ID and notes, so that binding keeps writing under it.
+
+When an importer stops tracking an item and later sends it again, for example because its source was left out and then included again, it takes its own page back. That needs a page the importer created and nobody else has edited. For any other page at the item's path, Knowledge keeps the page's body in a note before the item replaces it. A page that already has such a note keeps it if nobody except the importer has edited the page since. If that body is too long for a note, the item is refused as `occupied`, the page is left unchanged, and the run goes on. Shorten or move the page and the item is written the next time your importer sends it.
 
 ## Register and run the importer
 
@@ -293,6 +336,12 @@ Importers write where they're configured. When an item of your importer takes ov
 When someone merges an imported page into another page, the importer leaves it alone. It keeps tracking the item, but later upserts of that item are skipped and counted in `counts.merged`, removing the item does nothing, and the page it was merged into is never touched. A new child of that item goes under its `fallbackParent` page when one exists, otherwise in the importer's folder, and it stays there. Existing children move under the page it was merged into. When that page is in the same scope, they keep getting their items' updates. When it's in another scope, they stay there as ordinary pages. Their items return to the importer's folder only when the source sends them again, which an incremental importer may not do.
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
+
+An item is also refused, as `invalid`, when the database can't save its text. This happens with a character cut in two (such as half of an emoji) on any store, or a NUL character on PostgreSQL and LibSQL. The rest of the batch is saved, and a page imported earlier keeps its last good version. Remove the character in your importer and send the item again. If the character is in the item's ID, the list shows `�` in its place. Remove the old ID to clear it from the list.
+
+## Page fill storage
+
+PostgreSQL and LibSQL create `mastra_knowledge_importer_page_fills` and its indexes during Knowledge setup. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you don't use importers. Knowledge setup needs a role that can create tables. If yours can't, run that SQL as the owner and set `disableInit: true`. On PostgreSQL, `getExportDDL()` also includes this table.
 
 ## Next steps
 

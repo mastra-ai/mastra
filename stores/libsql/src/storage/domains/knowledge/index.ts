@@ -8,6 +8,7 @@ import {
   KNOWLEDGE_STORAGE_CONTRACT_VERSION,
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
@@ -32,6 +33,7 @@ import {
   upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
+import { KNOWLEDGE_SCHEMA_DEFINITIONS_DDL, LibSQLKnowledgeSchemaDefinitions } from './schema-definitions';
 import {
   KNOWLEDGE_SEQUENCE_DDL,
   LIBSQL_KNOWLEDGE_SEQUENCE_TABLES,
@@ -112,10 +114,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
+  readonly #definitions: LibSQLKnowledgeSchemaDefinitions;
   readonly #inTransaction?: Transaction;
   readonly #importers?: LibSQLKnowledgeImporters;
   readonly #sequences?: LibSQLKnowledgeSequences;
   #savepoints = 0;
+
+  static getSchemaDefinitionsExportDDL(): string[] {
+    return [`${KNOWLEDGE_SCHEMA_DEFINITIONS_DDL};`];
+  }
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(): string[] {
@@ -134,12 +141,19 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       initialBackoffMs: config.initialBackoffMs,
       getLogger: () => this.logger,
     });
+    this.#definitions = new LibSQLKnowledgeSchemaDefinitions({
+      execute: statement => this.#transaction(tx => tx.execute(statement)),
+    });
     this.#pages = new LibSQLKnowledgePages({
       pageDepth: this.knowledgeLimits?.pageDepth,
       read: this.#inTransaction ?? this.#client,
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      fills: {
+        textSaved: async (tx, pageIds) => this.#importers?.textSaved(tx, pageIds),
+        pagesDeleted: async (tx, pageIds) => this.#importers?.pagesDeleted(tx, pageIds),
+      },
       pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
@@ -166,6 +180,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
               set importerNodeColumns(_value: boolean) {},
             }
           : shared,
+        // Outside a transaction view the page would be written in another transaction.
+        updatePage: this.#inTransaction ? input => this.#pages.updatePage(input) : undefined,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
@@ -209,18 +225,33 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      supportsBatchedPageRecords: true,
       supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       supportsPageRekey: true,
+      cannotSaveNulText: true,
       serializedWriteTransactions: true,
     } as const;
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll(this.#sequences?.clearTables);
+    await this.#pages.clearAll([...(this.#sequences?.clearTables ?? []), TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS]);
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#definitions.save(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#definitions.get(input);
+  }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
   }
 
   /**
@@ -261,12 +292,16 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   override async init(): Promise<void> {
     await this.#transaction(async tx => {
       // Knowledge before schema 4 was experimental and is not migrated: drop its tables, rows included.
-      for (const table of legacyKnowledgeTablesToDrop(await this.#pagesSnapshot(tx))) {
+      const before = await this.#pagesSnapshot(tx);
+      for (const table of legacyKnowledgeTablesToDrop(before)) {
         await tx.execute(`DROP TABLE IF EXISTS "${table}"`);
       }
       const inspection = await this.#inspectPages(tx);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
+      if (!before.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+        await tx.execute(KNOWLEDGE_SCHEMA_DEFINITIONS_DDL);
+      }
       if (this.#sequences) {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
         await upgradeKnowledgeSequenceItemColumns(tx);
@@ -397,6 +432,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
     return this.#pages.getPageSubtrees(input);
+  }
+
+  override getPagesWrittenOnlyBy(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesWrittenOnlyBy']>> {
+    return this.#pages.getPagesWrittenOnlyBy(input);
   }
 
   override listNotesByPages(

@@ -119,12 +119,22 @@ export const workflowRunsResponseSchema = z.object({
   total: z.number(),
 });
 
+/** Default and maximum page size for run listings. Storage may rebuild the full state of every listed run. */
+export const MAX_WORKFLOW_RUNS_PER_PAGE = 100;
+
+const workflowRunsPageSize = () => z.coerce.number().int().min(0).max(MAX_WORKFLOW_RUNS_PER_PAGE).optional();
+
 /**
  * Schema for query parameters when listing workflow runs
  * Supports both page/perPage and limit/offset for backwards compatibility
  * If page/perPage provided, use directly; otherwise convert from limit/offset
  */
 export const listWorkflowRunsQuerySchema = createCombinedPaginationSchema().extend({
+  perPage: workflowRunsPageSize().describe('Runs per page, up to 100. Defaults to 100.'),
+  /**
+   * @deprecated Use page and perPage instead
+   */
+  limit: workflowRunsPageSize(),
   fromDate: z.coerce.date().optional(),
   toDate: z.coerce.date().optional(),
   resourceId: z.string().optional(),

@@ -50,8 +50,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return true;
   }
   readonly #pageStore = new InMemoryKnowledgePageStore();
-  readonly #importers = new InMemoryKnowledgeImportersStorage();
+  readonly #importers = new InMemoryKnowledgeImportersStorage(this.#pageStore);
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
+    definitions: name => this.#pageStore.listSchemaDefinitions({ name }).map(entry => entry.definition),
     children: parentId => this.#pageStore.sequenceChildren(parentId),
     reposition: (pageId, position) => this.#pageStore.repositionForSequence(pageId, position),
     logSequenceUpdated: (pageId, provenance) => this.#pageStore.logSequenceUpdated(pageId, provenance),
@@ -330,6 +331,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   constructor(_config: { db: InMemoryDB }) {
     super();
     this.#pageStore.placement = this.#sequences;
+    this.#pageStore.fills = this.#importers;
   }
 
   /**
@@ -378,6 +380,18 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pageStore.saveSchemaDefinition(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#pageStore.getSchemaDefinition(input);
+  }
+
+  override async listSchemaDefinitions(input: { name: string }) {
+    return this.#pageStore.listSchemaDefinitions(input);
+  }
+
   async lockEmbeddingSource() {
     // The storage transaction already serializes writers.
   }
@@ -395,7 +409,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       pageRecordsV1: true,
+      supportsBatchedPageRecords: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
       // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,

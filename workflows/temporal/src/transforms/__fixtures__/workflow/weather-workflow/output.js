@@ -1,4 +1,4 @@
-import { defineSignal, defineQuery, patched, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, CancellationScope, sleep, condition, log, executeChild } from '@temporalio/workflow';
+import { defineSignal, defineQuery, patched, proxyActivities, setHandler, isCancellation, TemporalFailure, ApplicationFailure, CancellationScope, sleep, condition, executeChild, log } from '@temporalio/workflow';
 
 const resumeSignal = defineSignal('mastra.resume');
 const statusQuery = defineQuery('mastra.status');
@@ -585,6 +585,38 @@ class TemporalExecutionEngine {
     const span = this.controlFlowSpans && this.runSpan && controlFlowSpan(entry);
     return span ? this.inControlFlowSpan(span, inputData, run) : run();
   }
+  async runChild(entry, inputData, parent) {
+    // The child run outlasts any one Activity, so its step span starts and ends in two.
+    const span = parent && (await this.startSpan({
+      ...parent,
+      stepId: entry.id ?? entry.workflowType,
+      input: inputData
+    }));
+    let childResult;
+    try {
+      childResult = await executeChild(entry.workflowType, {
+        args: [{
+          inputData,
+          ...this.executionContext,
+          ...this.under(span)
+        }]
+      });
+    } catch (error) {
+      if (span) {
+        await this.failSpan(span, error);
+      }
+      throw error;
+    }
+    const shouldUnwrapChildResult = childResult !== null && typeof childResult === 'object' && ('result' in childResult || childResult.status === 'success' && 'steps' in childResult);
+    const output = shouldUnwrapChildResult ? childResult.result : childResult;
+    if (span) {
+      await this.endSpan(span, {
+        status: 'success',
+        output
+      });
+    }
+    return output;
+  }
   async runEntry(entry, inputData, stepResults, group) {
     switch (entry.type) {
       case 'step':
@@ -606,39 +638,7 @@ class TemporalExecutionEngine {
             workflowType: entry.workflowType
           });
           const id = entry.id ?? entry.workflowType;
-          return this.recordStep(stepResults, id, inputData, async () => {
-            const parent = this.under(this.parentSpan);
-            // The child run outlasts any one Activity, so its step span starts and ends in two.
-            const span = parent && (await this.startSpan({
-              ...parent,
-              stepId: id,
-              input: inputData
-            }));
-            let childResult;
-            try {
-              childResult = await executeChild(entry.workflowType, {
-                args: [{
-                  inputData,
-                  ...this.executionContext,
-                  ...this.under(span)
-                }]
-              });
-            } catch (error) {
-              if (span) {
-                await this.failSpan(span, error);
-              }
-              throw error;
-            }
-            const shouldUnwrapChildResult = childResult !== null && typeof childResult === 'object' && ('result' in childResult || childResult.status === 'success' && 'steps' in childResult);
-            const output = shouldUnwrapChildResult ? childResult.result : childResult;
-            if (span) {
-              await this.endSpan(span, {
-                status: 'success',
-                output
-              });
-            }
-            return output;
-          });
+          return this.recordStep(stepResults, id, inputData, () => this.runChild(entry, inputData, this.under(this.parentSpan)));
         }
       case 'mapping':
         {
@@ -748,14 +748,9 @@ class TemporalExecutionEngine {
           const out = {};
           for (let i = 0; i < entry.steps.length; i++) {
             if (condResults[i]) {
-              const stepId = entry.steps[i].step.id;
-              out[stepId] = await this.recordStep(stepResults, stepId, inputData, resumeData => this.activityHandle[stepId](this.activityParams(inputData, {
-                initData: this.initData,
-                ...(resumeData !== undefined && {
-                  resumeData
-                }),
-                ...this.under(this.parentSpan)
-              })));
+              const step = entry.steps[i];
+              const id = step.type === 'childWorkflow' ? step.id ?? step.workflowType : step.step.id;
+              out[id] = await this.executeEntry(step, inputData, stepResults);
             }
           }
           return out;
@@ -766,17 +761,14 @@ class TemporalExecutionEngine {
             step: entry.step.id,
             loopType: entry.loopType
           });
+          const target = entry.step.type === 'childWorkflow' ? entry.step : {
+            type: 'step',
+            step: entry.step
+          };
           let current = inputData;
           let iteration = 0;
           while (true) {
-            const payload = current;
-            current = await this.recordStep(stepResults, entry.step.id, payload, resumeData => this.activityHandle[entry.step.id](this.activityParams(payload, {
-              initData: this.initData,
-              ...(resumeData !== undefined && {
-                resumeData
-              }),
-              ...this.under(this.parentSpan)
-            })));
+            current = await this.executeEntry(target, current, stepResults);
             const shouldContinue = Boolean(await this.evaluate(entry.serializedCondition.id, current, `condition: '${entry.loopType}'`, iteration++));
             if (entry.loopType === 'dowhile' ? !shouldContinue : shouldContinue) {
               break;
@@ -810,10 +802,10 @@ class TemporalExecutionEngine {
               if (i >= items.length) {
                 break;
               }
-              results[i] = await this.activityHandle[entry.step.id](this.activityParams(items[i], {
+              results[i] = await (entry.step.type === 'childWorkflow' ? this.runChild(entry.step, items[i], parent) : this.activityHandle[entry.step.id](this.activityParams(items[i], {
                 initData: this.initData,
                 ...parent
-              }));
+              })));
             }
           });
           try {
@@ -837,6 +829,12 @@ class TemporalExecutionEngine {
     }
   }
 }
+const loopTarget = target => typeof target === 'string' ? {
+  id: target
+} : {
+  id: target.workflowType,
+  ...target
+};
 function createWorkflow(workflowId, options) {
   const stepFlow = [];
   let autoId = 0;
@@ -966,21 +964,19 @@ function createWorkflow(workflowId, options) {
         serializedConditions: pairs.map(pair => ({
           id: pair[0]
         })),
-        steps: pairs.map(pair => ({
+        steps: pairs.map(([, target]) => typeof target === 'string' ? {
           type: 'step',
           step: {
-            id: pair[1]
+            id: target
           }
-        }))
+        } : target)
       });
       return workflow;
     },
-    dowhile(stepId, condId) {
+    dowhile(target, condId) {
       stepFlow.push({
         type: 'loop',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         serializedCondition: {
           id: condId
         },
@@ -988,12 +984,10 @@ function createWorkflow(workflowId, options) {
       });
       return workflow;
     },
-    dountil(stepId, condId) {
+    dountil(target, condId) {
       stepFlow.push({
         type: 'loop',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         serializedCondition: {
           id: condId
         },
@@ -1001,12 +995,10 @@ function createWorkflow(workflowId, options) {
       });
       return workflow;
     },
-    foreach(stepId, opts) {
+    foreach(target, opts) {
       stepFlow.push({
         type: 'foreach',
-        step: {
-          id: stepId
-        },
+        step: loopTarget(target),
         opts: {
           concurrency: opts?.concurrency ?? 1
         }

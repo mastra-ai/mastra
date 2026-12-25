@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { APICallError } from '@internal/ai-sdk-v5';
+import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraVector } from '../../vector';
 import type {
@@ -218,6 +220,26 @@ describe('Knowledge reembed()', () => {
     return (await store.listPages({ read: 'all', scopeId: s!.id })).pages;
   };
 
+  it('checks for notes and sequences once per listing, not once per page', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    const counts = vi.spyOn(store, 'countNotes');
+    const notes = vi.spyOn(store, 'listNotes');
+    const summaries = vi.spyOn(store.sequences!, 'listSequenceSummaries');
+    const sequence = vi.spyOn(store.sequences!, 'getSequence');
+    const result = await knowledge.reembed({ limit: 6 });
+    expect(result.embedded).toEqual({ pages: 6, notes: 1, items: 0 });
+    expect(notes).toHaveBeenCalledTimes(1);
+    expect(sequence).not.toHaveBeenCalled();
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(summaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reads notes when a store cannot count them', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    vi.spyOn(store, 'countNotes').mockRejectedValue(new KnowledgeUnsupportedCapabilityError('countNotes'));
+    expect((await knowledge.reembed({ limit: 6 })).embedded.notes).toBe(1);
+  });
+
   describe('mixed embedding batches', () => {
     const scope = 'org:acme';
     const batches: string[][] = [];
@@ -359,6 +381,29 @@ describe('Knowledge reembed()', () => {
       const result = await make(8, 1000, 1).reembed({ scope });
       expect(batches).toHaveLength(0);
       expect(result.failed).toHaveLength(6);
+    });
+    it('fills a call up to the token limit the model states, and up to 8,192 when it states none', async () => {
+      // About 24,000 tokens, in 12 chunks of 2,000.
+      const body = Array.from({ length: 24 }, () => 'refund policy '.repeat(500).trim()).join('\n\n');
+      await plain.upsertPage({ scope, path: 'long', name: 'Long', body });
+      const run = async (tokens: number) => {
+        vector = new MemoryVector();
+        Object.assign(vector, { id: `vector-${tokens}` });
+        batches.length = 0;
+        expect((await make(100, Infinity, tokens).reembed({ scope })).failed).toEqual([]);
+        return batches.map(batch => batch.reduce((sum, text) => sum + estimateTokenCount(text), 0));
+      };
+
+      const small = await run(Infinity);
+      expect(small.length).toBeGreaterThan(2);
+      expect(Math.max(...small)).toBeLessThanOrEqual(8192);
+
+      const large = await run(16_000);
+      expect(large.length).toBeLessThan(small.length);
+      expect(Math.max(...large)).toBeGreaterThan(8192);
+      expect(Math.max(...large)).toBeLessThanOrEqual(16_000);
+
+      expect(await run(300_000)).toHaveLength(1);
     });
     it('packs mixed sources within the count and UTF-8 budgets', async () => {
       await plain.addNote({ scope, path: 'p1', text: 'é'.repeat(15) });

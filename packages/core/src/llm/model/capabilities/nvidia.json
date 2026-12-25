@@ -46,23 +46,6 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "thinkingmachines/inkling-2-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "thinkingmachines/inkling-2-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
@@ -75,20 +58,16 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "z-ai/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "effort",
         "values": ["none", "low", "high"]
-      }
-    ],
-    "nvidia/nemotron-3.5-lightning-30b-a3b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
       }
     ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
@@ -102,9 +81,14 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
+    "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
       }
     ],
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": [
@@ -117,21 +101,37 @@
         "max": 32768
       }
     ],
+    "nvidia/nemotron-3.5-bolt-e4b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "poolside/laguna-xs-2.1": [
       {
         "type": "toggle"
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "thinkingmachines/inkling-2-mini": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "thinkingmachines/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen/qwen4-35b-a3b": [
+      {
+        "type": "toggle"
       }
     ]
   }

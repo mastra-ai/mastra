@@ -617,6 +617,15 @@ describe('knowledge_read on long pages', () => {
     ]);
   });
 
+  it.each([
+    [{ query: 'private', scope: ['docs:acme#models'] }, 'KNOWLEDGE_SEARCH_SCOPE_IS_PAGE'],
+    [{ query: 'private', pageProperties: {}, in: 'docs:acme#models' }, 'KNOWLEDGE_SEARCH_INCOMPATIBLE_FILTERS'],
+    [{ query: '' }, 'KNOWLEDGE_SEARCH_QUERY_REQUIRED'],
+  ] as const)('identifies invalid search input %j', async (input, id) => {
+    const { call } = setup();
+    await expect(call('knowledge_search', input)).rejects.toMatchObject({ id });
+  });
+
   it('matches quoted words, and says what to try when nothing has any word', async () => {
     const { knowledge, call } = setup();
     await knowledge.upsertPage({

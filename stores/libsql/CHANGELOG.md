@@ -1,5 +1,91 @@
 # @mastra/libsql
 
+## 1.36.0-alpha.13
+
+### Minor Changes
+
+- Added the table that will let Knowledge importers save pages first and fill in their text later. Nothing uses it yet. ([#34398](https://github.com/mastra-ai/mastra/pull/34398))
+
+  Knowledge setup creates the table on new and existing databases. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you don't use importers. Knowledge setup needs a role that can create tables. If yours can't, run that SQL as the owner and set `disableInit: true`.
+
+- Added storage support for filling an imported page's text after the page was saved, without overwriting text someone saved in the meantime. This prepares for a later importer feature; no importer uses it yet. ([#34425](https://github.com/mastra-ai/mastra/pull/34425))
+
+  Knowledge importer storage gained three optional, experimental methods: `declarePageFill`, `fillPage` and `listPageFills`. Knowledge setup adds the table on PostgreSQL and LibSQL.
+
+  Page saves and deletes use the table even without importers. With `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading.
+
+- You can now give a Knowledge property schema a new `revision` without blocking the pages saved with the earlier one. New pages use the new definition. Existing pages stay editable while their values fit a definition stored for their own revision. ([#34444](https://github.com/mastra-ai/mastra/pull/34444))
+
+  ```ts
+  import { Knowledge } from '@mastra/core/knowledge';
+  import { LibSQLStore } from '@mastra/libsql';
+
+  const knowledge = new Knowledge({
+    storage: new LibSQLStore({ id: 'tickets', url: 'file:./knowledge.db' }),
+    scopes: { 'team:$id': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: {
+      tickets: {
+        revision: 'v2', // was 'v1'
+        strict: true,
+        types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+      },
+    },
+  });
+  ```
+
+  Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
+
+  For configured schemas, Knowledge warns about risky changes under the same `revision` by comparing the current definition with the stored definition the page started with, if available. Importers must use a new revision for changes such as a new required property. Stores have a new experimental `listSchemaDefinitions({ name })` method.
+
+### Patch Changes
+
+- Fixed Knowledge importer runs failing when one item holds text the database can't save. That is half of a surrogate pair (for example, an emoji cut in two) on any store, or a NUL character on PostgreSQL and LibSQL. LibSQL could also save the item without the text after the NUL. Now only that item is refused as `invalid`, with its field, and the rest of the run is saved. Remove the character and send the item again to import it. ([#34470](https://github.com/mastra-ai/mastra/pull/34470))
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+
+## 1.36.0-alpha.12
+
+### Minor Changes
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+### Patch Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
+## 1.36.0-alpha.11
+
+### Patch Changes
+
+- Knowledge importers now keep the note that holds a person's text when their page is left out of a source and then included again. Before, the importer's own earlier text replaced it. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Checking who edited the returning pages takes one query per save on PostgreSQL and LibSQL, through the new optional storage method `getPagesWrittenOnlyBy`. Storage adapters without it read each page's history instead.
+
+- Fixed Knowledge imports that slowed down or timed out when pages have a type or properties. One such page made Core save its whole batch one item at a time. These pages are now saved in the same batched write as plain pages. The speedup needs both the updated `@mastra/core` and the updated store package; with only one of them, imports save as before. ([#34395](https://github.com/mastra-ai/mastra/pull/34395))
+- Updated dependencies [[`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a), [`a3a0c85`](https://github.com/mastra-ai/mastra/commit/a3a0c8552c33e0d579a8ba7edc0c4a76969651a2), [`655a894`](https://github.com/mastra-ai/mastra/commit/655a8941d6df4c7249d4d7ce6ba946e0e7437725), [`4f18277`](https://github.com/mastra-ai/mastra/commit/4f18277fbbce3183af2f18a02a9e983c8f8e3b60), [`33fe5b3`](https://github.com/mastra-ai/mastra/commit/33fe5b3a736d3684d45baa2e77fba761cef5e40c), [`594fdbf`](https://github.com/mastra-ai/mastra/commit/594fdbf376fedce75b6f74ac0a9f6173480ebc4d), [`c73445d`](https://github.com/mastra-ai/mastra/commit/c73445d948d5332394b5195b73c8f304b84ed108), [`ef996c9`](https://github.com/mastra-ai/mastra/commit/ef996c9737a888dd45fd2b50e01c3c6fec3d2e0a)]:
+  - @mastra/core@1.92.0-alpha.15
+
 ## 1.36.0-alpha.10
 
 ### Minor Changes

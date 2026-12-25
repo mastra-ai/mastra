@@ -26,7 +26,8 @@ import type {
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
-import { runKnowledgeSetup, schemaLockKey } from './setup';
+import { listPgSchemaDefinitions } from './schema-definitions';
+import { missingStatements, runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -246,6 +247,9 @@ export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUE
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** An escape `jsonb` refuses. After an odd number of backslashes, `u0000` is ordinary text. */
+const REFUSED_ESCAPE = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/;
+
 /** A NUL, or in JSON a lone surrogate: what PostgreSQL refuses to store. `JSON.stringify` escapes both. */
 const UNSTORABLE = /\\u0000|\\ud[89a-f]/i;
 
@@ -278,7 +282,7 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
 }
 
 /** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
-const bindable = (value: string) => !value.includes('\u0000');
+export const bindable = (value: string) => !value.includes('\u0000');
 
 function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
   for (const [field, value] of Object.entries({
@@ -369,7 +373,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         this.#schemaName ?? null,
       ]);
       const exists = await tx.query('SELECT to_regclass($1) IS NOT NULL AS present', [this.#t.itemLinks]);
-      for (const statement of pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present)) await ddl(statement);
+      const statements = pgKnowledgeSequencesDDL(this.#schemaName, !exists.rows[0]?.present);
+      for (const statement of await missingStatements(tx, this.#schemaName, statements)) await ddl(statement);
     });
     this.#provisioned.itemLinks = true;
     this.#provisioned.sequences = true;
@@ -1119,6 +1124,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
+    // `jsonb` can't hold such text, so no item has it.
+    if (input.properties && REFUSED_ESCAPE.test(JSON.stringify(input.properties))) return [];
     const params = new Params();
     // Visibility is filtered in the query, before the limit, so unreadable hits never crowd out readable ones.
     const filter = new ReadFilter(input.read, params, this.#t.pages);
@@ -1161,10 +1168,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** An advisory lock per importer holds off its other saves, including ones adding a first name. */
-  async saveImporterSchemas(input: {
-    importer: string;
-    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
-  }): Promise<void> {
+  async saveImporterSchemas(input: Parameters<KnowledgeSequencesStorage['saveImporterSchemas']>[0]): Promise<void> {
     await this.#client.tx(async tx => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importer-schemas:${this.#schemaName ?? ''}:${input.importer}`,
@@ -1174,7 +1178,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         input.importer,
       ]);
       const stored = Object.fromEntries(rows.map(row => [String(row.name).slice(prefix.length), row.schema]));
-      for (const [name, schema] of Object.entries(input.plan(stored))) {
+      const history = new Map<string, KnowledgePropertySchema[]>();
+      for (const name of input.historyFor ?? [])
+        history.set(
+          name,
+          (await listPgSchemaDefinitions(tx, this.#schemaName, name)).map(entry => entry.definition),
+        );
+      for (const [name, schema] of Object.entries(input.plan(stored, history))) {
         await tx.none(
           `INSERT INTO ${this.#t.schemas} ("name", "importer", "schema") VALUES ($1, $2, $3::jsonb) ON CONFLICT ("name") DO UPDATE SET "schema" = EXCLUDED."schema", "savedAt" = now()`,
           [`${prefix}${name}`, input.importer, JSON.stringify(schema)],

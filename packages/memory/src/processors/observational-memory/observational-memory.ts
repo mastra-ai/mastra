@@ -360,6 +360,7 @@ import { isReflectionApplied, ReflectorRunner } from './reflector-runner';
 import { isOmReproCaptureEnabled, writeObserverExchangeReproCapture } from './repro-capture';
 import { RETRY_CONFIG } from './retry';
 import { samePartExceptTokenEstimate } from './same-part-content';
+import { removeThreadObservationState } from './thread-state';
 import {
   calculateDynamicThreshold,
   calculateProjectedMessageRemoval,
@@ -5052,13 +5053,25 @@ ${formattedMessages}
   }
 
   /**
-   * Clear all memory for a specific thread/resource
+   * Clear all memory for a specific thread/resource, including the observation markers and cursor
+   * stored on its threads, so their messages are sent to the model again.
    */
   async clear(threadId: string, resourceId?: string): Promise<void> {
     const ids = await this.getStorageIds(threadId, resourceId);
     await this.storage.clearObservationalMemory(ids.threadId, ids.resourceId);
     // Clean up static maps to prevent memory leaks
     this.buffering.cleanupStaticMaps(ids.threadId ?? ids.resourceId, ids.resourceId);
+
+    if (ids.threadId) {
+      await removeThreadObservationState(this.storage, ids.threadId);
+      return;
+    }
+    const { threads } = await this.storage.listThreads({ filter: { resourceId: ids.resourceId }, perPage: false });
+    for (const thread of threads) {
+      // Branches have a record of their own, which this clear leaves in place.
+      if (parseThreadBranchMetadata(thread)) continue;
+      await removeThreadObservationState(this.storage, thread.id);
+    }
   }
 
   /**

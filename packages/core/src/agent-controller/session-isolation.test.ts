@@ -505,7 +505,7 @@ describe('AgentController session registry', () => {
       },
       filterAccessible: async () => [],
     };
-    controller.__registerMastra({ getServer: () => ({ fga: provider }) } as any);
+    controller.__registerMastra({ getServer: () => ({ fga: provider }), getStorage: () => undefined } as any);
     const requestContext = new RequestContext();
     requestContext.set('user', { id: 'user-a' });
 

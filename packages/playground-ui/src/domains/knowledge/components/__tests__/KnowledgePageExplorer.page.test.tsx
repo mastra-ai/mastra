@@ -407,6 +407,8 @@ describe('KnowledgePageExplorer page view', () => {
     it('opens levels on demand and pages through long ones', () => {
       renderWithProviders(<Host />);
       const tree = within(screen.getByRole('tree', { name: 'Knowledge pages' }));
+      expect(tree.getAllByRole('treeitem').map(row => row.textContent)).toEqual(['Acmeorg:acme']);
+      fireEvent.click(tree.getByRole('button', { name: 'Expand Acme' }));
       expect(tree.getAllByRole('treeitem').map(row => row.textContent)).toEqual(['Acmeorg:acme', 'Policies']);
       fireEvent.click(tree.getByRole('button', { name: 'Expand Policies' }));
       expect(tree.getByRole('treeitem', { name: /Refund Policy/ })).toBeTruthy();

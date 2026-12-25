@@ -76,6 +76,9 @@ export const TABLE_KNOWLEDGE_PAGE_ACTIVITY = 'mastra_knowledge_activity';
 /** Holds `{ id: 'knowledge', schemaVersion: 4 }`, written when the schema-4 tables are created. */
 export const TABLE_KNOWLEDGE_PAGES_STATE = 'mastra_knowledge_access_state';
 
+/** Each property schema definition pages were saved with, by name and fingerprint. Older databases lack it. */
+export const TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS = 'mastra_knowledge_schema_definitions';
+
 export const KNOWLEDGE_PAGES_TABLE_NAMES = [
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_NOTES,
@@ -90,6 +93,7 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
   ...new Set<string>([
     INDEX_MANIFEST,
+    TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
     ...KNOWLEDGE_PAGES_TABLE_NAMES,
     ...KNOWLEDGE_TABLE_NAMES,
     ...RETIRED_KNOWLEDGE_TABLE_NAMES,
@@ -769,6 +773,10 @@ interface StoredPageFacts {
   requireStrictPages?: boolean;
   schemaBinding?: { fingerprint: string; strict: boolean; revision?: string };
 }
+/** True for a record a collection that requires strict pages takes. */
+export function isStrictPageRecord(record: StoredPageFacts | undefined): boolean {
+  return !!(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type);
+}
 export function checkPageRecordPlacement(
   record: StoredPageFacts | undefined,
   parent?: StoredPageFacts,
@@ -784,7 +792,7 @@ export function checkPageRecordPlacement(
           record.schemaBinding?.fingerprint !== current.schemaBinding?.fingerprint)))
   )
     throw new Error('Page record must preserve the validated binding and collection policy.');
-  if (parent?.requireStrictPages && !(record?.schemaBinding?.strict && record.schemaBinding.revision && record.type))
+  if (parent?.requireStrictPages && !isStrictPageRecord(record))
     throw new Error('This collection requires a strict page schema with a reviewed revision.');
 }
 export function checkPageRecordMerge(...pages: StoredPageFacts[]) {

@@ -15,8 +15,11 @@ export type SignalRunAdmissionStore = MemoryStorage & Required<Pick<MemoryStorag
 /** `undefined` when the agent's runs use the thread lease. A promise until storage has answered. */
 export type AdmissionAnswer = SignalRunAdmissionStore | undefined | Promise<SignalRunAdmissionStore | undefined>;
 
-/** The stored message a run starts with. `gone` is set when it was cancelled or another run took it first. */
-export type StoredStartInput = { signal: { id: string }; gone?: boolean };
+/**
+ * The stored message a run starts with. `gone` is set when it was cancelled or another run took it first, `deferred`
+ * when it waits for the approval of the run on the thread.
+ */
+export type StoredStartInput = { signal: { id: string }; gone?: boolean; deferred?: boolean };
 
 /** What an agent knows about where its threads are stored. */
 export interface ThreadStoreSource {

@@ -262,7 +262,8 @@ import {
   RESUMED_SPAN_DATA,
 } from './durable/preparation';
 import { createRunAbortController } from './durable/run-abort';
-import { createRunCleanup } from './durable/run-cleanup';
+import { createRunCleanup, SegmentStream } from './durable/run-cleanup';
+import type { RunCleanup } from './durable/run-cleanup';
 import { recordRunSavedMessages } from './durable/run-message-refs';
 import {
   getRunRegistryEntry,
@@ -346,6 +347,7 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { hasSignedInUser, lookUpQueuedUser, queuedUserOf } from './queued-user';
 import { isRunStateKey, restoreRequestContext } from './request-context-snapshot';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
@@ -625,6 +627,10 @@ const PRODUCED_STOP_TIMEOUT_MS = 120_000;
 
 /** How long a stop waits before it asks again after a process acknowledged it, while the run still runs. */
 const PRODUCED_STOP_REPEAT_MS = 100;
+
+function untilIdleScope({ threadId, resourceId }: AgentAbortThreadOptions): string {
+  return `${threadId ?? ''}|${resourceId ?? ''}`;
+}
 
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
@@ -1907,6 +1913,9 @@ export class Agent<
     signalInput: AgentSignalInput,
   ) => Promise<CreatedAgentSignal> {
     return async (target, signalInput) => {
+      const ownSignal = agentThreadStreamRuntime.queueOwnSignal(target.runId, signalInput, this.getPubSub());
+      if (ownSignal) return ownSignal;
+
       // A held processor callback belongs to its original run. Never wake a
       // new run or follow a newer owner of the same thread after it finishes.
       if (!agentThreadStreamRuntime.listActiveThreadRuns(this.getPubSub()).some(run => run.runId === target.runId)) {
@@ -9431,6 +9440,37 @@ export class Agent<
   }
 
   /**
+   * With FGA, rejects a queued message whose turn would be refused later, while its sender can still be told. A turn
+   * that may start on another server (`startsHere: false`) needs a user that server can look up.
+   * @internal
+   */
+  async __authorizeQueuedTurn(
+    options: Pick<AgentExecutionOptionsBase<any>, 'requestContext' | 'memory' | 'actor'> = {},
+    { startsHere }: { startsHere: boolean },
+  ): Promise<void> {
+    if (!this.#mastra?.getServer()?.fga) return;
+
+    const { requestContext, memory, actor } = options;
+    const user = startsHere ? undefined : queuedUserOf(this.#mastra, requestContext);
+    const [found] = await Promise.all([
+      user && lookUpQueuedUser(this.#mastra, user),
+      this.requireAgentExecutionFGA({ requestContext, memory, actor }),
+    ]);
+    if (startsHere) return;
+
+    // An `actor` is never stored. A user the app itself keeps in the request context is, with the rest of it.
+    const isKnownThere = user ? found !== undefined : !hasSignedInUser(requestContext);
+    if (!actor && isKnownThere) return;
+    throw new MastraError({
+      id: 'AGENT_QUEUED_USER_LOOKUP_FAILED',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: `A message for agent "${this.name}" can't wait for a run on another server: with FGA, that server must look up the sender through \`getUser()\` of the auth provider, which didn't return them. Send the message again once the thread is idle.`,
+      details: { agentName: this.name },
+    });
+  }
+
+  /**
    * Executes the agent call, handling tools, memory, and streaming.
    * @internal
    */
@@ -11080,13 +11120,42 @@ export class Agent<
     const parked = agentThreadStreamRuntime.beginParkedStop(options, pubsub);
     if (parked) return { stopped: true, pending: this.#stopParkedThread(parked, options) };
 
-    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
-    const expectedRunId = options.expectedRunId ?? agentThreadStreamRuntime.awaitedRunOn(options, pubsub);
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const entering = namesRun ? undefined : agentThreadStreamRuntime.enteringRunOn(options, pubsub);
+    const untilIdle = getScopeStreamSlot(this.activeStreamUntilIdle, untilIdleScope(options), undefined);
     const stopped = this.#abortThreadStreamLocally(options);
     if (stopped || options.localOnly) return { stopped };
 
+    if (entering && !entering.waitsFor) {
+      return { stopped: true, pending: this.#stopReplyBefore(entering, options, untilIdle) };
+    }
+
     if (!this.#engine().abortsRemoteExecutors) return { stopped };
+    // Named, so that the stop never hits the run here that gets the thread once the awaited one ends.
+    const expectedRunId = options.expectedRunId ?? entering?.waitsFor;
     return { stopped, pending: this.#stopThreadHolder({ ...options, expectedRunId }) };
+  }
+
+  /** The run here may not have the thread yet. Then it is only the one to stop when no other run is live. */
+  async #stopReplyBefore(
+    { runId, hold: knownHold }: { runId: string; hold?: ThreadHold },
+    options: AgentAbortThreadOptions,
+    closeUntilIdle: (() => void) | undefined,
+  ): Promise<boolean> {
+    const memory = new CallMemory(this, options.requestContext ?? new RequestContext());
+    // Without the request context of the run, a memory function may not tell where the thread is.
+    const findHold = async () => this.#threadHold(options, memory);
+    const hold = knownHold ?? (await findHold().catch(() => undefined));
+    const holder = hold && !hold.usesLease ? await hold.liveRun() : undefined;
+    if (hold && holder && holder !== runId) {
+      const isReachable = (await hold.runToStop()) === holder;
+      return isReachable && this.#requestRunStop(holder, options);
+    }
+
+    closeUntilIdle?.();
+    // Queued input was cleared when the stop was asked for. What was queued since stays.
+    const own = { ...options, clearPendingSignals: false, expectedRunId: runId };
+    return this.#abortThreadStreamLocally(own) || closeUntilIdle !== undefined;
   }
 
   /** Stopping the parked run cancels its approval, so a newer reply that took the thread over is stopped instead. */
@@ -11160,9 +11229,12 @@ export class Agent<
   }
 
   #abortThreadStreamLocally(options: AgentAbortThreadOptions): boolean {
-    const scopeKey = `${options.threadId ?? ''}|${options.resourceId ?? ''}`;
-    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scopeKey, options.expectedRunId);
-    if (wrapperClose) {
+    const scope = untilIdleScope(options);
+    const wrapperClose = getScopeStreamSlot(this.activeStreamUntilIdle, scope, options.expectedRunId);
+    // The wrapper of a run that doesn't have the thread yet is not the running reply either.
+    const namesRun = options.expectedRunId !== undefined || options.localOnly;
+    const isEntering = !namesRun && agentThreadStreamRuntime.enteringRunOn(options, this.getPubSub()) !== undefined;
+    if (wrapperClose && !isEntering) {
       wrapperClose();
       return true;
     }
@@ -11277,6 +11349,184 @@ export class Agent<
     } catch {
       return false;
     }
+  }
+
+  // The run cleanups below are kept out of the methods that create the output: the pending cleanup timer holds the scope
+  // its closures were created in, and would keep the finished output in memory with it.
+
+  /** Cleanup for a run started by stream() or generate(). */
+  #createStartedRunCleanup({
+    runId,
+    methodType,
+    segment,
+    registryEntry,
+    globalRegistryEntry,
+    executionFence,
+    stream,
+  }: {
+    runId: string;
+    methodType: 'generate' | 'stream';
+    segment: ReturnType<DurableRunRuntime['beginSegment']> | undefined;
+    registryEntry: RunRegistryEntry;
+    globalRegistryEntry: RunRegistryEntry;
+    executionFence: ExecutionFence;
+    stream: SegmentStream<MastraModelOutput<TOutput>>;
+  }): RunCleanup {
+    // Stream segments and generate registry entries have distinct release guards.
+    // Neither may tear down state registered by a newer execution.
+    const releaseRunState = () => {
+      this.#forgetDurableRunRelease(runId, runCleanup.run);
+      if (segment !== undefined) {
+        if (!this.#durableRuntime.releaseSegment(runId, segment, registryEntry)) return;
+      } else if (this.#durableRuntime.registry.get(runId) === registryEntry) {
+        this.#durableRuntime.registry.cleanup(runId);
+      }
+      if (getRunRegistryEntry(runId, this.#mastra) === globalRegistryEntry) {
+        deleteRunRegistryEntry(runId, this.#mastra);
+        if (
+          !this.#durableRuntime.isReaderUnverified(executionFence) &&
+          (globalRegistryEntry.executionFence?.ownsRunTopics() ?? true)
+        )
+          this.#durableRuntime.clearPubsubTopic(runId, globalRegistryEntry);
+      }
+    };
+
+    const runCleanup = createRunCleanup({
+      stream,
+      scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
+      release: () => {
+        const output = stream.output;
+        if (output) agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+        stream.cleanup();
+        releaseRunState();
+      },
+      // Generate's timer releases state without disposing its draining reader.
+      ...(methodType === 'generate' ? { releaseOnTimer: releaseRunState } : {}),
+    });
+    return runCleanup;
+  }
+
+  /** Cleanup for a recovered run. Tears down the registry entries only while the recovery still owns them. */
+  #createRecoveredRunCleanup({
+    runId,
+    registryEntry,
+    executionFence,
+    stream,
+  }: {
+    runId: string;
+    registryEntry: RunRegistryEntry;
+    executionFence: ExecutionFence;
+    stream: SegmentStream<MastraModelOutput<TOutput>>;
+  }): RunCleanup {
+    const runCleanup = createRunCleanup({
+      stream,
+      scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
+      release: () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
+        const output = stream.output;
+        if (output) agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+        stream.cleanup();
+        // A warm resume reuses the registry entry but replaces its execution fence.
+        if (registryEntry.executionFence !== executionFence) return;
+        if (this.#durableRuntime.registry.get(runId) === registryEntry) {
+          this.#durableRuntime.registry.cleanup(runId);
+        }
+        if (getRunRegistryEntry(runId, this.#mastra) === registryEntry) {
+          deleteRunRegistryEntry(runId, this.#mastra);
+          // The topic stays when the run's latest execution here (this one or a
+          // later resume()) lost the run: whoever took it over writes to it.
+          if (
+            !this.#durableRuntime.isReaderUnverified(executionFence) &&
+            (registryEntry.executionFence?.ownsRunTopics() ?? true)
+          )
+            this.#durableRuntime.clearPubsubTopic(runId, registryEntry);
+        }
+      },
+    });
+    return runCleanup;
+  }
+
+  /**
+   * Cleanup for a resumed run. Tears down the registry entries and pubsub topic the resume still owns: an execution that
+   * recovered the run in this process holds its own. The topic stays when the run's latest execution here (this one or a
+   * later resume()) lost the run: whoever took it over, in any process, writes to it.
+   */
+  #createResumedRunCleanup({
+    runId,
+    segment,
+    entry,
+    globalEntry,
+    executionFence,
+    stream,
+    topic,
+  }: {
+    runId: string;
+    segment: ReturnType<DurableRunRuntime['beginSegment']>;
+    entry: RunRegistryEntry;
+    globalEntry: RunRegistryEntry | undefined;
+    executionFence: ExecutionFence;
+    stream: SegmentStream<MastraModelOutput<TOutput>>;
+    topic: { keep: boolean };
+  }): RunCleanup {
+    const runCleanup = createRunCleanup({
+      stream,
+      scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
+      release: () => {
+        this.#forgetDurableRunRelease(runId, runCleanup.run);
+        const output = stream.output;
+        if (output) agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+        stream.cleanup();
+        if (!this.#durableRuntime.releaseSegment(runId, segment, entry)) return;
+        if (getRunRegistryEntry(runId, this.#mastra) !== globalEntry) return;
+        deleteRunRegistryEntry(runId, this.#mastra);
+        if (
+          !this.#durableRuntime.isReaderUnverified(executionFence) &&
+          !topic.keep &&
+          (globalEntry?.executionFence ?? executionFence).ownsRunTopics()
+        ) {
+          this.#durableRuntime.clearPubsubTopic(runId, globalEntry);
+        }
+      },
+    });
+    return runCleanup;
+  }
+
+  /** Cleanup for an observed run. Leaves the run's state alone when another execution owns it. */
+  #createObservedRunCleanup({
+    runId,
+    localEntry,
+    observedEntry,
+    stream,
+  }: {
+    runId: string;
+    localEntry: RunRegistryEntry | undefined;
+    observedEntry: RunRegistryEntry | undefined;
+    stream: SegmentStream<MastraModelOutput<TOutput>>;
+  }): RunCleanup {
+    const observedFence = observedEntry?.executionFence;
+    return createRunCleanup({
+      stream,
+      scheduleTimer: cleanup =>
+        observedFence
+          ? this.#durableRuntime.scheduleReaderCleanup(observedFence, cleanup)
+          : this.#executionStreamBus.scheduleCleanup(cleanup),
+      release: () => {
+        stream.cleanup();
+        if (
+          observedFence &&
+          (this.#durableRuntime.isReaderUnverified(observedFence) ||
+            !observedFence.ownsRunTopics() ||
+            getRunRegistryEntry(runId, this.#mastra)?.executionFence !== observedFence ||
+            (localEntry &&
+              (this.#durableRuntime.registry.get(runId) !== localEntry || localEntry.executionFence !== observedFence)))
+        ) {
+          return;
+        }
+        this.#durableRuntime.registry.cleanup(runId);
+        deleteRunRegistryEntry(runId, this.#mastra);
+        this.#durableRuntime.clearPubsubTopic(runId, observedEntry);
+      },
+    });
   }
 
   #rememberDurableRunRelease(runId: string, release: () => void): void {
@@ -14597,49 +14847,14 @@ export class Agent<
       registryEntry.executionFence = executionFence;
 
       // 3. Cleanup plumbing (mirrors stream()/resume()).
-      // Assigned once the recovered stream is created below so the shared
-      // performCleanup() closure can unsubscribe the pubsub reader (via
-      // streamCleanup) from both the auto-cleanup timer and the explicit
-      // cleanup() path — mirroring observe().
-      let streamCleanup: (() => void) | undefined;
-      const cleanupOwnedRegistryState = () => {
-        // A warm resume reuses the registry entry but replaces its execution fence.
-        if (registryEntry.executionFence !== executionFence) return;
-        if (this.#durableRuntime.registry.get(runId) === registryEntry) {
-          this.#durableRuntime.registry.cleanup(runId);
-        }
-        if (getRunRegistryEntry(runId, this.#mastra) === registryEntry) {
-          deleteRunRegistryEntry(runId, this.#mastra);
-          // The topic stays when the run's latest execution here (this one or a
-          // later resume()) lost the run: whoever took it over writes to it.
-          if (
-            !this.#durableRuntime.isReaderUnverified(executionFence) &&
-            (registryEntry.executionFence?.ownsRunTopics() ?? true)
-          )
-            this.#durableRuntime.clearPubsubTopic(runId, registryEntry);
-        }
-      };
-      // A recovered stream whose *setup* fails (e.g. its pubsub subscription
-      // rejects) never reaches the destructure below, but onError still arms the
-      // auto-cleanup timer from inside that failure. Track the recovered output
-      // separately so the release closure can skip revoking a continuation that
-      // was never created — same guard #setupRecoveredStream uses for the
-      // partially-built stream it discards.
-      let cleanupOutput: MastraModelOutput<TOutput> | undefined;
-      // Single cleanup path for the auto-cleanup timer, the explicit cleanup(),
-      // and the recovery error paths. Revokes continuation before unsubscribing
-      // the pubsub reader, then tears down the owned registry entries. Runs at
-      // most once.
-      const runCleanup = createRunCleanup({
-        scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
-        release: () => {
-          this.#forgetDurableRunRelease(runId, runCleanup.run);
-          if (cleanupOutput) {
-            agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, this.getPubSub());
-          }
-          streamCleanup?.();
-          cleanupOwnedRegistryState();
-        },
+      // The stream is set once it exists: a recovery whose *setup* fails (e.g. its pubsub subscription rejects)
+      // still arms the auto-cleanup timer, with no continuation to revoke.
+      const segmentStream = new SegmentStream<MastraModelOutput<TOutput>>();
+      const runCleanup = this.#createRecoveredRunCleanup({
+        runId,
+        registryEntry,
+        executionFence,
+        stream: segmentStream,
       });
       const performCleanup = runCleanup.run;
       const scheduleAutoCleanup = runCleanup.schedule;
@@ -14679,12 +14894,9 @@ export class Agent<
         throw error;
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
-      streamCleanup = createdStreamCleanup;
+      segmentStream.set(output, createdStreamCleanup);
       // A terminal event during setup can release the segment before it is registered here.
       if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
-      // Now that the recovered output exists, let the cleanup closure above
-      // revoke its continuation.
-      cleanupOutput = output;
       // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
       // dispatches the workflow.
       // The same decision #setupRecoveredStream registered the stream with: the run's own marker alone.
@@ -15400,7 +15612,7 @@ export class Agent<
     );
     const reserved = waited === 'reserved';
     try {
-      return await start(waited !== undefined);
+      return await agentThreadStreamRuntime.whileEntering(pubsub, runId, () => start(waited !== undefined));
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
@@ -15423,7 +15635,7 @@ export class Agent<
 
   #enteringRun(
     executionFence: ExecutionFence,
-    options: Pick<EnteringRun, 'abortSignal' | 'storedInput'> = {},
+    options: Pick<EnteringRun, 'abortSignal' | 'storedInput' | 'wakeSignal'> = {},
   ): EnteringRun {
     return {
       executionFence,
@@ -15491,6 +15703,7 @@ export class Agent<
           const run = this.#enteringRun(executionFence, {
             abortSignal: options?.abortSignal,
             storedInput: agentThreadStreamRuntime.storedStartInput(runId, this.getPubSub()),
+            wakeSignal: isCreatedAgentSignal(messages) ? messages : undefined,
           });
           threadEntry = await hold.entryFor(run, 'start');
           return threadEntry;
@@ -15549,40 +15762,15 @@ export class Agent<
       await this.#durableRuntime.attachStreamPublisher(runId, { threadId, resourceId });
       const segment = methodType === 'stream' ? this.#durableRuntime.beginSegment(runId) : undefined;
 
-      // Assigned once the stream is created below. Declared here so the shared
-      // performCleanup() closure can unsubscribe the pubsub reader (via
-      // streamCleanup) from both the auto-cleanup timer and the explicit
-      // cleanup() path — mirroring observe().
-      let streamCleanup: (() => void) | undefined;
-
-      // Stream segments and generate registry entries have distinct release guards.
-      // Neither may tear down state registered by a newer execution.
-      const releaseRunState = () => {
-        this.#forgetDurableRunRelease(runId, runCleanup.run);
-        if (segment !== undefined) {
-          if (!this.#durableRuntime.releaseSegment(runId, segment, registryEntry)) return;
-        } else if (this.#durableRuntime.registry.get(runId) === registryEntry) {
-          this.#durableRuntime.registry.cleanup(runId);
-        }
-        if (getRunRegistryEntry(runId, this.#mastra) === globalRegistryEntry) {
-          deleteRunRegistryEntry(runId, this.#mastra);
-          if (
-            !this.#durableRuntime.isReaderUnverified(executionFence) &&
-            (globalRegistryEntry.executionFence?.ownsRunTopics() ?? true)
-          )
-            this.#durableRuntime.clearPubsubTopic(runId, globalRegistryEntry);
-        }
-      };
-
-      const runCleanup = createRunCleanup({
-        scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
-        release: () => {
-          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
-          streamCleanup?.();
-          releaseRunState();
-        },
-        // Generate's timer releases state without disposing its draining reader.
-        ...(methodType === 'generate' ? { releaseOnTimer: releaseRunState } : {}),
+      const segmentStream = new SegmentStream<MastraModelOutput<TOutput>>();
+      const runCleanup = this.#createStartedRunCleanup({
+        runId,
+        methodType,
+        segment,
+        registryEntry,
+        globalRegistryEntry,
+        executionFence,
+        stream: segmentStream,
       });
       const performCleanup = runCleanup.run;
       // Schedule automatic registry cleanup after stream ends
@@ -15651,7 +15839,7 @@ export class Agent<
         messageList,
         messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
       });
-      streamCleanup = createdStreamCleanup;
+      segmentStream.set(output, createdStreamCleanup);
       // A terminal event during setup can release the segment before it is registered here.
       if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
@@ -16489,43 +16677,22 @@ export class Agent<
 
     const segment = this.#durableRuntime.beginSegment(runId);
 
-    // Assigned once the stream is created below so the shared performCleanup()
-    // closure can unsubscribe the pubsub reader (via streamCleanup) from both
-    // the auto-cleanup timer and the explicit cleanup() path — mirroring observe().
-    let streamCleanup: (() => void) | undefined;
-    // Set when a concurrent resume ran the run first: the topic is that resume's.
-    let lostResumeRace = false;
+    const segmentStream = new SegmentStream<MastraModelOutput<TOutput>>();
+    // Kept when a concurrent resume ran the run first, as the topic is that resume's, or when this resume's thread
+    // registration failed, as the parked run's next resume reads the same topic.
+    const topic = { keep: false };
     // Set when the resume's thread registration failed before anything was dispatched. The run stays parked for its
     // next resume, which reads the same topic.
     let registrationFailure: { error: unknown } | undefined;
 
-    // Single cleanup path for both the auto-cleanup timer and the explicit
-    // cleanup(). Revokes continuation before unsubscribing the pubsub reader,
-    // then tears down the registry entries and pubsub topic this execution
-    // still owns — an execution that recovered the run in this process holds
-    // its own. The topic stays when the run's latest execution here (this one
-    // or a later resume()) lost the run: whoever took it over, in any process,
-    // writes to it. Runs at most once.
-    const runCleanup = createRunCleanup({
-      scheduleTimer: cleanup => this.#durableRuntime.scheduleReaderCleanup(executionFence, cleanup),
-      release: () => {
-        this.#forgetDurableRunRelease(runId, runCleanup.run);
-        agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
-        streamCleanup?.();
-        if (this.#durableRuntime.releaseSegment(runId, segment, entry)) {
-          if (getRunRegistryEntry(runId, this.#mastra) === globalEntryForAbort) {
-            deleteRunRegistryEntry(runId, this.#mastra);
-            if (
-              !this.#durableRuntime.isReaderUnverified(executionFence) &&
-              !lostResumeRace &&
-              !registrationFailure &&
-              (globalEntryForAbort?.executionFence ?? executionFence).ownsRunTopics()
-            ) {
-              this.#durableRuntime.clearPubsubTopic(runId, globalEntryForAbort);
-            }
-          }
-        }
-      },
+    const runCleanup = this.#createResumedRunCleanup({
+      runId,
+      segment,
+      entry,
+      globalEntry: globalEntryForAbort,
+      executionFence,
+      stream: segmentStream,
+      topic,
     });
     const performCleanup = runCleanup.run;
     const scheduleAutoCleanup = runCleanup.schedule;
@@ -16665,7 +16832,7 @@ export class Agent<
       messageList: globalEntry?.messageList ?? this.#durableRuntime.registry.getMessageList(runId),
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
-    streamCleanup = createdStreamCleanup;
+    segmentStream.set(output, createdStreamCleanup);
     // A terminal event during setup can release the segment before it is registered here.
     if (!runCleanup.done) this.#rememberDurableRunRelease(runId, performCleanup);
 
@@ -16744,6 +16911,7 @@ export class Agent<
       return registered && { ...registered, produced, continued: false };
     })().catch(error => {
       registrationFailure = { error };
+      topic.keep = true;
       throw error;
     });
 
@@ -16830,7 +16998,7 @@ export class Agent<
                 text: `DurableAgent "${this.name}" resume(${runId}) cannot resume the run because another resume of it already ran.`,
                 details: { agentName: this.name, runId },
               });
-              lostResumeRace = true;
+              topic.keep = true;
               await executionFence.settle(async () => {});
               for (const span of ownResumeSpans) span?.error({ error: lost, endSpan: true });
               await failResumeStream(lost);
@@ -17333,33 +17501,12 @@ export class Agent<
     let terminalCompleted = false;
     let abortPending = false;
     let cleanupRequested = false;
-    let streamCleanup: (() => void) | undefined;
 
     const localEntry = this.#durableRuntime.registry.get(runId);
     const observedEntry = localEntry ?? getRunRegistryEntry(runId, this.#mastra);
     const observedFence = observedEntry?.executionFence;
-    const runCleanup = createRunCleanup({
-      scheduleTimer: cleanup =>
-        observedFence
-          ? this.#durableRuntime.scheduleReaderCleanup(observedFence, cleanup)
-          : this.#executionStreamBus.scheduleCleanup(cleanup),
-      release: () => {
-        streamCleanup?.();
-        if (
-          observedFence &&
-          (this.#durableRuntime.isReaderUnverified(observedFence) ||
-            !observedFence.ownsRunTopics() ||
-            getRunRegistryEntry(runId, this.#mastra)?.executionFence !== observedFence ||
-            (localEntry &&
-              (this.#durableRuntime.registry.get(runId) !== localEntry || localEntry.executionFence !== observedFence)))
-        ) {
-          return;
-        }
-        this.#durableRuntime.registry.cleanup(runId);
-        deleteRunRegistryEntry(runId, this.#mastra);
-        this.#durableRuntime.clearPubsubTopic(runId, observedEntry);
-      },
-    });
+    const segmentStream = new SegmentStream<MastraModelOutput<TOutput>>();
+    const runCleanup = this.#createObservedRunCleanup({ runId, localEntry, observedEntry, stream: segmentStream });
     const performCleanup = runCleanup.run;
     const scheduleAutoCleanup = runCleanup.schedule;
 
@@ -17556,7 +17703,7 @@ export class Agent<
       messageListFollowsStream: () => !liveEntry || !this.executionEngine.executesStepsLocally,
     });
     const { output, ready, detach } = stream;
-    streamCleanup = stream.cleanup;
+    segmentStream.set(output, stream.cleanup);
 
     // This output belongs to this observer alone, so a consumer that stops
     // reading fullStream (break/return/throw out of `for await`) should detach

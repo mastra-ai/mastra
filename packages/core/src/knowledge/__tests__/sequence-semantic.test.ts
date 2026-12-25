@@ -95,6 +95,18 @@ describe('Knowledge semantic search over sequence items', () => {
     );
   });
 
+  it('reads sequence items only for sequence pages in a mixed listing', async () => {
+    const support = await log('Support');
+    await append(acme(), support.ref, 'First call');
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'other', name: 'Other', body: 'Plain page' });
+    const summaries = vi.spyOn(store.sequences!, 'listSequenceSummaries');
+    const lookups = vi.spyOn(store.sequences!, 'getSequence');
+    const result = await knowledge.reembed({ limit: 2 });
+    expect(result.embedded).toEqual({ pages: 2, notes: 0, items: 1 });
+    expect(summaries).toHaveBeenCalledTimes(1);
+    expect(lookups.mock.calls.every(([input]) => input.pageId === support.id)).toBe(true);
+  });
+
   it('finds a sequence item semantically with revision IDs after migration', async () => {
     await vector.createIndex({ indexName: 'knowledge_pages_dimension_4', dimension: 4 });
     const support = await log('Log');

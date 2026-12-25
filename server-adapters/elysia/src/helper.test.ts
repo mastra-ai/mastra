@@ -234,6 +234,38 @@ describe('getMastraOpenAPIDoc', () => {
     });
   });
 
+  it('keeps custom refs into prefixed paths working', async () => {
+    const address = {
+      type: 'object',
+      properties: {
+        street: { type: 'string', description: 'Street name and house number, as printed on the invoice' },
+        city: { type: 'string', description: 'City name, as printed on the invoice' },
+        country: { type: 'string', description: 'Country name, as printed on the invoice' },
+      },
+    };
+    const orders = { type: 'object', properties: { billing: address, shipping: address } };
+    const pointer = '/get/responses/200/content/application~1json/schema/properties/billing/properties/city';
+    const custom = (path: string, schema: object) =>
+      registerApiRoute(path, {
+        method: 'GET',
+        handler: async c => c.json({}),
+        openapi: {
+          responses: { 200: { description: 'ok', content: { 'application/json': { schema: schema as any } } } },
+        },
+      });
+    const customServer = new MastraServer({
+      mastra,
+      app: new Elysia(),
+      prefix: '/api',
+      customApiRoutes: [custom('/orders', orders), custom('/city', { $ref: `#/paths/~1api~1orders${pointer}` })],
+    });
+    await customServer.init();
+
+    const { paths } = getMastraOpenAPIDoc(customServer);
+    const schema = paths['/api/orders'].get.responses['200'].content['application/json'].schema;
+    expect(schema.properties.billing.properties.city.type).toBe('string');
+  });
+
   describe('Error handling', () => {
     it('should handle server without initialization gracefully', () => {
       const uninitializedServer = new MastraServer({ mastra, app: new Elysia() });

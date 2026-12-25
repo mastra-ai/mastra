@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
+import { checkPageRecordPlacement, knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from '../../storage/domains/knowledge/base';
@@ -23,6 +23,7 @@ import {
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgeNote, KnowledgePage, KnowledgePageWrite } from '../../storage/domains/knowledge/pages';
 import { canRepairKnowledgeLinksInBatch } from '../links';
+import { hasPageFacts } from '../page-record';
 import { KnowledgeToolInputError } from '../tool-input-error';
 
 /**
@@ -139,6 +140,8 @@ export interface ImportOverlayRows {
   nodesByPage: Map<string, string | null>;
   paths: Map<string, string | null>;
   notes: Map<string, KnowledgeNote[]>;
+  /** Pages found at a path with no node: whether only this binding wrote what they hold now. */
+  written: Map<string, boolean>;
   positions: Map<string, string | null>;
   locked: Set<string>;
   /** Pages whose live ordinary children are all among `pages`. */
@@ -166,6 +169,7 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
   nodesByPage: new Map(),
   paths: new Map(),
   notes: new Map(),
+  written: new Map(),
   positions: new Map(),
   locked: new Set(),
   complete: new Set(),
@@ -207,6 +211,7 @@ const copyRows = (rows: ImportOverlayRows): ImportOverlayRows => ({
   nodesByPage: new Map(rows.nodesByPage),
   paths: new Map(rows.paths),
   notes: new Map(rows.notes),
+  written: new Map(rows.written),
   positions: new Map(rows.positions),
   locked: new Set(rows.locked),
   complete: new Set(rows.complete),
@@ -251,6 +256,8 @@ export class ImportOverlay {
     base: ImportOverlayRows,
     now: () => Date = () => new Date(),
     readonly limits = knowledgeLimits({}),
+    /** The real store's, when it saves the page records a batch carries; otherwise a typed page isn't batched. */
+    private readonly typed?: ReturnType<KnowledgeStorage['getCapabilities']>,
   ) {
     this.#state = {
       rows: copyRows(base),
@@ -264,6 +271,11 @@ export class ImportOverlay {
     };
     this.storage = this.#storage(now);
     this.importers = this.#importers();
+  }
+
+  /** Whether only this binding wrote what the page holds; undefined when it wasn't read. */
+  writtenOnly(pageId: string): boolean | undefined {
+    return this.#state.rows.written.get(pageId);
   }
 
   get writes(): KnowledgePageWrite[] {
@@ -432,6 +444,7 @@ export class ImportOverlay {
     const rows = () => this.#state.rows;
     const impl: Partial<KnowledgeStorage> = {
       knowledgeLimits: this.limits,
+      ...(this.typed ? { getCapabilities: () => this.typed! } : {}),
       lockStructure: async () => {},
       transaction: async <T>(fn: (tx: KnowledgeStorage) => Promise<T>): Promise<T> => {
         const saved = copyState(this.#state);
@@ -495,8 +508,9 @@ export class ImportOverlay {
           throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const parent = this.#livePage(input.parentId);
-        if (input.record || parent.requireStrictPages)
+        if (!this.typed && (input.record || parent.requireStrictPages))
           throw new KnowledgeImportBatchUnsupportedError('structured create');
+        checkPageRecordPlacement(input.record, parent);
         const scopeId = parent.isScope ? parent.id : parent.scopeId;
         const id = randomUUID();
         const depth = this.#depth(parent) + 1;
@@ -532,6 +546,7 @@ export class ImportOverlay {
           createdAt: at,
           updatedAt: at,
           ...(input.occurredAt ? { occurredAt: new Date(input.occurredAt) } : {}),
+          ...structuredClone(input.record),
         };
         const state = rows();
         this.#setPage(id, page);
@@ -555,19 +570,23 @@ export class ImportOverlay {
           depth,
           ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
+          ...(input.record ? { record: input.record } : {}),
         });
         return structuredClone(page);
       },
       updatePage: async input => {
         const page = this.#livePage(input.id);
-        if (input.record || page.schema || page.type || page.properties)
+        if (!this.typed && (input.record || hasPageFacts(page)))
           throw new KnowledgeImportBatchUnsupportedError('structured update');
+        if (input.record || hasPageFacts(page))
+          checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         if (input.name !== undefined && !input.name.trim())
           throw new KnowledgeToolInputError('KNOWLEDGE_PAGE_NAME_REQUIRED', 'Knowledge page name must not be empty');
         assertKnowledgePageDescriptionWithinBound(input.description || undefined);
         const next: KnowledgePage = {
           ...page,
+          ...structuredClone(input.record),
           version: page.version + 1,
           updatedBy: structuredClone(input.provenance),
         };
@@ -591,6 +610,7 @@ export class ImportOverlay {
           ...(input.body !== undefined ? { body: input.body } : {}),
           ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
+          ...(input.record ? { record: input.record } : {}),
         });
         return structuredClone(next);
       },
@@ -637,8 +657,9 @@ export class ImportOverlay {
           );
         if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(page.id);
         const parent = this.#livePage(input.parentId);
-        if (input.record || parent.requireStrictPages || page.schema || page.type || page.properties)
+        if (!this.typed && (input.record || parent.requireStrictPages || hasPageFacts(page)))
           throw new KnowledgeImportBatchUnsupportedError('structured move');
+        checkPageRecordPlacement(input.record, parent, page);
         // As the stores check it: the live subtree (relative depths), its size and depth, the key.
         const subtree: { page: KnowledgePage; depth: number }[] = [];
         const visit = (at: KnowledgePage, depth: number) => {
@@ -709,6 +730,7 @@ export class ImportOverlay {
           depth: parentDepth + 1,
           position,
           provenance: input.provenance,
+          ...(input.record ? { record: input.record } : {}),
         });
         return structuredClone(moved);
       },
@@ -977,6 +999,8 @@ export interface ImportGatherInput {
   pageIds: Iterable<string>;
   /** Called once nodes and page chains are read: the paths, parents and notes the ops will need. */
   plan: (rows: ImportOverlayRows) => ImportGatherPlan;
+  /** Which of these pages, given with their live notes, only this binding has written. Left out where the store has no set-based read for it. */
+  writtenOnly?: (notes: Map<string, KnowledgeNote[]>) => Promise<Set<string>>;
   /** Asked for and not given in an earlier decide pass. */
   missing?: ImportOverlayMissing;
 }
@@ -1161,6 +1185,13 @@ async function readImportRows(input: ImportGatherInput): Promise<ImportOverlayRo
   if (notes.length) {
     const listed = await storage.listNotesByPages!({ pageIds: notes, read: 'all' });
     for (const id of notes) rows.notes.set(id, listed[id] ?? []);
+    const untracked = new Map(
+      held.filter(id => rows.nodesByPage.get(id) === null).map(id => [id, rows.notes.get(id)!] as const),
+    );
+    if (input.writtenOnly && untracked.size) {
+      const written = await input.writtenOnly(untracked);
+      for (const id of untracked.keys()) rows.written.set(id, written.has(id));
+    }
   }
 
   const positions = [...new Set([...plan.positions, ...(missing?.positions ?? [])])];

@@ -1,5 +1,248 @@
 # @mastra/core
 
+## 1.92.0-alpha.19
+
+### Minor Changes
+
+- Added storage support for filling an imported page's text after the page was saved, without overwriting text someone saved in the meantime. This prepares for a later importer feature; no importer uses it yet. ([#34425](https://github.com/mastra-ai/mastra/pull/34425))
+
+  Knowledge importer storage gained three optional, experimental methods: `declarePageFill`, `fillPage` and `listPageFills`. Knowledge setup adds the table on PostgreSQL and LibSQL.
+
+  Page saves and deletes use the table even without importers. With `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading.
+
+- You can now give a Knowledge property schema a new `revision` without blocking the pages saved with the earlier one. New pages use the new definition. Existing pages stay editable while their values fit a definition stored for their own revision. ([#34444](https://github.com/mastra-ai/mastra/pull/34444))
+
+  ```ts
+  import { Knowledge } from '@mastra/core/knowledge';
+  import { LibSQLStore } from '@mastra/libsql';
+
+  const knowledge = new Knowledge({
+    storage: new LibSQLStore({ id: 'tickets', url: 'file:./knowledge.db' }),
+    scopes: { 'team:$id': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: {
+      tickets: {
+        revision: 'v2', // was 'v1'
+        strict: true,
+        types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+      },
+    },
+  });
+  ```
+
+  Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
+
+  For configured schemas, Knowledge warns about risky changes under the same `revision` by comparing the current definition with the stored definition the page started with, if available. Importers must use a new revision for changes such as a new required property. Stores have a new experimental `listSchemaDefinitions({ name })` method.
+
+- Added experimental `knowledge.reconcileSearchPages()` for hosts that refresh several edited pages together in an existing search index. ([#34534](https://github.com/mastra-ai/mastra/pull/34534))
+
+### Patch Changes
+
+- Reduced vector deletion calls when Knowledge replaces several indexed sources together. ([#34532](https://github.com/mastra-ai/mastra/pull/34532))
+
+- Fixed Knowledge importer runs failing when one item holds text the database can't save. That is half of a surrogate pair (for example, an emoji cut in two) on any store, or a NUL character on PostgreSQL and LibSQL. LibSQL could also save the item without the text after the NUL. Now only that item is refused as `invalid`, with its field, and the rest of the run is saved. Remove the character and send the item again to import it. ([#34470](https://github.com/mastra-ai/mastra/pull/34470))
+
+## 1.92.0-alpha.18
+
+### Minor Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+- Added `defineKnowledgeConfig()`, which declares Knowledge scopes and property schemas from the Zod objects your app already uses. Knowledge then accepts the same properties your app does. ([#34448](https://github.com/mastra-ai/mastra/pull/34448))
+
+  ```ts
+  import { Knowledge, defineKnowledgeConfig } from '@mastra/core/knowledge';
+  import { z } from 'zod';
+
+  const ticket = z.strictObject({ subject: z.string(), urgent: z.boolean().optional() });
+
+  const definition = defineKnowledgeConfig({
+    scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: { support: { strict: true, types: { ticket } } },
+  });
+
+  const knowledge = new Knowledge({ id: 'acme', ...definition });
+  ```
+
+  A rule Knowledge can't run, such as `.refine()` or `.min()`, throws an error naming the field. For other validators, pass the JSON Schema they export.
+
+  Knowledge page and sequence writes now accept a top-level property set to `undefined` and leave it out. Before, they refused the write.
+
+- `TimeSignalProvider` now accepts `timeOrigin` in Unix milliseconds. Pass the start time used by your elapsed-time formatter. Changing it gives the model a fresh time snapshot instead of reusing the previous run's elapsed time on the same thread. ([#34511](https://github.com/mastra-ai/mastra/pull/34511))
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed))
+
+- Fixed an important bug where a message queued with `queueMessage()` or `queueSignal()` on a [durable agent on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage) could run with another user's permissions. Each queued message now starts its own run, as its sender. Fixes [#32782](https://github.com/mastra-ai/mastra/issues/32782) and [#25778](https://github.com/mastra-ai/mastra/issues/25778). ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
+  - Queued messages are stored before they are accepted, so they survive a crash. The sender's auth token is never stored.
+  - Calling `queueSignal()` again with the same signal `id` returns the `runId` of the first call instead of answering twice.
+  - On these agents, a message queued without `ifIdle.streamOptions` no longer inherits the request context of the running turn. Pass `requestContext` if it needs one.
+  - `accepted.runId` is now always the run that answers the message. Behind another server's run, it used to be that run.
+  - When you upgrade, stop the old processes before new ones queue messages. An old process can still add a stored message to another run.
+
+- Reduced database calls when `knowledge.reembed()` prepares search for pages without notes or sequence items. ([#34519](https://github.com/mastra-ai/mastra/pull/34519))
+
+- Fixed stopping a thread sometimes cancelling a turn that had only just started, while the reply on another server kept running and the stop was reported as done. The stop now goes to the running reply, and fails if storage can't tell which run that is. ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
+- Knowledge tools now identify four input errors by ID, so callers can report the reason without logging private arguments. The messages stay the same. ([#34507](https://github.com/mastra-ai/mastra/pull/34507))
+
+  - `KNOWLEDGE_SEARCH_SCOPE_IS_PAGE`: `scope` contains a page reference instead of a scope address.
+  - `KNOWLEDGE_SEARCH_INCOMPATIBLE_FILTERS`: the search combines `pageProperties` with item filters.
+  - `KNOWLEDGE_SEARCH_QUERY_REQUIRED`: the query is empty and no `pageProperties` filter was supplied.
+  - `KNOWLEDGE_PIN_INVALID_DEPTH_OPTION`: `depth` was supplied for an operation other than pinning a list.
+
+## 1.92.0-alpha.17
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43))
+
+- Added `processorId` to the AgentController `error` event. When `finishReason` is `'tripwire'`, it names the processor that stopped the run. ([#34432](https://github.com/mastra-ai/mastra/pull/34432))
+
+  ```ts
+  session.subscribe(event => {
+    if (event.type === 'error' && event.finishReason === 'tripwire') {
+      console.log(`Stopped by ${event.processorId}`);
+    }
+  });
+  ```
+
+- Fixed messages that arrive on a memory thread while a reply is being finished. ([#34385](https://github.com/mastra-ai/mastra/pull/34385))
+
+  - A `stream()` or `generate()` call that arrives while the previous reply is being saved now waits for it. Before, it started at once and the model didn't see that reply.
+  - A message sent while `structuredOutput` with `useAgent: true` is making the object is now answered and saved. Before, it was reported as delivered and then lost.
+
+## 1.92.0-alpha.16
+
+### Minor Changes
+
+- Added `runOnPublicRoutes` to server middleware entries. Middleware skips routes declared with `requiresAuth: false` by default, so logging, rate limits and IP checks never saw those requests. Set the option to run a middleware there too ([#33476](https://github.com/mastra-ai/mastra/issues/33476)). ([#34401](https://github.com/mastra-ai/mastra/pull/34401))
+
+  ```ts
+  new Mastra({
+    server: {
+      middleware: [{ path: '*', runOnPublicRoutes: true, handler: rateLimit }],
+    },
+  });
+  ```
+
+  This includes built-in public routes such as Studio sign-in, so a middleware that rejects unauthenticated requests should use a narrower `path`.
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225))
+
+- Fixed channel approval cards for sub-agents. When a sub-agent asked for a second approval, a late or repeated click on an earlier card could approve the second tool. The default cards now ignore a click once the sub-agent is waiting on a different approval. ([#34411](https://github.com/mastra-ai/mastra/pull/34411))
+
+  Cards built by a custom `toolDisplay` function are not checked this way. Their approval events now include `delegatedToolCallId`, the sub-agent's own tool call, so you can tell the approvals apart.
+
+- Reduced the memory durable agents hold after a run finishes. The run's output and its last model step are now released right away instead of after `cleanupTimeoutMs`. Calling `observe()` on a finished run still replays it. ([#34409](https://github.com/mastra-ai/mastra/pull/34409))
+
+- Fixed a hang on the next turn after a signal was saved to a memory thread while another turn was running. ([#34369](https://github.com/mastra-ai/mastra/pull/34369))
+
+- Fixed AgentController lookups returning an inherited function for names like `toString`. `mastra.getAgentController()` and `getAgentControllerById()` now return `undefined` for keys that are not registered, so the HTTP routes respond with 404 instead of a 500 error. ([#34433](https://github.com/mastra-ai/mastra/pull/34433))
+
+- Fixed Knowledge importer runs failing after the importer added an optional property to a type it already declares in `propertySchemas`. The next run now saves the new definition, with or without a `revision`. Saved items and pages are checked when they are next written, so one record that doesn't fit no longer stops the run. ([#34418](https://github.com/mastra-ai/mastra/pull/34418))
+
+  An older version of the importer can still run afterwards. Optional properties it leaves out stay in the saved schema. A type saved as `sensitive` also stays sensitive. Other changes to an existing type, such as a new required property, still make the run fail before it imports anything.
+
+  Update every process that runs the importer to this version before you add a property. Older versions of `@mastra/core` refuse the saved schema.
+
+## 1.92.0-alpha.15
+
+### Minor Changes
+
+- Changed how Knowledge treats pages after you edit the property schema they use. Pages now stay editable, movable and restorable as long as their values fit the current schema, so you can add an optional property without creating a new schema. ([#34320](https://github.com/mastra-ai/mastra/pull/34320))
+
+  ```ts
+  new Knowledge({
+    storage,
+    scopes,
+    propertySchemas: {
+      tickets: {
+        strict: true,
+        revision: 'v1',
+        types: {
+          issue: {
+            propertiesSchema: {
+              type: 'object',
+              properties: { count: { type: 'number' }, note: { type: 'string' } }, // `note` is new
+              required: ['count'],
+            },
+          },
+        },
+      },
+    },
+  });
+  ```
+
+  A page whose values don't fit is refused until you replace its properties. Changing `revision` or `strict` still blocks changes to existing pages. Schemas that an importer declares keep their stricter registration rules.
+
+### Patch Changes
+
+- Knowledge importers now keep the note that holds a person's text when their page is left out of a source and then included again. Before, the importer's own earlier text replaced it. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Checking who edited the returning pages takes one query per save on PostgreSQL and LibSQL, through the new optional storage method `getPagesWrittenOnlyBy`. Storage adapters without it read each page's history instead.
+
+- Fixed stale models on `AgentController` sessions when several servers share storage. `getSession()` and `createSession()` now pick up a model switch made on another server. ([#34407](https://github.com/mastra-ai/mastra/pull/34407))
+
+  `setThreadModel()` also accepts `thinkingLevel` and `metadata`, so you can save a full model selection on a thread that has no live session:
+
+  ```ts
+  await controller.setThreadModel({
+    resourceId,
+    threadId,
+    modelId: 'openai/gpt-5.5',
+    thinkingLevel: 'high',
+    metadata: { source: 'settings' },
+  });
+  ```
+
+  Fixes [#33154](https://github.com/mastra-ai/mastra/issues/33154).
+
+- Fixed slow Knowledge re-embedding of long pages. A request now holds as many tokens as the embedding model says it accepts, instead of always stopping at 8,192. Models that state no limit keep the 8,192 limit. ([#34406](https://github.com/mastra-ai/mastra/pull/34406))
+
+  ```ts
+  const embedder = Object.assign(openai.embedding('text-embedding-3-small'), {
+    [Symbol.for('vercel.ai.embeddingModel.maxInputTokensPerCall')]: 300_000,
+  });
+  ```
+
+- Fixed agents processing the same signal twice when it was sent again after a delivery timeout. A thread's owner now recognises a signal its live run already has and returns that run's ID. With Observational Memory on, the repeat could stop the run with `Generated message persistence requires every input message ID to be present exactly once.` ([#34348](https://github.com/mastra-ai/mastra/pull/34348))
+
+  Durable agents that share PostgreSQL or LibSQL storage no longer answer a repeated signal twice when the woken run had to wait for another server's run.
+
+  A message with `messageId` and `sourcePeerId` attributes can also be sent again after its run failed during preparation. The retry now starts a new run instead of returning the first failure.
+
+- Fixed `ToolSearchProcessor` failing with `ToolNotFoundError` on evented agents when a tool call ran in a different worker process than the model step that made it. `search_tools`, `load_tool` and the tools they load now work across workers, with both `storage: 'context'` and `storage: 'in-memory'`. ([#34357](https://github.com/mastra-ai/mastra/pull/34357))
+
+- Fixed Knowledge imports that slowed down or timed out when pages have a type or properties. One such page made Core save its whole batch one item at a time. These pages are now saved in the same batched write as plain pages. The speedup needs both the updated `@mastra/core` and the updated store package; with only one of them, imports save as before. ([#34395](https://github.com/mastra-ai/mastra/pull/34395))
+
+- Fixed Knowledge importers treating their own pages as someone else's when a source was left out and then included again. The importer now takes back pages it created that nobody else has edited, so earlier text no longer returns when the source deletes the item. ([#34393](https://github.com/mastra-ai/mastra/pull/34393))
+
+  Also fixed runs that failed every time an importer took over a page whose text was too long to keep in a note. Only that item is refused now, with reason `occupied`, and the rest of the run is saved.
+
 ## 1.92.0-alpha.14
 
 ### Minor Changes

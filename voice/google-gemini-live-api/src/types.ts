@@ -6,6 +6,9 @@
  * Available Gemini Live API models
  */
 export type GeminiVoiceModel =
+  | 'gemini-4-live'
+  | 'gemini-3.8-live'
+  | 'gemini-3.8-live-extended-thinking'
   | 'gemini-3.1-flash-live-preview'
   /** @deprecated Shut down on 2025-12-09. */
   | 'gemini-2.0-flash-exp'
@@ -41,6 +44,29 @@ export interface GeminiToolConfig {
     properties: Record<string, any>;
     required?: string[];
   };
+}
+
+/** How much a thinking model reasons before it answers. */
+export type GeminiThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+
+/**
+ * Whether the model waits for a tool result (`BLOCKING`) or keeps talking while the tool runs
+ * (`NON_BLOCKING`).
+ */
+export type GeminiToolBehavior = 'BLOCKING' | 'NON_BLOCKING';
+
+/**
+ * How the model handles the result of a non-blocking tool: cut in right away (`INTERRUPT`), wait
+ * until it is idle (`WHEN_IDLE`), or take it in without speaking (`SILENT`).
+ */
+export type GeminiToolResponseScheduling = 'INTERRUPT' | 'WHEN_IDLE' | 'SILENT';
+
+/**
+ * Options for {@link GeminiLiveVoice.sendVideo}.
+ */
+export interface GeminiVideoFrameOptions {
+  /** Image format of the frame. Defaults to `image/jpeg`. */
+  mimeType?: 'image/jpeg' | 'image/png';
 }
 
 /**
@@ -116,6 +142,16 @@ export interface GeminiLiveVoiceConfig {
   instructions?: string;
   /** Tools available to the model */
   tools?: GeminiToolConfig[];
+  /**
+   * Whether the model waits for tool results. Pass one value for every tool, or a map keyed by
+   * tool name. When unset, the model's own default applies.
+   */
+  toolBehavior?: GeminiToolBehavior | Record<string, GeminiToolBehavior>;
+  /**
+   * How the model handles results of non-blocking tools. Pass one value for every tool, or a map
+   * keyed by tool name. When unset, the model's own default applies.
+   */
+  toolResponseScheduling?: GeminiToolResponseScheduling | Record<string, GeminiToolResponseScheduling>;
   /** Session configuration */
   sessionConfig?: GeminiSessionConfig;
   /**
@@ -129,6 +165,8 @@ export interface GeminiLiveVoiceConfig {
     includeThoughts?: boolean;
     /** Token budget for the model's thinking. */
     thinkingBudget?: number;
+    /** How much the model thinks. Required by `gemini-3.8-live-extended-thinking`. */
+    thinkingLevel?: GeminiThinkingLevel;
   };
   /**
    * Transcription settings for the user's spoken input. Sent in the Live API setup frame as
@@ -421,6 +459,7 @@ export interface UpdateMessage {
       thinking_config?: {
         include_thoughts?: boolean;
         thinking_budget?: number;
+        thinking_level?: GeminiThinkingLevel;
       };
     };
     system_instruction?: {
@@ -431,6 +470,7 @@ export interface UpdateMessage {
         name: string;
         description?: string;
         parameters?: unknown;
+        behavior?: GeminiToolBehavior;
       }>;
     }>;
     vad?: {

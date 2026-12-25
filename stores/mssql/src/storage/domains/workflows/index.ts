@@ -605,6 +605,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     runId,
     resourceId,
     snapshot,
+    createdAt,
+    updatedAt,
     fence,
     expectedStatus,
   }: {
@@ -612,11 +614,13 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     runId: string;
     resourceId?: string;
     snapshot: WorkflowRunState;
+    createdAt?: Date;
+    updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
   }): Promise<boolean> {
     const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
-    const now = new Date().toISOString();
+    const now = new Date();
     const expectedStatuses =
       expectedStatus === undefined ? undefined : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
@@ -641,8 +645,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
             request.input('run_id', runId);
             request.input('resourceId', resourceId);
             request.input('snapshot', JSON.stringify(snapshot));
-            request.input('createdAt', sql.DateTime2, new Date(now));
-            request.input('updatedAt', sql.DateTime2, new Date(now));
+            request.input('createdAt', sql.DateTime2, createdAt ?? now);
+            request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
             expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
             const mergeSql = `MERGE INTO ${table} AS target
             USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src
