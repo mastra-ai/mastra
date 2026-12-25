@@ -1714,14 +1714,19 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
       const write = async (session?: ClientSession) => {
         // A guarded upsert would insert a second document for a run its guards reject.
-        const { matchedCount, upsertedCount } = await collection.updateOne(
-          { ...run, ...guards },
-          { $set: row, $setOnInsert: created },
-          { upsert: !guarded, ignoreUndefined: true, session },
-        );
+        const update = () =>
+          collection.updateOne(
+            { ...run, ...guards },
+            { $set: row, $setOnInsert: created },
+            { upsert: !guarded, ignoreUndefined: true, session },
+          );
+        const { matchedCount, upsertedCount } = await update();
         if (matchedCount || upsertedCount) return true;
         if (requireStoredRun) return false;
-        if (await collection.findOne(run, { projection: { _id: 1 }, readPreference: 'primary', session })) return false;
+        // The run is stored: its guards refused the write, or another first write landed since.
+        if (await collection.findOne(run, { projection: { _id: 1 }, readPreference: 'primary', session })) {
+          return (await update()).matchedCount > 0;
+        }
         await collection.insertOne({ ...row, ...created }, { ignoreUndefined: true, session });
         return true;
       };
