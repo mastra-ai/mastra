@@ -177,7 +177,7 @@ Knowledge keeps the earlier definition and saves the new one. New pages use the 
 - **Sensitive types stay sensitive.** This also applies to a sensitive type that the new revision leaves out.
 - **Timeline and list items have no revision.** Knowledge checks each one against the current definition when it's next written.
 
-Knowledge adds [storage for schema definitions](/reference/knowledge/knowledge-class) automatically.
+The built-in Knowledge stores add [storage for schema definitions](/reference/knowledge/knowledge-class) automatically. To support revision changes, a custom store must implement `saveSchemaDefinition()` and `listSchemaDefinitions()`. Its `sequences.saveImporterSchemas()` must read the history for each name in `historyFor` under the write lock and pass it to `plan`. Without this support, a revision change fails before the import starts.
 
 ## Place items in a tree
 

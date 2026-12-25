@@ -369,7 +369,7 @@ This applies to schemas in `propertySchemas`. A schema that an importer declares
 
 Each page keeps the definition it was first saved with. Later edits under the same revision are checked against the current definition. Knowledge stores each definition in the database the first time a page is saved with it, and never changes or replaces a stored one.
 
-Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+The built-in database stores add `mastra_knowledge_schema_definitions` automatically when they open a new or existing database. For configured schemas, Knowledge stores earlier definitions only if you save a page with them before you change the schema.
 
 Before changing a configured `revision` after an upgrade, save at least one page with each current definition. Otherwise, pages on the earlier revision become read-only. Importers store the earlier definition when they change the revision.
 
