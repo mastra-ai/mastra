@@ -10,7 +10,7 @@ A signal sent to a running evented agent is stored in the database, so the run r
 
 **Workflow runs can store only what changed**
 
-Set `storageVersion: 2` to stop saving the whole snapshot at each step:
+Evented agents now do this by default. On a workflow, set `storageVersion: 2` to stop saving the whole snapshot at each step:
 
 ```ts
 const workflow = createWorkflow({
@@ -32,11 +32,16 @@ const workflow = createWorkflow({
 `saveThread` now throws when the thread belongs to another resource. Use `updateThreadResourceId` to move a thread and its messages:
 
 ```ts
-// Before: changed the thread's owner, but not its messages'
+// Before: moved the thread and left its messages with the old owner
 await memoryStore.saveThread({ thread: { ...thread, resourceId: 'user-2' } });
 
 // After
 await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'user-2' });
 ```
 
-`init()` adds two tables and one nullable column. If you set `disableInit: true`, run `init()` once before you deploy this version.
+**Upgrading**
+
+- Upgrade all servers that share the database together. An older version can't find the runs evented agents now store, and can create a second run with the same ID. To upgrade one server at a time, set `durable: { storageVersion: 1 }` on `Mastra` until all are done.
+- `init()` adds two tables and one nullable column. If you set `disableInit: true`, run `init()` once before you deploy this version.
+- Pending signals and `storageVersion: 2` need a database compatibility level of 130 or higher.
+- `saveMessages` now fails when any thread in the batch is missing. Before, it checked only the first message's thread.

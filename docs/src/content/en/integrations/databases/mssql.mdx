@@ -152,6 +152,23 @@ The storage implementation handles schema creation and updates automatically. It
 
 `init()` also adds one nullable column, `signalRunId`, to `mastra_threads`. Existing rows are unchanged. If you set `disableInit: true`, run `init()` once against the database before you deploy this version.
 
+### Upgrade servers that share a database
+
+Upgrade all servers that share the database together. Once upgraded, evented agents store new runs in version 2 by default. An older version of `@mastra/mssql` can't find these runs, and a late step result from it creates a second run with the same ID. To upgrade one server at a time, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` on `Mastra` until every server runs the new version:
+
+```typescript title="src/mastra/index.ts"
+export const mastra = new Mastra({
+  storage,
+  durable: { storageVersion: 1 },
+})
+```
+
+Pending signals and version 2 runs need a database compatibility level of 130 or higher. A database restored from an older SQL Server can have a lower level. This query shows it:
+
+```sql
+SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME();
+```
+
 ### Threads and owners
 
 `saveThread()` keeps the resource that owns a stored thread, and throws when you pass another `resourceId`. To move a thread and its messages to another resource, call `updateThreadResourceId()`:
@@ -163,19 +180,20 @@ await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'u
 
 ### Pending signals
 
-The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages`, so a run receives signals sent through any process that shares the database. Until the run saves a signal, its row has no resource ID and a reserved thread ID that starts with `mastra-queue:`. Message reads by thread or resource don't return it. You can't save a thread under an ID with that prefix.
+The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages`. A run receives signals sent through any process that shares the database. Until the run saves a signal, its row has no resource ID and a reserved thread ID that starts with `mastra-queue:`. Message reads by thread or resource don't return it. You can't save a thread under an ID with that prefix.
 
-Upgrade every process that shares the database before you send signals. An older process doesn't delete a thread's queued signals with the thread.
+When an older version of `@mastra/mssql` deletes a thread, it leaves the thread's queued signals in the table.
 
 If you set `skipDefaultIndexes: true`, create an index on `thread_id` of `mastra_messages` yourself. Without it, every signal operation scans the table.
 
 ### Workflow runs
 
-Set [`storageVersion: 2`](/reference/workflows/workflow) on a workflow to save only what changed at each step instead of the whole snapshot. These runs have the following limits:
+Set [`storageVersion: 2`](/reference/workflows/workflow) on a workflow to save only what changed at each step instead of the whole snapshot. Evented agents use version 2 unless you set another version. These runs have the following limits:
 
-- Workflow names and run IDs can have up to 255 characters, and step IDs up to 512.
+- Workflow names and run IDs can have up to 255 characters, and step IDs up to 512. Saving a longer ID fails.
 - Reading a run waits for a write to the same run to finish, and the other way around.
-- On workflows without `storageVersion: 2`, `foreach` items that finish at the same time on the evented engine can overwrite each other's results. Use `storageVersion: 2` for them.
+
+On the evented engine, items of a `foreach` that run concurrently can overwrite each other's results in version 1 runs. Use `storageVersion: 2` for these workflows.
 
 ### Initialization
 
