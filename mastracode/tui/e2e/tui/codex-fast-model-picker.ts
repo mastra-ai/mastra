@@ -1,12 +1,33 @@
 import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
 import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 
+import { withLocalCodexCatalog } from '../../src/tui/__tests__/local-codex-catalog.js';
+import { createGlobalPatchScope } from './global-patches.js';
 import { readMutableSettingsFixture } from './settings-fixture.js';
 import type { McE2eScenario } from './types.js';
 
 const FAST_MODEL = 'openai/gpt-6.2-sol:fast';
+
+// The account's model catalog, served locally: only the standard model advertises Ultrafast.
+async function serveCatalog(): Promise<string> {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.2-sol', service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] },
+          { slug: 'gpt-6.2-astra', service_tiers: [{ id: 'priority' }] },
+        ],
+      }),
+    );
+  });
+  server.unref();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
 
 export const codexFastModelPickerScenario = {
   name: 'codex-fast-model-picker',
@@ -33,6 +54,17 @@ export const codexFastModelPickerScenario = {
       { label: 'Codex Fast E2E' },
     );
   },
+  async inProcessApp({ startMastraCodeApp }) {
+    const patches = createGlobalPatchScope();
+    patches.setProperty(globalThis, 'fetch', withLocalCodexCatalog(globalThis.fetch, await serveCatalog()));
+    try {
+      const app = await startMastraCodeApp();
+      return { stop: () => patches.stopApp(app.stop) };
+    } catch (error) {
+      patches.restore();
+      throw error;
+    }
+  },
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);
     await runtime.waitForScreenText(/Project:\s+mastra/i, terminal);
@@ -43,6 +75,12 @@ export const codexFastModelPickerScenario = {
     await runtime.waitForScreenText(/→ openai\/(\S+)\s+✓[^\n]*\n[^\n]*?openai\/\1:fast\s/, terminal, 8_000);
     terminal.write('gpt-6.2-sol');
     await runtime.waitForScreenText(/openai\/gpt-6\.2-sol:fast/i, terminal, 8_000);
+    // The account's catalog advertises Ultrafast for this model, so its entry follows the Fast one.
+    await runtime.waitForScreenText(
+      /openai\/gpt-6\.2-sol:fast\s[^\n]*\n[^\n]*?openai\/gpt-6\.2-sol:ultrafast\s/i,
+      terminal,
+      8_000,
+    );
     terminal.write(':fast');
     await runtime.waitForScreenText(/→ openai\/gpt-6\.2-sol:fast/i, terminal, 8_000);
     if (terminal.serialize().view.includes(`Use: ${FAST_MODEL}`)) {

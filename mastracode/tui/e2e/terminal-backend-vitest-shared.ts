@@ -6,8 +6,10 @@ import { LLMock } from '@copilotkit/aimock';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterAll, describe, it } from 'vitest';
 
+import { withLocalCodexCatalog } from '../src/tui/__tests__/local-codex-catalog.js';
 import type { TerminalRunConfig } from './terminal-backend.js';
 import { runTerminalBackend } from './terminal-backend.js';
+import { createGlobalPatchScope } from './tui/global-patches.js';
 import type { McE2eScenario, ScenarioName } from './tui/index.js';
 import { getScenario, listScenarios } from './tui/index.js';
 
@@ -291,6 +293,9 @@ async function runScenarioInProcess(scenario: McE2eScenario): Promise<void> {
   const runRoot = join(tmpRootDir, `${Date.now()}-${process.pid}`, scenario.name);
   const { aimock, config } = await prepareTerminalRun(scenario, runRoot);
   let status = 1;
+  // Nothing in a scenario may reach the real Codex model catalog; a scenario that needs one serves its own.
+  const patches = createGlobalPatchScope();
+  patches.setProperty(globalThis, 'fetch', withLocalCodexCatalog(globalThis.fetch));
   try {
     status = await runTerminalBackend(config);
     if (status !== 0) throw new Error(`${scenario.name} exited with status ${status}`);
@@ -300,6 +305,7 @@ async function runScenarioInProcess(scenario: McE2eScenario): Promise<void> {
       scenario.verifyAimockRequests?.(aimock.requests());
     }
   } finally {
+    patches.restore();
     await aimock?.stop();
     if (status === 0) rmSync(runRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
