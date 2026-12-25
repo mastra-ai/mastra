@@ -50,7 +50,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return true;
   }
   readonly #pageStore = new InMemoryKnowledgePageStore();
-  readonly #importers = new InMemoryKnowledgeImportersStorage();
+  readonly #importers = new InMemoryKnowledgeImportersStorage(this.#pageStore);
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
     definitions: name => this.#pageStore.listSchemaDefinitions({ name }).map(entry => entry.definition),
     children: parentId => this.#pageStore.sequenceChildren(parentId),
@@ -331,6 +331,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   constructor(_config: { db: InMemoryDB }) {
     super();
     this.#pageStore.placement = this.#sequences;
+    this.#pageStore.fills = this.#importers;
   }
 
   /**

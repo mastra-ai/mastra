@@ -188,3 +188,62 @@ it('empties the table when Knowledge is reset or its importers are cleared', asy
   await knowledge.dangerouslyReset();
   expect(await rows()).toEqual([]);
 });
+
+/** Saves a page before its text. */
+async function waitingPage(knowledge: KnowledgeLibSQL) {
+  const who = { author: 'importer:b1' };
+  const { scope } = await knowledge.materializeScope({
+    address: 'docs:acme',
+    declaration: 'docs:$orgId',
+    name: 'Docs',
+    provenance: who,
+  });
+  const queue = { owner: 'core', bindingId: 'b1' };
+  const wait = (token: string) =>
+    knowledge.transaction(async tx => {
+      const page = await tx.createPage({ parentId: scope.id, name: token, body: '', provenance: who });
+      await tx.importers!.declarePageFill!({ ...queue, pageId: page.id, sourceId: 's', token });
+      return page;
+    });
+  const fill = (pageId: string, token: string) =>
+    knowledge.transaction(tx =>
+      tx.importers!.fillPage!({ ...queue, pageId, token, body: 'From the source.', provenance: who }),
+    );
+  return { wait, fill };
+}
+
+it('keeps text saved by a version that does not know the table, even after a move', async () => {
+  const knowledge = await open();
+  const { wait, fill } = await waitingPage(knowledge);
+  const page = await wait('one');
+  // That version writes the page and leaves the waiting row as it is.
+  await sql(
+    url,
+    `UPDATE mastra_knowledge_pages SET body = 'Saved by an older version.', version = version + 1 WHERE id = '${page.id}'`,
+  );
+  const saved = (await knowledge.getPage({ id: page.id, read: 'all' }))!;
+  const folder = await knowledge.createPage({
+    parentId: page.parentId!,
+    name: 'Folder',
+    provenance: { author: 'ada' },
+  });
+  await knowledge.movePage({
+    id: page.id,
+    expectedVersion: saved.version,
+    parentId: folder.id,
+    provenance: { author: 'ada' },
+  });
+  expect(await fill(page.id, 'one')).toEqual({ status: 'edited' });
+  expect((await knowledge.getPage({ id: page.id, read: 'all' }))!.body).toBe('Saved by an older version.');
+});
+
+it('lets a source item wait again after a version that does not know the table deleted its page', async () => {
+  const knowledge = await open();
+  const { wait, fill } = await waitingPage(knowledge);
+  const page = await wait('one');
+  await sql(url, `UPDATE mastra_knowledge_pages SET deletedAt = '2026-01-01T00:00:00.000Z' WHERE id = '${page.id}'`);
+  expect((await knowledge.importers!.listPageFills!({ owner: 'core', bindingId: 'b1' })).items).toEqual([]);
+  const again = await wait('two');
+  expect(await fill(page.id, 'one')).toEqual({ status: 'stale' });
+  expect(await fill(again.id, 'two')).toMatchObject({ status: 'filled' });
+});

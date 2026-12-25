@@ -9,12 +9,16 @@ import type {
   KnowledgeImporterRunStartResult,
   KnowledgeImporterRunStatus,
   KnowledgeImporterWriterGuard,
+  KnowledgePageFillQueue,
+  KnowledgePageFillRecord,
+  KnowledgePageFillResult,
 } from './importers';
 import {
   KnowledgeImporterBindingConflictError,
   KnowledgeImporterRunStateError,
   KnowledgeImportersStorage,
 } from './importers';
+import type { KnowledgePageStore } from './pages';
 
 interface State {
   bindings: Map<string, KnowledgeImporterBindingRecord>;
@@ -24,6 +28,8 @@ interface State {
   flushes: Map<string, KnowledgeImporterFlushRecord>;
   changes: Map<string, { order: number; change: KnowledgeImporterRunChangeRecord }>;
   refusals: Map<string, KnowledgeImporterRefusalRecord>;
+  /** By page ID. */
+  fills: Map<string, KnowledgePageFillQueue & KnowledgePageFillRecord & { edited: boolean }>;
   guard: KnowledgeImporterWriterGuard;
   order: number;
 }
@@ -36,10 +42,13 @@ const empty = (): State => ({
   flushes: new Map(),
   changes: new Map(),
   refusals: new Map(),
+  fills: new Map(),
   guard: { activePath: 'new', generation: 1, firstWriteAt: null },
   order: 0,
 });
 
+const inQueue = (a: KnowledgePageFillQueue, b: KnowledgePageFillQueue) =>
+  a.owner === b.owner && a.bindingId === b.bindingId;
 const key = (...parts: (string | number)[]) => JSON.stringify(parts);
 /**
  * UTF-8 byte order, the order PostgreSQL's `COLLATE "C"` and SQLite's BINARY give. Code point order
@@ -69,6 +78,59 @@ function addCounts(into: Record<string, number>, add: Record<string, number>): R
  */
 export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage {
   #s = empty();
+
+  constructor(private readonly pages?: Pick<KnowledgePageStore, 'getPage' | 'updatePage'>) {
+    super();
+  }
+
+  textSaved(pageId: string): void {
+    const fill = this.#s.fills.get(pageId);
+    if (fill) fill.edited = true;
+  }
+  pageDeleted(pageId: string): void {
+    this.#s.fills.delete(pageId);
+  }
+
+  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
+    for (const fill of this.#s.fills.values()) {
+      if (fill.pageId === input.pageId || (!fill.edited && inQueue(fill, input) && fill.sourceId === input.sourceId))
+        throw new Error(`Knowledge page ${fill.pageId} already waits for its text`);
+    }
+    this.#s.fills.set(input.pageId, { ...input, edited: false });
+  }
+  async fillPage(
+    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
+  ): Promise<KnowledgePageFillResult> {
+    const fill = this.#s.fills.get(input.pageId);
+    const page = await this.pages?.getPage({ id: input.pageId, read: 'all' });
+    if (!page || !fill || fill.token !== input.token || !inQueue(fill, input)) return { status: 'stale' };
+    this.#s.fills.delete(input.pageId);
+    if (fill.edited) return { status: 'edited' };
+    return {
+      status: 'filled',
+      page: await this.pages!.updatePage({
+        id: page.id,
+        expectedVersion: page.version,
+        body: input.body,
+        provenance: input.provenance,
+      }),
+    };
+  }
+  async listPageFills(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
+    const limit = input.limit ?? 500;
+    const found = [...this.#s.fills.values()]
+      .filter(
+        fill =>
+          !fill.edited &&
+          inQueue(fill, input) &&
+          (input.after === undefined || byteOrder(fill.sourceId, input.after) > 0),
+      )
+      .sort((a, b) => byteOrder(a.sourceId, b.sourceId));
+    const items = found.slice(0, limit).map(({ pageId, sourceId, token }) => ({ pageId, sourceId, token }));
+    return { items, next: found.length > limit ? items[items.length - 1]!.sourceId : null };
+  }
 
   snapshot(): State {
     return structuredClone(this.#s);
@@ -116,6 +178,7 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
   }
   async retireBinding(id: string) {
     this.#s.bindings.delete(id);
+    for (const [k, fill] of this.#s.fills) if (inQueue(fill, { owner: 'core', bindingId: id })) this.#s.fills.delete(k);
     for (const [k, node] of this.#s.nodes) if (node.bindingId === id) this.#s.nodes.delete(k);
     this.#s.state.delete(id);
     const runs = new Set<string>();

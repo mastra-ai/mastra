@@ -277,6 +277,9 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   /** Keeps sequence page items in step with child pages; set by the owning store. */
   placement?: InMemoryKnowledgePagePlacement;
 
+  /** Ends a page's wait for its imported text; set by the owning store. */
+  fills?: { textSaved(pageId: string): void; pageDeleted(pageId: string): void };
+
   /** The live non-scope child pages of `parentId`, for marking it a sequence. */
   sequenceChildren(parentId: string): KnowledgePage[] {
     return this.#children(parentId).filter(page => !page.isScope);
@@ -972,7 +975,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       if (input.description) page.description = input.description;
       else delete page.description;
     }
-    if (input.body !== undefined) page.body = input.body;
+    if (input.body !== undefined) {
+      page.body = input.body;
+      this.fills?.textSaved(page.id);
+    }
     if (input.occurredAt) page.occurredAt = new Date(input.occurredAt);
     else if (input.occurredAt === null) delete page.occurredAt;
     page.version++;
@@ -1101,6 +1107,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     source.scopeId = target.scopeId;
     source.mergedInto = target.id;
     source.deletedAt = now;
+    this.fills?.pageDeleted(source.id);
     source.deletedBy = input.provenance.author;
     source.version++;
     source.updatedBy = clone(input.provenance);
@@ -1134,6 +1141,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       delete page.body;
     }
     page.deletedAt = now;
+    this.fills?.pageDeleted(page.id);
     page.deletedBy = input.deletedBy;
     page.version++;
     page.updatedAt = now;

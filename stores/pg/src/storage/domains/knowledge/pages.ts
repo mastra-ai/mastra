@@ -675,6 +675,14 @@ export type PgPagePlaced = (
   options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
+/** Told about page writes that end a page's wait for its imported text, inside their transaction. */
+export interface PgPageFillHooks {
+  /** The pages' text was written, even if it reads the same. */
+  textSaved(tx: TxClient, pageIds: string[]): Promise<void>;
+  /** The pages were deleted. */
+  pagesDeleted(tx: TxClient, pageIds: string[]): Promise<void>;
+}
+
 export class PgKnowledgePages implements KnowledgePageStore {
   pageDepth = 10;
   readonly #client: DbClient;
@@ -684,6 +692,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PgPagePlaced;
   readonly #pagesPlaced?: PgPagesPlaced;
+  readonly #fills?: PgPageFillHooks;
   readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
   constructor(options: {
@@ -692,6 +701,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
     pagesPlaced?: PgPagesPlaced;
+    fills?: PgPageFillHooks;
     lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
@@ -701,6 +711,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
     this.#pagesPlaced = options.pagesPlaced;
+    this.#fills = options.fills;
     this.#lockStructure = options.lockStructure;
     this.#itemLinks = options.itemLinks;
   }
@@ -1712,6 +1723,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
         params.values,
       );
+      if (input.body !== undefined) await this.#fills?.textSaved(tx, [input.id]);
       if (input.name !== undefined || input.occurredAt !== undefined) await this.#placed?.(tx, input.id, page.parentId);
       if (replace?.quiet) return toPage(rows[0]!);
       await this.#logActivity(tx, {
@@ -1879,6 +1891,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw error;
       }
       await this.#placed?.(tx, source.id, source.parentId);
+      await this.#fills?.pagesDeleted(tx, [source.id]);
       await tx.query(`UPDATE ${this.#notes} SET "pageId" = $2 WHERE "pageId" = $1`, [source.id, target.id]);
       await tx.query(
         `DELETE FROM ${this.#mentions} m WHERE m."pageId" = $1 AND EXISTS (SELECT 1 FROM ${this.#mentions} t WHERE t."noteId" = m."noteId" AND t."pageId" = $2)`,
@@ -1979,6 +1992,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw error;
       }
       if (!restored) throw new KnowledgePageRestoreError('changed');
+      // An older version can have deleted the page without ending its wait.
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       try {
         await this.#placed?.(tx, input.id, page.parentId);
       } catch (error) {
@@ -2023,6 +2038,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy }), retire],
       );
       await this.#placed?.(tx, input.id, page.parentId);
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = $1`, [input.id]);
       await this.#logActivity(tx, {
         action: 'page-deleted',
@@ -2254,6 +2270,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
           deletes.map(w => w.id),
         );
         await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = ANY($1::text[])`, [deletes.map(w => w.id)]);
+        await this.#fills?.pagesDeleted(
+          tx,
+          deletes.map(w => w.id),
+        );
       }
       const removes = of('remove-note');
       if (removes.length) {
@@ -2344,6 +2364,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
           round.map(w => w.id),
         );
       }
+      const texts = of('update').filter(w => w.body !== undefined);
+      if (texts.length) await this.#fills?.textSaved(tx, [...new Set(texts.map(w => w.id))]);
       for (const [index, write] of writes.entries()) {
         if (write.op !== 'move') continue;
         // Pages this batch creates later already carry their final scope and depth.
