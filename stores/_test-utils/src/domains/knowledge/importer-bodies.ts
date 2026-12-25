@@ -295,6 +295,62 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
       expect((await page('notion/p'))?.body).toBe('Text of p.');
     });
 
+    it('does not carry a wait to a new page at the deleted source’s path', async () => {
+      const { knowledge, run, page } = setup();
+      await run(declare({ sourceId: 'a' }));
+      const old = (await page('notion/a'))!;
+      let ticket = '';
+      await run(async (_, bodies) => {
+        ticket = (await bodies.list()).items[0]!.ticket;
+      });
+      const storage = await knowledge.getStorage();
+      await storage.deletePage({ id: old.id, expectedVersion: old.version, deletedBy: 'user:ada' });
+      const recreated = await run(async ctx => ctx.items.upsert({ sourceId: 'a', title: 'A', body: 'New.' }));
+      expect(recreated.counts.created).toBe(1);
+      expect((await page('notion/a'))!.id).not.toBe(old.id);
+      const late = await run(async (_, bodies) => {
+        expect((await bodies.list()).items).toEqual([]);
+        await bodies.fill({ ticket, body: 'Late.' });
+      });
+      expect(late.counts.bodies).toEqual({ filled: 0, skippedEdited: 0, stale: 1 });
+      expect((await page('notion/a'))?.body).toBe('New.');
+    });
+
+    it.each([
+      ['NUL', '\u0000'],
+      ['half a surrogate pair', '\ud800'],
+    ])('isolates fills containing %s and keeps refused pages waiting', async (_, odd) => {
+      const { knowledge, run, page } = setup();
+      const fields = ['body', 'fingerprint', 'links'];
+      const refuses = odd !== '\u0000' || (await knowledge.getStorage()).getCapabilities().cannotSaveNulText === true;
+      await run(declare(...[...fields, 'good'].map(sourceId => ({ sourceId }))));
+      const text = `before${odd}after`;
+      const receipt = await run(async (_, bodies) => {
+        for (const { sourceId, ticket } of (await bodies.list()).items) {
+          await bodies.fill({
+            ticket,
+            body: sourceId === 'body' ? text : 'Saved.',
+            ...(sourceId === 'links' && { links: [{ sourceId: text }] }),
+            ...(sourceId === 'fingerprint' && { fingerprint: text }),
+          });
+        }
+      });
+      expect(receipt).toMatchObject({
+        outcome: 'succeeded',
+        counts: { refused: refuses ? 3 : 0, bodies: { filled: refuses ? 1 : 4 } },
+      });
+      expect((await page('notion/good'))?.body).toBe('Saved.');
+      if (!refuses) return;
+      expect((await knowledge.importers!.refusals('b1', {})).items).toMatchObject(
+        fields.map(field => ({ sourceId: field, reason: 'invalid', field })),
+      );
+      for (const field of fields) expect((await page(`notion/${field}`))?.body).toBe('');
+      const seen: string[] = [];
+      expect((await run(fillAll(seen))).counts.bodies?.filled).toBe(3);
+      expect(seen).toEqual(fields);
+      for (const field of fields) expect((await page(`notion/${field}`))?.body).toBe(`Text of ${field}.`);
+    });
+
     it('fills once when the same ticket is sent twice', async () => {
       const { run, page } = setup();
       await run(declare({ sourceId: 'a' }));
