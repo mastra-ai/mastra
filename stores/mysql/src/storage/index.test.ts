@@ -353,7 +353,10 @@ describe('MySQL workflow status index', () => {
       expect(runs.map(run => run.runId)).toEqual(['run-1', 'run-0']);
       const [sql, params] = execute.mock.calls.at(-1)! as unknown as [string, unknown[]];
       const [plan] = await pool.query(`EXPLAIN FORMAT=TRADITIONAL ${sql}`, params);
-      expect(plan).toMatchObject([{ key: INDEX, rows: 2 }]);
+      // The statement also lists storage v2 runs; the v1 snapshots it selects from are read through the index.
+      expect(plan).toContainEqual(expect.objectContaining({ table: 'mastra_workflow_snapshot', key: INDEX, rows: 2 }));
+      const reads = plan as { table: string; type: string }[];
+      expect(reads.filter(({ table, type }) => table === 's' && type === 'ALL')).toEqual([]);
     } finally {
       await before.close();
       await after.close();

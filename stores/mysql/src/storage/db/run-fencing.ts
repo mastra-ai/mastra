@@ -75,6 +75,23 @@ export async function inTransaction<T>(
   }
 }
 
+/** Runs the reads in `fn` against one snapshot of the database, without locks. */
+export async function inSnapshot<T>(pool: Pool, fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
+  const connection = await pool.getConnection();
+  try {
+    await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    const result = await fn(connection);
+    await connection.commit();
+    return result;
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 /**
  * Runs `write` directly when it carries no fence, or in a transaction behind
  * the fence check when it does.
