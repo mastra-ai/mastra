@@ -8,6 +8,7 @@
  *
  * @experimental
  */
+import type { KnowledgePage, KnowledgeProvenance } from './pages';
 
 export interface KnowledgeImporterBindingRecord {
   id: string;
@@ -165,6 +166,30 @@ export interface KnowledgeImporterPage<T> {
   /** Pass as `after` for the next page; null on the last. */
   next: string | null;
 }
+
+/** Whose waiting pages an operation covers. */
+export interface KnowledgePageFillQueue {
+  /** Who keeps the queue: `'core'` for bindings registered in this store, or a host's own name. */
+  owner: string;
+  bindingId: string;
+}
+
+/** A page saved before its text. */
+export interface KnowledgePageFillRecord {
+  pageId: string;
+  sourceId: string;
+  /** Names this one wait: a later wait for the same source item has another. */
+  token: string;
+}
+
+/**
+ * What a fill did. `edited`: someone saved the page's text first, so it was kept. `stale`: the page
+ * no longer waits under this token, or was deleted.
+ */
+export type KnowledgePageFillResult =
+  | { status: 'filled'; page: KnowledgePage }
+  | { status: 'edited' }
+  | { status: 'stale' };
 
 /** A binding was registered again with a different importer or target. */
 export class KnowledgeImporterBindingConflictError extends Error {
@@ -388,6 +413,31 @@ export abstract class KnowledgeImportersStorage {
     bindingId: string,
     options?: { after?: string; limit?: number; runId?: string; reason?: KnowledgeImporterRefusalRecord['reason'] },
   ): Promise<KnowledgeImporterPage<KnowledgeImporterRefusalRecord>>;
+
+  /**
+   * Inside the transaction that created the page: records that its text is still to come. Until then,
+   * any save of the page's text ends the wait, even one that leaves the text the same.
+   *
+   * @experimental
+   */
+  declarePageFill?(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void>;
+  /**
+   * Inside a transaction: writes a waiting page's first text, unless someone saved its text since.
+   * The check and the write hold the page's lock, so neither can overwrite the other.
+   *
+   * @experimental
+   */
+  fillPage?(
+    input: KnowledgePageFillQueue & { pageId: string; token: string; body: string; provenance: KnowledgeProvenance },
+  ): Promise<KnowledgePageFillResult>;
+  /**
+   * Pages still waiting, in source ID order. Deleted pages are left out.
+   *
+   * @experimental
+   */
+  listPageFills?(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>>;
 
   /** The guard row, created at generation 1, path `'new'` on first read. */
   abstract readWriterGuard(): Promise<KnowledgeImporterWriterGuard>;

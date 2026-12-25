@@ -650,6 +650,14 @@ function jsonList(values: string[]): string {
   return JSON.stringify(values);
 }
 
+/** Told about page writes that end a page's wait for its imported text, inside their transaction. */
+export interface PageFillHooks {
+  /** The pages' text was written, even if it reads the same. */
+  textSaved(tx: PageExecutor, pageIds: string[]): Promise<void>;
+  /** The pages were deleted. */
+  pagesDeleted(tx: PageExecutor, pageIds: string[]): Promise<void>;
+}
+
 export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #pageDepth: number;
   readonly #read: PageExecutor;
@@ -657,6 +665,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PagePlaced;
   readonly #pagesPlaced?: PagesPlaced;
+  readonly #fills?: PageFillHooks;
   /** The sequence item tables, when sequences are on: item body links count as body links from their sequence page. */
   readonly #itemLinks?: { links: string; items: string; sequences: string };
 
@@ -666,6 +675,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     transaction: PageTransaction;
     placed?: PagePlaced;
     pagesPlaced?: PagesPlaced;
+    fills?: PageFillHooks;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#pageDepth = config.pageDepth ?? 10;
@@ -673,6 +683,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
     this.#placed = config.placed;
     this.#pagesPlaced = config.pagesPlaced;
+    this.#fills = config.fills;
     this.#itemLinks = config.itemLinks;
   }
 
@@ -1423,6 +1434,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.id,
         ],
       });
+      if (input.body !== undefined) await this.#fills?.textSaved(tx, [input.id]);
       if (input.name !== undefined || input.occurredAt !== undefined)
         await this.#placed?.(tx, input.id, String(row.parentId));
       await this.#logActivity(
@@ -1576,6 +1588,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         });
       }
       await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.sourceId]);
       await tx.execute({
         sql: `UPDATE "${T.notes}" SET pageId = ? WHERE pageId = ?`,
         args: [input.targetId, input.sourceId],
@@ -1652,6 +1665,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (retire)
         await tx.execute({ sql: `UPDATE "${T.pages}" SET address = NULL, body = NULL WHERE id = ?`, args: [input.id] });
       await this.#placed?.(tx, input.id, String(row.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
         args: [input.id],
@@ -1879,6 +1893,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           sql: `DELETE FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?))`,
           args: [ids],
         });
+        await this.#fills?.pagesDeleted(
+          tx,
+          deletes.map(w => w.id),
+        );
       }
       const removes = of('remove-note');
       if (removes.length) {
@@ -2040,6 +2058,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           round.map(w => w.id),
         );
       }
+      const texts = of('update').filter(w => w.body !== undefined);
+      if (texts.length) await this.#fills?.textSaved(tx, [...new Set(texts.map(w => w.id))]);
 
       // A page both moved and updated ends with the writer it would end with one by one.
       const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
