@@ -74,7 +74,86 @@ const BLOCKED_COMMANDS = [
   'eval',
   'source',
   'exec',
+  // Shell builtins that run another command or file.
+  'command',
+  'builtin',
+  'time',
+  'trap',
+  'coproc',
+  '!',
+  '.',
+  // Shells and launchers that run another command given as an argument.
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'csh',
+  'tcsh',
+  'fish',
+  'busybox',
+  'env',
+  'printenv',
+  'xargs',
+  'nohup',
+  'nice',
+  'timeout',
+  'setsid',
+  'stdbuf',
+  'doas',
+  'pkexec',
+  'cmd',
+  'powershell',
+  'pwsh',
+  // cmd.exe builtins and Windows launchers that run another command named after them.
+  'call',
+  'start',
+  'if',
+  'runas',
+  'wsl',
 ];
+
+/**
+ * Environment variables passed to commands by default. Everything else in
+ * `process.env` (API keys, tokens) stays out unless listed in `env`.
+ */
+const DEFAULT_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'PATHEXT',
+  'WINDIR',
+];
+
+function buildCommandEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && DEFAULT_ENV_KEYS.includes(key.toUpperCase())) {
+      env[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined) continue;
+    // Windows env names are case-insensitive; drop an inherited `Path` when `PATH` is overridden.
+    if (process.platform === 'win32') {
+      for (const existing of Object.keys(env)) {
+        if (existing !== key && existing.toUpperCase() === key.toUpperCase()) delete env[existing];
+      }
+    }
+    env[key] = value;
+  }
+  return env;
+}
 
 export interface RunCommandToolOptions {
   /**
@@ -110,6 +189,14 @@ export interface RunCommandToolOptions {
   maxBuffer?: number;
 
   /**
+   * Extra environment variables for commands. By default commands only get
+   * basic variables such as `PATH`, `HOME` and locale settings from the current
+   * process, not the rest of `process.env`.
+   * @example { NODE_ENV: 'development', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND }
+   */
+  env?: Record<string, string | undefined>;
+
+  /**
    * Whether to allow potentially dangerous shell metacharacters.
    * Setting this to true is NOT recommended.
    * @default false
@@ -133,6 +220,39 @@ export function isPathAllowed(
     return rel === '' || (rel !== '..' && !rel.startsWith('..' + pathImpl.sep) && !pathImpl.isAbsolute(rel));
   });
 }
+
+/**
+ * Characters that `cmd.exe` rewrites before it picks the program to run: `%VAR%`
+ * and `!VAR!` expand variables (`%COMSPEC%` launches `cmd.exe`) and `^` escapes
+ * the next character (`r^m` runs `rm`). Rejected on Windows in default mode so
+ * the command word we validate is the one the shell executes.
+ */
+const WINDOWS_SHELL_EXPANSION = /[%!^]/;
+
+/**
+ * Returns why `cmd.exe` could run a different program than the command word
+ * validation saw, or `undefined` when the command is safe to hand to it.
+ * Only applies on Windows; POSIX shells are covered by `DANGEROUS_PATTERNS`.
+ */
+export function findWindowsShellRewrite(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform !== 'win32') return undefined;
+  if (WINDOWS_SHELL_EXPANSION.test(command)) {
+    return 'contains cmd.exe expansion or escape characters (%, !, ^)';
+  }
+  // cmd.exe does not treat `'` as a quote and parses `"` differently from POSIX
+  // shells, so a quoted command word may not name the program we validated.
+  const firstWord = command.trim().split(/\s/, 1)[0] ?? '';
+  if (/["']/.test(firstWord)) {
+    return 'quotes in the command name are not permitted on Windows';
+  }
+  return undefined;
+}
+
+/** Matches a command that starts with a shell variable assignment such as `X=1 cmd`. */
+const LEADING_ASSIGNMENT = /^\s*[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /**
  * Extracts the base command from a command string, handling both `/` and `\\`
@@ -204,6 +324,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
     maxTimeout = 30000,
     maxBuffer = 1024 * 1024, // 1MB
     allowUnsafeCharacters = false,
+    env: extraEnv = {},
   } = options;
 
   // Normalize configured names the same way as commands so `tool.exe` still matches on Windows.
@@ -238,6 +359,33 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
             };
           }
         }
+      }
+
+      // On Windows, `cmd.exe` expands and unescapes the command before choosing the
+      // program, so the word checked below must already be what it will run.
+      if (!allowUnsafeCharacters) {
+        const rewrite = findWindowsShellRewrite(command);
+        if (rewrite) {
+          return {
+            success: false,
+            exitCode: 1,
+            stdout: '',
+            stderr: '',
+            message: `Command rejected: ${rewrite}`,
+          };
+        }
+      }
+
+      // A leading `NAME=value` is a shell assignment: the shell then runs the next word as the
+      // command, which the first-word check below would not see.
+      if (LEADING_ASSIGNMENT.test(command)) {
+        return {
+          success: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: '',
+          message: 'Command rejected: a leading variable assignment is not permitted for security reasons',
+        };
       }
 
       // Validate: extract and check base command
@@ -290,11 +438,7 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
           timeout: effectiveTimeout,
           cwd,
           maxBuffer,
-          env: {
-            ...process.env,
-            // Restrict PATH to reduce attack surface (optional hardening)
-            // PATH: '/usr/local/bin:/usr/bin:/bin',
-          },
+          env: buildCommandEnv(extraEnv),
         });
         return {
           success: true,
