@@ -76,6 +76,7 @@ import { generateTableSQL, generateIndexSQL } from '../operations';
 import {
   formatTableName,
   parseDateTime,
+  prepareInsertOnlyStatement,
   prepareStatement,
   prepareUpdateStatement,
   quoteIdentifier,
@@ -225,6 +226,7 @@ function addMySQLMessageMetadataFilter(
 
 export class MemoryMySQL extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
+  override readonly supportsAtomicWorkingMemoryMerge = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
 
@@ -556,6 +558,16 @@ export class MemoryMySQL extends MemoryStorage {
     } satisfies StorageThreadType;
   }
 
+  private mapResource(row: ResourceRow): StorageResourceType {
+    return {
+      id: row.id,
+      workingMemory: row.workingMemory ?? undefined,
+      metadata: parseJSON<Record<string, unknown>>(row.metadata) ?? undefined,
+      createdAt: parseDateTime(row.createdAt) ?? new Date(),
+      updatedAt: parseDateTime(row.updatedAt) ?? new Date(),
+    };
+  }
+
   private mapMessage(row: MessageRow): MastraDBMessage {
     const createdAt = parseDateTime(row.createdAt) ?? new Date();
     let content: MastraMessageContentV2;
@@ -794,8 +806,9 @@ export class MemoryMySQL extends MemoryStorage {
     return includeMessages;
   }
 
+  /** Inserts the thread, or updates the stored one while it belongs to the same resource. */
   private async upsertThread(q: Queryable, thread: StorageThreadType): Promise<void> {
-    const statement = prepareStatement({
+    const statement = prepareInsertOnlyStatement({
       tableName: TABLE_THREADS,
       record: {
         id: thread.id,
@@ -806,7 +819,12 @@ export class MemoryMySQL extends MemoryStorage {
         updatedAt: thread.updatedAt,
       },
     });
-    await q.execute(statement.sql, statement.args);
+    // The columns' collation ignores case, so the owner is compared byte by byte.
+    const updates = ['title', 'metadata', 'updatedAt'].map(name => {
+      const column = quoteIdentifier(name, 'column name');
+      return `${column} = IF(resourceId COLLATE utf8mb4_0900_bin = VALUES(resourceId), VALUES(${column}), ${column})`;
+    });
+    await q.execute(`${statement.sql} ON DUPLICATE KEY UPDATE ${updates.join(', ')}`, statement.args);
   }
 
   async #readThread(
@@ -1020,10 +1038,25 @@ export class MemoryMySQL extends MemoryStorage {
 
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
     try {
-      await this.#fenced(fence, 'saveThread', q => this.upsertThread(q, thread));
-      return thread;
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, fence, 'saveThread');
+        // A re-save keeps the stored owner and createdAt. When the id belongs to another resource, refuse
+        // the save instead of splitting ownership between the thread and its messages.
+        await this.upsertThread(q, thread);
+        const saved = await this.#readThread(q, thread.id);
+        if (saved?.resourceId !== thread.resourceId) {
+          throw new MastraError({
+            id: createStorageErrorId('MYSQL', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+            details: { threadId: thread.id, resourceId: thread.resourceId },
+          });
+        }
+        return saved;
+      });
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: 'MYSQL_MEMORY_SAVE_THREAD_FAILED',
@@ -2037,20 +2070,7 @@ export class MemoryMySQL extends MemoryStorage {
         tableName: TABLE_RESOURCES,
         keys: { id: resourceId },
       });
-      if (!row) return null;
-
-      const parsedMetadata =
-        typeof row.metadata === 'string'
-          ? parseJSON<Record<string, unknown>>(row.metadata)
-          : (row.metadata as Record<string, unknown> | null | undefined);
-
-      return {
-        id: row.id,
-        workingMemory: row.workingMemory ?? undefined,
-        metadata: parsedMetadata ?? undefined,
-        createdAt: parseDateTime(row.createdAt) ?? new Date(),
-        updatedAt: parseDateTime(row.updatedAt) ?? new Date(),
-      } satisfies StorageResourceType;
+      return row ? this.mapResource(row) : null;
     } catch (error) {
       throw new MastraError(
         {
@@ -2091,6 +2111,55 @@ export class MemoryMySQL extends MemoryStorage {
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { resourceId: resource.id },
+        },
+        error,
+      );
+    }
+  }
+
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    const table = formatTableName(TABLE_RESOURCES);
+    const callbackError: { error?: unknown } = {};
+    try {
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, undefined, 'mergeResourceWorkingMemory');
+        const now = new Date();
+        const timestamp = transformToSqlValue(now);
+        // Creates the row or locks the stored one, so concurrent first writes both lock the same row.
+        await q.execute(
+          `INSERT INTO ${table} (id, metadata, createdAt, updatedAt) VALUES (?, '{}', ?, ?) ON DUPLICATE KEY UPDATE id = id`,
+          [resourceId, timestamp, timestamp],
+        );
+        const [rows] = await q.execute<RowDataPacket[]>(`SELECT * FROM ${table} WHERE id = ? FOR UPDATE`, [resourceId]);
+        const existing = this.mapResource(rows[0] as ResourceRow);
+        let workingMemory: string;
+        try {
+          workingMemory = merge(existing.workingMemory);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
+        await q.execute(`UPDATE ${table} SET workingMemory = ?, updatedAt = ? WHERE id = ?`, [
+          workingMemory,
+          timestamp,
+          resourceId,
+        ]);
+        return { ...existing, workingMemory, updatedAt: now };
+      });
+    } catch (error) {
+      if (error === callbackError.error || error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MYSQL', 'MERGE_RESOURCE_WORKING_MEMORY', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { resourceId },
         },
         error,
       );
