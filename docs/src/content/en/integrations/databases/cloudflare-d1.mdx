@@ -17,7 +17,7 @@ Cloudflare D1 storage **doesn't support the observability domain**. Traces from 
 :::
 
 :::warning[Row Size Limit]
-Cloudflare D1 enforces a **1 MiB maximum row size**. This limit can be exceeded when storing messages with base64-encoded attachments such as images. See [Handling large attachments](/docs/memory/memory-processors#handling-large-attachments) for workarounds including uploading attachments to external storage.
+Cloudflare D1 enforces a **2 MB maximum row size**. This limit can be exceeded when storing messages with base64-encoded attachments such as images. See [Handling large attachments](/docs/memory/memory-processors#handling-large-attachments) for workarounds including uploading attachments to external storage.
 :::
 
 ## Installation
@@ -87,7 +87,7 @@ export default {
 
 ### Using with REST API
 
-For non-Workers environments (Node.js, serverless functions, etc.), use the REST API approach. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
+For scripts and other code outside Workers, such as creating the tables from CI, use the REST API. The [durable features](#durable-features) need the Workers binding and stay off with the REST API or a custom client. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
 
 ```bash title=".env"
 CLOUDFLARE_ACCOUNT_ID=your-account-id
@@ -221,6 +221,7 @@ The storage implementation handles schema creation and updates automatically. It
 - `mastra_resources`: Stores resource-scoped working memory
 - `mastra_background_tasks`: Stores background task state
 - `mastra_workflow_snapshot`: Stores workflow run state
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Store workflow runs that use storage version 2
 - `mastra_workflow_run_owners`: Stores which process owns each workflow run
 - `mastra_scorers`: Stores scorer results
 - `mastra_memory_run_fences`: Stores memory run fences
@@ -288,9 +289,28 @@ export default {
 If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
 :::
 
-### Transactions & consistency
+### Durable features
 
-Cloudflare D1 provides transactional guarantees for single-row operations. Multiple operations can be executed as a single, all-or-nothing unit of work.
+With the Workers binding, `D1Store` writes related rows in one D1 batch, which D1 commits or rolls back as a whole. That lets several Workers share the same threads and runs:
+
+- Evented workflows can use D1 as their store. Each step delivery is checked against the stored run, so a repeated delivery doesn't run a finished step again.
+- Workflows can set `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
+- [Signals](/docs/signals/overview) sent to a running agent are stored with the thread, and only one run at a time takes them.
+- Working memory and thread metadata written at the same time by two Workers are merged.
+
+D1 has no transaction that stays open while your code decides what to write. When two Workers change the same run or thread at the same time, `D1Store` reads again and retries, so many parallel steps on one run cost extra queries.
+
+Pass the database binding itself, not a session from `withSession()`. A session can read from a replica that's behind, so a Worker could miss what another one wrote.
+
+These features add a nullable `signalRunId` column to `mastra_threads` and two tables. If you set `disableInit: true`, run `init()` against the database before you deploy the upgrade.
+
+### Limits
+
+D1 stores at most 2 MB in one row. A message, the working memory of a resource, or a workflow run with storage version 1 fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
+
+### Thread ownership
+
+Saving a thread with an ID that belongs to another resource throws an error. To move a thread and its messages to another resource, call `updateThreadResourceId()` on the memory store.
 
 ### Table creation & migrations
 

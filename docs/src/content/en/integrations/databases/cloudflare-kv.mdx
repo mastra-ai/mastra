@@ -194,7 +194,7 @@ class AgentDurableObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.storage = new CloudflareDOStorage({
-      sql: ctx.storage.sql,
+      storage: ctx.storage,
       tablePrefix: 'mastra_', // Optional: prefix for table names
     })
   }
@@ -220,10 +220,17 @@ class AgentDurableObject extends DurableObject<Env> {
 <PropertiesTable
   content={[
     {
+      name: 'storage',
+      type: 'DurableObjectStorage',
+      description: 'The `ctx.storage` of a Durable Object with SQLite storage. Required unless you pass `sql`.',
+      isOptional: true,
+    },
+    {
       name: 'sql',
       type: 'SqlStorage',
-      description: 'SqlStorage instance from Durable Objects ctx.storage.sql',
-      isOptional: false,
+      description:
+        'Deprecated: pass `storage` instead. With only `ctx.storage.sql`, the store has no transactions and leaves the [durable features](#durable-features) off.',
+      isOptional: true,
     },
     {
       name: 'tablePrefix',
@@ -246,6 +253,21 @@ class AgentDurableObject extends DurableObject<Env> {
 
 Unlike KV, Durable Objects provide strong consistency guarantees. All reads and writes within a Durable Object are serialized, making it well suited to fast, long-running agents.
 
+### Durable features
+
+With `storage: ctx.storage`, the store writes related rows in one transaction. It then supports everything that needs several rows to change together:
+
+- Step guards for evented workflows, so a repeated step delivery doesn't run a finished step again.
+- Workflows with `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
+- [Signals](/docs/signals/overview) sent to a running agent, stored with the thread. Only one run at a time takes them.
+- Merging of working memory and thread metadata written at the same time by two requests.
+
+Each Durable Object has its own private database. Always use the same object for a thread, for example by deriving the object's name from the thread ID. Two objects don't see each other's threads or runs.
+
+A Durable Object stores at most 8 MB in one row. A message, or a workflow run with storage version 1, fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
+
+Saving a thread with an ID that belongs to another resource throws an error. To move a thread and its messages to another resource, call `updateThreadResourceId()` on the memory store.
+
 ### SQL capabilities
 
 Durable Objects storage uses SQLite under the hood, enabling efficient queries, filtering, and pagination that aren't possible with key-value storage.
@@ -256,6 +278,7 @@ The Durable Objects storage implementation handles schema creation and updates a
 
 - `mastra_threads`, `mastra_messages`, and `mastra_resources`: Memory threads, messages, and resources
 - `mastra_workflow_snapshot`: Workflow run state
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs that use storage version 2
 - `mastra_scorers`: Scores
 
 It also creates tables for run fencing and background tasks. When you set `tablePrefix`, it prefixes every table name.
