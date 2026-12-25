@@ -147,7 +147,9 @@ export class KnowledgeSemanticIndex {
     this.currentPages = isCurrent;
     const pages = await manifest.store.getPages({ ids: [...new Set(pageIds)], read: 'all' });
     const current = new Set(await isCurrent(pageIds));
-    const inputs = new Map(pages.filter(p => !p.deletedAt && current.has(p.id)).map(page => [page.id, page]));
+    const inputs = new Map(
+      pages.filter(p => !p.deletedAt && !p.isScope && current.has(p.id)).map(page => [page.id, page]),
+    );
     if (!inputs.size) return result;
     const before = await manifest.pagePrefixes(state.indexName, [...inputs.keys()]);
     const batch = await this.documentBatch();
@@ -407,7 +409,16 @@ export class KnowledgeSemanticIndex {
       doc.done({ cause, offset: doc.offset, rejected });
     };
     const send = async (entries: Entry[]): Promise<void> => {
-      const batch = entries.filter(({ doc }) => !doc.failed);
+      let batch = entries.filter(({ doc }) => !doc.failed);
+      if (this.currentPages && batch.length) {
+        const [live, state] = await Promise.all([
+          this.currentPages([...new Set(batch.map(e => e.doc.revision.source.id))]),
+          (await this.manifest()).state(),
+        ]);
+        if (state?.state.generation !== this.inspectedGeneration) return;
+        const ids = new Set(live);
+        batch = batch.filter(e => ids.has(e.doc.revision.source.id));
+      }
       if (!batch.length) return;
       let vectors: number[][];
       try {

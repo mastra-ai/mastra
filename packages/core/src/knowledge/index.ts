@@ -571,7 +571,9 @@ export class Knowledge extends MastraBase {
   }
 
   /**
-   * Refresh live pages together in an existing generation. Serialize work for the same page.
+   * Refresh up to 1,000 live page IDs in an existing generation. Serialize work for the same page.
+   * A pause returns empty lists, even if some pages were saved. Retry the same IDs: completed
+   * pages return as unchanged without another embedding call.
    * Return only current IDs from isCurrent and compare revisions again before acknowledging them.
    * Retry unreported IDs with reconcileSearchSource for removals, refusals and failed writes.
    * @experimental
