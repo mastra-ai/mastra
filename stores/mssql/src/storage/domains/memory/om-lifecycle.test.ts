@@ -250,6 +250,48 @@ describe.runIf(process.env.ENABLE_TESTS === 'true')('MSSQL observational memory'
       expect(retired.bufferedObservationChunks).toBeNull();
     });
 
+    const cursor = { lastObservedAt: '2026-01-01T00:00:00.000Z', messageIds: ['observed'] };
+    it.each([
+      ['adds the metadata the caller sends to the stored metadata', { cursor }, { existing: true, cursor }],
+      ['keeps the stored metadata when the caller sends none', undefined, { existing: true }],
+    ])('a reflection %s', async (_name, metadata, expected) => {
+      const key = newKey();
+      await memory.insertObservationalMemoryRecord({
+        ...key,
+        id: randomUUID(),
+        createdAt: at(0),
+        updatedAt: at(0),
+        lastObservedAt: at(0),
+        originType: 'initial',
+        generationCount: 0,
+        activeObservations: '- observed',
+        totalTokensObserved: 0,
+        observationTokenCount: 10,
+        pendingMessageTokens: 0,
+        isReflecting: false,
+        isObserving: false,
+        isBufferingObservation: false,
+        isBufferingReflection: false,
+        lastBufferedAtTokens: 0,
+        lastBufferedAtTime: null,
+        metadata: { existing: true },
+      });
+      const current = (await memory.getObservationalMemory(key.threadId, key.resourceId))!;
+
+      const next = await memory.createReflectionGeneration({
+        currentRecord: { ...current, metadata },
+        reflection: '- reflected',
+        tokenCount: 5,
+      });
+
+      expect(next.id).not.toBe(current.id);
+      expect(next.metadata).toEqual(expected);
+      expect(await memory.getObservationalMemory(key.threadId, key.resourceId)).toMatchObject({
+        id: next.id,
+        metadata: expected,
+      });
+    });
+
     it('a reflection from a snapshot that is no longer the head creates no competing head', async () => {
       const key = newKey();
       const record = await memory.initializeObservationalMemory(key);

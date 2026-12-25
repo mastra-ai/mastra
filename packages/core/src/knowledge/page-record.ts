@@ -81,7 +81,14 @@ export async function pageRecord(
   storage: KnowledgeStorage,
   schemas: KnowledgeSchemaRuntime | undefined,
   input: PageFactsInput,
-  options: { current?: KnowledgePage; parent?: KnowledgePage; host?: boolean; expectedVersion?: number } = {},
+  options: {
+    current?: KnowledgePage;
+    parent?: KnowledgePage;
+    host?: boolean;
+    expectedVersion?: number;
+    /** Collects the definition the page was checked against, for the caller to save; without it, it is saved here. */
+    definitions?: Map<string, KnowledgePropertySchema>;
+  } = {},
 ): Promise<KnowledgePageFacts | undefined> {
   const { current } = options;
   const parent =
@@ -138,6 +145,8 @@ export async function pageRecord(
     checkKnowledgeProperties({ resolvedSchema: resolved, type: type ?? null, properties: facts.properties ?? null });
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
+    if (options.definitions) options.definitions.set(schema, resolved);
+    else await schemas.saveDefinitions(storage, new Map([[schema, resolved]]));
   } else if (parent?.requireStrictPages || current?.schemaBinding) {
     throw new PageRecordInvalidError('schema', 'This collection requires a strict page schema.');
   }

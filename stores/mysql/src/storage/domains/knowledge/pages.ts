@@ -583,9 +583,10 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(tx => this.#manifest(tx).commit(input));
   }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
-  async clearAll(): Promise<void> {
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
+        ...alsoClear,
         INDEX_MANIFEST,
         T.activity,
         T.pinAudiences,
@@ -1877,7 +1878,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
     // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
-    if (input.order === 'asc' || input.after !== undefined) {
+    if (input.order === 'asc' || input.after !== undefined || input.folderId !== undefined) {
       throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
     }
     const core = await loadPagesCore();
