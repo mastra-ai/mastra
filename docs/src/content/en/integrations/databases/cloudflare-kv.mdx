@@ -36,7 +36,7 @@ The KV storage implementation provides a globally distributed, serverless key-va
 - Durable agents on several servers can't hold a thread in storage, and writes from a server that lost a run aren't rejected. See [run ownership](/docs/harness/durable-agents#run-ownership).
 - Canceling a suspended workflow run doesn't store the canceled status.
 
-Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) instead. [Durable Objects storage](#cloudflare-durable-objects-storage) isn't deprecated and rejects writes from an execution that lost its run, but it doesn't run evented workflows or hold threads either.
+Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) instead. [Durable Objects storage](#cloudflare-durable-objects-storage) and [Cloudflare D1](/integrations/databases/cloudflare-d1) aren't deprecated, and both support [run fencing](/docs/harness/durable-agents#run-ownership).
 
 :::
 

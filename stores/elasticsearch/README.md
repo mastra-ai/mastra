@@ -2,7 +2,7 @@
 
 ElasticSearch vector store implementation for Mastra, providing vector similarity search and index management using ElasticSearch 8.x+.
 
-> **Deprecated:** Storing memory and workflows in `ElasticSearchStore` is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use [`@mastra/pg`](https://mastra.ai/integrations/databases/postgresql) or [`@mastra/libsql`](https://mastra.ai/integrations/databases/libsql) for these domains. `ElasticSearchVector` is not deprecated.
+> **Deprecated:** Storing memory and workflows in `ElasticSearchStore` is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use `@mastra/pg` or `@mastra/libsql` for these domains. `ElasticSearchVector` is not deprecated.
 
 ## Installation
 

@@ -2,7 +2,7 @@
 
 Clickhouse implementation for Mastra, providing efficient storage capabilities with support for threads, messages, and workflow snapshots.
 
-> **Deprecated:** Storing memory and workflows in ClickHouse is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use [`@mastra/pg`](https://mastra.ai/integrations/databases/postgresql) or [`@mastra/libsql`](https://mastra.ai/integrations/databases/libsql) for these domains. Observability in ClickHouse is not deprecated.
+> **Deprecated:** Storing memory and workflows in ClickHouse is deprecated. It still works, but evented workflows throw in `createRun()`, and durable agents on several servers can't hold a thread in storage or reject writes from a server that lost a run. Use `@mastra/pg` or `@mastra/libsql` for these domains. Observability in ClickHouse is not deprecated.
 
 ## Installation
 
