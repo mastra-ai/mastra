@@ -319,7 +319,13 @@ Evented agents use version 2 for new runs unless you set [`durable.storageVersio
 
 ### Upgrade from an older version
 
-Upgrade all servers that share the database together: stop the old ones before the new ones take traffic. Evented agents store new runs with version 2, which an older version of `@mastra/mysql` can't read. An older server also doesn't see pending signals, and an old and a new server can both run a turn on the same thread. Setting `durable.storageVersion: 1` doesn't make a rolling upgrade safe, because it covers runs only.
+Upgrade all servers that share the database together: stop the old ones before the new ones take traffic. Otherwise:
+
+- An older version of `@mastra/mysql` can't read the version 2 runs that evented agents store.
+- An older server doesn't see pending signals.
+- An old and a new server can both run a turn on the same thread.
+
+Setting `durable.storageVersion: 1` doesn't make a rolling upgrade safe, because it covers runs only.
 
 ### Thread ownership
 
