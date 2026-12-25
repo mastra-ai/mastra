@@ -730,6 +730,7 @@ export default defineConfig({
 | `playground-ui/spacing-scale`          | A spacing utility off the scale: 0, px, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16                                                                                               |
 | `playground-ui/no-ds-class-override`   | A class on a design system component that does more than place it, a parent restyling its children, or `!`                                                               |
 | `playground-ui/disclosure-chevron`     | A chevron rotated (`open && 'rotate-180'`, `group-aria-expanded:rotate-90`) or swapped (`open ? <Down /> : <Right />`) by an open state instead of `<DisclosureChevron>` |
+| `playground-ui/notice-action`          | A button among a `<Notice>`'s children (it stretches across the notice), or a `<Notice.Button>` anywhere outside its `action` prop                                       |
 
 Turn a rule off per glob in `overrides`, with a one-line reason. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
 

@@ -51,9 +51,8 @@ export interface ThreadTraceOlderTurnsErrorProps {
 export function ThreadTraceOlderTurnsError({ onRetry }: ThreadTraceOlderTurnsErrorProps) {
   return (
     <div className="px-4 py-2">
-      <Notice variant="destructive" role="alert">
+      <Notice variant="destructive" role="alert" action={<Notice.Button onClick={onRetry}>Try again</Notice.Button>}>
         <Notice.Message>Could not load older turns.</Notice.Message>
-        <Notice.Button onClick={onRetry}>Try again</Notice.Button>
       </Notice>
     </div>
   );

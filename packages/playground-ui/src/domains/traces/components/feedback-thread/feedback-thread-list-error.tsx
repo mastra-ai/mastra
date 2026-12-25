@@ -8,9 +8,12 @@ export type FeedbackThreadListErrorProps = {
 /** Under the composer when the page of feedback failed to load. */
 export function FeedbackThreadListError({ onRetry }: FeedbackThreadListErrorProps) {
   return (
-    <Notice variant="destructive" role="alert">
+    <Notice
+      variant="destructive"
+      role="alert"
+      action={onRetry && <Notice.Button onClick={onRetry}>Try again</Notice.Button>}
+    >
       <Notice.Message>Could not load feedback.</Notice.Message>
-      {onRetry && <Notice.Button onClick={onRetry}>Try again</Notice.Button>}
     </Notice>
   );
 }

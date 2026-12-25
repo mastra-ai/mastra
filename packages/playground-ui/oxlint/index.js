@@ -23,6 +23,7 @@
 //   playground-ui/spacing-scale      padding, margin and gap step along the spacing ladder (gap-4, not gap-5 or p-[13px])
 //   playground-ui/no-ds-class-override  a design system component's className only places it; its look comes from its props
 //   playground-ui/disclosure-chevron a chevron that moves as its trigger opens is <DisclosureChevron>, not a hand-rotated icon
+//   playground-ui/notice-action      a <Notice>'s buttons go in its `action` prop, not its children
 
 import { fileURLToPath } from 'node:url';
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
@@ -1364,6 +1365,71 @@ function noDsClassOverride(context) {
   };
 }
 
+// --- notice-action -------------------------------------------------------------------------------------
+// A Notice stacks its children in a column, so a button among them stretches across the notice. Its buttons go in
+// `action`, which lays them out at their own size (`actionPlacement="end"` for the right side). Reported:
+//   a button-like element among a <Notice>'s children   <Notice><Notice.Message>…</Notice.Message><Button /></Notice>
+//   a <Notice.Button> anywhere in a <Notice>'s children   <Notice><div className="self-start"><Notice.Button /></div></Notice>
+// Through fragments, conditionals and `&&`. A button inside other content (a link in the message, a copy button beside
+// a code block) is left alone: only a direct child stretches.
+const NOTICE_ACTION_MESSAGE =
+  'Pass a Notice\'s buttons through its `action` prop, not its children: children stack in a column and stretch a button across the notice. Use `actionPlacement="end"` for a right-side action.';
+
+const isNoticeName = name => name === 'Notice';
+const isNoticeButtonName = name => name === 'Notice.Button';
+const isButtonLikeName = name => name === 'button' || /(^|\.)\w*Button$/.test(name) || /^Button\w*$/.test(name);
+
+function noticeAction(context) {
+  const report = node => context.report({ node, message: NOTICE_ACTION_MESSAGE });
+
+  // The elements a child expression renders in place: `{cond ? <A /> : <B />}`, `{ok && <A />}`, `<>…</>`.
+  function directChildren(node, out = []) {
+    if (!node) return out;
+    switch (node.type) {
+      case 'JSXElement':
+        out.push(node);
+        break;
+      case 'JSXFragment':
+        node.children.forEach(child => directChildren(child, out));
+        break;
+      case 'JSXExpressionContainer':
+      case 'ParenthesizedExpression':
+        directChildren(node.expression, out);
+        break;
+      case 'ConditionalExpression':
+        directChildren(node.consequent, out);
+        directChildren(node.alternate, out);
+        break;
+      case 'LogicalExpression':
+        directChildren(node.right, out);
+        break;
+    }
+    return out;
+  }
+
+  return {
+    JSXElement(node) {
+      const name = jsxName(node.openingElement.name);
+      if (isNoticeName(name)) {
+        for (const child of node.children.flatMap(child => directChildren(child))) {
+          const childName = jsxName(child.openingElement.name);
+          if (isButtonLikeName(childName) && !isNoticeButtonName(childName)) report(child.openingElement);
+        }
+        return;
+      }
+      if (!isNoticeButtonName(name)) return;
+      // Inside a Notice's children rather than its `action`: reached its element before any `action` attribute.
+      for (let current = node.parent; current; current = current.parent) {
+        if (current.type === 'JSXAttribute') return;
+        if (current.type === 'JSXElement' && isNoticeName(jsxName(current.openingElement.name))) {
+          report(node.openingElement);
+          return;
+        }
+      }
+    },
+  };
+}
+
 const plugin = {
   meta: { name: 'playground-ui' },
   rules: {
@@ -1385,6 +1451,7 @@ const plugin = {
     'spacing-scale': { meta: { type: 'suggestion', schema: false }, create: spacingScaleRule },
     'no-ds-class-override': { meta: { type: 'suggestion', schema: false }, create: noDsClassOverride },
     'disclosure-chevron': { meta: { type: 'suggestion', schema: false }, create: disclosureChevron },
+    'notice-action': { meta: { type: 'problem', schema: false }, create: noticeAction },
   },
 };
 
