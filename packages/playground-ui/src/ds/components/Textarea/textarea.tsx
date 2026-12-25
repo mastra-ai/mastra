@@ -5,6 +5,8 @@ import * as React from 'react';
 import {
   deprecatedErrorAria,
   fieldErrorRim,
+  fieldMonoStyle,
+  fieldPlaceholderStyle,
   inlineFieldStyle,
   inputSurfaceAndFocusStyle,
   resolveFieldVariant,
@@ -20,8 +22,8 @@ const textareaVariants = cva(
   cn(
     'flex w-full zoom-safe-text text-foreground',
     controlStateColorTransition,
-    'placeholder:text-muted-foreground placeholder:transition-opacity placeholder:duration-normal',
-    'focus:placeholder:opacity-70 motion-reduce:placeholder:transition-none',
+    fieldPlaceholderStyle,
+    fieldMonoStyle,
     // Textarea specific
     'min-h-20 resize-y',
   ),
@@ -34,11 +36,17 @@ const textareaVariants = cva(
         // focus, the field's focus rim, no resize handle.
         inline: cn(inlineFieldStyle, 'resize-none'),
         // The message field of a prompt box: the box around it draws the frame and shows focus (`focus-within`),
-        // so the field has neither. Body text, no resize handle.
-        prompt: cn(unstyledFormElementStyle, 'resize-none', sharedFormElementDisabledStyle),
+        // so the field has neither. Body text, no resize handle. It is a composer, so its placeholder keeps the
+        // muted color and focus fade composers use, not the field placeholder.
+        prompt: cn(
+          unstyledFormElementStyle,
+          'resize-none',
+          sharedFormElementDisabledStyle,
+          'placeholder:text-muted-foreground placeholder:transition-opacity placeholder:duration-normal',
+          'focus:placeholder:opacity-70 motion-reduce:placeholder:transition-none',
+        ),
       },
-      // Text roles mirror the Input size scale so a Textarea reads at the same size as a
-      // sibling Input: a field value is 400 weight at every height.
+      // Text here is prose that wraps, so it stays at the regular weight; single-line fields use `text-label`.
       size: {
         sm: 'px-2 py-1.5 text-caption',
         // The md Input's inset, so the text lines up with an Input stacked above or below.

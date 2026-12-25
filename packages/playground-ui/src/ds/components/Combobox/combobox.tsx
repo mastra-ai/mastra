@@ -394,7 +394,7 @@ function MultipleComboboxControl({
       icon={look.icon}
       className={triggerClassName(look)}
     >
-      <span className={cn(selectedCount === 0 && comboboxStyles.placeholder)}>{text}</span>
+      <span>{text}</span>
     </ComboboxTrigger>
   );
 }
