@@ -149,6 +149,26 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
         expect(await memory.getSignalRun({ threadId: thread.id })).toBe(runId);
       });
 
+      // Factory reads which of a project's sessions have a run on their thread in one call per list.
+      it('reads the signal runs of many threads at once, each as getSignalRun answers it', async () => {
+        const held = await Promise.all(Array.from({ length: 12 }, () => newThread()));
+        const runs = await Promise.all(held.map(thread => startRun(thread)));
+        const closed = await newThread();
+        const closedRun = await startRun(closed);
+        await close(closed, closedRun);
+        const idle = await newThread();
+        const missing = createSampleThread() as StorageThreadType;
+        const asked = [...held, closed, idle, missing].map(thread => thread.id);
+
+        const found = await memory.getSignalRuns({ threadIds: [...asked, held[0]!.id] });
+
+        expect(new Map(held.map((thread, index) => [thread.id, runs[index]]))).toEqual(found);
+        for (const threadId of asked) {
+          expect(found.get(threadId) ?? null).toBe(await memory.getSignalRun({ threadId }));
+        }
+        expect(await memory.getSignalRuns({ threadIds: [] })).toEqual(new Map());
+      });
+
       it("returns to the thread's next signal run the rows a run took and never closed", async () => {
         const thread = await newThread();
         const earlier = await startRun(thread);
@@ -662,6 +682,7 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
           return [
             () => memory.setSignalRun({ threadId: reserved.id, runId }),
             () => memory.getSignalRun({ threadId: reserved.id }),
+            () => memory.getSignalRuns({ threadIds: [thread.id, reserved.id] }),
             () => memory.enqueuePendingSignal({ message: signalFor(reserved) }),
             () => memory.enqueuePendingSignal({ message: signalFor(reserved), toRunId: runId }),
             () => memory.claimPendingSignals({ threadId: reserved.id, runId, consumedIds: [] }),

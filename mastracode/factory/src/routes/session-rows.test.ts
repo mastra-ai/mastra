@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { storeSessionRun } from '../session/__tests__/stored-run.js';
+import { storedSessionRuns } from '../session/stored-session-runs.js';
+import type { StoredSessionRunReader } from '../session/stored-session-runs.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -25,11 +28,19 @@ interface LiveState {
   parked?: ReadonlySet<string>;
   authEnabled?: boolean;
   sessionOnThread?: ReadonlyMap<string, string>;
+  /** Where the routes read stored runs; the Factory storage's Mastra storage, as a host wires it. */
+  storedRuns?: StoredSessionRunReader;
 }
 
 function buildApp(
   viewer: string,
-  { running = [], parked = new Set(), authEnabled = true, sessionOnThread = new Map() }: LiveState = {},
+  {
+    running = [],
+    parked = new Set(),
+    authEnabled = true,
+    sessionOnThread = new Map(),
+    storedRuns = storedSessionRuns(seed.storage.getMastraStorage()),
+  }: LiveState = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -53,6 +64,7 @@ function buildApp(
       },
       projectSessions,
       activeRuns: () => running,
+      storedRuns,
     }).routes(),
   );
   mountApiRoutes(
@@ -178,6 +190,8 @@ async function responsesFor(app: Hono, viewer: string): Promise<string[]> {
 
 beforeEach(async () => {
   seed = await createFactoryStorageForTests();
+  // The threads and runs storage keeps, as a host's Mastra initializes them at boot.
+  await seed.storage.getMastraStorage().init();
   sourceControl = seed.sourceControl.forIntegration('gitlab');
   const project = await seed.projects.create({ orgId: ORG, userId: 'u1', input: { name: 'Sessions' } });
   projectId = project.id;
@@ -388,6 +402,116 @@ describe('GET /web/factory/projects/:id/session-rows', () => {
     const quiet = await readRows(buildApp('u1'));
     expect(rowOf(quiet, 'follower')?.status).toBe('idle');
     expect(rowOf(quiet, 'follower')?.waitingSessionId).toBeUndefined();
+  });
+
+  // A run another process holds, or one no process holds since a restart, is only known from storage.
+  it('marks a session working while a run in another process runs it', async () => {
+    await createSession('elsewhere');
+    await createSession('quiet');
+    await storeSessionRun(seed.storage.getMastraStorage(), {
+      sessionId: 'elsewhere',
+      resourceId: 'u1',
+      status: 'running',
+      claimed: true,
+    });
+
+    const body = await readRows(buildApp('u1'));
+
+    expect(rowOf(body, 'elsewhere')?.status).toBe('working');
+    expect(rowOf(body, 'quiet')?.status).toBe('idle');
+    expect((await readActivity(buildApp('u1'))).runningSessionIds).toEqual(['elsewhere']);
+  });
+
+  it("tells a teammate's session run in another process only to whom a run held here reaches", async () => {
+    // A person's session runs under its owner's resource, a card's under its Factory's.
+    await createSession('their-elsewhere', { userId: 'u2' });
+    await createCardSession('their-card-elsewhere', 'Theirs', { userId: 'u2' });
+    for (const [sessionId, resourceId] of [
+      ['their-elsewhere', 'u2'],
+      ['their-card-elsewhere', projectId],
+    ] as const) {
+      await storeSessionRun(seed.storage.getMastraStorage(), {
+        sessionId,
+        resourceId,
+        status: 'running',
+        claimed: true,
+      });
+    }
+    const here = {
+      running: [
+        { threadId: 'their-elsewhere', resourceId: 'u2' },
+        { threadId: 'their-card-elsewhere', resourceId: projectId },
+      ],
+      storedRuns: async () => [],
+    };
+
+    for (const viewer of ['u1', 'u2']) {
+      const [fromStorage, heldHere] = await Promise.all([
+        readActivity(buildApp(viewer)),
+        readActivity(buildApp(viewer, here)),
+      ]);
+      expect(fromStorage.runningSessionIds.toSorted(), viewer).toEqual(heldHere.runningSessionIds.toSorted());
+    }
+    expect((await readActivity(buildApp('u1'))).runningSessionIds).toEqual(['their-card-elsewhere']);
+  });
+
+  it('marks a session waiting on an approval its run stored, though no process here holds the run', async () => {
+    await createSession('asking');
+    await createSession('their-asking', { userId: 'u2' });
+    await createCardSession('card-asking', 'Asks');
+    for (const [sessionId, resourceId] of [
+      ['asking', 'u1'],
+      ['their-asking', 'u2'],
+      ['card-asking', projectId],
+    ] as const) {
+      await storeSessionRun(seed.storage.getMastraStorage(), {
+        sessionId,
+        resourceId,
+        status: 'suspended',
+        claimed: false,
+      });
+    }
+
+    const body = await readRows(buildApp('u1'));
+    const activity = await readActivity(buildApp('u1'));
+
+    expect(rowOf(body, 'asking')?.status).toBe('waiting');
+    expect(rowOf(body, 'card-asking')?.status).toBe('waiting');
+    // A teammate's own session waits on its owner's answer, as when this process holds its run.
+    expect(rowOf(body, 'their-asking')?.status).toBe('idle');
+    expect(activity.parkedSessionIds.toSorted()).toEqual(['asking', 'card-asking']);
+    // A run waiting on a person still runs, as a parked run held here does: its end is what tells it done.
+    expect(activity.runningSessionIds.toSorted()).toEqual(['asking', 'card-asking']);
+  });
+
+  it('marks a session working once this process resumes its approval, while storage still reads it parked', async () => {
+    // A resumed run is held here before its stored status leaves `suspended`.
+    await createSession('resumed');
+    await storeSessionRun(seed.storage.getMastraStorage(), {
+      sessionId: 'resumed',
+      resourceId: 'u1',
+      status: 'suspended',
+      claimed: false,
+    });
+
+    const body = await readRows(buildApp('u1', { running: [{ threadId: 'resumed', resourceId: 'u1' }] }));
+
+    expect(rowOf(body, 'resumed')?.status).toBe('working');
+  });
+
+  it("marks sessions from this process's runs when storage can't be read", async () => {
+    await createSession('here');
+    const unreachable = storedSessionRuns({
+      getStore: async () => {
+        throw new Error('connection refused');
+      },
+    });
+
+    const body = await readRows(
+      buildApp('u1', { running: [{ threadId: 'here', resourceId: 'u1' }], storedRuns: unreachable }),
+    );
+
+    expect(rowOf(body, 'here')?.status).toBe('working');
   });
 
   it("lists a followed card's sessions under the follower only when the reader reveals them", async () => {

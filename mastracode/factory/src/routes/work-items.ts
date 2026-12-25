@@ -34,6 +34,7 @@ import type {
 } from '../rules/start-coordinator.js';
 import { FactoryStartTransitionError, WorkItemRepositoryError } from '../rules/start-coordinator.js';
 import type { LiveSessions } from '../session/live-sessions.js';
+import type { StoredSessionRunReader } from '../session/stored-session-runs.js';
 import type { RunRepositoryResolution } from '../session/work-item-repository.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -88,6 +89,8 @@ export interface WorkItemRoutesDeps extends RouteDependencies {
   runSlots?: () => { inUse: number; cap: number; interactive: { inUse: number; cap: number } } | undefined;
   projectSessions?: ProjectSessionsReader;
   activeRuns?: () => readonly { threadId: string; resourceId?: string }[];
+  /** The runs storage holds on sessions' own threads, read alongside this process's runs. */
+  storedRuns?: StoredSessionRunReader;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -218,6 +221,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
             sessionCards: async scope => allSessionCards(await workItems.listShared(scope)),
             projectSessions,
             activeRuns,
+            ...(this.deps.storedRuns ? { storedRuns: this.deps.storedRuns } : {}),
             authEnabled: () => this.deps.auth.enabled(),
           })
         : []),
