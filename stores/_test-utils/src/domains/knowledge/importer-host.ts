@@ -3798,6 +3798,61 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           ...(from && { rewriteFrom: [{ revision: from, type: 'issue' }] }),
         }),
       );
+    const markedTicket = (parent?: string) =>
+      upsert({
+        sourceId: 'a',
+        parent,
+        schema: 'ticket',
+        type: 'issue',
+        properties: { count: 2 },
+        rewriteFrom: [{ revision: 'r1', type: 'issue' }],
+      });
+    it.each(['r1', 'r3'])('moves a source page from %s even when every item names predecessors', async revision => {
+      const folders = [upsert({ sourceId: 'x' }), upsert({ sourceId: 'y' })];
+      const old = deploy(revision);
+      await old.run([...folders, markedTicket('x')]);
+      const { page } = await old.sequencePage('feed/x/a');
+      const next = deploy('r3');
+      expect(await next.run([...folders, markedTicket('y')])).toMatchObject({ counts: { refused: 0 } });
+      expect((await next.sequencePage('feed/y/a')).page).toMatchObject({
+        id: page!.id,
+        schemaBinding: { revision: 'r3' },
+      });
+    });
+    it('accepts a marked child before its parent and updates it when the parent arrives', async () => {
+      const next = deploy('r3');
+      const child = markedTicket('x');
+      await next.run([child]);
+      expect(await next.run([upsert({ sourceId: 'x' }), markedTicket('x')])).toMatchObject({ counts: { refused: 0 } });
+      expect((await next.sequencePage('feed/x/a')).page).toMatchObject({ properties: { count: 2 } });
+    });
+    it('rewrites a page where a person moved it', async () => {
+      const old = deploy('r1');
+      await old.run([markedTicket()]);
+      await old.knowledge.upsertPage({ scope: 'docs:acme', path: 'mine', name: 'Mine' });
+      await old.knowledge.movePage({ scope: 'docs:acme', path: 'feed/a', parent: 'mine' });
+      const next = deploy('r3');
+      expect(await next.run([markedTicket()])).toMatchObject({ counts: { refused: 0 } });
+      expect((await next.sequencePage('mine/a')).page?.schemaBinding?.revision).toBe('r3');
+    });
+    it('does not switch a page when a new source first takes it over', async () => {
+      const old = deploy('r1');
+      await old.run([upsert({ sourceId: 'x' })]);
+      await old.knowledge.upsertPage({
+        scope: 'docs:acme',
+        path: 'feed/a',
+        name: 'a',
+        schema: 'feed/ticket',
+        type: 'issue',
+        properties: { count: 9 },
+      });
+      const next = deploy('r3');
+      expect(await next.run([markedTicket()])).toMatchObject({ counts: { refused: 0 } });
+      expect((await next.sequencePage('feed/a')).page).toMatchObject({
+        properties: { count: 2 },
+        schemaBinding: { revision: 'r1' },
+      });
+    });
     it('rewrites 200 bound pages without falling back or letting an older deployment move them back', async () => {
       const old = deploy('r1');
       expect(await old.run(tickets(200))).toMatchObject({ counts: { created: 200 } });

@@ -180,6 +180,22 @@ export function createKnowledgeSchemaDefinitionTests(
       expect(result?.schemaBinding?.typeId).toBeNull();
     });
 
+    it('keeps flexible extras but rejects them under a strict target', async () => {
+      const store = await setup();
+      const { page } = await open(store, { ...first, revision: 'r1' }).upsertPage({ ...at('one'), ...facts });
+      const input = { ...at('one'), ...facts, properties: { price: 2, extra: 'ok' }, expected: page, rewrite: true };
+      await expect(open(store, { ...first, revision: 'r2', strict: true }).upsertPage(input)).rejects.toThrow(/extra/);
+      expect((await open(store, { ...first, revision: 'r3' }).upsertPage(input)).page.properties).toEqual(
+        input.properties,
+      );
+    });
+    it('does not increment the version when a stored binding omits its absent revision', async () => {
+      const app = open(await setup(), first);
+      const { page } = await app.upsertPage({ ...at('one'), ...facts });
+      const saved = await app.upsertPage({ ...at('one'), ...facts, expected: page, rewrite: true });
+      expect(saved.status).toBe('unchanged');
+      expect(saved.page.version).toBe(page.version);
+    });
     it('requires explicit clearing of a populated target optional property', async () => {
       const store = await setup();
       const { page } = await open(store, { ...second, revision: 'r1' }).upsertPage({
