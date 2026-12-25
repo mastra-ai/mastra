@@ -51,11 +51,11 @@ catalog:
   sonner: 2.0.7
   # Each @chat-adapter/* release depends on the exact `chat` release with the same
   # version. Keep all of them on one range so apps install a single copy of `chat`.
-  chat: ^4.44.0
-  '@chat-adapter/discord': ^4.44.0
-  '@chat-adapter/slack': ^4.44.0
-  '@chat-adapter/teams': ^4.44.0
-  '@chat-adapter/telegram': ^4.44.0
+  chat: ^4.49.0
+  '@chat-adapter/discord': ^4.49.0
+  '@chat-adapter/slack': ^4.49.0
+  '@chat-adapter/teams': ^4.49.0
+  '@chat-adapter/telegram': ^4.49.0
 
 catalogs:
   ts6:
