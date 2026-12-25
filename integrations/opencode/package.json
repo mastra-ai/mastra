@@ -92,7 +92,7 @@
     "@internal/types-builder": "workspace:*",
     "@opencode/sdk": "2.5.1",
     "@opencode/theme": "2.5.1",
-    "@opentui/core": "0.9.13",
+    "@opentui/core": "0.9.19",
     "@opentui/solid": "0.9.13",
     "@types/node": "22.20.8",
     "jsdom": "30.1.3",
