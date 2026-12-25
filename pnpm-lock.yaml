@@ -1638,8 +1638,8 @@ importers:
         specifier: workspace:^
         version: link:../../packages/deployer
       '@rollup/plugin-virtual':
-        specifier: 3.0.2
-        version: 3.0.2(rollup@4.71.0)
+        specifier: 3.1.0
+        version: 3.1.0(rollup@4.71.0)
       cloudflare:
         specifier: ^5.2.0
         version: 5.2.0(encoding@0.1.14)
@@ -5160,8 +5160,8 @@ importers:
         specifier: 16.0.3
         version: 16.0.3(rollup@4.71.0)
       '@rollup/plugin-virtual':
-        specifier: 3.0.2
-        version: 3.0.2(rollup@4.71.0)
+        specifier: 3.1.0
+        version: 3.1.0(rollup@4.71.0)
       '@sindresorhus/slugify':
         specifier: ^2.2.1
         version: 2.2.1
@@ -20094,11 +20094,11 @@ packages:
       rollup:
         optional: true
 
-  '@rollup/plugin-virtual@3.0.2':
-    resolution: {integrity: sha512-10monEYsBp3scM4/ND4LNH5Rxvh3e/cVeL3jWTgZ2SrQ+BmUoQcopVQvnaMcOnykb1VkxUFuDAN+0FnpTFRy2A==}
+  '@rollup/plugin-virtual@3.1.0':
+    resolution: {integrity: sha512-nMRXoOgdB2eCjgcDONj8wks8E6/4fPqTeNCvF6E+eyB1uW/WM6EFTGHJlCEr4TYDucSgxMfl28ckYl+u4VmD6g==}
     engines: {node: '>=14.0.0'}
     peerDependencies:
-      rollup: ^1.20.0||^2.0.0||^3.0.0||^4.0.0
+      rollup: ^1.20.0||^2.0.0||^3.0.0||^4.0.0||^5.0.0
     peerDependenciesMeta:
       rollup:
         optional: true
@@ -44592,7 +44592,7 @@ snapshots:
     optionalDependencies:
       rollup: 4.71.0
 
-  '@rollup/plugin-virtual@3.0.2(rollup@4.71.0)':
+  '@rollup/plugin-virtual@3.1.0(rollup@4.71.0)':
     optionalDependencies:
       rollup: 4.71.0
 
