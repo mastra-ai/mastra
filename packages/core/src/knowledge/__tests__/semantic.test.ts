@@ -54,6 +54,29 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('retries the first chunk after briefly losing ownership of a targeted page', async () => {
+    const scopes = knowledgeMemoryScopes();
+    const model = conceptEmbedder(embedder);
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    await index.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
+    const send = vi.spyOn(model, 'doEmbed');
+    const { page } = await host.upsertPage({
+      scope: 'org:acme',
+      path: 'long',
+      name: 'Long',
+      body: 'STARTMARKER ' + 'refund '.repeat(12000),
+    });
+    let checks = 0;
+    const refresh = () =>
+      index.reconcileSearchPages({ pageIds: [page.id], isCurrent: async ids => (++checks === 2 ? [] : ids) });
+    expect((await refresh()).indexed).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect((await refresh()).indexed).toEqual([page.id]);
+    expect(send.mock.calls[0]![0].values[0]).toContain('STARTMARKER');
+    expect(send.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('excludes scope pages from targeted refresh', async () => {
     const { page } = await knowledge.upsertPage({ scope: 'org:acme', path: 'seed', name: 'Seed', body: 'seed' });
     const before = embedder.calls;
