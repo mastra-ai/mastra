@@ -395,7 +395,7 @@ export interface ValkeyStreamsPubSubConfig {
   logger?: { debug?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void };
   /**
    * How long `publish` keeps retrying a write that failed with a transient
-   * connection error or `-LOADING` before giving up. Defaults to 120000. `0`
+   * connection error, `-LOADING` or a failover reply before giving up. Defaults to 120000. `0`
    * makes one attempt and never retries. A request that timed out is not
    * retried; see `valkeyOptions`.
    */
