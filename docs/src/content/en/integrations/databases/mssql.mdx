@@ -148,6 +148,34 @@ The storage implementation handles schema creation and updates automatically. It
 - `mastra_ai_spans`: Stores observability spans (tracing data)
 - `mastra_scorers`: Stores scoring and evaluation data
 - `mastra_resources`: Stores resource working memory data
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Store workflow runs that use `storageVersion: 2`
+
+`init()` also adds one nullable column, `signalRunId`, to `mastra_threads`. Existing rows are unchanged. If you set `disableInit: true`, run `init()` once against the database before you deploy this version.
+
+### Threads and owners
+
+`saveThread()` keeps the resource that owns a stored thread, and throws when you pass another `resourceId`. To move a thread and its messages to another resource, call `updateThreadResourceId()`:
+
+```typescript
+const memoryStore = await storage.getStore('memory')
+await memoryStore?.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
+```
+
+### Pending signals
+
+The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages`, so a run receives signals sent through any process that shares the database. Until the run saves a signal, its row has no resource ID and a reserved thread ID that starts with `mastra-queue:`. Message reads by thread or resource don't return it. You can't save a thread under an ID with that prefix.
+
+Upgrade every process that shares the database before you send signals. An older process doesn't delete a thread's queued signals with the thread.
+
+If you set `skipDefaultIndexes: true`, create an index on `thread_id` of `mastra_messages` yourself. Without it, every signal operation scans the table.
+
+### Workflow runs
+
+Set [`storageVersion: 2`](/reference/workflows/workflow) on a workflow to save only what changed at each step instead of the whole snapshot. These runs have the following limits:
+
+- Workflow names and run IDs can have up to 255 characters, and step IDs up to 512.
+- Reading a run waits for a write to the same run to finish, and the other way around.
+- On workflows without `storageVersion: 2`, `foreach` items that finish at the same time on the evented engine can overwrite each other's results. Use `storageVersion: 2` for them.
 
 ### Initialization
 
