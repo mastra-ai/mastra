@@ -124,6 +124,45 @@ The owner checks the private directory, takes an exclusive lock, and checks the 
 
 If a check fails, keep traffic on the original database. After accepting structured writes, reconcile new records before restoring a backup. An older writer can discard fields it doesn't recognize.
 
+## Coordinate concurrent writes
+
+Use a trusted server when several workers can claim the same page revision. With a local LibSQL store, initialize Knowledge before accepting requests. Keep the database private to the server. Authenticate each caller and load its current grant in the transaction. The host supplies `canEdit` in this example:
+
+```typescript
+import { coordinateKnowledge } from '@mastra/core/knowledge'
+
+const store = await knowledge.getStorage()
+const receipt = await coordinateKnowledge(
+  store,
+  {
+    key: requestId,
+    caller: userId,
+    operation: 'edit',
+    target: page.id,
+    version: page.version,
+    args: { body: 'Ready for review' },
+    claim: `edit:${page.id}:${page.version}`,
+  },
+  {
+    policyRevision: 'editor-1',
+    authorize: (tx, command) => canEdit(tx, command.caller, command.target),
+    apply: async (tx, command) => {
+      const updated = await tx.updatePage({
+        id: command.target,
+        expectedVersion: command.version,
+        body: String(command.args.body),
+        provenance: { author: command.caller },
+      })
+      return { version: updated.version }
+    },
+  },
+)
+```
+
+Keep the original request ID and command across retries. The transaction commits the change, claim, receipt and event together. If the reply is lost, the server checks access again before returning the saved receipt. Keep external calls outside the transaction.
+
+For a provider call, [queue an intent](/reference/knowledge/knowledge-class#atomic-coordination) first. Only the worker that receives a fresh send permit may contact the provider. If that worker stops before recording the outcome, look up the attempt by receipt ID. Hold the attempt for review if the provider can't confirm the outcome.
+
 ## Next steps
 
 - [Scopes and access](/docs/knowledge/scopes-and-access): declare scopes, set a run's scopes, and test what it can access.
