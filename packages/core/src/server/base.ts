@@ -31,6 +31,12 @@ export abstract class MastraServerBase<TApp = unknown> extends MastraBase {
    */
   declare readonly reservesAgentScopes?: boolean;
 
+  /**
+   * True for servers that keep clients from setting the `mastra__knowledgeScopes` thread metadata key. While a
+   * registered server does not set it, agents ignore Knowledge scopes stored on threads.
+   */
+  declare readonly reservesThreadKnowledgeScopes?: boolean;
+
   constructor({ app, name }: { app: TApp; name?: string }) {
     super({ component: RegisteredLogger.SERVER, name: name ?? 'Server' });
     this.#app = app;
