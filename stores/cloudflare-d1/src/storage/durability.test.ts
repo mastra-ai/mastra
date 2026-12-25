@@ -78,6 +78,27 @@ describe('step guards across two stores', () => {
   createWorkflowStepGuardTests({ storage: store, peerStorage: peer });
 });
 
+describe('Workers that start at the same time', () => {
+  it.each(['an empty database', 'a database of an earlier version'])('all initialize %s', async database => {
+    const prefix = `init_${randomUUID().slice(0, 8)}_`;
+    if (database !== 'an empty database') {
+      await binding
+        .prepare(
+          `CREATE TABLE ${prefix}mastra_threads (id TEXT NOT NULL PRIMARY KEY, resourceId TEXT NOT NULL, title TEXT NOT NULL,
+            metadata TEXT, createdAt TIMESTAMP NOT NULL, updatedAt TIMESTAMP NOT NULL)`,
+        )
+        .run();
+    }
+    const workers = Array.from({ length: 6 }, (_, i) => new D1Store({ id: `${i}`, binding, tablePrefix: prefix }));
+    await Promise.all(workers.map(worker => worker.init()));
+
+    const memory = (await workers[0]!.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    await memory.setSignalRun({ threadId: thread.id, runId: 'run' });
+    expect(await memory.getSignalRun({ threadId: thread.id })).toBe('run');
+  });
+});
+
 describe('writes from two Workers', () => {
   it('keeps every metadata key and working memory entry', async () => {
     const memory = (await store.getStore('memory'))!;

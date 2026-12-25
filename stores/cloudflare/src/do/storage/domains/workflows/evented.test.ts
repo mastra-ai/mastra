@@ -6,7 +6,7 @@ import { describeNestedStateRedeliveryCases } from '../../../../../../../package
 import { describeOccurrenceReplayCases } from '../../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
 import { describeResumeOccurrenceCases } from '../../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
 import { describeStepClaimCases } from '../../../../../../../packages/core/src/workflows/evented/test-utils/step-claim-cases';
-import { startDurableObject } from '../../workerd';
+import { startDurableObject } from '../../__tests__/workerd';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

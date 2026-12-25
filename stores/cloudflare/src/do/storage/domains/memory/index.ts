@@ -1308,10 +1308,15 @@ export class MemoryStorageDO extends MemoryStorage {
         countQuery += ` AND ${countMetadataConditions.join(' AND ')}`;
       }
 
-      const countResult = (await this.#db.executeQuery({
-        sql: countQuery,
-        params: countParams as (string | number | boolean | null | undefined)[],
-      })) as {
+      // With perPage 0 the caller only wants the included messages, and the total stays 0.
+      const countResult = (
+        perPage === 0
+          ? []
+          : await this.#db.executeQuery({
+              sql: countQuery,
+              params: countParams as (string | number | boolean | null | undefined)[],
+            })
+      ) as {
         count: number;
       }[];
       const total = Number(countResult[0]?.count ?? 0);
@@ -1415,13 +1420,7 @@ export class MemoryStorageDO extends MemoryStorage {
       );
       this.logger?.error?.(mastraError.toString());
       this.logger?.trackException?.(mastraError);
-      return {
-        messages: [],
-        total: 0,
-        page,
-        perPage: perPageForResponse,
-        hasMore: false,
-      };
+      throw mastraError;
     }
   }
 

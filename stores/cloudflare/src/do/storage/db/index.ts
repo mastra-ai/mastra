@@ -345,8 +345,13 @@ export class DODB extends MastraBase {
           // Nullable columns start out NULL; a type default would give existing rows a value they never had.
           const defaultValue = column.nullable ? 'DEFAULT NULL' : this.getDefaultValue(column.type);
           const sql = `ALTER TABLE ${fullTableName} ADD COLUMN ${columnName} ${sqlType} ${defaultValue}`;
-          await this.executeQuery({ sql });
-          this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          try {
+            await this.executeQuery({ sql });
+            this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          } catch (error) {
+            // Another store in this object can add the column between the check above and this statement.
+            if (!/duplicate column name/i.test(String(error))) throw error;
+          }
         }
       }
     } catch (error) {

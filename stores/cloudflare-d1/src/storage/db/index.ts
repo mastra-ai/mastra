@@ -308,7 +308,8 @@ export class D1DB extends MastraBase {
         if (attempt === MAX_TRANSACTION_ATTEMPTS) {
           throw new Error(`Gave up after ${attempt} attempts that conflicted with concurrent writes`, { cause: error });
         }
-        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(5 * attempt, 100)));
+        // One writer wins each round, so the wait has to grow until the others are spread out.
+        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(5 * 2 ** attempt, 10_000)));
         continue;
       }
       return result(rows);
@@ -520,8 +521,13 @@ export class D1DB extends MastraBase {
           // Nullable columns start out NULL; a type default would give existing rows a value they never had.
           const defaultValue = column.nullable ? 'DEFAULT NULL' : this.getDefaultValue(column.type);
           const sql = `ALTER TABLE ${fullTableName} ADD COLUMN ${columnName} ${sqlType} ${defaultValue}`;
-          await this.executeQuery({ sql });
-          this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          try {
+            await this.executeQuery({ sql });
+            this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          } catch (error) {
+            // Another Worker can add the column between the check above and this statement.
+            if (!/duplicate column name/i.test(String(error))) throw error;
+          }
         }
       }
     } catch (error) {

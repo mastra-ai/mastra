@@ -21,8 +21,9 @@ export const DB_NOW_MS = `CAST(ROUND((julianday('now') - 2440587.5) * 86400000) 
 /**
  * The condition a fenced statement writes under: the check's fence is the
  * run's current claim. A Durable Object serves other requests whenever it
- * awaits I/O, so a fenced write can't check the claim first and write later; each of its statements carries this condition instead, and
- * SQLite evaluates it atomically with the write.
+ * awaits I/O, so a fenced write can't check the claim first and write later.
+ * Each of its statements carries this condition instead, and SQLite evaluates
+ * it atomically with the write.
  */
 export function runFenceGuard(check: RunFenceCheck | undefined): SqlCondition | undefined {
   if (!check) return undefined;

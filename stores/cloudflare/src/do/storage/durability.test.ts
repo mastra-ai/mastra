@@ -7,7 +7,7 @@ import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { CloudflareDOStorage } from '../index';
-import { startDurableObject } from './workerd';
+import { startDurableObject } from './__tests__/workerd';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -77,16 +77,29 @@ describe('in a Durable Object', async () => {
   });
 });
 
+function sqliteStorage() {
+  const db = new DatabaseSync(':memory:');
+  return {
+    exec: (query: string, ...bindings: SQLInputValue[]) => {
+      const rows = db.prepare(query).all(...bindings);
+      return { toArray: () => rows };
+    },
+  } as never;
+}
+
 describe('with only ctx.storage.sql', () => {
+  it('initializes two stores that start together in one object', async () => {
+    const sql = sqliteStorage();
+    const stores = [new CloudflareDOStorage({ sql }), new CloudflareDOStorage({ sql })];
+    await Promise.all(stores.map(store => store.init()));
+
+    const memory = (await stores[1]!.getStore('memory'))!;
+    const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });
+    expect(await memory.getThreadById({ threadId: thread.id })).toMatchObject({ id: thread.id });
+  });
+
   it('leaves the durable features off and keeps saving threads', async () => {
-    const db = new DatabaseSync(':memory:');
-    const sql = {
-      exec: (query: string, ...bindings: SQLInputValue[]) => {
-        const rows = db.prepare(query).all(...bindings);
-        return { toArray: () => rows };
-      },
-    };
-    const store = new CloudflareDOStorage({ sql: sql as never });
+    const store = new CloudflareDOStorage({ sql: sqliteStorage() });
     await store.init();
     const memory = (await store.getStore('memory'))!;
     const workflows = (await store.getStore('workflows'))!;
