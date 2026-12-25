@@ -2132,7 +2132,7 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
 
       const result = await persistGeneratedMessages(
         memory,
-        { messages: processedMessages as any, memoryConfig: {} },
+        { messages: processedMessages as any, memoryConfig: {}, generatedTimestampSource: 'server' },
         generatedMessageIds,
       );
       return result;

@@ -868,7 +868,12 @@ export class ObservationalMemory {
     this.messageHistory = new MessageHistory({
       storage: this.storage,
       persistMessages: config.memory
-        ? (input, generatedMessageIds) => persistMessagesWithThreadCreation(config.memory!, input, generatedMessageIds)
+        ? (input, generatedMessageIds) =>
+            persistMessagesWithThreadCreation(
+              config.memory!,
+              { ...input, generatedTimestampSource: 'message-list' },
+              generatedMessageIds,
+            )
         : undefined,
       persistMessagesCreatesThread: config.memory?.supportsThreadBranching ?? false,
     });

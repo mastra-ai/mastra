@@ -23,6 +23,7 @@ describe('persistGeneratedMessages', () => {
       memory,
       {
         messages: [message('one')],
+        generatedTimestampSource: 'message-list',
         thread: {
           id: 'thread',
           resourceId: 'resource',
