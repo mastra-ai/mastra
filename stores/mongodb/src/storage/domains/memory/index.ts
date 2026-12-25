@@ -194,8 +194,31 @@ function omNoLiveHead(id: string): MastraError {
   });
 }
 
+/** A thread document as callers see it, without the fields only this store uses. */
+function toThread(doc: any): StorageThreadType {
+  return {
+    id: doc.id,
+    resourceId: doc.resourceId,
+    title: doc.title,
+    metadata: typeof doc.metadata === 'string' ? safelyParseJSON(doc.metadata) : doc.metadata,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+function toResource(doc: any): StorageResourceType {
+  return {
+    id: doc.id,
+    workingMemory: doc.workingMemory || '',
+    metadata: typeof doc.metadata === 'string' ? safelyParseJSON(doc.metadata) : doc.metadata,
+    createdAt: formatDateForMongoDB(doc.createdAt),
+    updatedAt: formatDateForMongoDB(doc.updatedAt),
+  };
+}
+
 export class MemoryStorageMongoDB extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
+  override readonly supportsAtomicWorkingMemoryMerge = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
 
@@ -1149,13 +1172,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         return null;
       }
 
-      return {
-        id: result.id,
-        workingMemory: result.workingMemory || '',
-        metadata: typeof result.metadata === 'string' ? safelyParseJSON(result.metadata) : result.metadata,
-        createdAt: formatDateForMongoDB(result.createdAt),
-        updatedAt: formatDateForMongoDB(result.updatedAt),
-      };
+      return toResource(result);
     } catch (error) {
       throw new MastraError(
         {
@@ -1188,6 +1205,64 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { resourceId: resource.id },
+        },
+        error,
+      );
+    }
+  }
+
+  /** Compare-and-swap, as in {@link updateThreadMetadata}, so `merge` can run more than once. */
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    const check = this.#runFenceCheck(undefined, 'mergeResourceWorkingMemory');
+    const callbackError: { error?: unknown } = {};
+    try {
+      const collection = await this.getCollection(TABLE_RESOURCES);
+      for (let attempt = 0; attempt < MAX_METADATA_CAS_ATTEMPTS; attempt++) {
+        const mergeOnce = async (session?: ClientSession): Promise<StorageResourceType | undefined> => {
+          const row = await collection.findOne<any>({ id: resourceId }, { readPreference: 'primary', session });
+          let workingMemory: string;
+          try {
+            workingMemory = merge(row?.workingMemory || undefined);
+          } catch (error) {
+            callbackError.error = error;
+            throw error;
+          }
+          const updatedAt = new Date();
+          if (!row) {
+            const created = { id: resourceId, workingMemory, metadata: {}, createdAt: updatedAt, updatedAt };
+            await collection.insertOne({ ...created }, { session });
+            return created;
+          }
+          const { matchedCount } = await collection.updateOne(
+            { _id: row._id, workingMemory: row.workingMemory ?? null },
+            { $set: { workingMemory, updatedAt } },
+            { session },
+          );
+          return matchedCount ? { ...toResource(row), workingMemory, updatedAt } : undefined;
+        };
+        const merged = await withRunFence(this.#connector, check, mergeOnce).catch(error => {
+          // Another first merge created the resource.
+          if (isDuplicateKeyError(error)) return undefined;
+          throw error;
+        });
+        if (merged) return merged;
+        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(2 ** attempt, 50)));
+      }
+      throw new Error(`Working memory of ${resourceId} kept changing after ${MAX_METADATA_CAS_ATTEMPTS} attempts`);
+    } catch (error) {
+      if (('error' in callbackError && error === callbackError.error) || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'MERGE_RESOURCE_WORKING_MEMORY', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { resourceId },
         },
         error,
       );
@@ -1275,10 +1350,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         return null;
       }
 
-      return {
-        ...result,
-        metadata: typeof result.metadata === 'string' ? safelyParseJSON(result.metadata) : result.metadata,
-      };
+      return toThread(result);
     } catch (error) {
       throw new MastraError(
         {
@@ -1413,27 +1485,98 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
     try {
       const collection = await this.getCollection(TABLE_THREADS);
-      await withRunFence(this.#connector, this.#runFenceCheck(fence, 'saveThread'), session =>
-        collection.updateOne(
+      const { createdAt, ...fields } = thread;
+      // A re-save keeps the stored owner and createdAt. A thread of another resource stays as it is,
+      // and we refuse the save instead of splitting ownership between the thread and its messages.
+      // A filter on the owner would insert a second thread when the unique index is missing.
+      const saved = await withRunFence(this.#connector, this.#runFenceCheck(fence, 'saveThread'), session =>
+        collection.findOneAndUpdate(
           { id: thread.id },
-          {
-            $set: {
-              ...thread,
-              metadata: thread.metadata,
+          [
+            {
+              $replaceWith: {
+                $cond: [
+                  {
+                    $eq: [
+                      { $ifNull: ['$resourceId', { $literal: thread.resourceId }] },
+                      { $literal: thread.resourceId },
+                    ],
+                  },
+                  {
+                    $mergeObjects: [
+                      '$$ROOT',
+                      { $literal: fields },
+                      { createdAt: { $ifNull: ['$createdAt', { $literal: createdAt }] } },
+                    ],
+                  },
+                  '$$ROOT',
+                ],
+              },
             },
-          },
-          { upsert: true, session },
+          ],
+          { upsert: true, returnDocument: 'after', session },
         ),
       );
-      return thread;
+      if (saved!.resourceId !== thread.resourceId) {
+        throw new MastraError({
+          id: createStorageErrorId('MONGODB', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+      return toThread(saved);
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MONGODB', 'SAVE_THREAD', 'FAILED'),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { threadId: thread.id },
+        },
+        error,
+      );
+    }
+  }
+
+  /**
+   * Moves the thread and its messages in one transaction where the deployment has them. A standalone
+   * server moves the thread first, and calling this again finishes a move that was cut short.
+   */
+  override async updateThreadResourceId({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId: string;
+  }): Promise<StorageThreadType> {
+    try {
+      const threads = await this.getCollection(TABLE_THREADS);
+      const messages = await this.getCollection(TABLE_MESSAGES);
+      return await this.#connector.withTransaction(async session => {
+        const owner = { $literal: resourceId };
+        const updatedAt = { $cond: [{ $eq: ['$resourceId', owner] }, '$updatedAt', new Date()] };
+        const thread = await threads.findOneAndUpdate({ id: threadId }, [{ $set: { resourceId: owner, updatedAt } }], {
+          returnDocument: 'after',
+          session,
+        });
+        if (!thread) throw new Error(`Thread "${threadId}" not found`);
+        await messages.updateMany(
+          { thread_id: threadId, resourceId: { $ne: resourceId } },
+          { $set: { resourceId } },
+          { session },
+        );
+        return toThread(thread);
+      });
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MONGODB', 'UPDATE_THREAD_RESOURCE_ID', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId, resourceId },
         },
         error,
       );
@@ -1488,10 +1631,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         );
       }
       if (!updated) throw notFound();
-      return {
-        ...updated,
-        metadata: typeof updated.metadata === 'string' ? safelyParseJSON(updated.metadata) : updated.metadata,
-      };
+      return toThread(updated);
     }
 
     // Merge on the server in one update, so concurrent metadata merges from
@@ -1513,7 +1653,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           { returnDocument: 'after', session },
         ),
       );
-      if (merged) return merged as unknown as StorageThreadType;
+      if (merged) return toThread(merged);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -1597,7 +1737,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         const row = await collection.findOne<any>({ id }, { readPreference: 'primary' });
         if (!row || (resourceId !== undefined && row.resourceId !== resourceId)) return null;
         const thread: StorageThreadType = {
-          ...row,
+          ...toThread(row),
           // Copied so an `update` that edits metadata in place can't change the filter below.
           // Goes through BSON because structuredClone turns values like ObjectId into plain objects.
           metadata:
