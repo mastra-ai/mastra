@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto';
+import type { JSONSchema7 } from 'json-schema';
+import { standardSchemaToJSONSchema, toStandardSchema } from '../schema';
+import type { PublicSchema } from '../schema';
+import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
+import { isJsonValue } from '../storage/domains/knowledge/json';
+import type { KnowledgePage, KnowledgeActionBinding } from '../storage/domains/knowledge/pages';
+import { knowledgeRoleAtLeast } from './declarations';
+import type { KnowledgeRole } from './declarations';
+import type { KnowledgeActionContext } from './dispatch';
+import type { KnowledgeImporterBase } from './importers/define';
+import { pageRecord } from './page-record';
+import type { KnowledgeRun } from './run';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
+
+export interface KnowledgeAction {
+  description: string;
+  revision: string;
+  inputSchema: PublicSchema;
+  outputSchema: PublicSchema;
+  timeoutMs: number;
+  execute(context: KnowledgeActionContext): Promise<unknown>;
+}
+
+export interface BindKnowledgeAction {
+  pageId: string;
+  expectedVersion: number;
+  instanceId: string;
+  definition: string;
+  revision: string;
+  action?: string;
+  replaceBindingId?: string;
+  minimumRole: KnowledgeRole;
+  config?: Record<string, unknown>;
+}
+
+const localName = /^[a-z][a-z0-9_-]{0,63}$/;
+
+function describe(action: KnowledgeAction): {
+  description: string;
+  inputSchema: JSONSchema7;
+  outputSchema: JSONSchema7;
+} {
+  if (
+    !action.description.trim() ||
+    !action.revision.trim() ||
+    !Number.isSafeInteger(action.timeoutMs) ||
+    action.timeoutMs < 1 ||
+    action.timeoutMs > 2147483647
+  )
+    throw new TypeError('Invalid action declaration.');
+  const inputSchema = standardSchemaToJSONSchema(toStandardSchema(action.inputSchema), {
+    io: 'input',
+    target: 'draft-07',
+  });
+  if (inputSchema.type !== 'object') throw new TypeError('Action input schema must declare an object.');
+  return {
+    description: action.description,
+    inputSchema,
+    outputSchema: standardSchemaToJSONSchema(toStandardSchema(action.outputSchema), {
+      io: 'output',
+      target: 'draft-07',
+    }),
+  };
+}
+
+export class KnowledgeActions {
+  readonly #instances = new Map<string, KnowledgeImporterBase>();
+  constructor(importers: readonly KnowledgeImporterBase[] = []) {
+    for (const instance of importers) {
+      for (const [name, action] of Object.entries(instance.actions ?? {})) {
+        if (!localName.test(name)) throw new TypeError('Invalid local action name.');
+        describe(action);
+      }
+      this.#instances.set(instance.binding.id, instance);
+    }
+  }
+
+  get enabled() {
+    return [...this.#instances.values()].some(instance => Object.keys(instance.actions ?? {}).length > 0);
+  }
+
+  resolve(binding: Pick<KnowledgeActionBinding, 'instanceId' | 'definition' | 'revision'>) {
+    const instance = this.#instances.get(binding.instanceId);
+    const [namespace, name, extra] = binding.definition.split('/');
+    if (
+      !instance ||
+      namespace !== instance.binding.importer ||
+      extra !== undefined ||
+      !name ||
+      !instance.actions ||
+      !Object.hasOwn(instance.actions, name)
+    )
+      return;
+    const action = instance.actions[name];
+    if (action?.revision === binding.revision) return action;
+  }
+
+  async bind(storage: KnowledgeStorage, schemas: KnowledgeSchemaRuntime, input: BindKnowledgeAction) {
+    const { pageId, expectedVersion, instanceId, definition, revision, minimumRole } = input;
+    if (!this.resolve(input)) throw new Error('Action implementation unavailable.');
+    if (input.action !== undefined && !localName.test(input.action)) throw new TypeError('Invalid action name.');
+    if (!['viewer', 'contributor', 'editor', 'owner'].includes(minimumRole))
+      throw new TypeError('Invalid minimum role.');
+    const config = input.config ?? {};
+    if (isJsonValue(config, 32) !== true || Array.isArray(config) || typeof config !== 'object')
+      throw new TypeError('Invalid action configuration.');
+    const page = await storage.getPage({ id: pageId, read: 'all' });
+    if (!page || page.deletedAt || page.isScope || page.version !== expectedVersion)
+      throw new Error('Expected a current ordinary page.');
+    const action = input.action ?? null;
+    const bindings = page.actionBindings ?? [];
+    const previous = bindings.find(b => b.action === action);
+    if (input.replaceBindingId === undefined) {
+      if (previous) throw new Error('Action already bound.');
+    } else if (!previous || previous.id !== input.replaceBindingId) {
+      throw new Error('Expected the current action binding.');
+    }
+    const binding = {
+      id: randomUUID(),
+      pageId,
+      instanceId,
+      definition,
+      revision,
+      action,
+      minimumRole,
+      config: structuredClone(config),
+    };
+    const facts = await pageRecord(storage, schemas, {}, { current: page, host: true });
+    return storage.updatePage({
+      id: pageId,
+      expectedVersion,
+      record: {
+        ...facts,
+        actionBindings: previous ? bindings.map(b => (b === previous ? binding : b)) : [...bindings, binding],
+      },
+      provenance: { author: 'host' },
+    });
+  }
+
+  async discovery(run: KnowledgeRun, page: KnowledgePage) {
+    if (!page.actionBindings?.length) return {};
+    const role = await run.runtime.pageRoleOn(run.principals, await run.scopeOf(page), page);
+    const actions = page.actionBindings.flatMap(binding => {
+      if (binding.pageId !== page.id || !knowledgeRoleAtLeast(role, binding.minimumRole)) return [];
+      const action = this.resolve(binding);
+      if (!action) return [];
+      return [
+        {
+          ref: page.id,
+          bindingId: binding.id,
+          action: binding.action,
+          definition: binding.definition,
+          revision: binding.revision,
+          ...describe(action),
+        },
+      ];
+    });
+    return actions.length ? { actions } : {};
+  }
+}
