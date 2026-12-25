@@ -103,15 +103,27 @@ export function createKnowledgeHostedImporterHostTests(
 
   describe('service importer host: lease (S1)', () => {
     it('admits heartbeats, flushes and finish while the lease is renewed', async () => {
-      const { host, runRow } = setup();
+      const { host, knowledge, advanceClock } = setup();
       const run = await start(host);
       await flush(host, run, 1, 'one');
-      for (let i = 0; i < 3; i++) {
+      // Heartbeats write real database time. Age the start by half a lease instead
+      // of faking the write, then cross the original expiry but not the renewed one.
+      const importers = (await knowledge.getStorage()).importers!;
+      const proto: typeof importers = Object.getPrototypeOf(importers);
+      const lockRun = proto.lockRun;
+      const aged = vi.spyOn(proto, 'lockRun').mockImplementation(async function (this: typeof importers, id) {
+        const row = await lockRun.call(this, id);
+        return row && { ...row, startedAt: new Date(row.startedAt.getTime() - LEASE_MS / 2) };
+      });
+      try {
         expect(await host.heartbeat(run.runId, run.generation)).toEqual({ cancel: false });
+        await advanceClock((3 * LEASE_MS) / 4, async () => {
+          await flush(host, run, 2, 'two');
+          await expect(host.finishRun(finishOf(run, 2))).resolves.toMatchObject({ outcome: 'succeeded' });
+        });
+      } finally {
+        aged.mockRestore();
       }
-      expect((await runRow(run.runId))!.heartbeatAt).toBeInstanceOf(Date);
-      await flush(host, run, 2, 'two');
-      await expect(host.finishRun(finishOf(run, 2))).resolves.toMatchObject({ outcome: 'succeeded' });
     });
 
     it('refuses a heartbeat, a new flush and a finish once the lease lapsed, and the heartbeat does not revive it', async () => {
