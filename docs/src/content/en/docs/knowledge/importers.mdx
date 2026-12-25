@@ -140,7 +140,7 @@ On stores that support importer schemas, the host registers definitions before t
 
 ### Change a declared schema
 
-You can change labels and descriptions, add types, and add optional properties to an existing type. The next run saves the change, with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
+You can change a schema description or a type's label or description. You can also add types and optional properties. Editing an existing property's description requires a new `revision`. The next run saves compatible changes with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
 
 - **Saved records don't gain the property on their own.** They get it when the importer sends them again.
 - **A flexible schema can hold a conflicting value.** If a saved record already has an undeclared value under the new name and the value doesn't fit, Knowledge refuses a write that keeps the value. The rest of the run continues. A strict schema never has this conflict, because it rejects undeclared properties.
