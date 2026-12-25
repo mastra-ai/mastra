@@ -141,6 +141,9 @@ class SignalRunAdmissionRollback extends Error {
   }
 }
 
+/** Message ids per statement in `deleteMessages`, under SQL Server's 2,100 parameters per request. */
+const MESSAGE_ID_BATCH_SIZE = 1_000;
+
 /** The ids in the JSON array parameter `name`, which a request's limit of 2,100 parameters does not cap. */
 const idsIn = (name: string) => `(SELECT [value] COLLATE DATABASE_DEFAULT FROM OPENJSON(@${name}))`;
 
@@ -1597,19 +1600,32 @@ export class MemoryMSSQL extends MemoryStorage {
     try {
       await inTransaction(this.pool, async transaction => {
         await this.#assertFence(transaction, options?.fence, 'deleteMessages');
-        const { recordset } = await transaction
-          .request()
-          .input('ids', JSON.stringify(messageIds))
-          .query(`SELECT [id], [thread_id] FROM ${this.#messagesTable} WHERE [id] IN ${idsIn('ids')}`);
+        // One parameter per id rather than OPENJSON, so deleting messages also works on a database
+        // with a compatibility level under 130.
+        const forIds = async (ids: string[], statement: (list: string) => string) => {
+          const rows: { id: string; thread_id: string }[] = [];
+          for (let start = 0; start < ids.length; start += MESSAGE_ID_BATCH_SIZE) {
+            const batch = ids.slice(start, start + MESSAGE_ID_BATCH_SIZE);
+            const request = transaction.request();
+            batch.forEach((id, i) => request.input(`id${i}`, id));
+            const { recordset } = await request.query(statement(batch.map((_, i) => `@id${i}`).join(', ')));
+            rows.push(...(recordset ?? []));
+          }
+          return rows;
+        };
+        const stored = await forIds(
+          messageIds,
+          list => `SELECT [id], [thread_id] FROM ${this.#messagesTable} WHERE [id] IN (${list})`,
+        );
         // A queued signal is not a message; `cancelPendingSignals` removes a pending one.
-        const messages = recordset.filter(row => !isQueueThreadId(row.thread_id));
+        const messages = stored.filter(row => !isQueueThreadId(row.thread_id));
         if (messages.length === 0) return;
 
         await this.#touchThreads(transaction, new Set(messages.map(row => row.thread_id)));
-        await transaction
-          .request()
-          .input('ids', JSON.stringify(messages.map(row => row.id)))
-          .query(`DELETE FROM ${this.#messagesTable} WHERE [id] IN ${idsIn('ids')}`);
+        await forIds(
+          messages.map(row => row.id),
+          list => `DELETE FROM ${this.#messagesTable} WHERE [id] IN (${list})`,
+        );
       });
 
       // TODO: Delete from vector store if semantic recall is enabled
@@ -2025,6 +2041,8 @@ export class MemoryMSSQL extends MemoryStorage {
         if (await this.#lockThread(tx, newThreadId, 'shared')) {
           throw userError('THREAD_EXISTS', `Thread with id ${newThreadId} already exists`);
         }
+        // Holds off writers of the source's messages until the copy is done.
+        await this.#lockThread(tx, sourceThreadId, 'shared');
 
         const { startDate, endDate, messageIds } = options?.messageFilter ?? {};
         const select = tx.request().input('sourceThreadId', sourceThreadId);

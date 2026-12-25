@@ -90,7 +90,8 @@ export function isDuplicateKeyError(error: unknown): boolean {
   return number === ERR_PRIMARY_KEY || number === ERR_UNIQUE_INDEX;
 }
 
-function sqlErrorNumber(error: unknown): number | undefined {
+/** The SQL Server error number of `error`, or of the driver error it wraps. */
+export function sqlErrorNumber(error: unknown): number | undefined {
   const { number, cause } = (error ?? {}) as { number?: number; cause?: unknown };
   return number ?? (cause as { number?: number } | undefined)?.number;
 }

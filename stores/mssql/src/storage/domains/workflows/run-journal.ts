@@ -103,6 +103,8 @@ type RunWrite = {
 const RUN_COLUMNS = `[runToken], [resourceId], [status], [lastSeq], [startStateSeq], [stateShared], [stateSeq],
   [statePatchCount], [statePatchBytes], [stateBytes]`;
 
+/** The length of the `step_id` column, which its index has room for. */
+const MAX_STEP_ID_LENGTH = 512;
 const TOKEN = () => sql.Char(36);
 const STEP_KINDS = `('step', 'step-patch')`;
 const STATE_START_KINDS = `('state', 'state-base')`;
@@ -241,7 +243,7 @@ export class MssqlRunJournal {
         [runToken] ${token} NOT NULL,
         [seq] INT NOT NULL,
         [kind] VARCHAR(12) COLLATE ${EXACT_COLLATION} NOT NULL,
-        [step_id] ${id(512)} NULL,
+        [step_id] ${id(MAX_STEP_ID_LENGTH)} NULL,
         [payload] NVARCHAR(MAX) NULL,
         [first_seq] INT NULL,
         [baseRunToken] ${token} NULL,
@@ -373,6 +375,13 @@ export class MssqlRunJournal {
       );
     }
     if (write.entries.length > 0) {
+      const tooLong = write.entries.find(({ stepId }) => stepId !== undefined && stepId.length > MAX_STEP_ID_LENGTH);
+      if (tooLong) {
+        // OPENJSON would cut the id without an error.
+        throw new Error(
+          `Step id "${tooLong.stepId!.slice(0, 50)}..." has ${tooLong.stepId!.length} characters. Storage v2 on SQL Server takes at most ${MAX_STEP_ID_LENGTH}.`,
+        );
+      }
       // Each payload is a JSON string inside the array, which keeps a JSON null apart from a missing one.
       const entries = write.entries.map(({ payload, ...entry }, index) => ({
         ...entry,

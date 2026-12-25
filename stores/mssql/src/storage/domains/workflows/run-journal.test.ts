@@ -125,6 +125,35 @@ describe.each([false, true])('MSSQL storage v2 across processes (row versioning 
     }
   });
 
+  it('refuses a step id the table has no room for instead of cutting it', async () => {
+    const run = { workflowName, runId: randomUUID() };
+    const longest = 's'.repeat(512);
+    const steps = { [longest]: ok(1) };
+    await workflows.writeWorkflowRunCheckpoint({ ...run, header: headerOf(run.runId), steps, state: {} });
+
+    const append = workflows.appendWorkflowRunEntries({ ...run, steps: { [`${longest}s`]: ok(2) } });
+    await expect(append).rejects.toThrow('has 513 characters');
+    expect((await workflows.loadWorkflowRun({ ...run, successfulSteps: 'full' }))!.steps).toEqual(steps);
+  });
+
+  // SQL Server's JSON functions refuse JSON nested deeper than 128 levels.
+  it('continues from a step whose result is nested deeper than SQL Server can edit', async () => {
+    const run = { workflowName, runId: randomUUID() };
+    let output: unknown = 'bottom';
+    for (let depth = 0; depth < 200; depth++) output = { nested: output };
+    const deep = { ...ok(output), metadata: { startedBy: 'first' } };
+    await workflows.writeWorkflowRunCheckpoint({ ...run, header: headerOf(run.runId), steps: { deep }, state: {} });
+
+    await workflows.appendWorkflowRunEntriesContinuing({
+      ...run,
+      steps: { next: { status: 'running', startedAt: 3, payload: {}, metadata: { startedBy: 'next' } } },
+      continued: { stepId: 'deep', eventId: 'first' },
+      startGuard: { eventId: 'next' },
+    });
+    const { steps } = (await workflows.loadWorkflowRun({ ...run, successfulSteps: 'full' }))!;
+    expect(steps.deep).toEqual({ ...deep, metadata: { startedBy: 'first', __continuationStarted: true } });
+  });
+
   it('stores a large state and many steps', async () => {
     const run = { workflowName, runId: randomUUID() };
     const text = 'ü'.repeat(3_000_000);

@@ -46,6 +46,7 @@ import type {
   StoredWorkflowRun,
   StoredWorkflowRunHeader,
   WorkflowRunAppendHeader,
+  WorkflowRunAppendResult,
   WorkflowRunContinuingAppend,
   WorkflowRunHeader,
   WorkflowStepCompletionGuard,
@@ -55,7 +56,14 @@ import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/co
 import sql from 'mssql';
 import { MssqlDB, resolveMssqlConfig } from '../../db';
 import type { MssqlDomainConfig } from '../../db';
-import { assertRunFence, DB_NOW_MS, inTransaction, retryWriteRace, withRunFence } from '../../db/run-fencing';
+import {
+  assertRunFence,
+  DB_NOW_MS,
+  inTransaction,
+  retryWriteRace,
+  sqlErrorNumber,
+  withRunFence,
+} from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getSchemaName, getTableName } from '../utils';
 import { MssqlRunJournal, toSnapshot, toStoredHeader } from './run-journal';
@@ -65,6 +73,9 @@ import { continuedResult, retiredPreviousStep } from './step-guards';
 const RUN_OWNER_COLUMNS = `[generation], [ownerId], [leaseExpiresAt], [updatedAt], ${DB_NOW_MS} AS [nowMs]`;
 /** Run ids per query in `getRunOwnerships`, well under SQL Server's 2,100 parameters per request. */
 const RUN_OWNERSHIP_BATCH_SIZE = 500;
+
+/** SQL Server's JSON functions refuse JSON nested deeper than 128 levels, and end the transaction. */
+const ERR_JSON_TOO_DEEP = 13606;
 
 /** Storage v2 runs one listing transaction reads, so it doesn't hold off their writers for long. */
 const JOURNAL_READ_BATCH_SIZE = 50;
@@ -715,19 +726,21 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   }
 
   /** The named step's stored result is copied inside the database, so it is never sent here. */
-  async appendWorkflowRunEntriesContinuing({ fence, ...args }: WorkflowRunContinuingAppend): Promise<{
-    lastSeq: number;
-    runToken: string;
-    headerApplied?: boolean;
-    header?: WorkflowRunHeader;
-  } | null> {
-    return this.#afterAppend(
-      args,
-      await this.#inJournal('APPEND_WORKFLOW_RUN_ENTRIES', args, (tx, key) => this.#journal.append(tx, key, args), {
-        method: 'appendWorkflowRunEntriesContinuing',
-        fence,
-      }),
-    );
+  async appendWorkflowRunEntriesContinuing(args: WorkflowRunContinuingAppend): Promise<WorkflowRunAppendResult | null> {
+    let appended: Appended | null;
+    try {
+      appended = await this.#inJournal(
+        'APPEND_WORKFLOW_RUN_ENTRIES',
+        args,
+        (tx, key) => this.#journal.append(tx, key, args),
+        { method: 'appendWorkflowRunEntriesContinuing', fence: args.fence },
+      );
+    } catch (error) {
+      if (sqlErrorNumber(error) !== ERR_JSON_TOO_DEEP) throw error;
+      // The default loads the stored result and marks it here instead.
+      return super.appendWorkflowRunEntriesContinuing(args);
+    }
+    return this.#afterAppend(args, appended);
   }
 
   async mergeWorkflowRunStepResult({
@@ -1014,25 +1027,20 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     try {
       // Two first writes of a run can both take `WHEN NOT MATCHED`; the loser
       // gets a duplicate key (or a deadlock) and its retry takes `WHEN MATCHED`.
-      return await retryWriteRace(() =>
-        withRunFence(
-          this.pool,
-          this.#runOwnersTable,
-          resolveRunFence(this, fence, runId),
-          'persistWorkflowSnapshot',
-          async q => {
-            const request = q.request();
-            request.input('workflow_name', workflowName);
-            request.input('run_id', runId);
-            request.input('resourceId', resourceId);
-            request.input('snapshot', JSON.stringify(snapshot));
-            request.input('createdAt', sql.DateTime2, createdAt ?? now);
-            request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
-            expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
-            if (expectedLastTriggerEventId !== undefined) {
-              request.input('expectedLastTriggerEventId', sql.NVarChar, expectedLastTriggerEventId);
-            }
-            const mergeSql = `MERGE INTO ${this.#snapshotTable} AS target
+      const resolvedFence = resolveRunFence(this, fence, runId);
+      const write = async (q: Queryable) => {
+        const request = q.request();
+        request.input('workflow_name', workflowName);
+        request.input('run_id', runId);
+        request.input('resourceId', resourceId);
+        request.input('snapshot', JSON.stringify(snapshot));
+        request.input('createdAt', sql.DateTime2, createdAt ?? now);
+        request.input('updatedAt', sql.DateTime2, updatedAt ?? now);
+        expectedStatuses?.forEach((status, i) => request.input(`expectedStatus${i}`, status));
+        if (expectedLastTriggerEventId !== undefined) {
+          request.input('expectedLastTriggerEventId', sql.NVarChar, expectedLastTriggerEventId);
+        }
+        const mergeSql = `MERGE INTO ${this.#snapshotTable} AS target
             USING (SELECT @workflow_name AS workflow_name, @run_id AS run_id) AS src
             ON target.workflow_name = src.workflow_name AND target.run_id = src.run_id
             WHEN MATCHED${guard} THEN UPDATE SET
@@ -1045,11 +1053,12 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
                 : `WHEN NOT MATCHED THEN INSERT (workflow_name, run_id, resourceId, snapshot, [createdAt], [updatedAt])
               VALUES (@workflow_name, @run_id, @resourceId, @snapshot, @createdAt, @updatedAt)`
             };`;
-            const result = await request.query(mergeSql);
-            return (result.rowsAffected[0] ?? 0) > 0;
-          },
-        ),
-      );
+        const result = await request.query(mergeSql);
+        return (result.rowsAffected[0] ?? 0) > 0;
+      };
+      // A fenced write runs in a transaction, which retries on its own.
+      if (!resolvedFence) return await retryWriteRace(() => write(this.pool));
+      return await withRunFence(this.pool, this.#runOwnersTable, resolvedFence, 'persistWorkflowSnapshot', write);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
