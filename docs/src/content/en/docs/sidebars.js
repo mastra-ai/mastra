@@ -946,6 +946,7 @@ const sidebars = {
       className: 'sidebar-group-name',
       items: [
         { type: 'doc', id: 'mastra-platform/database', label: 'Databases' },
+        { type: 'doc', id: 'mastra-platform/datasets', label: 'Datasets' },
         { type: 'doc', id: 'mastra-platform/connect', label: 'Connect' },
         { type: 'doc', id: 'mastra-platform/workspaces', label: 'Workspaces' },
       ],
