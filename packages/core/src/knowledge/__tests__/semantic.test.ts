@@ -54,6 +54,52 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it.each(['changed', 'generation', 'long'])('rechecks a partial targeted batch after vector I/O: %s', async mode => {
+    const scopes = knowledgeMemoryScopes();
+    const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 2 });
+    const index = new Knowledge({ storage: composite, scopes, vector, embedder: model });
+    const host = new Knowledge({ storage: composite, scopes });
+    const input = { scope: 'org:acme', path: 'first', name: 'First', body: 'refund' };
+    await index.upsertPage({ ...input, path: 'seed', name: 'Seed' });
+    const ids: string[] = [];
+    for (let n = 0; n < 3; n++)
+      ids.push(
+        (
+          await host.upsertPage({
+            ...input,
+            path: `p${n}`,
+            name: `P${n}`,
+            body: n === 2 && mode === 'long' ? 'refund '.repeat(12000) : 'refund',
+          })
+        ).page.id,
+      );
+    const original = vector.upsert.bind(vector);
+    vi.spyOn(vector, 'upsert').mockImplementationOnce(async opts => {
+      const written = await original(opts);
+      if (mode === 'changed') await host.upsertPage({ ...input, path: 'p0', name: 'P0', body: 'different' });
+      if (mode === 'generation') {
+        const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).manifest();
+        const state = (await manifest.state())!;
+        await manifest.commit([
+          {
+            key: state.row.key,
+            expected: state.row.version,
+            value: JSON.stringify({ ...state.state, generation: 'new', indexName: 'replacement' }),
+          },
+        ]);
+      }
+      return written;
+    });
+    const refresh = () => index.reconcileSearchPages({ pageIds: ids, isCurrent: async ids => ids });
+    const result = await refresh();
+    expect(result.indexed).toEqual(mode === 'generation' ? [] : mode === 'changed' ? ids.slice(1) : ids);
+    if (mode === 'long') {
+      expect(vector.ids().length).toBeGreaterThan(4);
+      const calls = embedder.calls;
+      expect((await refresh()).unchanged).toEqual(ids);
+      expect(embedder.calls).toBe(calls);
+    }
+  });
   it.each(['same', 'lease', 'edit', 'rejected'])('refreshes pending pages together: %s', async mode => {
     const model = Object.assign(conceptEmbedder(embedder), { maxEmbeddingsPerCall: 20 });
     const scopes = knowledgeMemoryScopes();
