@@ -172,12 +172,47 @@ const propertySchemas = {
 
 Knowledge keeps the earlier definition and saves the new one. New pages use the new revision. Existing pages stay on theirs:
 
-- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues. To give changed items the new shape, use a new schema name and new source IDs instead.
+- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues.
 - **A revision keeps its meaning.** An earlier version of the importer can run again and go back to its revision. A different definition under a revision used before makes the run fail, so choose a new one.
 - **Sensitive types stay sensitive.** This also applies to a sensitive type that the new revision leaves out.
 - **Timeline and list items have no revision.** Knowledge checks each one against the current definition when it's next written.
 
 The built-in Knowledge stores add [storage for schema definitions](/reference/knowledge/knowledge-class) automatically. To support revision changes, a custom store must implement `saveSchemaDefinition()` and `listSchemaDefinitions()`. Its `sequences.saveImporterSchemas()` must read the history for each name in `historyFor` under the write lock and pass it to `plan`. Without this support, a revision change fails before the import starts.
+
+### Recreate a page on the current revision
+
+For schemas declared by a self-hosted importer, you can keep the schema name and `sourceId` and skip intermediate revisions. **The replacement gets a new page ID and doesn't inherit notes or manual edits.** Curators see it as a new page. Save anything you need to keep before removing the item.
+
+1. Remove the whole subtree, children first.
+1. Save the removals with `ctx.state.set()` or let the run finish. Don't advance the source cursor past the removed items.
+1. Send the items again, parents first. Advance the cursor only after the replacements have been accepted.
+
+In `import(ctx)`, use a separate checkpoint for the removal. This example upgrades one ticket to `review-2`:
+
+```typescript
+const sourceId = 'incident-42'
+if ((await ctx.state.get('cursor')) !== 'after-42') {
+  if ((await ctx.state.get('pending')) !== sourceId) {
+    await ctx.items.remove(sourceId)
+    await ctx.state.set('pending', sourceId, { strict: true })
+  }
+  await ctx.items.upsert({
+    sourceId,
+    title: 'Payment outage',
+    body: 'Payments are back online.',
+    schema: 'tickets',
+    type: 'incident',
+    properties: { severity: 'high', region: 'west' },
+  })
+  await ctx.state.set('cursor', 'after-42', { strict: true })
+}
+```
+
+Use two flushes. In one flush, Knowledge refuses an incompatible replacement and keeps the old page. After a separate removal, even an unchanged source fingerprint works. Readers can't see the page between flushes. If the run stops there, the next run must fetch and send the item again. A cursor that skips the item leaves the page missing.
+
+This method only works if removal deletes the page. Knowledge keeps a page the importer took over, another binding's folder, or a parent with any remaining child, including one added by hand. These pages keep their old revision and refuse values that don't fit it.
+
+A run can succeed with refused items. Check the run's `counts.refused` and the page's `schemaBinding.revision`. The example uses `strict: true` so a refusal prevents the cursor from advancing.
 
 ## Place items in a tree
 
@@ -252,7 +287,7 @@ A page template key that contains `|` makes `new Knowledge()` throw a `Knowledge
 
 ## Remove items
 
-Call `ctx.items.remove(sourceId)` only when the source says an item is gone, for example archived or deleted. An item that's missing from one run's results is left alone, so a partial read never deletes pages. If someone deletes an imported page by hand while the source still has the item, the next time your importer sends that item it's written again. To keep it gone, remove it in the source.
+Call `ctx.items.remove(sourceId)` when the source confirms a deletion or archive, or to [recreate a page on the current revision](#recreate-a-page-on-the-current-revision). An item that's missing from one run's results is left alone, so a partial read never deletes pages. If someone deletes an imported page by hand while the source still has the item, the next time your importer sends that item it's written again. To keep it gone, remove it in the source.
 
 When a removed item's page still has pages nested under it, Knowledge keeps it as a stub whose body says the item was removed from the source. Its children keep their place. A page your importer took over is never deleted. If the takeover saved its earlier body, the page gets that body back. Otherwise it becomes a stub. No body is saved for a page that was another importer's item when your importer took it over. A page that's another binding's folder is also kept as a stub, with its ID and notes, so that binding keeps writing under it.
 
