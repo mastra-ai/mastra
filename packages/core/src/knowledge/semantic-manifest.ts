@@ -644,10 +644,11 @@ export class SemanticManifest {
         current,
       ))
     ) {
-      for (const [i, { debt }] of plans.entries()) {
-        if (debt) await this.cleanup(debt);
-        settled.add(reserved[i]!.at);
-      }
+      await this.cleanupGroup(
+        indexName,
+        plans.flatMap(plan => (plan.debt ? [plan.debt] : [])),
+      );
+      for (const entry of reserved) settled.add(entry.at);
       return settled;
     }
     let start = 0;
@@ -726,6 +727,27 @@ export class SemanticManifest {
       return verifyPublication();
     }
     if (debt) await this.cleanup(debt);
+  }
+  // Only publication debt: these immutable IDs were replaced atomically with the
+  // source rows. Prefix IDs still in use never enter debt. Watches must stay separate.
+  private async cleanupGroup(indexName: string, keys: string[]) {
+    if (!keys.length) return;
+    if (keys.length > 1 && this.vector.hasKnowledgeVectors) {
+      try {
+        const records = await this.read(keys);
+        if (!records.length) return;
+        const ids = records.flatMap(record => (JSON.parse(record.value) as Batch).ids);
+        await this.vector.deleteVectors({ indexName, ids });
+        if ((await this.vector.hasKnowledgeVectors({ indexName, ids })) === false) {
+          const hits = await this.read(ids.map(id => 'hit:' + indexName + ':' + id));
+          // A concurrent cleanup may have retired one record. Finish the others individually.
+          if (await this.commit([...records, ...hits].map(drop))) return;
+        }
+      } catch {
+        // A store may reject a large list or delete only some of it.
+      }
+    }
+    for (const key of keys) await this.cleanup(key);
   }
   private async cleanup(key: string) {
     const [record] = await this.read([key]);
