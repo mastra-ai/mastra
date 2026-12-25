@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@ai-sdk/openai": "^2.0.146",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/swagger": "^9.9.2",
     "@fastify/swagger-ui": "^6.1.2",

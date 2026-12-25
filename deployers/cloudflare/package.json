@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@babel/types": "^8.1.6",
-    "@copilotkit/aimock": "^1.46.0",
+    "@copilotkit/aimock": "^1.61.0",
     "@internal/ai-v6": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
