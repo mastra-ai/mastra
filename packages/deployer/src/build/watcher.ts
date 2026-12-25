@@ -1,6 +1,9 @@
-import { dirname, posix } from 'node:path';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, posix, resolve } from 'node:path';
 import { noopLogger } from '@internal/core/logger';
 import * as pkg from 'empathic/package';
+import { parseTsconfig } from 'get-tsconfig';
 import type { InputOptions, OutputOptions, Plugin } from 'rollup';
 import { watch } from 'rollup';
 import { getWorkspaceInformation } from '../bundler/workspaceDependencies';
@@ -14,6 +17,36 @@ import { workspaceDepsWatcher } from './plugins/workspace-deps-watcher';
 import type { BundlerOptions } from './types';
 import { getPackageName, isDependencyPartOfPackage, slash } from './utils';
 import type { BundlerPlatform } from './utils';
+
+function sharesCore(outputDir: string, entries: string[]) {
+  try {
+    // Node resolution cannot see the path mappings used by the dev Rollup plugin.
+    const checked = new Set<string>();
+    for (const entry of entries) {
+      if (entry.includes('\n') || !existsSync(entry)) continue;
+      for (let dir = dirname(resolve(entry)); dir !== dirname(dir) && !checked.has(dir); dir = dirname(dir)) {
+        checked.add(dir);
+        for (const name of ['tsconfig.json', 'tsconfig.base.json']) {
+          const config = resolve(dir, name);
+          if (!existsSync(config)) continue;
+          const paths = parseTsconfig(config).compilerOptions?.paths ?? {};
+          for (const pattern of Object.keys(paths)) {
+            const [prefix = ''] = pattern.split('*');
+            if ('@mastra/core'.startsWith(prefix) || prefix.startsWith('@mastra/core/')) return false;
+          }
+        }
+      }
+    }
+    const app = createRequire(resolve(outputDir, 'index.mjs'));
+    const server = createRequire(import.meta.resolve('@mastra/deployer/server'));
+    const adapter = createRequire(server.resolve('@mastra/server/server-adapter'));
+    const core = app.resolve('@mastra/core/request-context');
+    return [server, adapter].every(origin => origin.resolve('@mastra/core/request-context') === core);
+  } catch {
+    // A global CLI may have a missing peer. Keep resolving core through the app bundle.
+    return false;
+  }
+}
 
 export async function getInputOptions(
   entryFile: string,
@@ -30,6 +63,7 @@ export async function getInputOptions(
       externals: true,
     },
     analysisEntries = [entryFile],
+    devServerOutputDir,
     outputDir: outputDirOption,
     configEntryFile,
   }: {
@@ -38,6 +72,7 @@ export async function getInputOptions(
     transpilePackages?: string[];
     bundlerOptions?: BundlerOptions;
     analysisEntries?: string[];
+    devServerOutputDir?: string;
     outputDir?: string;
     /** File holding `new Mastra({...})`, when `entryFile` is a generated wrapper that imports it */
     configEntryFile?: string;
@@ -50,6 +85,17 @@ export async function getInputOptions(
   const { workspaceMap, workspaceRoot } = await getWorkspaceInformation({ mastraEntryFile: entryFile });
 
   const outputDir = outputDirOption ? slash(outputDirOption) : posix.join(process.cwd(), '.mastra', '.build');
+
+  // Workspace and transpiled modules can load from the dev cache instead of node_modules.
+  const externalServer =
+    !!devServerOutputDir &&
+    platform === 'node' &&
+    !workspaceMap.has('@mastra/core') &&
+    !transpilePackages.length &&
+    sharesCore(devServerOutputDir, [configEntryFile ?? entryFile, ...analysisEntries]);
+  if (devServerOutputDir && !externalServer) {
+    analysisEntries = [...analysisEntries, `export { createNodeServer, getToolExports } from '#server';`];
+  }
 
   const analyzeEntryResult = await analyzeBundle(
     analysisEntries,
@@ -86,6 +132,7 @@ export async function getInputOptions(
     {
       sourcemap,
       isDev: true,
+      externalServer,
       workspaceRoot,
       projectRoot,
       externalsPreset: bundlerOptions?.externals === true,

@@ -12,6 +12,136 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
     process.env.pnpm_config_registry = inject('registry');
   });
 
+  it.each(['shared', 'separate', 'alias'])(
+    'serves Studio and reloads tools with a transitive Node dev server (%s)',
+    async layout => {
+      const separateCli = layout === 'separate';
+      const root = await mkdtemp(join(tmpdir(), 'mastra strict dev '));
+      const cwd = join(root, 'app');
+      const cli = separateCli ? join(root, 'cli') : cwd;
+      const src = join(cwd, 'src', 'mastra');
+      const tag = inject('tag');
+      try {
+        await mkdir(src, { recursive: true });
+        await writeFile(
+          join(cwd, 'package.json'),
+          JSON.stringify({
+            name: 'strict-dev',
+            private: true,
+            type: 'module',
+            dependencies: { '@mastra/core': tag, zod: '4' },
+            devDependencies: separateCli ? {} : { mastra: tag },
+          }),
+        );
+        if (layout === 'alias') {
+          await writeFile(
+            join(cwd, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { paths: { '@mastra/core/local': ['./context.ts'] } } }),
+          );
+          await writeFile(join(cwd, 'context.ts'), `export { RequestContext } from '@mastra/core/request-context';`);
+        }
+        const studio = join(root, 'custom-studio');
+        if (separateCli) {
+          await mkdir(cli);
+          await writeFile(
+            join(cli, 'package.json'),
+            JSON.stringify({ dependencies: { mastra: tag, '@mastra/core': tag, zod: '4' } }),
+          );
+          await mkdir(join(studio, 'assets'), { recursive: true });
+          await writeFile(
+            join(studio, 'index.html'),
+            '<html><body><script src="/assets/probe.js"></script></body></html>',
+          );
+          await writeFile(join(studio, 'assets/probe.js'), 'window.probe = true;');
+        }
+        for (const dir of new Set([cwd, cli])) {
+          await writeFile(join(dir, '.npmrc'), `registry=${inject('registry')}/\n`);
+          await writeFile(
+            join(dir, 'pnpm-workspace.yaml'),
+            'nodeLinker: isolated\nhoist: false\nallowBuilds:\n  esbuild: false\n',
+          );
+          await execa(pkgManager, ['install'], { cwd: dir });
+        }
+        await writeFile(
+          join(src, 'index.ts'),
+          `
+        import { Mastra } from '@mastra/core/mastra';
+        import { Agent } from '@mastra/core/agent';
+        import { ping } from './ping';
+        const probe = new Agent({ id: 'probe', name: 'probe', instructions: 'probe', model: 'openai/gpt-4o-mini', tools: { ping } });
+        export const mastra = new Mastra({ agents: { probe } });
+      `,
+        );
+        const edit = (revision: number) =>
+          writeFile(
+            join(src, 'ping.ts'),
+            `
+        import { createTool } from '@mastra/core/tools';
+        import { z } from 'zod';
+        import { RequestContext } from '${layout === 'alias' ? '@mastra/core/local' : '@mastra/core/request-context'}';
+        export const ping = createTool({ id: 'ping', description: 'ping', inputSchema: z.object({}), execute: async (_, ctx) => ({ revision: ${revision}, shared: ctx.requestContext instanceof RequestContext }) });
+      `,
+          );
+        await edit(1);
+        expect(await readdir(join(cwd, 'node_modules', '@mastra'))).not.toContain('deployer');
+        const port = await getPort();
+        const base = `http://localhost:${port}`;
+        const controller = new AbortController();
+        const proc = execaNode(join(cli, 'node_modules/mastra/dist/bin.js'), ['dev'], {
+          cwd,
+          reject: false,
+          cancelSignal: controller.signal,
+          env: {
+            PORT: String(port),
+            MASTRA_STUDIO_PATH: separateCli ? studio : undefined,
+            MASTRA_TELEMETRY_DISABLED: '1',
+          },
+        });
+        activeProcesses.push({ controller, proc });
+        try {
+          await waitForServer(port);
+          const entry = await readFile(join(cwd, '.mastra/output/index.mjs'), 'utf8');
+          const packagedServer = /from ['"]file:\/\/[^'"]*\/deployer\/dist\/server\/index\.js['"]/;
+          if (layout !== 'shared') {
+            expect(entry).not.toMatch(packagedServer);
+            expect(entry).toContain('/__hot-reload-status');
+          } else {
+            expect(entry).toMatch(packagedServer);
+            expect(entry).not.toContain('/__hot-reload-status');
+          }
+          const page = await fetch(base, { headers: { accept: 'text/html' } });
+          expect(page.status).toBe(200);
+          expect(page.headers.get('content-type')).toContain('text/html');
+          const asset = (await page.text()).match(/src="([^"]*assets\/[^"?]+\.js[^"]*)"/)?.[1];
+          expect(asset).toBeTruthy();
+          const script = await fetch(new URL(asset!, base));
+          expect(script.status).toBe(200);
+          expect(script.headers.get('content-type')).toContain('javascript');
+          const ping = async () => {
+            const response = await fetch(`${base}/api/agents/probe/tools/ping/execute`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ data: {} }),
+            });
+            expect(response.status).toBe(200);
+            return response.json();
+          };
+          if (separateCli) expect(await script.text()).toBe('window.probe = true;');
+          expect((await fetch(`${base}/api/agents/missing`)).status).toBe(404);
+          expect(await ping()).toEqual({ revision: 1, shared: true });
+          await edit(2);
+          await expect.poll(ping, { timeout: 30000 }).toEqual({ revision: 2, shared: true });
+        } finally {
+          controller.abort();
+          await proc;
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    timeout,
+  );
+
   describe('deployer module aliases', { concurrent: false }, () => {
     it(
       'should replace aliased dependencies in every bundling pass',

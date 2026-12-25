@@ -290,6 +290,8 @@ describe('DevBundler', () => {
         expect(options?.analysisEntries).toEqual(
           expect.arrayContaining(['test-entry.js', '/project/src/mastra/tools/weather.ts']),
         );
+        expect(options?.analysisEntries).toContainEqual(expect.stringContaining('scoreTracesWorkflow'));
+        expect(options?.analysisEntries).not.toContainEqual(expect.stringContaining('#server'));
       } finally {
         await remove(tmpDir);
       }
