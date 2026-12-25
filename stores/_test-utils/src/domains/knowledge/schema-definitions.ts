@@ -121,6 +121,9 @@ export function createKnowledgeSchemaDefinitionTests(
       const old = open(store, { ...first, revision: 'r1' });
       const { page } = await old.upsertPage({ ...at('one'), ...facts });
       const child = await old.upsertPage(at('one/child'));
+      const note = await old.addNote({ scope: 'docs:acme', path: 'one', text: 'keep' });
+      await store.addPinAudience({ pageId: page.id, audience: ['docs:acme'], createdBy: 'host' });
+      await old.upsertPage({ ...at('referrer'), body: 'See [[docs:acme#one]]' });
       const next = open(store, { ...first, revision: 'r3' });
       const input = { ...at('one'), ...facts, expected: { id: page.id, version: page.version } };
       expect((await next.upsertPage(input)).page.schemaBinding?.revision).toBe('r1');
@@ -134,6 +137,9 @@ export function createKnowledgeSchemaDefinitionTests(
         parentId: page.parentId,
       });
       expect(await store.getPage({ id: child.page.id, read: 'all' })).toMatchObject({ parentId: page.id });
+      expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toMatchObject([{ id: note.id }]);
+      expect((await store.listPins({ audience: 'all', read: 'all' })).pins).toMatchObject([{ pageId: page.id }]);
+      expect(await store.listPageLinks({ pageIds: [page.id], read: 'all', direction: 'in' })).toHaveLength(1);
       await expect(next.upsertPage(rewrite)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     });
 

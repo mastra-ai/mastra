@@ -24,6 +24,7 @@ import type { KnowledgeNote, KnowledgePage, KnowledgeProvenance } from '../../st
 import {
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceItemPropertiesError,
   KnowledgeSequenceSchemaInvalidError,
 } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
@@ -689,9 +690,12 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         )
       )
         throw error;
+      if (rewrite && error instanceof KnowledgeSequenceItemPropertiesError) {
+        throw new KnowledgeImportRefusalError('invalid', error.invalidType ? 'type' : `properties.${error.key}`);
+      }
       throw new KnowledgeImportRefusalError(
         'invalid',
-        error instanceof PageRecordInvalidError ? error.field : undefined,
+        rewrite && error instanceof PageRecordInvalidError ? error.field : undefined,
       );
     }
   };

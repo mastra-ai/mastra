@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
+import { createToolObserve } from '../../tools/observe';
 import { knowledgeMemoryScopes } from '../declarations';
 import * as publicKnowledge from '../index';
 import { Knowledge, validateKnowledgePageRecord } from '../index';
@@ -153,6 +154,44 @@ describe('page records', () => {
     expect((await knowledge.upsertPage({ ...page('queue/second'), body: 'updated' })).page.properties).toEqual(
       facts.properties,
     );
+  });
+
+  it('requires a current version and edit access for an agent to rewrite a page', async () => {
+    const { knowledge, storage } = setup();
+    const { page: saved } = await knowledge.upsertPage({ ...page('issue'), ...facts });
+    const next = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      propertySchemas: { tickets: { ...strict, revision: 'v2' } },
+    });
+    const tool = next.createTools().knowledge_page!;
+    const write = async (scopes: string[], expectedVersion?: number) => {
+      const { agent, requestContext } = agentRunContext('sam', scopes);
+      return tool.execute!(
+        { op: 'write', page: saved.id, ...facts, rewrite: true, expectedVersion },
+        {
+          requestContext,
+          agent: { ...agent, toolCallId: 'rewrite', messages: [], suspend: async () => {} },
+          observe: createToolObserve(),
+        },
+      );
+    };
+    const store = await knowledge.getStorage();
+    const allowed = [scope, 'resource:u-acme'];
+    for (const attempt of [
+      () => write(['org:other'], saved.version),
+      () => write(allowed),
+      () => write(allowed, saved.version + 1),
+    ]) {
+      await attempt().catch(() => undefined);
+      expect(await store.getPage({ id: saved.id, read: 'all' })).toEqual(saved);
+    }
+    await write(allowed, saved.version);
+    expect(await store.getPage({ id: saved.id, read: 'all' })).toMatchObject({
+      version: saved.version + 1,
+      schemaBinding: { revision: 'v2' },
+    });
   });
 
   it('refuses scoped collection overrides', async () => {

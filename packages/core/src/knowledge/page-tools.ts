@@ -2576,6 +2576,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             }
           }
           const page = await run.page(args.page, 'editor', args.rewrite ? { createsNothing: true } : undefined);
+          if (args.rewrite && args.page !== page.id)
+            throw new KnowledgeToolInputError(
+              'KNOWLEDGE_PAGE_REWRITE_INVALID',
+              'Use the page ID you read for a rewrite.',
+            );
           if (args.rewrite && page.version !== args.expectedVersion) throw new KnowledgeConflictError(page.id);
           const home = await run.scopeOf(page);
           await run.require(home, 'editor', 'Editing a page');

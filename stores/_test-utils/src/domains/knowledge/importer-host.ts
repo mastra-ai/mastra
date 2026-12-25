@@ -3805,12 +3805,33 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const next = deploy('r3');
       const receipt = await next.run(tickets(200, 'r1'));
       expect(receipt).toMatchObject({ counts: { updated: 200, refused: 0 } });
-      expect(receipt.counts).not.toHaveProperty('fallbacks');
+      expect(receipt).not.toHaveProperty('counts.fallbacks');
       expect(await old.run(tickets(1, 'r0'))).toMatchObject({ counts: { refused: 0 } });
       expect((await next.sequencePage('feed/ticket-0')).page).toMatchObject({
         id: page!.id,
         schemaBinding: { revision: 'r3' },
       });
+    });
+    it('refuses only the incomplete rewrite and retains its original revision', async () => {
+      await deploy('r1').run(tickets(2));
+      const next = deploy('r3');
+      const host = next.knowledge.importers!.host;
+      const start = await host.startRun('b1');
+      if (start.status !== 'started') throw new Error('not started');
+      const batch = tickets(2, 'r1');
+      const first = batch[0]!;
+      if (first.op !== 'upsert') throw new Error('not an upsert');
+      first.item.properties = {};
+      expect(await flushOnce(host, start.runId, start.generation, 1, batch)).toMatchObject({
+        updated: 1,
+        refused: [{ sourceId: 'ticket-0', reason: 'invalid' }],
+      });
+      const store = await next.knowledge.getStorage();
+      expect((await store.importers!.listRefusals!('b1', {})).items).toMatchObject([
+        { sourceId: 'ticket-0', field: 'properties.count' },
+      ]);
+      expect((await next.sequencePage('feed/ticket-0')).page?.schemaBinding?.revision).toBe('r1');
+      expect((await next.sequencePage('feed/ticket-1')).page?.schemaBinding?.revision).toBe('r3');
     });
     it('refuses an entire rewrite flush after registration drift, but accepts ordinary edits', async () => {
       const old = deploy('r2');
