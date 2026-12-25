@@ -137,6 +137,43 @@ export function createKnowledgeSchemaDefinitionTests(
       await expect(next.upsertPage(rewrite)).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     });
 
+    it('switches type in the same revision and removes it only with explicit null', async () => {
+      const store = await setup();
+      const knowledge = open(store, {
+        revision: 'r1',
+        types: {
+          ...first.types,
+          review: {
+            propertiesSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+          },
+        },
+      });
+      const { page } = await knowledge.upsertPage({ ...at('one'), ...facts });
+      const write = {
+        ...at('one'),
+        schema: 'books',
+        expected: { id: page.id, version: page.version },
+        rewrite: true,
+        properties: { text: 'ok' },
+      };
+      await expect(knowledge.upsertPage(write)).rejects.toThrow(/type/);
+      await expect(knowledge.upsertPage({ ...write, type: 'review', properties: {} })).rejects.toThrow(/text/);
+      const { page: review } = await knowledge.upsertPage({ ...write, type: 'review' });
+      expect(review.properties).toEqual({ text: 'ok' });
+      expect(review.schemaBinding?.typeId).toBe('books:review');
+      await knowledge.upsertPage({
+        ...write,
+        type: null,
+        properties: {},
+        clear: ['text'],
+        expected: { id: review.id, version: review.version },
+      });
+      const result = await store.getPage({ id: page.id, read: 'all' });
+      expect(result?.type).toBeUndefined();
+      expect(result?.properties).toEqual({});
+      expect(result?.schemaBinding?.typeId).toBeNull();
+    });
+
     it('requires explicit clearing of a populated target optional property', async () => {
       const store = await setup();
       const { page } = await open(store, { ...second, revision: 'r1' }).upsertPage({

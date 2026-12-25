@@ -776,6 +776,9 @@ export interface CreateKnowledgePageInput {
 
 /** @experimental */
 export interface UpdateKnowledgePageInput {
+  /** @internal Core validated the complete replacement against its target. */
+  rewrite?: boolean;
+  clear?: string[];
   /** @internal Whole record validated by the Knowledge writer. */
   record?: KnowledgePageFacts;
   id: string;

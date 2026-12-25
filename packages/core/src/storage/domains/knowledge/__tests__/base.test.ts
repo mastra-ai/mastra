@@ -49,6 +49,7 @@ describe('Knowledge storage base', () => {
       supportsActivityAscending: true,
       supportsActivityFolder: true,
       pageRecordsV1: true,
+      pageRewrites: true,
       supportsPageRekey: true,
       supportsExpectedParent: true,
       supportsBatchedPageRecords: true,

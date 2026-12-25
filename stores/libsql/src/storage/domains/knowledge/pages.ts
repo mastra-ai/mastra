@@ -1426,6 +1426,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         input.record,
         parentId ? toPage(await this.#livePage(tx, parentId)) : undefined,
         toPage(row),
+        input.rewrite,
       );
       const now = new Date().toISOString();
       const name = input.name ?? String(row.name);
