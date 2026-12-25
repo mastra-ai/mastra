@@ -34,7 +34,7 @@ export interface CoverageInput {
 
 const DURABLE_CURSOR_KEY = '__mastra_observation_cursor';
 
-export function coveredByRecord(row: MastraDBMessage, record: EngineRecord | null): boolean {
+export function coveredByRecord(row: MastraDBMessage, record: EngineRecord | null, rows: MastraDBMessage[]): boolean {
   if (record === null) return false;
   const observedIds = Array.isArray(record.observedMessageIds) ? record.observedMessageIds : [];
   if (observedIds.includes(row.id)) return true;
@@ -58,8 +58,9 @@ export function coveredByRecord(row: MastraDBMessage, record: EngineRecord | nul
   if (end !== -1) return parts.slice(end + 1).every(part => part.type.startsWith('data-om-'));
   if (lastObservedAt === undefined) return false;
   const at = new Date(row.createdAt).getTime();
-  // With observed ids, a unit at the cursor time is told apart by id.
-  return observedIds.length > 0 ? at < lastObservedAt.getTime() : at <= lastObservedAt.getTime();
+  if (at !== lastObservedAt.getTime()) return at < lastObservedAt.getTime();
+  // The cursor is the time of an observed unit. This is that unit unless the record lists another one there.
+  return !rows.some(other => observedIds.includes(other.id) && new Date(other.createdAt).getTime() === at);
 }
 
 function isStandIn(row: MastraDBMessage): boolean {
@@ -75,7 +76,7 @@ export function coverageProblems(input: CoverageInput): string[] {
     record === null
       ? new Set(rows.map(row => row.id))
       : new Set(engine.getUnobservedMessages(rows, record).map(row => row.id));
-  const observed = new Map(rows.map(row => [row.id, coveredByRecord(row, record)]));
+  const observed = new Map(rows.map(row => [row.id, coveredByRecord(row, record, rows)]));
   const time = (row: MastraDBMessage) => new Date(row.createdAt).getTime();
   const problems: string[] = [];
   for (const id of unread) if (view.has(id) && !sent.has(id)) problems.push(`unread unit ${id} is not sent`);

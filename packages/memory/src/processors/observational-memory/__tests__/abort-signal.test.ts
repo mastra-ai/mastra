@@ -956,6 +956,7 @@ it('does not apply activation hints after an aborted thread read (#27792)', asyn
     },
   });
   const record = await engine.getOrCreateRecord(threadId, resourceId);
+  const lastObservedAt = new Date();
   await storage.updateBufferedObservations({
     id: record.id,
     chunk: {
@@ -964,7 +965,7 @@ it('does not apply activation hints after an aborted thread read (#27792)', asyn
       tokenCount: 5,
       messageTokens: 100,
       messageIds: ['prior'],
-      lastObservedAt: new Date(),
+      lastObservedAt,
       suggestedContinuation: 'Late continuation',
       threadTitle: 'Late title',
     },
@@ -980,7 +981,15 @@ it('does not apply activation hints after an aborted thread read (#27792)', asyn
     await activation;
     const thread = await storage.getThreadById({ threadId });
     expect(thread?.title).toBe('Original title');
-    expect(thread?.metadata).toEqual({ abortedByApplication: true });
+    // The swap has already moved the boundary, so the position is saved, but none of the hints.
+    expect(thread?.metadata).toEqual({
+      abortedByApplication: true,
+      mastra: {
+        om: {
+          lastObservedMessageCursor: { createdAt: lastObservedAt.toISOString(), id: 'prior', ids: ['prior'] },
+        },
+      },
+    });
   } finally {
     storage.releaseRead.resolve();
     await activation;

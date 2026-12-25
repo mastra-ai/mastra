@@ -65,6 +65,39 @@ describe('coverage at step 0', () => {
     await send(d, 'ses_cov1', chat.messages);
     expect(d.lastStep('ses_cov1')).toBe(0);
   });
+
+  it('neither sends nor observes the last unit of an activation again after a restart', async () => {
+    const before = await startDriver();
+    const chat = new Conversation();
+    chat.user('Refactor the parser.');
+    await before.call('ses_cov2', chat.messages);
+    chat.tools([{ name: 'read', output: filler('BLOCK', 12_000) }]);
+    await before.call('ses_cov2', chat.messages);
+    const activated = () => before.runtime.status.recent('ses_cov2').some(entry => entry.kind === 'activation');
+    let units = 0;
+    while (!activated() && units < 8) {
+      chat.tools([{ name: 'read', output: filler(`SMALL${units++}`, 900) }]);
+      await before.call('ses_cov2', chat.messages);
+      await before.runtime.engine('ses_cov2').settled({ threadId: 'ses_cov2' });
+    }
+    expect(activated()).toBe(true);
+    expect(before.violations).toEqual([]);
+    chat.reply('Parser refactored.');
+    await before.close();
+
+    const d = await start({ restartOf: before });
+    chat.user('Now the lexer.');
+    await send(d, 'ses_cov2', chat.messages);
+    chat.tools([{ name: 'read', output: filler('LEXER', 12_000) }]);
+    await send(d, 'ses_cov2', chat.messages);
+    await d.runtime.engine('ses_cov2').settled({ threadId: 'ses_cov2' });
+
+    const prompts = [...before.calls, ...d.calls].filter(call => call.role === 'observer').map(call => call.prompt);
+    for (let unit = 0; unit < units; unit += 1) {
+      const times = prompts.filter(prompt => prompt.includes(`SMALL${unit}`)).length;
+      expect(times, `SMALL${unit} observed`).toBeLessThanOrEqual(1);
+    }
+  });
 });
 
 describe('unread output', () => {

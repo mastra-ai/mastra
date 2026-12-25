@@ -51,6 +51,8 @@ const MAX_ACTIVATION_RETIRED_RETRIES = 3;
 
 /** Counted parts a stored part is checked against when token counts are written back. */
 const MAX_WRITEBACK_CANDIDATES = 32;
+/** Threads whose boundary cursor one instance keeps, so later steps don't read the thread again. */
+const MAX_REMEMBERED_CURSORS = 1000;
 
 export function getLatestStepParts(parts: MastraDBMessage['content']['parts']): MastraDBMessage['content']['parts'] {
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -333,12 +335,15 @@ import {
   getUnobservedParts,
   getBufferedChunks,
   getDurableObservedMessageIds,
+  getListedMessageIds,
+  mergeObservedMessageCursor,
   getObservableMessages,
   isBoundaryMessageKnown,
   isMessageAtOrBeforeCursor,
   stripThreadTags,
   withDurableObservationCursor,
 } from './message-utils';
+import type { ObservedMessageCursor } from './message-utils';
 import { ModelByInputTokens } from './model-by-input-tokens';
 import { didProviderChange as hasProviderChanged } from './model-context';
 import { renderObservationGroupsForReflection, wrapInObservationGroup } from './observation-groups';
@@ -513,6 +518,9 @@ export class ObservationalMemory {
    * accept eventual consistency (acceptable for v1).
    */
   private locks = new Map<string, Promise<void>>();
+
+  /** The boundary cursor last read or saved for each thread. */
+  private boundaryCursors = new Map<string, { recordId: string; cursor: ObservedMessageCursor }>();
 
   /**
    * Initial record lookup/creation promises keyed by the effective storage scope.
@@ -1879,19 +1887,64 @@ export class ObservationalMemory {
   }
 
   /**
-   * The thread cursor, only when it is needed to tell these messages apart: the record lists no observed
-   * ids and a message shares the boundary millisecond. Otherwise the thread is not read.
+   * The thread cursor, only when it is needed to tell these messages apart: a message shares the boundary
+   * millisecond and the record does not list it as observed. The thread is read only when the cursor this
+   * instance last saw for that boundary does not name the message either.
    * @internal
    */
   async getBoundaryCursor(
     record: ObservationalMemoryRecord,
     messages: MastraDBMessage[],
-  ): Promise<{ createdAt: string; id: string } | undefined> {
-    if (!record.lastObservedAt || !record.threadId || isBoundaryMessageKnown(record)) return undefined;
-    const boundary = new Date(record.lastObservedAt).getTime();
-    if (!messages.some(msg => msg.createdAt && new Date(msg.createdAt).getTime() === boundary)) return undefined;
+  ): Promise<ObservedMessageCursor | undefined> {
+    if (!record.lastObservedAt) return undefined;
+    const boundary = new Date(record.lastObservedAt).toISOString();
+    const observedIds = new Set([...getListedMessageIds(record), ...getDurableObservedMessageIds(record)]);
+    const unlisted = messages.filter(
+      msg => msg.createdAt && new Date(msg.createdAt).toISOString() === boundary && !observedIds.has(msg.id),
+    );
+    if (unlisted.length === 0) return undefined;
+
+    const listed = [...observedIds];
+    const listedCursor = listed.length > 0 ? { createdAt: boundary, id: listed[0]!, ids: listed } : undefined;
+    // A resource record has no thread to hold a position, and is never activated from a buffer.
+    if (!record.threadId) return listedCursor;
+
+    const seen = this.boundaryCursors.get(record.threadId);
+    if (
+      seen?.recordId === record.id &&
+      seen.cursor.createdAt === boundary &&
+      unlisted.every(msg => isMessageAtOrBeforeCursor(msg, seen.cursor))
+    ) {
+      return seen.cursor;
+    }
     const thread = await this.storage.getThreadById({ threadId: record.threadId });
-    return getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
+    const cursor = getThreadOMMetadata(thread?.metadata)?.lastObservedMessageCursor;
+    if (!cursor) return listedCursor;
+    this.rememberBoundaryCursor(record, cursor);
+    return cursor;
+  }
+
+  private rememberBoundaryCursor(record: ObservationalMemoryRecord, cursor: ObservedMessageCursor): void {
+    if (!record.threadId) return;
+    this.boundaryCursors.delete(record.threadId);
+    this.boundaryCursors.set(record.threadId, { recordId: record.id, cursor });
+    if (this.boundaryCursors.size > MAX_REMEMBERED_CURSORS) {
+      this.boundaryCursors.delete(this.boundaryCursors.keys().next().value!);
+    }
+  }
+
+  /** The cursor for a record whose newest observations came from these activated chunks. */
+  private getActivatedCursor(
+    chunks: BufferedObservationChunk[],
+    record: ObservationalMemoryRecord | null,
+  ): ObservedMessageCursor | undefined {
+    if (!record?.lastObservedAt) return undefined;
+    const createdAt = new Date(record.lastObservedAt).toISOString();
+    // A chunk does not say which of its messages is the newest, so all of them are named.
+    const ids = chunks
+      .filter(chunk => new Date(chunk.lastObservedAt).toISOString() === createdAt)
+      .flatMap(chunk => chunk.messageIds);
+    return ids.length > 0 ? { createdAt, id: ids[ids.length - 1]!, ids } : undefined;
   }
 
   /**
@@ -1913,10 +1966,8 @@ export class ObservationalMemory {
     const lastObservedAt = record.lastObservedAt;
     // Safeguard: track message IDs that were already observed to prevent re-observation
     // This handles edge cases like process restarts where lastObservedAt might not capture all messages
-    const observedMessageIds = new Set<string>([
-      ...(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []),
-      ...getDurableObservedMessageIds(record),
-    ]);
+    const listedIds = new Set([...getListedMessageIds(record), ...getDurableObservedMessageIds(record)]);
+    const observedMessageIds = new Set(listedIds);
 
     // Only exclude buffered chunk message IDs when called from the buffering path.
     // The main agent context should still see buffered messages until activation.
@@ -1931,6 +1982,17 @@ export class ObservationalMemory {
       }
     }
 
+    // The boundary is the time of an observed message. Another message in that millisecond is unobserved
+    // only when something names the observed one: the cursor, or an id the record lists. Without either
+    // (an activation adds no ids to the record, and its cursor may not be saved or passed), the message
+    // at the boundary is the observed one.
+    const cursor = opts?.fallbackCursor;
+    const boundary = lastObservedAt ? new Date(lastObservedAt).toISOString() : undefined;
+    const cursorCoversBoundary = cursor !== undefined && boundary !== undefined && cursor.createdAt >= boundary;
+    const listsBoundaryMessage = allMessages.some(
+      msg => listedIds.has(msg.id) && msg.createdAt && new Date(msg.createdAt).toISOString() === boundary,
+    );
+
     const result: MastraDBMessage[] = [];
 
     for (const msg of allMessages) {
@@ -1943,13 +2005,9 @@ export class ObservationalMemory {
         continue;
       }
 
-      // Rely on message IDs to separate equal-timestamp messages only when the record still
-      // carries some, or the thread cursor names the boundary message: an activated generation
-      // deliberately records none, and comparing inclusively there would re-offer the message at
-      // the cursor as unobserved.
-      const coversEqualTimestamps =
-        (observedMessageIds.size > 0 || isBoundaryMessageKnown(record, opts?.fallbackCursor)) &&
-        !(opts?.fallbackCursor && isMessageAtOrBeforeCursor(msg, opts.fallbackCursor));
+      const coversEqualTimestamps = cursorCoversBoundary
+        ? !isMessageAtOrBeforeCursor(msg, cursor!)
+        : listsBoundaryMessage;
 
       // Check if this message has a completed observation
       const endMarkerIndex = findLastCompletedObservationBoundary(msg);
@@ -2614,12 +2672,15 @@ ${formattedMessages}
 
   /**
    * Whether a buffered chunk of these messages would be kept. Storage compares times only and
-   * refuses a chunk with nothing newer than the last observation, which would waste the Observer
-   * call. Messages from that same millisecond stay in context until a newer one joins them or
-   * they are observed synchronously.
+   * refuses a chunk that ends within 1 ms of the last observation, which would waste the Observer
+   * call. Those messages stay in context until a newer one joins them or they are observed
+   * synchronously.
    */
   private isNewerThanLastObservation(messages: MastraDBMessage[], record: ObservationalMemoryRecord): boolean {
-    return !record.lastObservedAt || this.getMaxMessageTimestamp(messages) > new Date(record.lastObservedAt);
+    return (
+      !record.lastObservedAt ||
+      this.getMaxMessageTimestamp(messages).getTime() > new Date(record.lastObservedAt).getTime() + 1
+    );
   }
 
   /**
@@ -2977,9 +3038,9 @@ ${formattedMessages}
           observabilityContext,
           trigger: 'async-buffer',
           onBufferedChunkPersisted: async () => {
-            // Update the buffer cursor so the next buffer only sees messages newer than this one.
-            const maxTs = this.getMaxMessageTimestamp(messagesToBuffer);
-            BufferingCoordinator.lastBufferedAtTime.set(bufferKey, new Date(maxTs.getTime() + 1));
+            // Update the buffer cursor so the next buffer skips older messages. The chunk's ids
+            // exclude the ones it holds from that same millisecond.
+            BufferingCoordinator.lastBufferedAtTime.set(bufferKey, this.getMaxMessageTimestamp(messagesToBuffer));
             releaseChunkWrite();
           },
         }).run(),
@@ -3695,10 +3756,14 @@ ${formattedMessages}
     // Use provided messages or load from storage
     let unobservedMessages: MastraDBMessage[];
     if (messages) {
-      unobservedMessages = this.getUnobservedMessages(messages, record);
+      unobservedMessages = this.getUnobservedMessages(messages, record, {
+        fallbackCursor: await this.getBoundaryCursor(record, messages),
+      });
     } else {
       const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
-      unobservedMessages = this.getUnobservedMessages(rawMessages, record);
+      unobservedMessages = this.getUnobservedMessages(rawMessages, record, {
+        fallbackCursor: await this.getBoundaryCursor(record, rawMessages),
+      });
     }
 
     // Count tokens
@@ -4119,8 +4184,7 @@ ${formattedMessages}
         setBufferingState(false, stillOwnsBoundary ? bufferedBoundary : undefined);
 
         // Update lastBufferedAtTime in-memory cache so subsequent buffer() calls filter correctly
-        const maxTimestamp = this.getMaxMessageTimestamp(candidateMessages);
-        BufferingCoordinator.lastBufferedAtTime.set(bufferKey, new Date(maxTimestamp.getTime() + 1));
+        BufferingCoordinator.lastBufferedAtTime.set(bufferKey, this.getMaxMessageTimestamp(candidateMessages));
         releaseChunkWrite();
       };
 
@@ -4259,7 +4323,9 @@ ${formattedMessages}
         BufferingCoordinator.lastBufferedBoundary.get(bufKey) ?? 0,
       );
       if (boundary > 0 && opts.messages) {
-        const unobserved = this.getUnobservedMessages(opts.messages, record);
+        const unobserved = this.getUnobservedMessages(opts.messages, record, {
+          fallbackCursor: await this.getBoundaryCursor(record, opts.messages),
+        });
         const currentContextTokens = this.tokenCounter.countMessages(unobserved);
         if (currentContextTokens < boundary * 0.5) {
           omDebug(
@@ -4435,6 +4501,45 @@ ${formattedMessages}
     // Fetch updated record for marker emission
     const postSwapRecord = await this.storage.getObservationalMemory(record.threadId, record.resourceId);
 
+    // Update thread metadata with the observation cursor and continuation hints from activated chunks.
+    // The swap has already moved the record's boundary, so the cursor is saved even if the caller has
+    // aborted: without it, messages in the boundary millisecond are skipped. The hints are not.
+    const thread = await this.storage.getThreadById({ threadId });
+    const aborted = opts.abortSignal?.aborted ?? false;
+    if (thread) {
+      // Get hints from the most recent activated chunk
+      const activatedChunks = freshChunks.filter(c => activationResult.activatedCycleIds.includes(c.cycleId));
+      const lastActivated = activatedChunks[activatedChunks.length - 1];
+      if (lastActivated) {
+        const chunkThreadTitle = lastActivated.threadTitle;
+        const activatedCursor = this.getActivatedCursor(activatedChunks, postSwapRecord);
+        const savedCursor = getThreadOMMetadata(thread.metadata)?.lastObservedMessageCursor;
+        // A synchronous pass that finished since the swap has already saved a later position.
+        const cursor =
+          activatedCursor && savedCursor && savedCursor.createdAt > activatedCursor.createdAt
+            ? undefined
+            : mergeObservedMessageCursor(activatedCursor, savedCursor);
+        const newMetadata = setThreadOMMetadata(thread.metadata, {
+          ...(aborted
+            ? {}
+            : {
+                suggestedResponse: lastActivated.suggestedContinuation,
+                currentTask: lastActivated.currentTask,
+                threadTitle: chunkThreadTitle,
+              }),
+          ...(cursor ? { lastObservedMessageCursor: cursor } : {}),
+        });
+        const newTitle = aborted ? undefined : resolveThreadTitleUpdate(thread, chunkThreadTitle);
+        const shouldUpdateThreadTitle = newTitle !== undefined;
+        await this.storage.patchThread({
+          id: threadId,
+          ...(shouldUpdateThreadTitle ? { title: newTitle } : {}),
+          metadata: newMetadata,
+        });
+        if (cursor && postSwapRecord) this.rememberBoundaryCursor(postSwapRecord, cursor);
+      }
+    }
+
     opts.abortSignal?.throwIfAborted();
     // Emit activation markers for UI feedback — one per activated cycleId
     if (opts.writer && postSwapRecord && activationResult.activatedCycleIds.length > 0) {
@@ -4472,30 +4577,6 @@ ${formattedMessages}
           record.resourceId ?? undefined,
           opts.abortSignal,
         );
-      }
-    }
-
-    // Update thread metadata with continuation hints from activated chunks
-    const thread = await this.storage.getThreadById({ threadId });
-    opts.abortSignal?.throwIfAborted();
-    if (thread) {
-      // Get hints from the most recent activated chunk
-      const activatedChunks = freshChunks.filter(c => activationResult.activatedCycleIds.includes(c.cycleId));
-      const lastActivated = activatedChunks[activatedChunks.length - 1];
-      if (lastActivated) {
-        const chunkThreadTitle = lastActivated.threadTitle;
-        const newMetadata = setThreadOMMetadata(thread.metadata, {
-          suggestedResponse: lastActivated.suggestedContinuation,
-          currentTask: lastActivated.currentTask,
-          threadTitle: chunkThreadTitle,
-        });
-        const newTitle = resolveThreadTitleUpdate(thread, chunkThreadTitle);
-        const shouldUpdateThreadTitle = newTitle !== undefined;
-        await this.storage.patchThread({
-          id: threadId,
-          ...(shouldUpdateThreadTitle ? { title: newTitle } : {}),
-          metadata: newMetadata,
-        });
       }
     }
 

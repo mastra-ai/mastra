@@ -20,8 +20,8 @@ export interface Mirror {
 }
 
 /**
- * OM's buffering cursor is the newest covered message plus 1 ms and equal timestamps count as one
- * point (async-buffer.ts, `getUnobservedMessages`), so units sit 2 ms apart.
+ * Equal timestamps count as one point (`getUnobservedMessages`), and older versions of OM put the
+ * buffering cursor 1 ms after the newest covered message, so units sit 2 ms apart.
  */
 const GAP_MS = 2;
 

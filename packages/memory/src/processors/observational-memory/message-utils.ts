@@ -123,13 +123,19 @@ export function isBoundaryMessageKnown(
   return cursor?.createdAt === new Date(record.lastObservedAt).toISOString();
 }
 
+/** The record's observed ids. Some older records stored something other than an array. */
+export function getListedMessageIds(record: ObservationalMemoryRecord): string[] {
+  return Array.isArray(record.observedMessageIds) ? record.observedMessageIds : [];
+}
+
+/** Where observation stopped. `ids` names every observed message when `id` alone does not. */
+export type ObservedMessageCursor = { createdAt: string; id: string; ids?: string[] };
+
 /**
- * Compute a cursor pointing at the latest message by createdAt.
+ * Compute a cursor pointing at the latest message by createdAt, naming every message in that millisecond.
  * Used to derive a stable observation boundary for replay pruning.
  */
-export function getLastObservedMessageCursor(
-  messages: MastraDBMessage[],
-): { createdAt: string; id: string } | undefined {
+export function getLastObservedMessageCursor(messages: MastraDBMessage[]): ObservedMessageCursor | undefined {
   let latest: MastraDBMessage | undefined;
   for (const msg of messages) {
     if (!msg?.id || !msg.createdAt) continue;
@@ -137,17 +143,52 @@ export function getLastObservedMessageCursor(
       latest = msg;
     }
   }
-  return latest ? { createdAt: new Date(latest.createdAt!).toISOString(), id: latest.id } : undefined;
+  if (!latest) return undefined;
+  const createdAt = new Date(latest.createdAt!).toISOString();
+  const ids = messages
+    .filter(msg => msg?.id && msg.createdAt && new Date(msg.createdAt).toISOString() === createdAt)
+    .map(msg => msg.id);
+  return { createdAt, id: latest.id, ...(ids.length > 1 ? { ids } : {}) };
+}
+
+/** Keeps the messages an earlier cursor named when observation stopped in the same millisecond again. */
+export function mergeObservedMessageCursor(
+  next: ObservedMessageCursor | undefined,
+  previous: ObservedMessageCursor | undefined,
+): ObservedMessageCursor | undefined {
+  if (!next || previous?.createdAt !== next.createdAt) return next;
+  return { ...next, ids: [...new Set([...getCursorIds(previous), ...getCursorIds(next)])] };
+}
+
+function getCursorIds(cursor: ObservedMessageCursor): string[] {
+  return [cursor.id, ...(cursor.ids ?? [])];
+}
+
+/**
+ * Copies the ids a thread's cursor names onto the record, for a copy of the record whose own thread
+ * has no cursor.
+ */
+export function withCursorMessageIds(
+  record: ObservationalMemoryRecord,
+  cursor: ObservedMessageCursor | undefined,
+): ObservationalMemoryRecord {
+  if (!cursor || !record.lastObservedAt || cursor.createdAt !== new Date(record.lastObservedAt).toISOString()) {
+    return record;
+  }
+  return {
+    ...record,
+    observedMessageIds: [...new Set([...getListedMessageIds(record), ...getCursorIds(cursor)])],
+  };
 }
 
 /**
  * Check if a message is at or before a cursor (by createdAt then id).
  */
-export function isMessageAtOrBeforeCursor(msg: MastraDBMessage, cursor: { createdAt: string; id: string }): boolean {
+export function isMessageAtOrBeforeCursor(msg: MastraDBMessage, cursor: ObservedMessageCursor): boolean {
   if (!msg.createdAt) return false;
   const msgIso = new Date(msg.createdAt).toISOString();
   if (msgIso < cursor.createdAt) return true;
-  if (msgIso === cursor.createdAt && msg.id === cursor.id) return true;
+  if (msgIso === cursor.createdAt && getCursorIds(cursor).includes(msg.id)) return true;
   return false;
 }
 
