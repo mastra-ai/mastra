@@ -1437,12 +1437,6 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     const held = existing
       ? null
       : await storage.getPageByPath({ scopeId: scope.id, path: [...destination.keys, key], read: 'all' });
-    if (
-      item.rewriteFrom &&
-      (held ||
-        (original && (original.parentId !== destination.page.id || ((item.path || item.key) && original.key !== key))))
-    )
-      throw new KnowledgeImportRefusalError('occupied');
     let record = await validate(original ?? held ?? undefined, destination.page);
     if (held) {
       await storage.lockPages([held.id]);

@@ -86,9 +86,6 @@ function checkReplacement(
     throw new PageRecordInvalidError('type', 'Unknown target page type.');
   const shape = knowledgePropertiesSchemaFor(definition, type);
   const declared = (key: string) => !shape || Object.hasOwn(shape.properties, key);
-  for (const key of Object.keys(properties))
-    if (!declared(key))
-      throw new PageRecordInvalidError(`properties.${key}`, `properties.${key} is not declared by the target.`);
   for (const key of clear) {
     if (
       !declared(key) ||

@@ -195,7 +195,9 @@ await ctx.items.upsert({
 })
 ```
 
-Use `null` for a missing predecessor revision or type. For a type change, list the old type and send the new one. Omitted optional properties disappear. Send a move separately. A new source ID creates a page normally, but a rewrite can't take over another page.
+Use `null` for a missing predecessor revision or type. For a type change, list the old type and send the new one. Omitted optional properties disappear. A source move can switch the revision in the same write. Taking over an existing page for the first time keeps its revision.
+
+Only items you send can switch. If your importer sends only changed items, resend every item once after you change the revision.
 
 List only predecessors, never later revisions. A page outside the list follows its pinned definition. Invalid values refuse that item, so use `ctx.state.set()` with `strict: true` to stop the cursor on refusal. If another deployment changes the registered revision or strictness, the entire rewrite flush fails. Start a new run to retry.
 
