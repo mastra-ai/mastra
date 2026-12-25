@@ -32,6 +32,24 @@ function setup() {
 }
 
 describe('page records', () => {
+  it('drops only top-level undefined properties', async () => {
+    const { knowledge } = setup();
+    const sparse = { a: null, b: false, c: 0, d: undefined };
+    const { page: saved } = await knowledge.upsertPage({ ...page('entry'), properties: sparse });
+    expect(saved.properties).toStrictEqual({ a: null, b: false, c: 0 });
+    expect(sparse).toHaveProperty('d');
+    const again = await knowledge.upsertPage({ ...page('entry'), expected: saved, properties: sparse });
+    expect(again.status).toBe('unchanged');
+    const refused = [{ a: { b: undefined } }, { a: [undefined] }, { a: undefined, b: { c: undefined } }];
+    for (const properties of refused) {
+      await expect(knowledge.upsertPage({ ...page('other'), properties })).rejects.toThrow(/JSON object/);
+    }
+    const read = vi.fn();
+    const getter = Object.defineProperty({ a: undefined }, 'b', { get: read, enumerable: true });
+    await expect(knowledge.upsertPage({ ...page('other'), properties: getter })).rejects.toThrow(/JSON object/);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('limits explicit properties by UTF-8 JSON bytes before creating parents or replacing a record', async () => {
     const { knowledge } = setup();
     const store = await knowledge.getStorage();
@@ -167,8 +185,9 @@ describe('page records', () => {
     expect(await store.getPage({ id: child.id, read: 'all' })).toEqual(child);
   });
 
-  it('blocks text edits after a definition disappears or drifts', async () => {
+  it('blocks text edits after a definition disappears, or drifts in a database that stored none', async () => {
     const { knowledge, storage } = setup();
+    vi.spyOn(await knowledge.getStorage(), 'listSchemaDefinitions').mockResolvedValue([]);
     const { page: child } = await knowledge.upsertPage({ ...page('issue'), ...facts });
     const definitions: Record<string, typeof strict>[] = [{}, { tickets: { ...strict, revision: 'v2' } }];
     for (const schemas of definitions) {
@@ -296,9 +315,10 @@ describe('validateKnowledgePageRecord', () => {
       validateKnowledgePageRecord({ ...args, current: { ...current, parentId: parent.id } }),
     ).rejects.toMatchObject({ name: 'PageRecordInvalidError', field: 'schema' });
   });
-  it('refuses to replace a pinned definition after drift', async () => {
+  it('refuses to replace a pinned definition after drift in a database that stored none', async () => {
     const { knowledge } = setup();
     const storage = await knowledge.getStorage();
+    vi.spyOn(storage, 'listSchemaDefinitions').mockResolvedValue([]);
     const { page: current } = await knowledge.upsertPage({ ...page('issue'), ...facts });
     await expect(
       validateKnowledgePageRecord({

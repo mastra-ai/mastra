@@ -1,5 +1,36 @@
 # @mastra/mongodb
 
+## 1.30.0-alpha.7
+
+### Minor Changes
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+### Patch Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
 ## 1.30.0-alpha.6
 
 ### Patch Changes

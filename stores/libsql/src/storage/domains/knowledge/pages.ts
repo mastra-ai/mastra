@@ -47,6 +47,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityAction,
   KnowledgePageActivityInput,
+  KnowledgePageActivityPage,
   KnowledgePageActivityEvent,
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
@@ -475,6 +476,8 @@ function nonAsciiCapitalsByLower(): Map<string, string> {
 const DOTTED_CAPITAL_I = '\u0130';
 const COMBINING_DOT = '\u0307';
 const MAX_DOTTED_I_VARIANTS = 8;
+/** How far down a folder read walks: deeper than any store lets pages nest. */
+const MAX_FOLDER_DEPTH = 100;
 
 function needsDottedIFold(word: string): boolean {
   return (word.match(/i\u0307/g)?.length ?? 0) > 3;
@@ -2800,9 +2803,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return hits;
   }
 
-  async listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage> {
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     // Dated mode orders by (createdAt, id) and uses a two-part cursor; the undated id order and
@@ -2821,6 +2822,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const after = ascending ? (input.after ?? input.cursor) : undefined;
     const seqAfter = after === undefined ? undefined : parseActivityPosition(after);
     const cursor = ascending ? undefined : decodeCursor(input.cursor, dated ? 2 : 1);
@@ -2835,6 +2839,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.pageId !== undefined) {
       filters += ` AND e.pageId = ?`;
       args.push(input.pageId);
+    }
+    if (input.folderId !== undefined) {
+      // The folder and every page under it, deleted ones included, worked out once per read.
+      filters += ` AND e.pageId IN (WITH RECURSIVE d(id, n) AS (SELECT ?, 0 UNION ALL SELECT c.id, d.n + 1 FROM "${T.pages}" c JOIN d ON c.parentId = d.id WHERE c.isScope = 0 AND d.n < ${MAX_FOLDER_DEPTH}) SELECT id FROM d)`;
+      args.push(input.folderId);
     }
     if (input.since !== undefined) {
       filters += ` AND e.createdAt >= ?`;
@@ -2877,7 +2886,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const feedPosition = (row: Row) => `${String(row.feedIncarnation)}:${String(row.seq)}`;
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    // Oldest first with no more matches, every event up to the feed's end was checked.
+    const feed = all[0];
+    const scannedTo =
+      ascending &&
+      !(rows.length > limit) &&
+      input.until === undefined &&
+      feed &&
+      Number(feed.maxSeq) > (seqAfter?.seq ?? 0)
+        ? `${String(feed.feedIncarnation)}:${String(feed.maxSeq)}`
+        : undefined;
     return {
+      ...(scannedTo ? { scannedTo } : {}),
       events: page.map(row => ({
         id: String(row.id),
         action: String(row.action) as KnowledgePageActivityAction,

@@ -130,7 +130,9 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
           digest: await knowledgeImporterFlushDigest({ ops }),
           ops,
         });
-        return { receipt, statements: query.mock.calls.length };
+        // A slow connection sends its timeouts again, so those would make the count depend on speed.
+        const counted = query.mock.calls.filter(([sql]) => !String(sql).startsWith('SET LOCAL statement_timeout'));
+        return { receipt, statements: counted.length };
       } finally {
         query.mockRestore();
       }
@@ -154,7 +156,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
-    // Two more than a plain save: the stored property schemas are read, and waits for a first text end.
+    // Read the stored property schemas once, end waits for first text and keep the definition
+    // used (one insert inside a savepoint).
     expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(63);
   });
 
@@ -175,7 +178,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       try {
         const digest = await knowledgeImporterFlushDigest({ ops });
         const receipt = await host.flush({ runId: run.runId, generation: run.generation, seq: ++seq, digest, ops });
-        return { receipt, statements: query.mock.calls.length };
+        const counted = query.mock.calls.filter(([sql]) => !String(sql).startsWith('SET LOCAL statement_timeout'));
+        return { receipt, statements: counted.length };
       } finally {
         query.mockRestore();
       }

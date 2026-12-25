@@ -5,7 +5,12 @@ import {
   createKnowledgeImporterHost,
   knowledgeImporterFlushDigest,
 } from '@mastra/core/knowledge';
-import type { KnowledgeImporterContext, KnowledgeImporterItems, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import type {
+  KnowledgeConfig,
+  KnowledgeImporterContext,
+  KnowledgeImporterItems,
+  KnowledgeImporterOp,
+} from '@mastra/core/knowledge';
 import { describe, expect, it } from 'vitest';
 
 import type { KnowledgeImporterHostFixture } from './importer-host';
@@ -15,7 +20,10 @@ type Import = (ctx: Context, bodies: NonNullable<KnowledgeImporterItems['bodies'
 
 /** Importers that save the page tree first and the text later, through `ctx.items.bodies`. */
 export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImporterHostFixture): void {
-  function setup(bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }]) {
+  function setup(
+    bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
+    propertySchemas?: KnowledgeConfig['propertySchemas'],
+  ) {
     let work: Import = async () => {};
     class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
       async import(ctx: Context) {
@@ -26,6 +34,7 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
     const knowledge = new Knowledge({
       scopes: { 'docs:$orgId': {} },
       storage: fixture().storage,
+      propertySchemas,
       importers: bindings.map(b => new Notes(b)),
     });
     const run = async (next: Import, bindingId = 'b1') => {
@@ -66,6 +75,36 @@ export function createKnowledgeImporterBodiesTests(fixture: () => KnowledgeImpor
     };
 
   describe('saving the page tree before its text', () => {
+    it('fills a typed page using its stored definition after the schema revision changes', async () => {
+      const schema = (revision: string, type: 'number' | 'string') => ({
+        ticket: {
+          revision,
+          types: { issue: { propertiesSchema: { type: 'object' as const, properties: { count: { type } } } } },
+        },
+      });
+      const first = setup(undefined, schema('r1', 'number'));
+      await first.run(async (_, bodies) => {
+        await bodies.declare({
+          sourceId: 'issue',
+          title: 'Issue',
+          schema: 'ticket',
+          type: 'issue',
+          properties: { count: 1 },
+        });
+      });
+      const storage = await first.knowledge.getStorage();
+      expect(await storage.listSchemaDefinitions!({ name: 'ticket' })).toMatchObject([
+        { definition: { revision: 'r1' } },
+      ]);
+      const next = setup(undefined, schema('r2', 'string'));
+      expect(await next.run(fillAll())).toMatchObject({ counts: { bodies: { filled: 1 } } });
+      expect(await next.page('notion/issue')).toMatchObject({
+        body: 'Text of issue.',
+        properties: { count: 1 },
+        schemaBinding: { revision: 'r1' },
+      });
+    });
+
     it('places every page in one run and fills their text in a later one', async () => {
       const { run, page } = setup();
       expect(await run(declare({ sourceId: 'c1', parent: 'p1' }, { sourceId: 'p1' }))).toMatchObject({

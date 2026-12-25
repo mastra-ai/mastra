@@ -26,7 +26,12 @@ import type {
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
-import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import {
+  checkKnowledgeSchemas,
+  KnowledgeSequenceSchemaInvalidError,
+  knowledgeSchemaFingerprint,
+  planKnowledgeImporterSchemas,
+} from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
 import type {
   KnowledgeSequenceItemRemoveInput,
@@ -83,6 +88,8 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /** Oldest-first activity can filter by folderId and report the last position scanned. */
+  supportsActivityFolder?: boolean;
   /**
    * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
    * it, since a path change renames the page's key; adapters without it refuse those items.
@@ -622,8 +629,11 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   /**
    * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
    * without that importer still resolves them. A new name or a safe change (new types, labels,
-   * descriptions, new optional properties) is saved without reading saved records; any other change
-   * refuses the whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved
+   * descriptions, new optional properties) is saved without reading saved records. A new `revision`
+   * can change anything: the definition it replaces is kept with {@link saveSchemaDefinition} first,
+   * and the save is refused on a store without storage for it. Going back to a revision used before
+   * keeps that revision's definitions, and refuses a shape they can't take. Any other change refuses the whole
+   * save with `KnowledgeSequenceSchemaInvalidError`, leaving the saved schemas as they are. Saved
    * schemas, types and optional properties the importer no longer declares stay. Refuses with
    * {@link KnowledgeUnsupportedCapabilityError} on a store without sequences. Returns the names written.
    *
@@ -642,16 +652,82 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     }
     const declared = checkKnowledgeSchemas(input.propertySchemas);
     let saved: string[] = [];
-    await sequences.saveImporterSchemas({
-      importer: input.importer,
-      plan: stored => {
-        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
-        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
-        return write;
-      },
-    });
-    return { saved };
+    const kept = new Map<string, string>();
+    for (;;) {
+      const replaced = new Map<string, Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]>();
+      await sequences.saveImporterSchemas({
+        importer: input.importer,
+        // A different writer can switch away and back to the same fingerprint between passes.
+        // Remember what we saved, but read its history under the lock on every retry.
+        historyFor: [...kept.keys()],
+        plan: (stored, history) => {
+          const write = planKnowledgeImporterSchemas({
+            importer: input.importer,
+            stored,
+            declared,
+            replaces: (local, definition) => {
+              const name = `${input.importer}/${local}`;
+              const fingerprint = knowledgeSchemaFingerprint(definition);
+              if (kept.get(name) !== fingerprint) {
+                replaced.set(name, { name, fingerprint, definition });
+                return [];
+              }
+              const definitions = history?.get(name);
+              if (!definitions) throw new KnowledgeUnsupportedCapabilityError('listSchemaDefinitions');
+              return definitions;
+            },
+          });
+          // Nothing is written until the definitions this replaces are kept.
+          if (replaced.size) return {};
+          saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+          return write;
+        },
+      });
+      if (!replaced.size) return { saved };
+      // Kept before the schemas change, then planned again: another run may have saved in between.
+      for (const [key, definition] of replaced) {
+        // A store that can't list definitions couldn't find the ones earlier pages follow.
+        if (!this.listSchemaDefinitions || !this.saveSchemaDefinition) {
+          throw new KnowledgeSequenceSchemaInvalidError(
+            `propertySchemas.${definition.name}`,
+            'can only change its revision in a database that stores schema definitions.',
+          );
+        }
+        await this.saveSchemaDefinition(definition);
+        kept.set(key, definition.fingerprint);
+      }
+    }
   }
+
+  /**
+   * Keeps a property schema's definition under its name and fingerprint, so a page's `schemaBinding`
+   * still leads to the definition it was first saved with after the schema changes. Later edits under
+   * the same revision are checked against the current definition. A definition already saved under the
+   * same name and fingerprint stays as it is.
+   *
+   * @experimental
+   */
+  saveSchemaDefinition?(input: {
+    name: string;
+    fingerprint: string;
+    definition: KnowledgePropertySchema;
+  }): Promise<void>;
+
+  /**
+   * The definition saved under a name and fingerprint, or null when there is none.
+   *
+   * @experimental
+   */
+  getSchemaDefinition?(input: { name: string; fingerprint: string }): Promise<KnowledgePropertySchema | null>;
+
+  /**
+   * Every definition saved under a name, in no particular order: one revision can have several.
+   *
+   * @experimental
+   */
+  listSchemaDefinitions?(input: {
+    name: string;
+  }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]>;
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
   // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.

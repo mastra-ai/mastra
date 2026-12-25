@@ -8,7 +8,7 @@ import {
 } from '@internal/storage-test-utils';
 import { TABLE_THREADS } from '@mastra/core/storage';
 import sql from 'mssql';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MemoryMSSQL } from './domains/memory';
 import { ScoresMSSQL } from './domains/scores';
@@ -68,12 +68,21 @@ if (process.env.ENABLE_TESTS === 'true') {
       }),
   });
 
+  // A domain used on its own does not connect the pool it is given; only MSSQLStore does.
+  const connectedPool = createTestPool();
+  beforeAll(async () => {
+    await connectedPool.connect();
+  });
+  afterAll(async () => {
+    await connectedPool.close();
+  });
+
   // Domain-level pre-configured client tests (using pool directly)
   createDomainDirectTests({
     storeName: 'MSSQL',
-    createMemoryDomain: () => new MemoryMSSQL({ pool: createTestPool() }),
-    createWorkflowsDomain: () => new WorkflowsMSSQL({ pool: createTestPool() }),
-    createScoresDomain: () => new ScoresMSSQL({ pool: createTestPool() }),
+    createMemoryDomain: () => new MemoryMSSQL({ pool: connectedPool }),
+    createWorkflowsDomain: () => new WorkflowsMSSQL({ pool: connectedPool }),
+    createScoresDomain: () => new ScoresMSSQL({ pool: connectedPool }),
   });
 
   // MSSQL-specific: schemaName option for domains
@@ -106,7 +115,7 @@ if (process.env.ENABLE_TESTS === 'true') {
 
     it('should allow domains to use pool with custom schemaName', async () => {
       const memoryDomain = new MemoryMSSQL({
-        pool: createTestPool(),
+        pool: connectedPool,
         schemaName: 'pool_schema_test',
       });
 

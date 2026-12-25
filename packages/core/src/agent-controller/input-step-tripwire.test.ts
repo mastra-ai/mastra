@@ -97,6 +97,7 @@ describe('AgentController processor tripwire', () => {
 
     const errorEvent = events.find((e): e is Extract<AgentControllerEvent, { type: 'error' }> => e.type === 'error');
     expect(errorEvent?.error.message).toContain('database is locked');
+    expect(errorEvent).toMatchObject({ finishReason: 'tripwire', processorId: 'step-guard' });
     expect(events.filter(e => e.type === 'agent_end').map(e => (e as { reason?: string }).reason)).toEqual(['error']);
     expect(session.run.isRunning()).toBe(false);
   });

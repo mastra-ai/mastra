@@ -1,0 +1,105 @@
+---
+title: 'Reference: defineKnowledgeConfig() | Knowledge'
+description: 'Declares Knowledge scopes and property schemas as plain data, using the Zod objects your app already validates with.'
+packages:
+  - '@mastra/core'
+---
+
+# defineKnowledgeConfig()
+
+`defineKnowledgeConfig()` declares scopes and property schemas in one place. An item type can be the Zod object your app already parses with, so the app and Knowledge accept the same properties. It returns only `scopes` and `propertySchemas`, to spread into [`new Knowledge()`](/reference/knowledge/knowledge-class), which also takes options such as `storage` and `importers`.
+
+:::alpha
+
+Knowledge is in alpha. Its API may change between releases.
+
+:::
+
+## Usage example
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, defineKnowledgeConfig } from '@mastra/core/knowledge'
+import { z } from 'zod'
+
+export const ticket = z
+  .strictObject({
+    subject: z.string(),
+    priority: z.enum(['normal', 'high']).describe('Support priority'),
+    urgent: z.boolean().optional(),
+  })
+  .describe('A support ticket')
+
+const definition = defineKnowledgeConfig({
+  scopes: {
+    'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] },
+  },
+  propertySchemas: {
+    support: { strict: true, types: { ticket } },
+  },
+})
+
+export const knowledge = new Knowledge({ id: 'acme', ...definition })
+```
+
+## Parameters
+
+<PropertiesTable
+  content={[
+    {
+      name: 'scopes',
+      type: 'KnowledgeScopeDeclarations',
+      description:
+        'Scope declarations, as in the Knowledge `scopes` option. They must be plain JSON. See [Scope declarations](/reference/knowledge/scope-declarations).',
+    },
+    {
+      name: 'propertySchemas',
+      type: 'Record<string, KnowledgePropertySchema>',
+      description:
+        'Property schemas by name, as in the Knowledge `propertySchemas` option. Each entry in `types`, or its `propertiesSchema`, can also be a `z.strictObject()` or a JSON Schema object. To set a `label` or `sensitive: true`, pass `{ label, sensitive, propertiesSchema: ticket }`.',
+      isOptional: true,
+      defaultValue: '{}',
+    },
+  ]}
+/>
+
+## Returns
+
+`{ scopes, propertySchemas }` as plain JSON. Invalid input throws an error that names the schema, type and field, such as `support.ticket.subject`.
+
+Required fields and enum choices come back sorted, so listing them in another order isn't a schema change. A scope can refer to one that isn't declared here, such as `org:$orgId`. `new Knowledge()` or hosted Knowledge checks that it exists.
+
+## Supported Zod schemas
+
+Use Zod 4's `z.strictObject()`, and set `strict: true` on the property schema. Both refuse undeclared fields. Each field can be:
+
+- `z.string()`
+- `z.enum([...])` with string choices
+- `z.number()`
+- `z.boolean()`
+- Any of these with `.optional()` or `.describe()`
+
+Knowledge can't run other rules, such as `.min()`, `.email()`, `.refine()`, `.transform()`, `.default()` or nested objects. `defineKnowledgeConfig()` throws instead of dropping them:
+
+```text
+support.ticket.subject: refine() cannot run in Knowledge; remove it or keep it app-only.
+```
+
+To keep a rule in your app, share the plain object and add the rule there:
+
+```typescript
+export const ticketForm = ticket.refine(value => value.subject.length > 0)
+```
+
+## Other validators
+
+For Valibot or ArkType, pass the JSON Schema they export. Zod 3 has no export of its own, so convert it with a package such as `zod-to-json-schema`. Zod Mini objects are refused, so pass them through `z.toJSONSchema()` first. Fields can use the types listed in [Declare item types and schemas](/docs/knowledge/sequences#declare-item-types-and-schemas). Lists need `maxItems`.
+
+Only the supplied JSON rules run in Knowledge. Checks your exporter leaves out stay in your app, so compare the export with your validator.
+
+## Undefined properties
+
+A validator can keep `{ urgent: undefined }` for an optional field. Page and sequence writes treat a top-level `undefined` property as left out. `null`, `false` and `0` are kept, and a missing required field is still refused.
+
+## Size limit
+
+Knowledge refuses properties that take more than 16,384 bytes as JSON, even when your validator accepts them.

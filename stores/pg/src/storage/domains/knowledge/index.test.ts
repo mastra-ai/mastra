@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
@@ -13,6 +15,7 @@ import {
   checkKnowledgeManifestUpgrade,
   checkKnowledgeRecordUpgrade,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
@@ -23,8 +26,8 @@ import {
 import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import { ConsoleLogger } from '@mastra/core/logger';
-import type { MastraCompositeStore } from '@mastra/core/storage';
 import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
+import type { KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -233,6 +236,26 @@ describe('KnowledgePG storage isolation', () => {
     }
   });
 
+  it('exports schema definitions both with all tables and on their own', async () => {
+    const schemaName = `knowledge_definitions_export_${process.pid}`;
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      expect(ddl).toContain('mastra_knowledge_schema_definitions');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'definitions-export', pool, schemaName, disableInit: true });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const saved = { name: 'tickets', fingerprint: 'f1', definition: { types: {} } };
+      await knowledge.saveSchemaDefinition!(saved);
+      await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+      for (let run = 0; run < 2; run++)
+        await pool.query(KnowledgePG.getSchemaDefinitionsExportDDL(schemaName).join('\n'));
+      await knowledge.saveSchemaDefinition!(saved);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('provisions sequence tables and indexes from exported DDL with init disabled', async () => {
     const schemaName = 'knowledge_sequence_export_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
@@ -366,6 +389,76 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+it('keeps pages if clearing definitions fails', async () => {
+  const schemaName = `definitions_clear_${process.pid}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const page = await store.createPage({ parentId: scope.id, name: 'Book', provenance: { author: 'host' } });
+    await pool.query(`DROP TABLE "${schemaName}".mastra_knowledge_schema_definitions`);
+    await expect(store.dangerouslyClearAll()).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ name: 'Book' });
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
+  () => pool.query('DROP TABLE knowledge_contract_test.mastra_knowledge_schema_definitions'),
+);
+it('propagates the database error if definition storage cannot be created', async () => {
+  const schemaName = `definitions_failure_${process.pid}`;
+  const store = new KnowledgePG({ pool, schemaName });
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    await store.init();
+    const name = `"${schemaName}".mastra_knowledge_schema_definitions`;
+    await pool.query(`DROP TABLE ${name}; CREATE TYPE ${name} AS ENUM ('existing')`);
+    await expect(store.init()).rejects.toThrow(/already exists/i);
+  } finally {
+    await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+  }
+});
+
+it('commits the other writes when a caller catches a failed definition save', async () => {
+  const schemaName = `definitions_failure_${randomUUID().slice(0, 8)}`;
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  try {
+    const store = new KnowledgePG({ pool, schemaName });
+    await store.init();
+    await pool.query(
+      `ALTER TABLE "${schemaName}".mastra_knowledge_schema_definitions ADD CONSTRAINT refuse_bad CHECK ("name" <> 'bad')`,
+    );
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      name: 'Acme',
+      declaration: 'docs:$id',
+      provenance: { author: 'host' },
+    });
+    const create = (tx: KnowledgeStorage, name: string) =>
+      tx.createPage({ parentId: scope.id, name, provenance: { author: 'host' } });
+    const pages = await store.transaction(async tx => {
+      const before = await create(tx, 'before');
+      await expect(tx.saveSchemaDefinition!({ name: 'bad', fingerprint: 'f1', definition: {} })).rejects.toThrow(
+        /refuse_bad/,
+      );
+      await tx.saveSchemaDefinition!({ name: 'good', fingerprint: 'f1', definition: {} });
+      return [before, await create(tx, 'after')];
+    });
+    for (const page of pages) expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ id: page.id });
+    expect(await store.getSchemaDefinition({ name: 'good', fingerprint: 'f1' })).toEqual({});
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  }
+});
 createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));

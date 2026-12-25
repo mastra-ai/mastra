@@ -1,5 +1,34 @@
 # @mastra/mssql
 
+## 1.12.4-alpha.1
+
+### Patch Changes
+
+- Fixed the SQL Server store losing an agent's `visibility` when the agents table was created by an older version, and `list({ visibility })` returning every agent. ([#34485](https://github.com/mastra-ai/mastra/pull/34485))
+
+  On the next start, the store adds two nullable columns, `visibility` and `favoriteCount`, to an existing `mastra_agents` table that lacks them. Stored agents are kept and stay without a visibility. Servers that start at the same time can do this safely.
+
+  If your database user cannot alter tables, have an admin run this before you upgrade. Replace `dbo` with your `schemaName` if you set one:
+
+  ```sql
+  ALTER TABLE [dbo].[mastra_agents] ADD [visibility] NVARCHAR(400) NULL, [favoriteCount] INT NULL;
+  ```
+
+- Fixed Observational Memory losing track of which messages it had already observed after a reflection. With `scope: 'resource'`, messages from other threads could appear in the prompt again, and a message saved in the same millisecond as the last observed one could be skipped. ([#34464](https://github.com/mastra-ai/mastra/pull/34464))
+
+  **Convex:** redeploy your Convex functions after you upgrade, for example with `npx convex deploy`. The fix runs inside them.
+
+- Fixed five problems in the SQL Server store: ([#34485](https://github.com/mastra-ai/mastra/pull/34485))
+
+  - Starting a store with a new `schemaName` no longer fails when several storage domains create the schema at the same time. The error wrongly blamed missing privileges.
+  - `saveScore` returns the `id` the score is stored under. Saving a score again with the same `id` replaces it instead of failing.
+  - Listing traces by `endedAt` treats running traces as the newest, like the PostgreSQL store.
+  - `persistWorkflowSnapshot` stores the `createdAt` and `updatedAt` it is given.
+  - Agents keep the `visibility` they are created or updated with. An agent with an `authorId` is `private` by default.
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
 ## 1.12.4-alpha.0
 
 ### Patch Changes

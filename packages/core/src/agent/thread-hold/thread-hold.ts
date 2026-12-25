@@ -2,6 +2,7 @@ import type { PubSub } from '../../events/pubsub';
 import type { Agent } from '../agent';
 import type { EnteringRun, ThreadTurnMode } from '../durable/thread-hold/thread-turn';
 import type { CreatedAgentSignal } from '../signals';
+import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentThreadStreamRuntime } from '../thread-stream-runtime';
 import type { AgentSignalActiveBehavior, SendAgentSignalAccepted } from '../types';
 import type { CallMemory } from './call-memory';
@@ -16,9 +17,15 @@ export interface ThreadHold {
    * Not an `instanceof` check, because a hold can come from another copy of this package.
    */
   readonly usesLease: boolean;
+  /** Where queued messages wait, for any server to answer. Without it they wait in the process that queued them. */
+  readonly signalsStore?: ThreadSignalsStore;
 
   /** The run on the thread that still executes or is parked. */
   activeRun(): Promise<string | undefined>;
+  /** The run a queued message waits for. One parked until the next message is not one: that message answers it. */
+  runAhead(): Promise<string | undefined>;
+  /** The run on the thread that executes now, not one that is parked or crashed. Rejects when it can't be read. */
+  liveRun(): Promise<string | undefined>;
   /** The run a "stop" from this server should reach. Rejects when it can't be read. */
   runToStop(): Promise<string | undefined>;
   /** Whether a run that another server announced has the thread now. */
@@ -69,8 +76,6 @@ export interface AnnouncedRun {
 
 export interface ThreadMessage {
   signal: CreatedAgentSignal;
-  /** Waits for the running turn to end instead of joining it. */
-  queued: boolean;
   scopes?: readonly string[];
   /** The only run this message may go to. */
   onlyRunId?: string;

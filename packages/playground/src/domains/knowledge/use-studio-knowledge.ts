@@ -234,12 +234,30 @@ export function useKnowledgeActivity(knowledgeKey: string | undefined, live: boo
 export function useKnowledgeSearch(knowledgeKey: string | undefined, query: string) {
   const client = useMastraClient();
   const trimmed = query.trim();
-  return useQuery({
+  const [answeredFor, setAnsweredFor] = useState<string>();
+  const search = useQuery({
     queryKey: ['knowledge', knowledgeKey, 'search', trimmed],
     queryFn:
       knowledgeKey && trimmed.length >= MIN_SEARCH_LENGTH
-        ? async (): Promise<KnowledgeSearchResponse> => client.getKnowledge(knowledgeKey).search(trimmed)
+        ? async ({ signal }): Promise<KnowledgeSearchResponse> => {
+            // Change keys immediately so React Query cancels both the wait and the HTTP request.
+            await sleep(350, signal);
+            signal.throwIfAborted();
+            // The client's search helper doesn't accept a signal.
+            return client.request(
+              `/knowledge/${encodeURIComponent(knowledgeKey)}/search?${new URLSearchParams({ q: trimmed })}`,
+              { signal },
+            );
+          }
         : skipToken,
-    placeholderData: keepPreviousData,
+    placeholderData: trimmed && answeredFor === knowledgeKey ? keepPreviousData : undefined,
   });
+
+  // React Query remembers the last answer even across a disabled query. Clearing starts a new search.
+  const empty = !trimmed;
+  useEffect(() => {
+    if (empty) setAnsweredFor(undefined);
+    else if (search.isSuccess && !search.isPlaceholderData) setAnsweredFor(knowledgeKey);
+  }, [empty, search.isSuccess, search.isPlaceholderData, knowledgeKey]);
+  return search;
 }

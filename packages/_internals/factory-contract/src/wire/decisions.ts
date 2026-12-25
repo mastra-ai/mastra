@@ -27,6 +27,8 @@ export const FACTORY_DISPATCH_FAILURE_CODES = [
   'factory_org_key_missing',
   'run_model_missing',
   'run_provider_limited',
+  'run_sign_in_required',
+  'run_stopped_by_processor',
   'run_failed',
   'unknown',
 ] as const;

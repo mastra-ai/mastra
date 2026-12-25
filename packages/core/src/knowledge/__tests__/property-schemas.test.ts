@@ -144,11 +144,11 @@ describe('record definitions', () => {
     expect(await runtime.schema('chat')).toEqual(slack);
     await expect(runtime.record('chat', null)).rejects.toThrow(/conflicting/);
     getSchemas.mockResolvedValue({ chat: slack, events: family });
-    expect((await runtime.record('chat', null)).resolved).toEqual(slack);
+    expect((await runtime.record('chat', null)).definitions).toEqual([slack]);
     expect(await runtime.schema('events')).toEqual(family);
     const { binding } = await runtime.record('events', 'message');
     getSchemas.mockResolvedValue({ events: deploy });
-    expect(await runtime.record('events', 'message', { binding })).toEqual({ resolved: deploy, binding });
+    expect(await runtime.record('events', 'message', { binding })).toMatchObject({ definitions: [deploy], binding });
     getSchemas.mockResolvedValue({});
     await expect(runtime.record('events', 'message', { binding })).rejects.toThrow(/no definition/);
   });

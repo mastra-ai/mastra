@@ -147,7 +147,37 @@ You can change labels and descriptions, add types, and add optional properties t
 - **Older versions of the importer keep working.** Knowledge keeps types and optional properties that a later declaration leaves out.
 - **A sensitive type stays sensitive.** You can add `sensitive: true` to an existing type. Once saved, it stays, even if a later declaration leaves it out.
 
-Any other change makes the run fail before it imports anything. Examples are adding a required property, changing an existing property, and changing `strict` or `revision`. Declare a new type or a new schema name instead.
+Any other change under the same `revision` makes the run fail before it imports anything. Examples are adding a required property, changing an existing property, and changing `strict`. To make such a change, set a new `revision`:
+
+```typescript
+const propertySchemas = {
+  tickets: {
+    strict: true,
+    revision: 'review-2',
+    types: {
+      incident: {
+        propertiesSchema: {
+          type: 'object' as const,
+          properties: {
+            severity: { type: 'string' as const },
+            region: { type: 'string' as const },
+          },
+          required: ['severity', 'region'],
+        },
+      },
+    },
+  },
+}
+```
+
+Knowledge keeps the earlier definition and saves the new one. New pages use the new revision. Existing pages stay on theirs:
+
+- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues. To give changed items the new shape, use a new schema name and new source IDs instead.
+- **A revision keeps its meaning.** An earlier version of the importer can run again and go back to its revision. A different definition under a revision used before makes the run fail, so choose a new one.
+- **Sensitive types stay sensitive.** This also applies to a sensitive type that the new revision leaves out.
+- **Timeline and list items have no revision.** Knowledge checks each one against the current definition when it's next written.
+
+The built-in Knowledge stores add [storage for schema definitions](/reference/knowledge/knowledge-class) automatically. To support revision changes, a custom store must implement `saveSchemaDefinition()` and `listSchemaDefinitions()`. Its `sequences.saveImporterSchemas()` must read the history for each name in `historyFor` under the write lock and pass it to `plan`. Without this support, a revision change fails before the import starts.
 
 ## Place items in a tree
 
