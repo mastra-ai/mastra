@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
-import { intakeEvent } from '../../../integrations/intake-event.js';
+import { intakeEvent, IntakeAcceptanceError } from '../../../integrations/intake-event.js';
 import type { IntakeEvent } from '../../../integrations/intake-event.js';
 import type { FactorySecretEncryption } from '../../../secret-encryption.js';
 
@@ -85,7 +85,7 @@ export class IntakeDeliveries {
           { isolationLevel: 'serializable' },
         );
       } catch (error) {
-        if (!(error instanceof UniqueViolationError) || error.collection !== table) throw error;
+        if (!(error instanceof UniqueViolationError) || error.collection !== table) throw new IntakeAcceptanceError();
       }
     }
   }
@@ -130,7 +130,7 @@ export class IntakeDeliveries {
     const row = await this.storage.ops.findOne<Receipt>(table, { id, status: 'ready' });
     if (!row) return false;
     if ((row.launches ?? 0) >= 3) {
-      await this.finish(id, row.revision, true);
+      await this.finish(id, row.revision, false, true);
       return 'exhausted' as const;
     }
     return !!(await this.storage.ops.updateMany(
@@ -140,7 +140,7 @@ export class IntakeDeliveries {
     ));
   }
 
-  async finish(id: string, revision: number | null, failed = false) {
+  async finish(id: string, revision: number | null, rediscover = false, failed = false) {
     return this.storage.withTransaction(
       async ops => {
         const row = await ops.findOne<Receipt>(table, { id, status: 'ready' });
@@ -148,7 +148,13 @@ export class IntakeDeliveries {
         const changed = await ops.updateMany(
           table,
           { id, status: 'ready' },
-          { status: failed ? 'failed' : 'done', payload: failed ? row.payload : null, revision, available: Date.now() },
+          {
+            status: failed ? 'failed' : 'done',
+            payload: failed ? row.payload : null,
+            revision,
+            available: Date.now(),
+            ...(rediscover && { delivery: id }),
+          },
         );
         if (!changed) return false;
         await ops.updateMany(

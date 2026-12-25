@@ -4,6 +4,7 @@ import { MastraWorker } from '@mastra/core/worker';
 import type { WorkerDeps } from '@mastra/core/worker';
 
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
+import { IntakeAcceptanceError } from '../../intake-event.js';
 import { platformErrorStatus, platformRetryDelayMs } from '../platform-connect.js';
 import type { PlatformConnectEventRoute } from './connect-events.js';
 
@@ -271,8 +272,10 @@ export class PlatformConnectEventPoller extends MastraWorker {
     if (!this.#settings.connections[connectionId]) {
       // Log ids are Redis stream ids (`<unix ms>-<sequence>`), so this starts
       // at the present. What came before is covered by a reconcile.
-      await this.#saveCursor(connectionId, `${this.#now()}-0`);
-      route.reconcile();
+      const cursor = `${this.#now()}-0`;
+      await route.reconcile();
+      if (!this.#running || !this.#hasLease) return;
+      await this.#saveCursor(connectionId, cursor);
     }
     for (let page = 0; page < MAX_PAGES_PER_CONNECTION_PER_CYCLE; page += 1) {
       if (!this.#running || !this.#hasLease) return;
@@ -319,6 +322,8 @@ export class PlatformConnectEventPoller extends MastraWorker {
         const message = error instanceof Error ? error.message : String(error);
         if (attempt >= HANDLER_ATTEMPTS) {
           this.#handlerFailures += 1;
+          // Reconciliation cannot reconstruct a missed edge. Leave the cursor before it.
+          if (error instanceof IntakeAcceptanceError) throw error;
           this.deps?.logger.error('Platform Connect events: giving up on an event; reconciling to repair it', {
             integration: route.binding.integrationId,
             connectionId,
@@ -326,7 +331,7 @@ export class PlatformConnectEventPoller extends MastraWorker {
             attempts: attempt,
             error: message,
           });
-          route.reconcile();
+          await route.reconcile();
           return;
         }
         this.deps?.logger.warn('Platform Connect events: event handler failed; retrying', {

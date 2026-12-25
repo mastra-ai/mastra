@@ -35,8 +35,9 @@ export function attachGitLabDiscovery(
     | 'resolveActiveConnectionForHost'
   >,
   context: IntegrationContext,
+  target?: { projectId: string; emit: NonNullable<ReturnType<typeof attachGitLabRules>> },
 ): IssueReconciler | undefined {
-  const ingest = attachGitLabRules(gitlab, context);
+  const ingest = target?.emit ?? attachGitLabRules(gitlab, context);
   if (!ingest) return undefined;
   const { projects, sourceControl, intake } = context.storage;
   let settled = new Set<string>();
@@ -53,6 +54,7 @@ export function attachGitLabDiscovery(
       errors: [],
     };
     for (const project of await projects.listAll()) {
+      if (target && project.id !== target.projectId) continue;
       summary.projects += 1;
       const scope = { orgId: project.orgId, factoryProjectId: project.id };
       const failed = (error: unknown) => {

@@ -1,6 +1,5 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
-import type { MastraWorker } from '@mastra/core/worker';
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 
 import type { IntegrationConnection } from '../../capabilities/connection.js';
@@ -25,7 +24,6 @@ import type { IntegrationStorageHandle } from '../../storage/domains/integration
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
-import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
 import { buildGitLabAgentTools } from './agent-tools.js';
 import {
   GITLAB_ISSUES_PAGE_SIZE,
@@ -38,9 +36,7 @@ import type { GitLabIssue, GitLabMergeRequest, GitLabNote, GitLabProject } from 
 import { defaultGitLabRules } from './default-rules.js';
 import type { GitLabEventRules } from './default-rules.js';
 import { gitlabIntakeLookup } from './intake-lookup.js';
-import { attachGitLabReconciler } from './reconciler.js';
-import { gitlabReconciliationInterval } from './reconciliation-config.js';
-import { buildGitLabRoutes, ingestLinkedGitLabRepositoryBacklog } from './routes.js';
+import { buildGitLabRoutes } from './routes.js';
 import { attachGitLabRules } from './rules.js';
 import {
   createGitLabSubscriptionTools,
@@ -116,7 +112,7 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   #sourceControl: SourceControlStorageHandle | undefined;
   #integrationStorage: GitLabSubscriptionStorage | undefined;
   #auth: RouteAuth | undefined;
-  #ingestFactoryEvent: ReturnType<typeof attachGitLabRules>;
+  eventIntake?: ReturnType<typeof attachGitLabRules>;
   readonly #orgIdByResourceId = new Map<string, string | null>();
   // A connection keeps the GitLab user it was made with, so its identity is read once.
   readonly #currentUsernames = new Map<string, Promise<string>>();
@@ -370,21 +366,10 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
     return undefined;
   }
 
-  workers(ctx: IntegrationContext): MastraWorker[] {
-    const reconcile = attachGitLabReconciler(this, ctx);
-    if (!reconcile) return [];
-    const intervalMs = gitlabReconciliationInterval();
-    return [
-      new IssueReconcileWorker({
-        integrationId: this.id,
-        reconcile,
-        ...(intervalMs ? { intervalMs } : {}),
-      }),
-    ];
-  }
+  requestDiscovery?: () => Promise<void>;
+
   routes(ctx: IntegrationContext): ApiRoute[] {
     const ingestFactoryEvent = attachGitLabRules(this, ctx);
-    this.#ingestFactoryEvent = ingestFactoryEvent;
     return buildGitLabRoutes({
       gitlab: this,
       auth: ctx.auth,
@@ -394,10 +379,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
       ingestFactoryEvent,
       ...(ctx.controller ? { controller: ctx.controller } : {}),
     });
-  }
-
-  async ingestLinkedRepositoryBacklog(args: { orgId: string; projectRepositoryId: string }): Promise<void> {
-    await ingestLinkedGitLabRepositoryBacklog({ gitlab: this, ...args, ingestFactoryEvent: this.#ingestFactoryEvent });
   }
 
   async agentTools(args: { requestContext: RequestContext }): Promise<IntegrationTools> {

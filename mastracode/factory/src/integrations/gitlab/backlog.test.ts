@@ -53,6 +53,10 @@ describe('GitLab linked repository backlog', () => {
       event: 'Issue Hook', deliveryId: expect.stringMatching(/^poll:issue:/),
       payload: expect.objectContaining({ object_attributes: expect.objectContaining({ iid: 42, action: 'open' }) }),
     }));
+    ingest.mockRejectedValueOnce(Error('unavailable'));
+    listPrs.mockResolvedValueOnce({ pullRequests: [pr], nextCursor: null });
+    await expect(ingestLinkedGitLabRepositoryBacklog({gitlab,orgId:'org1',projectRepositoryId:'link-1',ingestFactoryEvent:ingest})).rejects.toThrow('GitLab backlog acceptance failed');
+    expect(listIssues).toHaveBeenCalledTimes(1);
     // A display name is not a GitLab username, and assignees are not part of the listed event.
     const listedIssue = ingest.mock.calls.find(([event]) => event.event === 'Issue Hook')?.[0];
     expect(listedIssue.payload.object_attributes).not.toHaveProperty('assignees');

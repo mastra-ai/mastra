@@ -214,16 +214,17 @@ export async function ingestLinkedGitLabRepositoryBacklog(args: {
     orgId: args.orgId,
     repositoryId: linked.repository.id,
   });
+  const acceptPage = async (events: Array<ParsedGitLabWebhook | null>) => {
+    const failures = await ingestListedEvents(events, args.ingestFactoryEvent);
+    if (failures.length) throw Error('GitLab backlog acceptance failed');
+  };
   for (let page = 1; page <= LINKED_BACKLOG_MAX_PAGES; page += 1) {
     const result = await args.gitlab.versionControl.listPullRequests({
       ...target,
       includeDrafts: false,
       cursor: String(page),
     });
-    await ingestListedEvents(
-      result.pullRequests.flatMap(pr => listedMergeRequestEvents(project, pr)),
-      args.ingestFactoryEvent,
-    );
+    await acceptPage(result.pullRequests.flatMap(pr => listedMergeRequestEvents(project, pr)));
     if (result.nextCursor === null) break;
   }
   const sourceId = encodeSourceId({ host: linked.host, projectId: String(projectId) });
@@ -234,7 +235,7 @@ export async function ingestLinkedGitLabRepositoryBacklog(args: {
       sourceIds: [sourceId],
       cursor,
     });
-    await ingestListedEvents(result.issues.map(listedIssueEvent), args.ingestFactoryEvent);
+    await acceptPage(result.issues.map(listedIssueEvent));
     if (result.nextCursor === null) break;
     cursor = result.nextCursor;
   }

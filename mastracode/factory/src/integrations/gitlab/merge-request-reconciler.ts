@@ -33,7 +33,7 @@ function reconciledOutcome(metadata: Record<string, unknown>): 'merged' | 'close
   return metadata.merged ? 'merged' : 'closed';
 }
 
-function identityForItem(item: Card): { projectId: number; mergeRequestIid: number; host: string } | null {
+export function identityForItem(item: Card): { projectId: number; mergeRequestIid: number; host: string } | null {
   const reference = decodeMergeRequestReference(item.externalSource?.externalId ?? '');
   if (!reference) return null;
   const metadataProjectId = numberMetadata(item, 'gitlabProjectId');
@@ -167,12 +167,15 @@ export function attachGitLabMergeRequestReconciler(
   > &
     Partial<Pick<GitLabIntegrationBase, 'integrationStorage'>>,
   context: IntegrationContext,
+  cards?: import('../kept-cards.js').CardSource,
+  handle?: NonNullable<ReturnType<typeof attachGitLabRules>>,
 ): GitLabMergeRequestReconciler | undefined {
   if (!context.runtime) return undefined;
-  const ingest = attachGitLabRules(gitlab, context);
+  const ingest = handle ?? attachGitLabRules(gitlab, context);
   if (!ingest) return undefined;
   const boards = context.runtime.boards;
   const source =
+    cards ??
     context.runtime.keptCards ??
     storageCards({ projects: context.storage.projects, workItems: context.runtime.workItems });
 
@@ -296,8 +299,7 @@ export function attachGitLabMergeRequestReconciler(
                 });
               }
             }
-            const terminalTransition =
-              current.state !== 'closed' || current.merged !== pullRequest.merged || !terminal;
+            const terminalTransition = current.state !== 'closed' || current.merged !== pullRequest.merged || !terminal;
             if (terminalTransition) {
               await ingest(terminalEvent(item, pullRequest, identity));
               // The webhook path retires thread subscriptions itself; a missed

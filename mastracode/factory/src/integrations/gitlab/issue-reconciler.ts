@@ -26,7 +26,7 @@ function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, '');
 }
 
-function identityForItem(item: Card): { projectId: number; issueIid: number; host: string } | null {
+export function identityForItem(item: Card): { projectId: number; issueIid: number; host: string } | null {
   const reference = decodeIssueReference(item.externalSource?.externalId ?? '');
   const projectId = Number(reference?.projectId);
   if (!reference || !Number.isSafeInteger(projectId) || projectId <= 0) return null;
@@ -95,9 +95,11 @@ export function attachGitLabIssueReconciler(
     'intake' | 'rules' | 'getProjectMemberAccessLevel' | 'getWorkItemAuthorUsername' | 'isProjectMemberTrustedForSource'
   >,
   context: IntegrationContext,
+  cards?: import('../kept-cards.js').CardSource,
+  handle?: NonNullable<ReturnType<typeof attachGitLabRules>>,
 ): GitLabIssueReconciler | undefined {
   if (!context.runtime || !gitlab.intake.resolveIntakeDispatch) return undefined;
-  const ingest = attachGitLabRules(gitlab, context);
+  const ingest = handle ?? attachGitLabRules(gitlab, context);
   if (!ingest) return undefined;
   const boards = context.runtime.boards;
   const reconciledMetadata = async (item: Card, issue: IntakeIssue, sourceId: string) => {
@@ -128,7 +130,7 @@ export function attachGitLabIssueReconciler(
     intake: gitlab.intake,
     projects: context.storage.projects,
     storage: context.runtime.workItems,
-    ...(context.runtime.keptCards ? { cards: context.runtime.keptCards } : {}),
+    cards: cards ?? context.runtime.keptCards,
     isTerminal: item => workItemPhaseSemantics(toBoardSource(boards).forProject(item), item)?.kind === 'terminal',
     issueId: item => {
       const issueIid = identityForItem(item)?.issueIid;
