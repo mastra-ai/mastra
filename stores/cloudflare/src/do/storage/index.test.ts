@@ -1,4 +1,4 @@
-import { createSignalAdmissionTest, createTestSuite } from '@internal/storage-test-utils';
+import { createSignalAdmissionTest, createTestSuite, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
 import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '@mastra/core/storage';
 import { afterAll, beforeEach, describe, vi } from 'vitest';
 
@@ -32,6 +32,10 @@ const storage = object.createStore('test_');
 const peerStorage = object.createStore('test_', 'peer');
 
 createTestSuite(storage, {}, { peerStorage });
+
+describe('step guards across two stores', () => {
+  createWorkflowStepGuardTests({ storage, peerStorage });
+});
 
 describe('signal admission', () => {
   createSignalAdmissionTest({

@@ -20,6 +20,7 @@ import {
   createStorageErrorId,
   ensureDate,
   isRunFenceConflictError,
+  isWorkflowStepConflictError,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
   TABLE_WORKFLOW_RUN_OWNERS,
@@ -36,10 +37,13 @@ import type { D1DomainConfig } from '../../db';
 import { assertRunFence, DB_NOW_MS, executeFenced, runFenceGuard } from '../../db/run-fencing';
 import type { RunFenceCheck } from '../../db/run-fencing';
 import { createSqlBuilder } from '../../sql-builder';
-import type { SqlParam } from '../../sql-builder';
+import type { SqlCondition, SqlParam } from '../../sql-builder';
+import type { TransactionBody } from '../../transactions/plan';
+import { WorkflowRunTransactions } from '../../transactions/workflow-runs';
+import type { RunKey, StepGuards } from '../../transactions/workflow-runs';
 import { isArrayOfRecords } from '../utils';
 
-const RUN_OWNER_COLUMNS = `generation, ownerId, leaseExpiresAt, ${DB_NOW_MS} AS nowMs`;
+const RUN_OWNER_COLUMNS = `generation, ownerId, leaseExpiresAt, updatedAt, ${DB_NOW_MS} AS nowMs`;
 
 /**
  * A run's first generation is the database clock, so a run claimed again after
@@ -87,6 +91,7 @@ function toRunOwnershipRecord(runId: string, row: Record<string, unknown>): RunO
     ownerId: String(row.ownerId),
     leaseExpiresAt: leaseExpiresAt === null ? null : new Date(leaseExpiresAt),
     live: leaseExpiresAt !== null && leaseExpiresAt > Number(row.nowMs),
+    updatedAt: new Date(Number(row.updatedAt)),
   };
 }
 
@@ -101,23 +106,31 @@ export class WorkflowsStorageD1 extends WorkflowsStorage {
   };
 
   #db: D1DB;
+  #transactions: WorkflowRunTransactions;
+  #tables: { snapshots: string };
   /** Set once the snapshot table is seen with a `resourceId` column, which is never dropped. */
   #hasResourceIdColumn = false;
 
   constructor(config: D1DomainConfig) {
     super();
     this.#db = new D1DB(resolveD1Config(config));
+    this.#tables = { snapshots: this.#db.getTableName(TABLE_WORKFLOW_SNAPSHOT) };
+    this.#transactions = new WorkflowRunTransactions(this.#tables);
   }
 
   supportsGuardedSnapshotWrites(): boolean {
     return true;
   }
 
+  // The rest needs `transact()`, which only the Workers binding provides. Over REST or a custom client, workflows keep
+  // to whole snapshots.
+
   supportsConcurrentUpdates(): boolean {
-    // D1 doesn't support atomic read-modify-write operations needed for concurrent updates
-    // batch() executes all statements atomically but requires all statements upfront,
-    // so we can't use SELECT result to construct UPDATE in the same transaction
-    return false;
+    return this.#db.atomic;
+  }
+
+  override supportsWorkflowStepGuards(): boolean {
+    return this.#db.atomic;
   }
 
   async init(): Promise<void> {
@@ -282,26 +295,55 @@ export class WorkflowsStorageD1 extends WorkflowsStorage {
     }
   }
 
-  async updateWorkflowResults(_args: {
-    workflowName: string;
-    runId: string;
-    stepId: string;
-    result: StepResult<any, any, any, any>;
-    requestContext: Record<string, any>;
-  }): Promise<Record<string, StepResult<any, any, any, any>>> {
-    throw new Error(
-      'updateWorkflowResults is not implemented for Cloudflare D1 storage. D1 does not support atomic read-modify-write operations needed for concurrent workflow updates.',
-    );
+  /** Runs a transaction body for one run, wrapping what storage throws. */
+  async #transact<T>(
+    operation: string,
+    { workflowName, runId }: RunKey,
+    check: RunFenceCheck | undefined,
+    body: () => TransactionBody<T>,
+  ): Promise<T> {
+    try {
+      return await this.#db.transact(check, body);
+    } catch (error) {
+      if (isRunFenceConflictError(error) || isWorkflowStepConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('CLOUDFLARE_D1', operation, 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: error instanceof Error ? error.message : String(error),
+          details: { workflowName, runId },
+        },
+        error,
+      );
+    }
   }
 
-  async updateWorkflowState(_args: {
-    workflowName: string;
-    runId: string;
+  async updateWorkflowResults({
+    fence,
+    ...args
+  }: RunKey &
+    StepGuards & {
+      stepId: string;
+      result: StepResult<any, any, any, any>;
+      requestContext: Record<string, any>;
+      state?: Record<string, any>;
+      fence?: RunFence;
+    }): Promise<Record<string, StepResult<any, any, any, any>>> {
+    const check = this.#runFenceCheck(fence, args.runId, 'updateWorkflowResults');
+    return this.#transact('UPDATE_WORKFLOW_RESULTS', args, check, () => this.#transactions.updateSnapshotResults(args));
+  }
+
+  async updateWorkflowState({
+    opts,
+    fence,
+    ...run
+  }: RunKey & {
     opts: UpdateWorkflowStateOptions;
+    fence?: RunFence;
   }): Promise<WorkflowRunState | undefined> {
-    throw new Error(
-      'updateWorkflowState is not implemented for Cloudflare D1 storage. D1 does not support atomic read-modify-write operations needed for concurrent workflow updates.',
-    );
+    const check = this.#runFenceCheck(fence, run.runId, 'updateWorkflowState');
+    return this.#transact('UPDATE_WORKFLOW_STATE', run, check, () => this.#transactions.updateSnapshotState(run, opts));
   }
 
   async persistWorkflowSnapshot({
@@ -313,6 +355,8 @@ export class WorkflowsStorageD1 extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -322,72 +366,59 @@ export class WorkflowsStorageD1 extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
-    const fullTableName = this.#db.getTableName(TABLE_WORKFLOW_SNAPSHOT);
+    const { snapshots } = this.#tables;
     const now = new Date().toISOString();
     const check = this.#runFenceCheck(fence, runId, 'persistWorkflowSnapshot');
 
-    const currentSnapshot = await this.#db.load({
-      tableName: TABLE_WORKFLOW_SNAPSHOT,
-      keys: { workflow_name: workflowName, run_id: runId },
-    });
-
-    const persisting = currentSnapshot
-      ? {
-          ...currentSnapshot,
-          resourceId,
-          snapshot: JSON.stringify(snapshot),
-          updatedAt: updatedAt ? updatedAt.toISOString() : now,
-        }
-      : {
-          workflow_name: workflowName,
-          run_id: runId,
-          resourceId,
-          snapshot: snapshot as Record<string, any>,
-          createdAt: createdAt ? createdAt.toISOString() : now,
-          updatedAt: updatedAt ? updatedAt.toISOString() : now,
-        };
-
-    // Process record for SQL insertion
-    const processedRecord = await this.#db.processRecord(persisting);
-
-    const columns = Object.keys(processedRecord);
-    const values = Object.values(processedRecord);
-
-    // Specify which columns to update on conflict (all except PKs)
-    const updateMap: Record<string, string> = {
-      snapshot: 'excluded.snapshot',
-      updatedAt: 'excluded.updatedAt',
-    };
-
     this.logger.debug('Persisting workflow snapshot', { workflowName, runId });
 
-    // Use the new insert method with ON CONFLICT
-    const query = createSqlBuilder().insert(
-      fullTableName,
-      columns,
-      values,
-      ['workflow_name', 'run_id'],
-      updateMap,
-      runFenceGuard(check),
-    );
-
     try {
-      if (expectedStatus === undefined) {
-        await executeFenced(this.#db, check, query.build());
-        return true;
+      const insertGuards = [runFenceGuard(check)].filter(guard => guard !== undefined);
+      if (requireStoredRun) {
+        insertGuards.push({
+          sql: `EXISTS (SELECT 1 FROM ${snapshots} WHERE workflow_name = ? AND run_id = ?)`,
+          params: [workflowName, runId],
+        });
       }
-      // The guard sits on the conflict update, so the stored status is checked in the same
-      // statement that overwrites it. An explicit empty list matches no status.
-      const expectedStatuses = Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
-      const { sql, params } = query.build();
-      const statusGuard =
-        expectedStatuses.length === 0
-          ? ' WHERE 0'
-          : ` WHERE (CASE WHEN json_valid(${fullTableName}.snapshot) THEN json_extract(${fullTableName}.snapshot, '$.status') END) IN (${expectedStatuses.map(() => '?').join(', ')})`;
+      // These sit on the conflict update, so the stored run is checked in the statement that overwrites it. An
+      // explicit empty list matches no status.
+      const updateGuards: SqlCondition[] = [];
+      const stored = (path: string) =>
+        `(CASE WHEN json_valid(${snapshots}.snapshot) THEN json_extract(${snapshots}.snapshot, '${path}') END)`;
+      if (expectedStatus !== undefined) {
+        updateGuards.push({
+          sql: `${stored('$.status')} IN (SELECT value FROM json_each(?))`,
+          params: [JSON.stringify([expectedStatus].flat())],
+        });
+      }
+      if (expectedLastTriggerEventId !== undefined) {
+        updateGuards.push({
+          sql: `${stored('$.appliedTriggerEventIds[#-1]')} IS ?`,
+          params: [expectedLastTriggerEventId],
+        });
+      }
+      const all = (guards: SqlCondition[]) => guards.map(({ sql }) => sql).join(' AND ') || '1';
       const rows = await this.#db.executeQuery({
-        sql: `${sql}${statusGuard} RETURNING 1 AS written`,
-        params: [...params, ...expectedStatuses],
+        sql: `INSERT INTO ${snapshots} (workflow_name, run_id, resourceId, snapshot, createdAt, updatedAt)
+          SELECT ?, ?, ?, ?, ?, ? WHERE ${all(insertGuards)}
+          ON CONFLICT(workflow_name, run_id) DO UPDATE SET
+            resourceId = COALESCE(excluded.resourceId, ${snapshots}.resourceId),
+            snapshot = excluded.snapshot, updatedAt = excluded.updatedAt
+          WHERE ${all(updateGuards)}
+          RETURNING 1 AS written`,
+        params: [
+          workflowName,
+          runId,
+          resourceId ?? null,
+          JSON.stringify(snapshot),
+          createdAt?.toISOString() ?? now,
+          updatedAt?.toISOString() ?? now,
+          ...insertGuards.flatMap(({ params }) => params),
+          ...updateGuards.flatMap(({ params }) => params),
+        ],
       });
       const written = Array.isArray(rows) && rows.length > 0;
       if (!written && check) {
