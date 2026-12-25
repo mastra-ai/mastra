@@ -155,15 +155,22 @@ function validateParams(value: unknown, ancestors = new Set<object>()) {
   for (const item of Object.values(value)) validateParams(item, ancestors);
   ancestors.delete(value);
 }
-/** A user-owned grant reaches an agent only when that agent is its delegate. */
-function usableBy(
-  grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string },
-  principal: VaultPrincipal,
-) {
+type GrantAccess = Pick<
+  StorageVaultGrant,
+  'ownerKind' | 'ownerId' | 'delegateAgentId' | 'approvedAgentIds' | 'expiresAt'
+>;
+const expired = ({ expiresAt }: { expiresAt?: Date }) => expiresAt !== undefined && !(expiresAt.getTime() > Date.now());
+/**
+ * A user-owned grant reaches an agent only when that agent is its delegate; an environment-owned grant only
+ * when the agent is approved.
+ */
+function usableBy(grant: GrantAccess, principal: VaultPrincipal) {
+  if (expired(grant)) return false;
   if (grant.ownerKind === 'agent') return grant.ownerId === principal.agentId;
   if (grant.ownerKind === 'workload') return grant.ownerId === principal.workloadId;
   // Scope equality is checked by the caller; the environment ID is the scope's.
-  if (grant.ownerKind === 'environment') return principal.agentId !== undefined;
+  if (grant.ownerKind === 'environment')
+    return principal.agentId !== undefined && !!grant.approvedAgentIds?.includes(principal.agentId);
   if (grant.ownerKind !== 'user' || grant.ownerId !== principal.userId) return false;
   // The owner alone uses only undelegated grants; an agent uses only grants delegated to it. One match either way.
   return grant.delegateAgentId === principal.agentId;
@@ -248,10 +255,13 @@ function fillFormat(format: string, values: Record<string, string>): string {
 }
 
 function publicGrant(row: StorageVaultGrant): VaultGrant {
-  const { id, orgId, projectId, environmentId, label, hosts, credential, delegateAgentId, createdAt, revokedAt } = row;
+  const { id, orgId, projectId, environmentId, label, hosts, credential, createdAt, revokedAt } = row;
+  const { delegateAgentId, approvedAgentIds, expiresAt } = row;
   return {
     id,
     delegateAgentId,
+    ...(approvedAgentIds !== undefined && { approvedAgentIds }),
+    ...(expiresAt !== undefined && { expiresAt }),
     orgId,
     projectId,
     environmentId,
@@ -470,8 +480,28 @@ export class Vault implements VaultBroker {
     return {
       create: async input => {
         requireLicense();
-        const { orgId, projectId, environmentId, label, hosts, credential, delegateAgentId } = structuredClone(input);
+        const {
+          orgId,
+          projectId,
+          environmentId,
+          label,
+          hosts,
+          credential,
+          delegateAgentId,
+          approvedAgentIds,
+          expiresAt,
+        } = structuredClone(input);
         const owner = bound ?? ownerOf(input);
+        const limited = approvedAgentIds !== undefined || expiresAt !== undefined;
+        if (limited && owner.kind !== 'environment')
+          throw new TypeError('Only environment-owned Vault grants take approvedAgentIds or expiresAt');
+        if (
+          approvedAgentIds !== undefined &&
+          (!Array.isArray(approvedAgentIds) || !approvedAgentIds.every(a => typeof a === 'string' && a))
+        )
+          throw new TypeError('Vault grant approvedAgentIds must be an array of non-empty strings');
+        if (expiresAt !== undefined && (!(expiresAt instanceof Date) || !(expiresAt.getTime() > Date.now())))
+          throw new TypeError('Vault grant expiresAt must be a future Date');
         if (delegateAgentId !== undefined) {
           if (owner.kind !== 'user') throw new TypeError('Only user-owned Vault grants take a delegate agent');
           if (typeof delegateAgentId !== 'string' || !delegateAgentId)
@@ -552,6 +582,7 @@ export class Vault implements VaultBroker {
             g =>
               g.id !== id &&
               !g.revokedAt &&
+              !expired(g) &&
               g.delegateAgentId === delegateAgentId &&
               g.hosts.some(a => grantHosts.some(b => hostCovers(a, b) || hostCovers(b, a))),
           );
@@ -573,6 +604,8 @@ export class Vault implements VaultBroker {
           label,
           hosts: grantHosts,
           ...(delegateAgentId !== undefined && { delegateAgentId }),
+          ...(approvedAgentIds !== undefined && { approvedAgentIds }),
+          ...(expiresAt !== undefined && { expiresAt }),
           // Always later than the grants it saw, so concurrent replacements agree on which one is newest.
           createdAt: new Date(Math.max(Date.now(), ...existing.map(g => g.createdAt.getTime() + 1))),
           credential:
@@ -607,7 +640,12 @@ export class Vault implements VaultBroker {
         };
         let replaced = false;
         try {
-          const live = clashes(await this.#opts.storage.listActiveGrants(ownerKey));
+          const rows = await this.#opts.storage.listActiveGrants(ownerKey);
+          const saved = rows.find(g => g.id === id);
+          // An older storage adapter drops columns it does not know, which breaks the signature.
+          if (limited && saved && !(await this.#valid('grant', saved)))
+            throw new Error('Vault storage did not save the grant limits; upgrade the storage package');
+          const live = clashes(rows);
           const raced = live.find(g => !replaceable(g) || outranks(g) > 0);
           if (raced) throw new Error(`A Vault grant for these hosts already exists: ${raced.label}`);
           // Last, once nothing else can refuse the new grant, so a failed replacement keeps the old one.
@@ -757,6 +795,13 @@ export class Vault implements VaultBroker {
   }
   async check(input: Parameters<VaultBroker['check']>[0]): Promise<VaultDecision> {
     const { values: _values, secrets: _secrets, ...decision } = await this.#check(input, false);
+    // Callers may hold on to these headers, so never report them as outliving their grant.
+    if (
+      decision.ok &&
+      decision.grant.expiresAt &&
+      !(decision.expiresAt && decision.expiresAt < decision.grant.expiresAt)
+    )
+      return { ...decision, expiresAt: new Date(decision.grant.expiresAt) };
     return decision;
   }
   async #check(
@@ -814,7 +859,7 @@ export class Vault implements VaultBroker {
       revisions = record.revisions;
       owners.push({ kind: target.type, id: bindingId });
     } else owners.push(...ownersFor(scope, principal));
-    const allowed = (grant: { ownerKind: VaultSubject['kind']; ownerId: string; delegateAgentId?: string }) =>
+    const allowed = (grant: GrantAccess) =>
       bindingId !== undefined
         ? grant.ownerKind === target.type && grant.ownerId === bindingId
         : usableBy(grant, principal);
@@ -847,8 +892,7 @@ export class Vault implements VaultBroker {
       grant.orgId !== orgId ||
       // #parent already checked a linked parent's scope, which may be the user's org-level grant.
       (linkId === undefined && (grant.projectId !== projectId || grant.environmentId !== environmentId)) ||
-      (linkId === undefined &&
-        !allowed({ ownerKind: grant.owner.kind, ownerId: grant.owner.id, delegateAgentId: grant.delegateAgentId })) ||
+      (linkId === undefined && !allowed({ ...grant, ownerKind: grant.owner.kind, ownerId: grant.owner.id })) ||
       !grant.hosts.some(h => hostMatches(h, url.hostname))
     )
       return deny(403, 'policy_denied');
@@ -1095,7 +1139,15 @@ export class Vault implements VaultBroker {
       }
       let response: Response;
       try {
-        const sent = send(approved.headers, approved.session.expiresAt.getTime());
+        // Resolving the credential takes time, so the grant can reach its end date after it was authorized.
+        const sent = send(
+          approved.headers,
+          Math.min(approved.session.expiresAt.getTime(), approved.grant.expiresAt?.getTime() ?? Infinity),
+        );
+        if (!sent && expired(approved.grant)) {
+          await audit(403, { ...fields, rejection: 'no_credential' });
+          return Response.json({ error: 'Vault grant expired' }, { status: 403 });
+        }
         if (!sent) {
           await audit(401, { ...fields, rejection: 'inactive' });
           return Response.json({ error: 'Vault session expired' }, { status: 401 });
