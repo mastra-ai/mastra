@@ -309,7 +309,7 @@ export const mastra = new Mastra({
 })
 ```
 
-Remove the setting once every Worker is upgraded. Until then, keep `storageVersion: 2` off in your workflows, and don't rely on signals between Workers, because older ones still don't see them.
+Remove the setting once every Worker is upgraded, and keep `storageVersion: 2` off in your workflows until then. This option only keeps runs readable by the older version. While old and new Workers run together, an older one doesn't see pending signals, so signals can be missed, and an old and a new Worker can both answer on the same thread.
 
 D1 has no transaction that stays open while your code decides what to write. When another write changes the same run or thread first, `D1Store` reads again and retries. The number of queries grows faster than the number of parallel writers: in a local test, 10 parallel results on one run took about 70 queries and 50 took about 740. A write that conflicts 50 times throws an error, and its result isn't saved.
 
