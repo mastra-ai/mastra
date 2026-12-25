@@ -48,6 +48,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityAction,
   KnowledgePageActivityInput,
+  KnowledgePageActivityPage,
   KnowledgePageActivityEvent,
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
@@ -69,6 +70,7 @@ import type {
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+import { KNOWLEDGE_PAGE_FILLS_DDL } from './importers';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
@@ -235,6 +237,7 @@ function checkActivityPosition(after: { incarnation: string; seq: number }, feed
 
 /** DDL for the schema-4 page tables, in creation order. Every statement is idempotent. */
 export const KNOWLEDGE_PAGE_DDL: string[] = [
+  ...KNOWLEDGE_PAGE_FILLS_DDL,
   `CREATE TABLE IF NOT EXISTS "mastra_knowledge_access_state" (
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL
@@ -475,6 +478,8 @@ function nonAsciiCapitalsByLower(): Map<string, string> {
 const DOTTED_CAPITAL_I = '\u0130';
 const COMBINING_DOT = '\u0307';
 const MAX_DOTTED_I_VARIANTS = 8;
+/** How far down a folder read walks: deeper than any store lets pages nest. */
+const MAX_FOLDER_DEPTH = 100;
 
 function needsDottedIFold(word: string): boolean {
   return (word.match(/i\u0307/g)?.length ?? 0) > 3;
@@ -647,6 +652,14 @@ function jsonList(values: string[]): string {
   return JSON.stringify(values);
 }
 
+/** Told about page writes that end a page's wait for its imported text, inside their transaction. */
+export interface PageFillHooks {
+  /** The pages' text was written, even if it reads the same. */
+  textSaved(tx: PageExecutor, pageIds: string[]): Promise<void>;
+  /** The pages were deleted. */
+  pagesDeleted(tx: PageExecutor, pageIds: string[]): Promise<void>;
+}
+
 export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #pageDepth: number;
   readonly #read: PageExecutor;
@@ -654,6 +667,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PagePlaced;
   readonly #pagesPlaced?: PagesPlaced;
+  readonly #fills?: PageFillHooks;
   /** The sequence item tables, when sequences are on: item body links count as body links from their sequence page. */
   readonly #itemLinks?: { links: string; items: string; sequences: string };
 
@@ -663,6 +677,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     transaction: PageTransaction;
     placed?: PagePlaced;
     pagesPlaced?: PagesPlaced;
+    fills?: PageFillHooks;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#pageDepth = config.pageDepth ?? 10;
@@ -670,6 +685,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
     this.#placed = config.placed;
     this.#pagesPlaced = config.pagesPlaced;
+    this.#fills = config.fills;
     this.#itemLinks = config.itemLinks;
   }
 
@@ -1435,6 +1451,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.id,
         ],
       });
+      if (input.body !== undefined) await this.#fills?.textSaved(tx, [input.id]);
       if (input.name !== undefined || input.occurredAt !== undefined)
         await this.#placed?.(tx, input.id, String(row.parentId));
       if (!replace?.quiet) {
@@ -1590,6 +1607,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         });
       }
       await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.sourceId]);
       await tx.execute({
         sql: `UPDATE "${T.notes}" SET pageId = ? WHERE pageId = ?`,
         args: [input.targetId, input.sourceId],
@@ -1666,6 +1684,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (retire)
         await tx.execute({ sql: `UPDATE "${T.pages}" SET address = NULL, body = NULL WHERE id = ?`, args: [input.id] });
       await this.#placed?.(tx, input.id, String(row.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
         args: [input.id],
@@ -1893,6 +1912,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           sql: `DELETE FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?))`,
           args: [ids],
         });
+        await this.#fills?.pagesDeleted(
+          tx,
+          deletes.map(w => w.id),
+        );
       }
       const removes = of('remove-note');
       if (removes.length) {
@@ -2054,6 +2077,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           round.map(w => w.id),
         );
       }
+      const texts = of('update').filter(w => w.body !== undefined);
+      if (texts.length) await this.#fills?.textSaved(tx, [...new Set(texts.map(w => w.id))]);
 
       // A page both moved and updated ends with the writer it would end with one by one.
       const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
@@ -2797,9 +2822,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return hits;
   }
 
-  async listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage> {
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     // Dated mode orders by (createdAt, id) and uses a two-part cursor; the undated id order and
@@ -2818,6 +2841,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const after = ascending ? (input.after ?? input.cursor) : undefined;
     const seqAfter = after === undefined ? undefined : parseActivityPosition(after);
     const cursor = ascending ? undefined : decodeCursor(input.cursor, dated ? 2 : 1);
@@ -2832,6 +2858,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.pageId !== undefined) {
       filters += ` AND e.pageId = ?`;
       args.push(input.pageId);
+    }
+    if (input.folderId !== undefined) {
+      // The folder and every page under it, deleted ones included, worked out once per read.
+      filters += ` AND e.pageId IN (WITH RECURSIVE d(id, n) AS (SELECT ?, 0 UNION ALL SELECT c.id, d.n + 1 FROM "${T.pages}" c JOIN d ON c.parentId = d.id WHERE c.isScope = 0 AND d.n < ${MAX_FOLDER_DEPTH}) SELECT id FROM d)`;
+      args.push(input.folderId);
     }
     if (input.since !== undefined) {
       filters += ` AND e.createdAt >= ?`;
@@ -2874,7 +2905,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const feedPosition = (row: Row) => `${String(row.feedIncarnation)}:${String(row.seq)}`;
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    // Oldest first with no more matches, every event up to the feed's end was checked.
+    const feed = all[0];
+    const scannedTo =
+      ascending &&
+      !(rows.length > limit) &&
+      input.until === undefined &&
+      feed &&
+      Number(feed.maxSeq) > (seqAfter?.seq ?? 0)
+        ? `${String(feed.feedIncarnation)}:${String(feed.maxSeq)}`
+        : undefined;
     return {
+      ...(scannedTo ? { scannedTo } : {}),
       events: page.map(row => ({
         id: String(row.id),
         action: String(row.action) as KnowledgePageActivityAction,

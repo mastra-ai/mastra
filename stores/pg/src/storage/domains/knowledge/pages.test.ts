@@ -8,7 +8,7 @@ import {
 } from '@mastra/core/storage';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PoolAdapter } from '../../client';
 import { connectionString as defaultConnectionString } from '../../test-utils';
@@ -224,6 +224,57 @@ describe('PgKnowledgePages (schema 4)', () => {
     expect(pins.pins.map(pin => pin.pageId)).toEqual([target.id]);
     const removed = await store.removePinAudience({ pageId: target.id, audience: ['team:e'], removedBy: 'agent:test' });
     expect(removed).toBeNull();
+  });
+
+  it('skips both frequency scans only for a single parsed search word', async () => {
+    const queries = vi.spyOn(client, 'query');
+    try {
+      for (const [query, count] of [
+        ['zebra', 2],
+        ['Zebra zebra', 2],
+        ['zebra crossing', 4],
+      ] as const) {
+        queries.mockClear();
+        await store.searchPages({ query, read: 'all' });
+        expect(queries).toHaveBeenCalledTimes(count);
+      }
+    } finally {
+      queries.mockRestore();
+    }
+  });
+
+  it('orders title-only, tied body and note-only hits for a single word', async () => {
+    const { scope } = await store.materializeScope({
+      address: 'team:order',
+      declaration: 'team:$t',
+      name: 'Order',
+      provenance,
+    });
+    const page = (name: string, body: string) => store.createPage({ parentId: scope.id, name, body, provenance });
+    const title = await page('Quasar report', '');
+    const first = await page('First', 'quasar');
+    const second = await page('Second', 'quasar');
+    const parent = await page('Discussion', '');
+    const note = await store.addNote({
+      pageId: parent.id,
+      text: 'quasar',
+      stampScopeIds: [scope.id],
+      mentions: [],
+      provenance,
+    });
+    await pool.query(
+      `UPDATE ${schemaName}.mastra_knowledge_pages SET "updatedAt" = '2026-01-01' WHERE "scopeId" = $1`,
+      [scope.id],
+    );
+    await pool.query(`UPDATE ${schemaName}.mastra_knowledge_notes SET "updatedAt" = '2026-01-01' WHERE id = $1`, [
+      note.id,
+    ]);
+    const hits = await store.searchPages({ query: 'QUASAR', read: readOf('team:order') });
+    expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([
+      title.id,
+      ...[first.id, second.id].sort(),
+      note.id,
+    ]);
   });
 
   it('searches lexically after filtering', async () => {

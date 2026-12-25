@@ -217,6 +217,89 @@ export function createKnowledgeTypedPageTests(
       ).rejects.toThrow();
       expect(await read('stray')).toBeNull();
     });
+    describe.each([
+      ['a NUL character', '\u0000', '\\u0000'],
+      ['half of a surrogate pair', '\ud800', '\\ud800'],
+    ])('when a page property holds %s', (_, odd, escaped) => {
+      const read = { addresses: ['docs:books'], prefixes: [], children: [] };
+
+      it('finds other pages by their properties', async () => {
+        const { store, parentId } = await setup();
+        const create = (name: string, properties: Record<string, unknown>) =>
+          store.createPage({ parentId, name, body: 'needle', provenance, record: { properties } });
+        await create('Odd', { status: 'closed', note: `a${odd}b` });
+        const open = await create('Open', { status: 'open' });
+        const input = { read, properties: { status: 'open' } };
+        expect((await store.listPages(input)).pages.map(page => page.id)).toEqual([open.id]);
+        expect((await store.searchPages({ ...input, query: 'needle' })).map(hit => hit.page.id)).toEqual([open.id]);
+      });
+
+      it('finds that page by the exact text', async () => {
+        const { store, parentId } = await setup();
+        const create = (name: string, properties: Record<string, unknown>) =>
+          store.createPage({ parentId, name, body: 'needle', provenance, record: { properties } });
+        const page = await create('Odd', { note: `a${odd}b` });
+        // The last two are what a lossy replacement or a broken escape would turn the text into.
+        for (const note of [`a${odd}c`, 'a', 'ab', 'a\ufffdb', `a${escaped}b`]) await create('Other', { note });
+        const find = async (note: string) => {
+          const input = { read, properties: { note } };
+          const listed = (await store.listPages(input)).pages.map(page => page.id);
+          expect((await store.searchPages({ ...input, query: 'needle' })).map(hit => hit.page.id)).toEqual(listed);
+          return listed;
+        };
+        expect(await find(`a${odd}b`)).toEqual([page.id]);
+        expect(await find(`a${escaped}b`)).toHaveLength(1);
+        const slash = await create('Slash', { note: `\\${odd}` });
+        expect(await find(`\\${odd}`)).toEqual([slash.id]);
+        const two = await create('Two', { note: `${odd}${odd}` });
+        expect(await find(`${odd}${odd}`)).toEqual([two.id]);
+        expect(await find(`a${odd}d`)).toEqual([]);
+      });
+
+      it('saves pages under it in a batch', async () => {
+        const { store, read, parentId } = await setup();
+        if (!store.applyPageWrites) return;
+        const record = { properties: { note: odd } };
+        const parent = await store.createPage({ parentId, name: 'Odd', provenance, record });
+        await store.applyPageWrites({
+          writes: [
+            {
+              op: 'create',
+              id: 'under-odd',
+              scopeId: parentId,
+              parentId: parent.id,
+              name: 'Child',
+              depth: 2,
+              position: 'a0',
+              provenance,
+            },
+          ],
+        });
+        expect(await read('under-odd')).toMatchObject({ parentId: parent.id });
+      });
+    });
+
+    it('tells apart property texts that differ only in how an odd character is written', async () => {
+      const { store, parentId } = await setup();
+      const read = { addresses: ['docs:books'], prefixes: [], children: [] };
+      // Stores may stand in for a character their JSON parser refuses, so each stand-in is here as real text too.
+      const notes = ['\u0000', '\\u0000', '\uf8ff0000', '\uf8fff8ff0000', '\u00010000', '\u000100010000', '\\u00010000']
+        .concat(['\ud800', '\\ud800', '\uf8ffd800', '\u0001d800', '\uf8ff', '\uf8fff8ff', '\u0001', '\u00010001'])
+        .map(text => `a${text}b`)
+        .concat(['C:\\udb12x', 'C:\\\udb12x', 'C:\udb12x', 'C:\uf8ffdb12x', 'C:\\\uf8ffdb12x', 'C:\u0001db12x']);
+      const ids = new Map<string, string>();
+      for (const note of notes) {
+        const record = { properties: { note } };
+        const page = await store.createPage({ parentId, name: 'Odd', body: 'needle', provenance, record });
+        ids.set(note, page.id);
+      }
+      for (const [note, id] of ids) {
+        const input = { read, properties: { note } };
+        expect((await store.listPages(input)).pages.map(page => page.id)).toEqual([id]);
+        expect((await store.searchPages({ ...input, query: 'needle' })).map(hit => hit.page.id)).toEqual([id]);
+      }
+    });
+
     it('filters readable pages and their notes by exact properties before ranking and pagination', async () => {
       const { store, parentId } = await setup();
       const properties = { status: 'open', threadId: 't1', 'a.b': false, due: null };

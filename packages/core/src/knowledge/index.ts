@@ -75,7 +75,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, MIN_PIN_EXCERPT_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { pauseReason, reembedKnowledge } from './reembed';
+import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -588,6 +588,32 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Refresh up to 1,000 live page IDs in an existing generation. Serialize work for the same page.
+   * A pause returns empty lists, even if some pages were saved. Retry the same IDs: completed
+   * pages return as unchanged without another embedding call.
+   * Return only current IDs from isCurrent and compare revisions again before acknowledging them.
+   * Retry unreported IDs with reconcileSearchSource for removals, refusals and failed writes.
+   * @experimental
+   */
+  async reconcileSearchPages(options: {
+    pageIds: string[];
+    isCurrent: (ids: string[]) => Promise<string[]>;
+    pauseOnError?: KnowledgeReembedOptions['pauseOnError'];
+  }): Promise<{ indexed: string[]; unchanged: string[]; paused?: true; rateLimited?: true }> {
+    if (!this.#semantic) throw new Error('Knowledge has no semantic index configured.');
+    await this.getStorage();
+    try {
+      return await this.#semantic
+        .forBackfill(false, options.pauseOnError)
+        .reconcilePages(options.pageIds, options.isCurrent);
+    } catch (error) {
+      const reason = pauseReason(error);
+      if (!reason) throw error;
+      return { indexed: [], unchanged: [], [reason]: true };
+    }
+  }
+
+  /**
    * Reconcile one host-owned source, or inspect its eligibility without paying for embeddings.
    * Serialize calls for the same source. With inspectOnly, missing work returns retry without mutation.
    * pauseOnError follows reembed semantics; 429 returns rateLimited, other unhandled errors throw.
@@ -1008,6 +1034,8 @@ export type {
   KnowledgeTreePage,
 } from './explorer-pages';
 export type { KnowledgeConfig } from './config';
+export { defineKnowledgeConfig } from './define-knowledge-config';
+export type { DefineKnowledgeConfigInput, KnowledgeDefinition, KnowledgeShape } from './define-knowledge-config';
 export type { PinEntry as KnowledgePinnedEntry } from './pinned';
 export { knowledgeItemBodyLinks } from './links';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
@@ -1025,7 +1053,7 @@ export type {
   KnowledgeItemTypeAccess,
   KnowledgeRole,
 } from './declarations';
-import { KnowledgeSemanticIndex } from './semantic';
+import { KnowledgeSemanticIndex, pauseReason } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
 export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
 export { KnowledgeExclusiveScopeError } from './access';

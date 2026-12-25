@@ -45,6 +45,7 @@ import type {
   KnowledgePageActivityAction,
   KnowledgeStorage,
   KnowledgePageActivityInput,
+  KnowledgePageActivityPage,
   KnowledgePageActivityEvent,
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
@@ -76,6 +77,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { DbClient, TxClient } from '../../client';
+import { pgKnowledgePageFillsDDL } from './importers';
 import { freshLinkIndexes } from './link-indexes';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
@@ -115,6 +117,7 @@ export function pgKnowledgePagesDDL(schemaName?: string, fresh = true): string[]
   const index = (name: string, table: string, columns: string, where = '', unique = false) =>
     `CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON ${q(table)} (${columns})${where ? ` WHERE ${where}` : ''}`;
   return [
+    ...pgKnowledgePageFillsDDL(schemaName),
     `CREATE TABLE IF NOT EXISTS ${q(INDEX_MANIFEST)} (
       ns TEXT COLLATE "C" NOT NULL,
       record_key TEXT COLLATE "C" NOT NULL,
@@ -397,6 +400,9 @@ function prefixUpperBound(prefix: string): string | null {
 const PG_XID8_MAX = 2n ** 64n - 1n;
 const PG_BIGINT_MAX = 2n ** 63n - 1n;
 
+/** How far up a folder check walks: deeper than any store lets pages nest. */
+const MAX_FOLDER_DEPTH = 100;
+
 function activityPosition(row: Row): string {
   return `${String(row.feedIncarnation)}:${String(row.xactText)}:${String(row.seqText)}`;
 }
@@ -487,12 +493,27 @@ function parseJson<T>(value: unknown): T {
   return (typeof value === 'string' ? JSON.parse(value) : value) as T;
 }
 
+/**
+ * Property text can hold a NUL character or half of a surrogate pair, which jsonb refuses. Both sides of
+ * a comparison write those escapes as U+0001 and the code. U+0001 itself becomes U+0001 and `0001`, so
+ * different texts stay different. An escape follows an even number of backslashes: after an odd one,
+ * `u0000` is ordinary text.
+ */
+function comparableJson(value: unknown): string {
+  return JSON.stringify(value).replace(/(?<!\\)((?:\\\\)*)\\u(000[01]|d[89a-f][0-9a-f]{2})/g, '$1\\u0001$2');
+}
+
+/** {@link comparableJson} for JSON text the database holds, as jsonb. */
+function comparableJsonb(text: string): string {
+  return `(CASE WHEN strpos(${text}, '\\u') > 0 THEN regexp_replace(${text}, '(?<!\\\\)((?:\\\\\\\\)*)\\\\u(000[01]|d[89a-f][0-9a-f]{2})', '\\1\\\\u0001\\2', 'g') ELSE ${text} END)::jsonb`;
+}
+
 function pageMatches(
   alias: 'p' | 'np',
   params: Params,
   properties: NonNullable<SearchKnowledgePagesInput['properties']>,
 ) {
-  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(JSON.stringify(properties))}::jsonb) f WHERE (${alias}."pageRecord"::jsonb -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
+  return `NOT EXISTS (SELECT 1 FROM jsonb_each(${params.add(comparableJson(properties))}::jsonb) f WHERE (${comparableJsonb(`${alias}."pageRecord"`)} -> 'properties' -> f.key) IS DISTINCT FROM f.value)`;
 }
 
 function toPage(row: Row): KnowledgePage {
@@ -654,6 +675,14 @@ export type PgPagePlaced = (
   options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
+/** Told about page writes that end a page's wait for its imported text, inside their transaction. */
+export interface PgPageFillHooks {
+  /** The pages' text was written, even if it reads the same. */
+  textSaved(tx: TxClient, pageIds: string[]): Promise<void>;
+  /** The pages were deleted. */
+  pagesDeleted(tx: TxClient, pageIds: string[]): Promise<void>;
+}
+
 export class PgKnowledgePages implements KnowledgePageStore {
   pageDepth = 10;
   readonly #client: DbClient;
@@ -663,6 +692,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PgPagePlaced;
   readonly #pagesPlaced?: PgPagesPlaced;
+  readonly #fills?: PgPageFillHooks;
   readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
   constructor(options: {
@@ -671,6 +701,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
     pagesPlaced?: PgPagesPlaced;
+    fills?: PgPageFillHooks;
     lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
@@ -680,6 +711,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
     this.#pagesPlaced = options.pagesPlaced;
+    this.#fills = options.fills;
     this.#lockStructure = options.lockStructure;
     this.#itemLinks = options.itemLinks;
   }
@@ -1691,6 +1723,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
         params.values,
       );
+      if (input.body !== undefined) await this.#fills?.textSaved(tx, [input.id]);
       if (input.name !== undefined || input.occurredAt !== undefined) await this.#placed?.(tx, input.id, page.parentId);
       if (replace?.quiet) return toPage(rows[0]!);
       await this.#logActivity(tx, {
@@ -1858,6 +1891,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw error;
       }
       await this.#placed?.(tx, source.id, source.parentId);
+      await this.#fills?.pagesDeleted(tx, [source.id]);
       await tx.query(`UPDATE ${this.#notes} SET "pageId" = $2 WHERE "pageId" = $1`, [source.id, target.id]);
       await tx.query(
         `DELETE FROM ${this.#mentions} m WHERE m."pageId" = $1 AND EXISTS (SELECT 1 FROM ${this.#mentions} t WHERE t."noteId" = m."noteId" AND t."pageId" = $2)`,
@@ -1958,6 +1992,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw error;
       }
       if (!restored) throw new KnowledgePageRestoreError('changed');
+      // An older version can have deleted the page without ending its wait.
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       try {
         await this.#placed?.(tx, input.id, page.parentId);
       } catch (error) {
@@ -2002,6 +2038,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy }), retire],
       );
       await this.#placed?.(tx, input.id, page.parentId);
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = $1`, [input.id]);
       await this.#logActivity(tx, {
         action: 'page-deleted',
@@ -2233,6 +2270,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
           deletes.map(w => w.id),
         );
         await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = ANY($1::text[])`, [deletes.map(w => w.id)]);
+        await this.#fills?.pagesDeleted(
+          tx,
+          deletes.map(w => w.id),
+        );
       }
       const removes = of('remove-note');
       if (removes.length) {
@@ -2323,6 +2364,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
           round.map(w => w.id),
         );
       }
+      const texts = of('update').filter(w => w.body !== undefined);
+      if (texts.length) await this.#fills?.textSaved(tx, [...new Set(texts.map(w => w.id))]);
       for (const [index, write] of writes.entries()) {
         if (write.op !== 'move') continue;
         // Pages this batch creates later already carry their final scope and depth.
@@ -2441,7 +2484,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const placedSql = placements.length
         ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[], $${placedAt + 2}::boolean[]) AS v("id", "from", strict)
              JOIN ${this.#pages} p ON p."id" = v."id"
-             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND (to_jsonb(dest)->>'pageRecord')::jsonb->>'requireStrictPages' = 'true')
+             WHERE NOT v.strict AND EXISTS (SELECT 1 FROM ${this.#pages} dest WHERE dest."id" = p."parentId" AND ${comparableJsonb(`(to_jsonb(dest)->>'pageRecord')`)}->>'requireStrictPages' = 'true')
              ${sequences ? `OR EXISTS (SELECT 1 FROM ${sequences} s WHERE s."pageId" = p."parentId" OR s."pageId" = v."from")` : ''}
              LIMIT 1`
         : null;
@@ -3108,7 +3151,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
 
-    // Builds the readable page and note sources, once to count word frequencies and once to rank.
+    // Builds the readable page and note sources, for ranking and, for multiple words, counting frequencies.
     const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
@@ -3149,22 +3192,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
       );
       return rows.map(row => ({ type: 'page', page: toPage(row) }));
     }
-    const noteStats = noteSource();
-    const [pageCount] = await this.#rows(
-      this.#client,
-      `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
-      pageStats.params.values,
-    );
-    const [noteCount] = await this.#rows(
-      this.#client,
-      `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
-      noteStats.params.values,
-    );
-    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
-    const weights = knowledgeSearchTermWeights(
-      words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
-      stat(pageCount, 'total') + stat(noteCount, 'total'),
-    );
+    // Every single-word hit gets the same internal score, so its weight cannot affect order.
+    let weights = [1];
+    if (words.length > 1) {
+      const noteStats = noteSource();
+      const [pageCount] = await this.#rows(
+        this.#client,
+        `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
+        pageStats.params.values,
+      );
+      const [noteCount] = await this.#rows(
+        this.#client,
+        `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
+        noteStats.params.values,
+      );
+      const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+      weights = knowledgeSearchTermWeights(
+        words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
+        stat(pageCount, 'total') + stat(noteCount, 'total'),
+      );
+    }
     const sum = (has: string[], value: (i: number) => string | number) =>
       has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
 
@@ -3274,9 +3321,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return row && activityPosition(row);
   }
 
-  async listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage> {
     if (input.before !== undefined && input.cursor !== undefined) {
       throw new RangeError('Knowledge activity takes either a cursor or a before position, not both');
     }
@@ -3289,11 +3334,27 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const ascending = input.order === 'asc';
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const { params, where, join, incarnation } = this.#activityQuery(input.read, ascending, input.scopeId || undefined);
     if (input.pageId) where.push(`a."pageId" = ${params.add(input.pageId)}`);
+    if (input.folderId !== undefined) {
+      // Walks up from each event's page, so the cost follows the events read, not the folder's size.
+      // A scalar subquery, like the other oldest-first checks, keeps the walk of the feed in order.
+      const folder = params.add(input.folderId);
+      where.push(
+        `COALESCE((WITH RECURSIVE up("id", "parentId", "isScope", "n") AS (
+           SELECT u."id", u."parentId", u."isScope", 0 FROM ${this.#pages} u WHERE u."id" = a."pageId"
+           UNION ALL
+           SELECT u."id", u."parentId", u."isScope", up."n" + 1 FROM ${this.#pages} u JOIN up ON u."id" = up."parentId"
+           WHERE NOT up."isScope" AND up."id" <> ${folder} AND up."n" < ${MAX_FOLDER_DEPTH}
+         ) SELECT true FROM up WHERE up."id" = ${folder} LIMIT 1), false)`,
+      );
+    }
     // Oldest first walks the feed index and stops at the limit. The added interval keeps PostgreSQL off
     // the date index, where it would check who can see every event in the range before the first sort.
     const createdAt = ascending ? `(a."createdAt" + interval '0')` : `a."createdAt"`;
@@ -3318,18 +3379,31 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const from = input.after ?? input.cursor;
       const after = from === undefined ? undefined : parseActivityPosition(from);
       let inRange = 'true';
+      // The newest event the read could have checked: below the same horizon and after the same position.
+      const checked = [`c."xact" < pg_snapshot_xmin(pg_current_snapshot())`];
       if (after) {
         const xact = `${params.add(after.xact)}::xid8`;
+        const seq = `${params.add(after.seq)}::bigint`;
         inRange = `${xact} < pg_snapshot_xmax(pg_current_snapshot())`;
         where.push(
           `${incarnation} = ${params.add(after.incarnation)}`,
           inRange,
-          `(a."xact", a."seq") > (${xact}, ${params.add(after.seq)}::bigint)`,
+          `(a."xact", a."seq") > (${xact}, ${seq})`,
         );
+        checked.push(`(c."xact", c."seq") > (${xact}, ${seq})`);
       }
+      const last = input.until
+        ? `NULL::text AS "lastXact", NULL::text AS "lastSeq"`
+        : `c."xact"::text AS "lastXact", c."seq"::text AS "lastSeq"`;
       const all = await this.#rows(
         this.#client,
-        `SELECT f."feedIncarnation", f."inRange", e.* FROM (SELECT ${incarnation} AS "feedIncarnation", ${inRange} AS "inRange") f
+        `SELECT f."feedIncarnation", f."inRange", f."lastXact", f."lastSeq", e.* FROM (
+           SELECT ${incarnation} AS "feedIncarnation", ${inRange} AS "inRange", ${last}
+           FROM (SELECT 1) one LEFT JOIN LATERAL (
+             SELECT c."xact", c."seq" FROM ${this.#activity} c WHERE ${checked.join(' AND ')}
+             ORDER BY c."xact" DESC, c."seq" DESC LIMIT 1
+           ) c ON true
+         ) f
          LEFT JOIN LATERAL (SELECT a.*, a."xact"::text AS "xactText", a."seq"::text AS "seqText" FROM ${join}
            WHERE ${where.join(' AND ')} ORDER BY a."xact" ASC, a."seq" ASC LIMIT ${limit + 1}) e ON true
          ORDER BY e."xact" ASC, e."seq" ASC`,
@@ -3341,8 +3415,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
         ...toEvent(row),
         position: activityPosition(row),
       }));
-      const last = events[events.length - 1];
-      return { events, ...(rows.length > limit && last ? { nextCursor: last.position } : {}) };
+      const end = events[events.length - 1];
+      if (rows.length > limit && end) return { events, nextCursor: end.position };
+      const feed = all[0];
+      return {
+        events,
+        ...(feed?.lastXact == null
+          ? {}
+          : { scannedTo: activityPosition({ ...feed, xactText: feed.lastXact, seqText: feed.lastSeq }) }),
+      };
     }
 
     const position = input.before

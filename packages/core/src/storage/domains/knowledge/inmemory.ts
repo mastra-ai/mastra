@@ -50,8 +50,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return true;
   }
   readonly #pageStore = new InMemoryKnowledgePageStore();
-  readonly #importers = new InMemoryKnowledgeImportersStorage();
+  readonly #importers = new InMemoryKnowledgeImportersStorage(this.#pageStore);
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
+    definitions: name => this.#pageStore.listSchemaDefinitions({ name }).map(entry => entry.definition),
     children: parentId => this.#pageStore.sequenceChildren(parentId),
     reposition: (pageId, position) => this.#pageStore.repositionForSequence(pageId, position),
     logSequenceUpdated: (pageId, provenance) => this.#pageStore.logSequenceUpdated(pageId, provenance),
@@ -330,6 +331,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   constructor(_config: { db: InMemoryDB }) {
     super();
     this.#pageStore.placement = this.#sequences;
+    this.#pageStore.fills = this.#importers;
   }
 
   /**
@@ -394,7 +396,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.replacePageRecord(input);
   }
 
-  override listSchemaDefinitions(input: { name: string }) {
+  override async listSchemaDefinitions(input: { name: string }) {
     return this.#pageStore.listSchemaDefinitions(input);
   }
 
@@ -415,6 +417,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       pageRecordsV1: true,
       supportsBatchedPageRecords: true,
       supportsPageRekey: true,

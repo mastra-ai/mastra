@@ -1,5 +1,57 @@
 # @mastra/pg
 
+## 1.42.0-alpha.15
+
+### Minor Changes
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+### Patch Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Skipped two database scans when a Knowledge keyword search has one distinct word. The results and their order stay the same. ([#34527](https://github.com/mastra-ai/mastra/pull/34527))
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
+## 1.42.0-alpha.14
+
+### Patch Changes
+
+- Fixed Knowledge property search failing when a page's properties hold a NUL character (PostgreSQL) or half of a surrogate pair (PostgreSQL and MySQL). One such page made filtered searches and listings that reached it fail. On PostgreSQL, saving pages under it in a batch failed too. ([#34459](https://github.com/mastra-ai/mastra/pull/34459))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+
+## 1.42.0-alpha.13
+
+### Patch Changes
+
+- Fixed `getWorkflowRunById` and `listWorkflowRuns` dropping a field from a tool call in a saved run. This happened when the tool call had its own `__argsKeys` field with the same shape as the key order that the adapter saves, such as `{ keys: null }`. The saved data was not changed, so existing runs now load in full. ([#34422](https://github.com/mastra-ai/mastra/pull/34422))
+
+- Fixed opening a Knowledge that is already set up waiting for, or failing on, unrelated writes and long reads. Setup locked its tables even when it had nothing to add, so `init()` could fail with `PgKnowledgeSetupLockTimeoutError` on a busy database. Setup now checks which columns, indexes and constraints exist and runs only the statements it needs. A database that is missing something still waits for the lock. ([#34477](https://github.com/mastra-ai/mastra/pull/34477))
+
+- Fixed slow oldest-first reads of Knowledge activity on PostgreSQL. `listPageActivity` with `order: 'asc'` could read every page in a scope, and every note, to return a few events. In a Knowledge with tens of thousands of pages one call could take seconds or minutes. It now reads the feed in order and stops at the limit. The events returned and who can see them are unchanged, and there is no migration. ([#34456](https://github.com/mastra-ai/mastra/pull/34456))
+- Updated dependencies [[`b499534`](https://github.com/mastra-ai/mastra/commit/b499534f9cf2b7e192fb0fc267ee7336d02bb225), [`21bc8fb`](https://github.com/mastra-ai/mastra/commit/21bc8fb3dcf11ff5c8d06990cad08f9ed4fbd45e), [`f3ec86c`](https://github.com/mastra-ai/mastra/commit/f3ec86ca8183704e44e2e25b8e8c19a942a6eb7c), [`bf34c71`](https://github.com/mastra-ai/mastra/commit/bf34c718777118786b5e986248c79f62d002d183), [`605c621`](https://github.com/mastra-ai/mastra/commit/605c6214a6959206a4be782abb7eb93db489294c), [`8bd3046`](https://github.com/mastra-ai/mastra/commit/8bd3046aa893ef801dbe00097c1021ba551f9ec6), [`b006b9a`](https://github.com/mastra-ai/mastra/commit/b006b9a7ed0a2cee14c387f14bbec1e0d01b2e4a)]:
+  - @mastra/core@1.92.0-alpha.16
+
 ## 1.42.0-alpha.12
 
 ### Patch Changes

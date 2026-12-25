@@ -150,6 +150,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      fills: {
+        textSaved: async (tx, pageIds) => this.#importers?.textSaved(tx, pageIds),
+        pagesDeleted: async (tx, pageIds) => this.#importers?.pagesDeleted(tx, pageIds),
+      },
       pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
@@ -176,6 +180,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
               set importerNodeColumns(_value: boolean) {},
             }
           : shared,
+        // Outside a transaction view the page would be written in another transaction.
+        updatePage: this.#inTransaction ? input => this.#pages.updatePage(input) : undefined,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {
@@ -225,6 +231,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsItemSearchOptions: true,
       supportsActivityAscending: true,
+      supportsActivityFolder: true,
       supportsPageRekey: true,
       serializedWriteTransactions: true,
     } as const;

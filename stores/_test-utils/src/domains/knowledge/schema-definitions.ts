@@ -2,7 +2,7 @@ import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
 import { MastraCompositeStore } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * `dropDefinitions` removes the definitions table, leaving the database as an earlier version made it.
@@ -302,19 +302,42 @@ export function createKnowledgeSchemaDefinitionTests(
         });
       });
 
-      it('keeps the current revision when reading previous definitions fails', async ({ skip }) => {
+      it('checks intervening revisions even if the original fingerprint is current again', async ({ skip }) => {
         const store = await setup();
         if (!store.importers) return skip();
         const r1 = { strict: true, revision: 'r1', ...first };
         await save(store, r1);
-        const error = new Error('Cannot read definitions');
-        Object.defineProperty(store, 'listSchemaDefinitions', {
-          value: async () => {
-            throw error;
-          },
+        const sequences = store.sequences!;
+        const locked = sequences.saveImporterSchemas.bind(sequences);
+        let passes = 0;
+        const spy = vi.spyOn(sequences, 'saveImporterSchemas').mockImplementation(async input => {
+          if (++passes === 2) {
+            spy.mockRestore();
+            await save(store, third);
+            await save(store, r1);
+          }
+          return locked(input);
         });
-        await expect(save(store, third)).rejects.toBe(error);
+        await expect(save(store, { ...r1, revision: 'r2' })).rejects.toThrow(/"r2" already names another definition/);
         expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+      });
+
+      it('keeps the current revision when reading previous definitions fails', async ({ skip }) => {
+        const store = await setup();
+        if (!store.importers || !dropDefinitions) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        const keep = store.saveSchemaDefinition!.bind(store);
+        vi.spyOn(store, 'saveSchemaDefinition').mockImplementationOnce(async input => {
+          await keep(input);
+          await dropDefinitions();
+        });
+        try {
+          await expect(save(store, third)).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+        } finally {
+          await store.init();
+        }
       });
     });
 

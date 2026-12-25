@@ -140,9 +140,10 @@ export class KnowledgeSchemaRuntime {
     const { name, revision } = previous;
     const key = `${name}\0${previous.fingerprint}\0${fingerprint}`;
     if (previous.fingerprint === fingerprint || !storage.getSchemaDefinition || this.#warned.has(key)) return;
-    this.#warned.add(key);
     const before = await storage.getSchemaDefinition({ name, fingerprint: previous.fingerprint });
-    const changes = before ? riskyKnowledgeSchemaChanges(before, next) : [];
+    if (!before || this.#warned.has(key)) return;
+    this.#warned.add(key);
+    const changes = riskyKnowledgeSchemaChanges(before, next);
     if (!changes.length) return;
     this.warn(
       `Knowledge property schema "${name}" changed ${revision ? `under the same revision "${revision}"` : 'without a revision'}, and saved pages may no longer fit it: ${changes.join('; ')}. Give the changed definition a new revision to keep those pages on the earlier one.`,
