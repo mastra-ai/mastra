@@ -3,6 +3,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   createStorageErrorId,
   TABLE_OBSERVATIONAL_MEMORY,
+  TABLE_THREADS,
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SPANS,
   TABLE_SCHEMAS,
@@ -108,6 +109,9 @@ export function resolveMssqlConfig(config: MssqlDomainConfig): {
   };
 }
 
+/** Compares ids by code point. The default collation of a database usually ignores case. */
+export const EXACT_COLLATION = 'Latin1_General_100_BIN2';
+
 const ERR_OBJECT_EXISTS = 2714;
 const ERR_COLUMN_EXISTS = 2705;
 
@@ -180,6 +184,8 @@ export class MssqlDB extends MastraBase {
       // 'resource:' or 'thread:' plus an id of up to 400 characters; 900 bytes, still indexable.
       if (columnName === 'lookupKey') return 'NVARCHAR(450)';
     }
+    // A run id, compared exactly whatever collation the database has.
+    if (tableName === TABLE_THREADS && columnName === 'signalRunId') return `NVARCHAR(255) COLLATE ${EXACT_COLLATION}`;
     return this.getSqlType(
       def.type,
       isIndexed,
