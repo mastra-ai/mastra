@@ -59,7 +59,11 @@ async function setupPages(
   await runKnowledgeSetup(client, timeoutMs, async (tx, ddl) => {
     await tx.query(`SELECT pg_advisory_xact_lock(${schemaLockKey})`, ['mastra-knowledge-schema', schemaName ?? null]);
     if (mode === 'reset') {
-      const tables = [...KNOWLEDGE_RESETTABLE_TABLE_NAMES, PG_KNOWLEDGE_PAGES_TABLES.links]
+      const tables = [
+        ...KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+        PG_KNOWLEDGE_PAGES_TABLES.links,
+        PG_KNOWLEDGE_PAGES_TABLES.routes,
+      ]
         .map(table => qualify(schemaName, table))
         .join(', ');
       await ddl(`DROP TABLE IF EXISTS ${tables} CASCADE`);

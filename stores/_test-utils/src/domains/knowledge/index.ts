@@ -204,3 +204,5 @@ export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';
 export { createKnowledgeTypedPageTests } from './typed-pages';
 export { createKnowledgeSchemaDefinitionTests } from './schema-definitions';
+
+export { createKnowledgePageAccessTests } from './page-access';

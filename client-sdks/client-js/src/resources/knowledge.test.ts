@@ -23,6 +23,15 @@ describe('Knowledge resource', () => {
     expect(result.page).toMatchObject(page);
   });
 
+  it('uses the current tree response even when a prior page was visible', async () => {
+    const kb = client.getKnowledge('main');
+    mockFetch({ pages: [{ id: 'first' }], nextCursor: 'opaque/a' });
+    const first = await kb.tree();
+    const fetch = mockFetch({ pages: [], nextCursor: null });
+    expect(await kb.tree({ cursor: first.nextCursor ?? undefined })).toEqual({ pages: [], nextCursor: null });
+    expect(new URL(url(fetch, 0)).searchParams.get('cursor')).toBe('opaque/a');
+  });
+
   it('lists instances', async () => {
     const fetchMock = mockFetch({ instances: [{ key: 'main', id: 'kb' }] });
     expect(await client.listKnowledge()).toEqual({ instances: [{ key: 'main', id: 'kb' }] });
