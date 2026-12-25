@@ -16,7 +16,7 @@ export interface AgentCMSTextBlockProps {
   block: InlineInstructionBlock;
   placeholder?: string;
   /**
-   * Creates a prompt block and resolves with it: offers Save as prompt block, which puts a reference to the new
+   * Creates a prompt block and resolves with it: offers Save as shared block, which puts a reference to the new
    * prompt in the block's place. Leave it out where a shared prompt would be premature, like a first draft. Read-only
    * blocks don't offer it.
    */

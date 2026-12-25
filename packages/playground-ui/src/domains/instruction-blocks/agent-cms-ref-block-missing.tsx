@@ -33,7 +33,7 @@ export function AgentCMSRefBlockMissing({ block }: AgentCMSRefBlockMissingProps)
       }
     >
       <Txt variant="caption" tone="warning">
-        Prompt block not found (ID: {block.promptBlockId})
+        Shared block not found (ID: {block.promptBlockId})
       </Txt>
     </RefBlockFrame>
   );

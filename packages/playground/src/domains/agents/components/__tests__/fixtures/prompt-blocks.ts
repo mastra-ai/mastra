@@ -1,4 +1,6 @@
 import type {
+  ActivatePromptBlockVersionResponse,
+  ListPromptBlockVersionsResponse,
   ListStoredAgentsResponse,
   ListStoredPromptBlocksResponse,
   StoredAgentResponse,
@@ -67,4 +69,36 @@ export const ordersPromptBlock: StoredPromptBlockResponse = promptBlock({
   id: 'orders',
   name: 'Orders',
   content: 'Answer questions about orders.',
+});
+
+/** The first version the server makes with a new block, as `GET /stored/prompt-blocks/:id/versions` lists it. */
+export const firstVersionOf = (block: StoredPromptBlockResponse): ListPromptBlockVersionsResponse => ({
+  versions: [
+    {
+      id: `${block.id}-v1`,
+      blockId: block.id,
+      versionNumber: 1,
+      name: block.name,
+      content: block.content,
+      createdAt: block.createdAt,
+    },
+  ],
+  total: 1,
+  page: 0,
+  perPage: 1,
+  hasMore: true,
+});
+
+/** `POST /stored/prompt-blocks/:id/versions/:versionId/activate` once it published the version. */
+export const activatedVersion = (versionId: string): ActivatePromptBlockVersionResponse => ({
+  success: true,
+  message: 'Version activated',
+  activeVersionId: versionId,
+});
+
+/** The block the server makes from the picker's New shared block form. */
+export const greetingPromptBlock: StoredPromptBlockResponse = promptBlock({
+  id: 'greeting',
+  name: 'Greeting',
+  content: 'Greet {{customer}} by name.',
 });

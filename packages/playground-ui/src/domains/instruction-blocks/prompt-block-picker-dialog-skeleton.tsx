@@ -8,7 +8,7 @@ export function PromptBlockPickerDialogSkeleton() {
 
   return (
     <PromptBlockPickerFrame open={open} onOpenChange={onOpenChange}>
-      <div role="status" aria-label="Loading prompt blocks" className="flex flex-col gap-2">
+      <div role="status" aria-label="Loading shared blocks" className="flex flex-col gap-2">
         <Skeleton className="h-10 w-full" />
         <Skeleton className="h-10 w-full" />
         <Skeleton className="h-10 w-2/3" />

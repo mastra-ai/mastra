@@ -1,13 +1,17 @@
 import { EditorView } from '@codemirror/view';
+import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  activatedVersion,
   agentsBeforeTone,
   agentsUsingTone,
   emptyStoredAgents,
+  firstVersionOf,
+  greetingPromptBlock,
   ordersPromptBlock,
   promptBlock,
   storedPromptBlockList,
@@ -52,6 +56,33 @@ const stubLookups = ({ agents = emptyStoredAgents, published = storedPromptBlock
     http.get(`${TEST_BASE_URL}/api/stored/agents`, () => HttpResponse.json(agents)),
     http.get(BLOCKS_URL, () => HttpResponse.json(published)),
   );
+
+/**
+ * Answers a new block's create and the publish that follows it, recording each request in `calls`. Pass `answerCreate`
+ * to hold the create's response until the test lets it through.
+ */
+const stubCreateAndPublish = (
+  block: StoredPromptBlockResponse,
+  { calls, answerCreate }: { calls: unknown[]; answerCreate?: Promise<void> },
+) => {
+  const version = firstVersionOf(block);
+  const versionId = version.versions[0].id;
+  server.use(
+    http.post(BLOCKS_URL, async ({ request }) => {
+      calls.push({ create: await request.json() });
+      await answerCreate;
+      return HttpResponse.json(block);
+    }),
+    http.get(`${BLOCKS_URL}/${block.id}/versions`, () => {
+      calls.push('list versions');
+      return HttpResponse.json(version);
+    }),
+    http.post(`${BLOCKS_URL}/${block.id}/versions/${versionId}/activate`, () => {
+      calls.push(`activate ${versionId}`);
+      return HttpResponse.json(activatedVersion(versionId));
+    }),
+  );
+};
 
 const stubBlock = (block: ReturnType<typeof promptBlock>) =>
   server.use(http.get(`${BLOCKS_URL}/${block.id}`, () => HttpResponse.json(block)));
@@ -134,10 +165,10 @@ describe('StudioAgentCMSBlocks', () => {
 
       renderBlocks([refBlock('slow-block')]);
 
-      expect(await screen.findByRole('status', { name: 'Loading prompt block' })).not.toBeNull();
+      expect(await screen.findByRole('status', { name: 'Loading shared block' })).not.toBeNull();
       release();
       expect(await screen.findByText('Slow Block')).not.toBeNull();
-      expect(screen.queryByRole('status', { name: 'Loading prompt block' })).toBeNull();
+      expect(screen.queryByRole('status', { name: 'Loading shared block' })).toBeNull();
     });
 
     it('says the prompt no longer exists', async () => {
@@ -148,7 +179,7 @@ describe('StudioAgentCMSBlocks', () => {
 
       renderBlocks([refBlock('missing-block')]);
 
-      expect(await screen.findByText('Prompt block not found (ID: missing-block)', {}, AFTER_RETRIES)).not.toBeNull();
+      expect(await screen.findByText('Shared block not found (ID: missing-block)', {}, AFTER_RETRIES)).not.toBeNull();
     });
 
     it('can still be removed once its prompt no longer exists', async () => {
@@ -170,8 +201,8 @@ describe('StudioAgentCMSBlocks', () => {
 
       renderBlocks([refBlock('broken-block')]);
 
-      expect(await screen.findByText("Couldn't load this prompt block.", {}, AFTER_RETRIES)).not.toBeNull();
-      expect(screen.queryByText(/Prompt block not found/)).toBeNull();
+      expect(await screen.findByText("Couldn't load this shared block.", {}, AFTER_RETRIES)).not.toBeNull();
+      expect(screen.queryByText(/Shared block not found/)).toBeNull();
     });
 
     it('saves edits to the shared prompt', async () => {
@@ -226,7 +257,7 @@ describe('StudioAgentCMSBlocks', () => {
 
         expect(within(menu).getByText('How we sound')).not.toBeNull();
         expect(await within(menu).findByText('Used by Triage bot')).not.toBeNull();
-        expect(within(menu).getByRole('menuitem', { name: 'Open prompt' })).not.toBeNull();
+        expect(within(menu).getByRole('menuitem', { name: 'Open block' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Copy text into instructions' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Remove from instructions' })).not.toBeNull();
       });
@@ -265,15 +296,15 @@ describe('StudioAgentCMSBlocks', () => {
   describe('adding a shared prompt', () => {
     const openPicker = async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Add block' }));
-      choose(await screen.findByRole('menuitem', { name: 'Shared prompt' }));
-      return screen.findByRole('dialog', { name: 'Select a prompt block' });
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      return screen.findByRole('dialog', { name: 'Select a shared block' });
     };
 
     // The picker's dialog shows each state in turn, so take it once the prompts have loaded.
     const openLoadedPicker = async () => {
       await openPicker();
-      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading prompt blocks' })).toBeNull());
-      return screen.getByRole('dialog', { name: 'Select a prompt block' });
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading shared blocks' })).toBeNull());
+      return screen.getByRole('dialog', { name: 'Select a shared block' });
     };
 
     it('shows the prompts loading until they arrive', async () => {
@@ -291,9 +322,9 @@ describe('StudioAgentCMSBlocks', () => {
 
       const dialog = await openPicker();
 
-      expect(await within(dialog).findByRole('status', { name: 'Loading prompt blocks' })).not.toBeNull();
+      expect(await within(dialog).findByRole('status', { name: 'Loading shared blocks' })).not.toBeNull();
       release();
-      expect(await screen.findByText('No prompt blocks available')).not.toBeNull();
+      expect(await screen.findByText('No shared blocks yet')).not.toBeNull();
     });
 
     it('offers only published prompts, including ones with newer edits', async () => {
@@ -333,14 +364,14 @@ describe('StudioAgentCMSBlocks', () => {
       const dialog = await openLoadedPicker();
       await within(dialog).findByText('Billing tone');
 
-      const search = within(dialog).getByPlaceholderText('Search prompt blocks');
+      const search = within(dialog).getByPlaceholderText('Search shared blocks');
       fireEvent.change(search, { target: { value: 'billing' } });
 
       expect(within(dialog).getByText('Billing tone')).not.toBeNull();
       expect(within(dialog).queryByText('Support tone')).toBeNull();
 
       fireEvent.change(search, { target: { value: 'nothing matches' } });
-      expect(within(dialog).getByText('No matching prompt blocks')).not.toBeNull();
+      expect(within(dialog).getByText('No matching shared blocks')).not.toBeNull();
     });
 
     it('adds a reference to the picked prompt and closes', async () => {
@@ -357,7 +388,7 @@ describe('StudioAgentCMSBlocks', () => {
       expect(onChange).toHaveBeenCalledWith([
         expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'billing' }),
       ]);
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a prompt block' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a shared block' })).toBeNull());
     });
 
     it('says the prompts failed to load and loads them again on request', async () => {
@@ -376,7 +407,7 @@ describe('StudioAgentCMSBlocks', () => {
       renderBlocks([]);
       await openPicker();
 
-      expect(await screen.findByText("Couldn't load prompt blocks", {}, AFTER_RETRIES)).not.toBeNull();
+      expect(await screen.findByText("Couldn't load shared blocks", {}, AFTER_RETRIES)).not.toBeNull();
       failing = false;
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
@@ -399,14 +430,14 @@ describe('StudioAgentCMSBlocks', () => {
       renderBlocks([]);
       const dialog = await openLoadedPicker();
       fireEvent.click(await within(dialog).findByRole('button', { name: 'Next' }));
-      expect(await screen.findByText("Couldn't load prompt blocks", {}, AFTER_RETRIES)).not.toBeNull();
+      expect(await screen.findByText("Couldn't load shared blocks", {}, AFTER_RETRIES)).not.toBeNull();
 
-      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Select a prompt block' }), { key: 'Escape' });
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a prompt block' })).toBeNull());
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Select a shared block' }), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a shared block' })).toBeNull());
       const reopened = await openLoadedPicker();
 
       expect(await within(reopened).findByText('Billing tone')).not.toBeNull();
-      expect(within(reopened).queryByText("Couldn't load prompt blocks")).toBeNull();
+      expect(within(reopened).queryByText("Couldn't load shared blocks")).toBeNull();
     });
   });
 
@@ -429,21 +460,82 @@ describe('StudioAgentCMSBlocks', () => {
     });
   });
 
+  describe('creating the first shared block from the picker', () => {
+    const createGreeting = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add block' }));
+      choose(await screen.findByRole('menuitem', { name: 'Shared block' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared block' }));
+      const form = await screen.findByRole('dialog', { name: 'New shared block' });
+      fireEvent.change(within(form).getByRole('textbox', { name: 'Name' }), { target: { value: 'Greeting' } });
+      fireEvent.change(within(form).getByRole('textbox', { name: 'Instructions' }), {
+        target: { value: 'Greet {{customer}} by name.' },
+      });
+      fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
+    };
+
+    it('creates and publishes the block, then references it at the end', async () => {
+      stubLookups();
+      const calls: unknown[] = [];
+      stubCreateAndPublish(greetingPromptBlock, { calls });
+      const orders = createInstructionBlock('Answer questions about orders.');
+      renderBlocks([orders]);
+
+      await createGreeting();
+
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          orders,
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      expect(calls).toEqual([
+        { create: { name: 'Greeting', content: 'Greet {{customer}} by name.' } },
+        'list versions',
+        'activate greeting-v1',
+      ]);
+    });
+
+    it('adds the reference to the instructions as they are once the create answers', async () => {
+      stubLookups();
+      let letCreateThrough: () => void = () => {};
+      const answerCreate = new Promise<void>(resolve => {
+        letCreateThrough = resolve;
+      });
+      const calls: unknown[] = [];
+      stubCreateAndPublish(greetingPromptBlock, { calls, answerCreate });
+      const orders = createInstructionBlock('Answer questions about orders.');
+      const { rerender } = renderBlocks([orders]);
+
+      await createGreeting();
+      await waitFor(() => expect(calls).toHaveLength(1));
+      rerender(
+        <TestLinkProvider>
+          <TooltipProvider>
+            <StudioAgentCMSBlocks items={[]} onChange={onChange} />
+          </TooltipProvider>
+        </TestLinkProvider>,
+      );
+      letCreateThrough();
+
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith([
+          expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'greeting' }),
+        ]),
+      );
+      expect(onChange).not.toHaveBeenCalledWith(expect.arrayContaining([orders]));
+    });
+  });
+
   describe('saving a text block as a prompt block', () => {
     it('creates the prompt block and references it in the block’s place', async () => {
       stubLookups();
-      const created: unknown[] = [];
-      server.use(
-        http.post(BLOCKS_URL, async ({ request }) => {
-          created.push(await request.json());
-          return HttpResponse.json(ordersPromptBlock);
-        }),
-      );
+      const calls: unknown[] = [];
+      stubCreateAndPublish(ordersPromptBlock, { calls });
       renderBlocks([createInstructionBlock('Answer questions about orders.')]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Actions for Block 1' }));
-      choose(await screen.findByRole('menuitem', { name: 'Save as prompt block' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Save as prompt block' });
+      choose(await screen.findByRole('menuitem', { name: 'Save as shared block' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Save as shared block' });
       fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), { target: { value: 'Orders' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
@@ -452,7 +544,12 @@ describe('StudioAgentCMSBlocks', () => {
           expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'orders' }),
         ]),
       );
-      expect(created).toEqual([expect.objectContaining({ name: 'Orders', content: 'Answer questions about orders.' })]);
+      // Published, so the agent can be saved with the reference.
+      expect(calls).toEqual([
+        { create: expect.objectContaining({ name: 'Orders', content: 'Answer questions about orders.' }) },
+        'list versions',
+        'activate orders-v1',
+      ]);
     });
   });
 });

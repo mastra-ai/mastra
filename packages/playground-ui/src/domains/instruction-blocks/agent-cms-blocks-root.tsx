@@ -40,8 +40,16 @@ export function AgentCMSBlocksRoot({ items, onChange, schema, readOnly = false, 
     current.onChange(replaceBlock(current.items, blockId, next));
   };
 
+  const appendLatest = (block: InstructionBlock) => {
+    const current = latest.current;
+    if (current.readOnly) return;
+    current.onChange([...current.items, block]);
+  };
+
   return (
-    <AgentCMSBlocksContext.Provider value={{ items, onChange, schema, readOnly, addedId, addText, replaceLatest }}>
+    <AgentCMSBlocksContext.Provider
+      value={{ items, onChange, schema, readOnly, addedId, addText, replaceLatest, appendLatest }}
+    >
       {children}
     </AgentCMSBlocksContext.Provider>
   );
