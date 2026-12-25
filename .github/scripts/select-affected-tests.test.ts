@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { parse } from 'yaml';
 import selection from './select-affected-tests.cjs';
@@ -507,6 +507,84 @@ describe('PR lockfile diff', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Deployer E2E coverage', () => {
+  type Step = { name?: string; run?: string };
+  const workflow = parse(readFileSync(new URL('../workflows/prebuild.yml', import.meta.url), 'utf8'));
+  const guard = (workflow.jobs['deployer-e2e-coverage'] as { steps: Step[] }).steps.find(
+    step => step.name === 'Require monorepo E2E changes alongside deployer changes',
+  )!;
+
+  function withRepo(run: (repo: string, git: (...args: string[]) => string) => void) {
+    const repo = mkdtempSync(join(tmpdir(), 'deployer-e2e-'));
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {
+        cwd: repo,
+        encoding: 'utf-8',
+      });
+    try {
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(repo, 'README.md'), 'base\n');
+      git('add', '.');
+      git('commit', '-qm', 'branch point');
+      run(repo, git);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  function write(repo: string, git: (...args: string[]) => string, file: string, text: string) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+  }
+
+  function runGuard(repo: string, env: { BASE_SHA: string; HEAD_SHA: string }) {
+    try {
+      execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', guard.run!], {
+        cwd: repo,
+        env: { ...process.env, ...env },
+        encoding: 'utf-8',
+        stdio: 'pipe',
+      });
+      return 0;
+    } catch (error) {
+      return (error as { status: number }).status;
+    }
+  }
+
+  test('passes a PR whose E2E test the base branch also landed', () => {
+    withRepo((repo, git) => {
+      git('checkout', '-qb', 'pr');
+      write(repo, git, 'packages/deployer/src/build.ts', 'change\n');
+      write(repo, git, 'e2e-tests/monorepo/monorepo.test.ts', 'same test\n');
+      git('commit', '-qm', 'pr');
+      const headSha = git('rev-parse', 'HEAD').trim();
+      git('checkout', '-q', 'main');
+      write(repo, git, 'e2e-tests/monorepo/monorepo.test.ts', 'same test\n');
+      git('commit', '-qm', 'main lands the same test');
+      const baseSha = git('rev-parse', 'HEAD').trim();
+      // actions/checkout on pull_request checks out the merge of the PR into the base branch.
+      git('merge', '-q', '--no-edit', 'pr');
+
+      expect(git('diff', '--name-only', 'HEAD^1', 'HEAD')).not.toContain('e2e-tests/');
+      expect(runGuard(repo, { BASE_SHA: baseSha, HEAD_SHA: headSha })).toBe(0);
+    });
+  });
+
+  test('fails a PR that changes the deployer without an E2E test', () => {
+    withRepo((repo, git) => {
+      git('checkout', '-qb', 'pr');
+      write(repo, git, 'packages/deployer/src/build.ts', 'change\n');
+      git('commit', '-qm', 'pr');
+      const headSha = git('rev-parse', 'HEAD').trim();
+      git('checkout', '-q', 'main');
+      const baseSha = git('rev-parse', 'HEAD').trim();
+
+      expect(runGuard(repo, { BASE_SHA: baseSha, HEAD_SHA: headSha })).toBe(1);
+    });
   });
 });
 
