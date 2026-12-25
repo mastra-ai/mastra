@@ -22,5 +22,5 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB on a replica set'
     }
   });
 
-  createTestSuite(store, { workflowResultsNoopWhenRunMissing: false, skillsMetadataFilter: false });
+  createTestSuite(store, { skillsMetadataFilter: false });
 });

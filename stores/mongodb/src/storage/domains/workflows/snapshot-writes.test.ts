@@ -1,0 +1,118 @@
+import { randomUUID } from 'node:crypto';
+import type { WorkflowRunState } from '@mastra/core/workflows';
+import { MongoClient } from 'mongodb';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MongoDBStore } from '../../index';
+import type { WorkflowsStorageMongoDB } from './index';
+
+const uri = process.env.MONGODB_URL || 'mongodb://localhost:27017';
+const dbName = `snapshot_writes_${randomUUID().replaceAll('-', '')}`;
+
+describe('MongoDB workflow snapshot writes', () => {
+  const store = new MongoDBStore({ id: 'snapshot-writes', uri, dbName });
+  let workflows: WorkflowsStorageMongoDB;
+  const workflowName = 'orders';
+
+  beforeAll(async () => {
+    await store.init();
+    workflows = (await store.getStore('workflows')) as WorkflowsStorageMongoDB;
+  });
+  afterAll(async () => {
+    const client = new MongoClient(uri);
+    try {
+      await client.db(dbName).dropDatabase();
+    } finally {
+      await Promise.all([client.close(), store.close()]);
+    }
+  });
+
+  const seed = async (snapshot: Partial<WorkflowRunState> = {}, resourceId?: string) => {
+    const runId = randomUUID();
+    const stored = { runId, status: 'running', context: {}, value: {}, ...snapshot } as WorkflowRunState;
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, resourceId, snapshot: stored });
+    return { runId, stored };
+  };
+  const load = (runId: string) => workflows.loadWorkflowSnapshot({ workflowName, runId });
+
+  // An update pipeline reads a string starting with `$` as a field path and rejects such keys.
+  const values = { price: '$5.00', path: '$status', whole: '$$ROOT', 'user.name': 'ada', $ref: 'a', list: ['$status'] };
+
+  it('keeps step results, state and request context that look like MongoDB expressions', async () => {
+    const { runId } = await seed();
+    const result = { status: 'success' as const, payload: values, output: values, startedAt: 1, endedAt: 2 };
+
+    const context = await workflows.updateWorkflowResults({
+      workflowName,
+      runId,
+      stepId: 'price.lookup',
+      result,
+      requestContext: values,
+      state: values,
+    });
+
+    expect(context).toEqual({ 'price.lookup': result, __state: values });
+    expect(await load(runId)).toMatchObject({ context, requestContext: values });
+  });
+
+  it('keeps a run state update that looks like a MongoDB expression', async () => {
+    const { runId } = await seed();
+    const result = { status: 'success' as const, output: values };
+
+    await workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'success', result } as any });
+
+    expect(await load(runId)).toMatchObject({ status: 'success', result });
+  });
+
+  it('keeps the resource of a run saved again without one', async () => {
+    const { runId, stored } = await seed({}, 'resource-1');
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: stored });
+    expect((await workflows.getWorkflowRunById({ workflowName, runId }))?.resourceId).toBe('resource-1');
+  });
+
+  it('refuses a write that has not seen the last resume event', async () => {
+    const { runId, stored } = await seed();
+    const write = (expectedLastTriggerEventId: string | null, applied: string[]) =>
+      workflows.persistWorkflowSnapshot({
+        workflowName,
+        runId,
+        snapshot: { ...stored, appliedTriggerEventIds: applied },
+        expectedLastTriggerEventId,
+        requireStoredRun: true,
+      });
+
+    expect(await write(null, ['$first'])).toBe(true);
+    expect(await write(null, ['late'])).toBe(false);
+    expect(await write('$first', ['$first', 'second'])).toBe(true);
+    expect(await write('$first', ['late'])).toBe(false);
+    expect((await load(runId))?.appliedTriggerEventIds).toEqual(['$first', 'second']);
+  });
+
+  it('does not bring back a deleted run when the write requires a stored one', async () => {
+    const { runId, stored } = await seed();
+    await workflows.deleteWorkflowRunById({ workflowName, runId });
+
+    const written = await workflows.persistWorkflowSnapshot({
+      workflowName,
+      runId,
+      snapshot: stored,
+      expectedLastTriggerEventId: null,
+      requireStoredRun: true,
+    });
+
+    expect(written).toBe(false);
+    expect(await load(runId)).toBeNull();
+  });
+
+  it('deletes a run only while it matches the guards', async () => {
+    const { runId } = await seed({ guardedOnlySnapshotId: 'guard-1' });
+    const remove = (guards: { expectedStatus?: 'running' | 'success'; expectedGuardedOnlySnapshotId?: string }) =>
+      workflows.deleteWorkflowRunById({ workflowName, runId, ...guards });
+
+    await remove({ expectedStatus: 'success' });
+    await remove({ expectedStatus: 'running', expectedGuardedOnlySnapshotId: 'guard-2' });
+    expect(await load(runId)).not.toBeNull();
+
+    await remove({ expectedStatus: 'running', expectedGuardedOnlySnapshotId: 'guard-1' });
+    expect(await load(runId)).toBeNull();
+  });
+});

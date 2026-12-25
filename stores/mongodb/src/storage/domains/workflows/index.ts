@@ -25,8 +25,8 @@ import type {
   StorageListWorkflowRunsInput,
   UpdateWorkflowStateOptions,
 } from '@mastra/core/storage';
-import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
-import type { Document, Filter } from 'mongodb';
+import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
+import type { ClientSession, Document, Filter } from 'mongodb';
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 import { resolveMongoDBConfig } from '../../db';
 import { resolveTargets, runPrune } from '../../retention';
@@ -44,6 +44,8 @@ const RUN_OWNER_PROJECTION = {
 };
 /** Run ids per query in `getRunOwnerships`, keeping each query document small. */
 const RUN_OWNERSHIP_BATCH_SIZE = 1_000;
+/** Bounds the retries of a write that keeps losing to concurrent writes of the same run. */
+const MAX_WRITE_ATTEMPTS = 50;
 const NOT_LIVE: Filter<RunClaimDocument> = {
   $or: [{ leaseExpiresAt: null }, { $expr: { $lte: ['$leaseExpiresAt', '$$NOW'] } }],
 };
@@ -103,6 +105,28 @@ function toRunOwnershipRecord(doc: Document): RunOwnershipRecord {
   };
 }
 
+/** Filter conditions for the guards a write or delete puts on the stored snapshot. */
+function snapshotGuards({
+  expectedStatus,
+  expectedLastTriggerEventId,
+  expectedGuardedOnlySnapshotId,
+}: {
+  expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+  expectedLastTriggerEventId?: string | null;
+  expectedGuardedOnlySnapshotId?: string;
+}): Filter<Document> {
+  const lastTriggerEventId = { $ifNull: [{ $arrayElemAt: ['$snapshot.appliedTriggerEventIds', -1] }, null] };
+  return {
+    ...(expectedStatus !== undefined && { 'snapshot.status': { $in: [expectedStatus].flat() } }),
+    ...(expectedLastTriggerEventId !== undefined && {
+      $expr: { $eq: [lastTriggerEventId, { $literal: expectedLastTriggerEventId }] },
+    }),
+    ...(expectedGuardedOnlySnapshotId !== undefined && {
+      'snapshot.guardedOnlySnapshotId': expectedGuardedOnlySnapshotId,
+    }),
+  };
+}
+
 export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
@@ -143,6 +167,14 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   }
 
   supportsConcurrentUpdates(): boolean {
+    return true;
+  }
+
+  supportsGuardedSnapshotWrites(): boolean {
+    return true;
+  }
+
+  supportsGuardedRunDeletes(): boolean {
     return true;
   }
 
@@ -404,61 +436,29 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
         contextUpdate.__state = state;
       }
 
-      // Default snapshot structure for new entries
-      const defaultSnapshot = {
-        context: {},
-        activePaths: [],
-        timestamp: Date.now(),
-        suspendedPaths: {},
-        activeStepsPath: {},
-        resumeLabels: {},
-        serializedStepGraph: [],
-        status: 'pending',
-        value: {},
-        waitingPaths: {},
-        runId: runId,
-        requestContext: {},
-      };
-
       // Use findOneAndUpdate with aggregation pipeline for atomic read-modify-write
-      // This ensures concurrent updates don't overwrite each other
+      // This ensures concurrent updates don't overwrite each other. The values are literals: a
+      // pipeline reads a string starting with `$` as a field path.
       const updatedDoc = await withRunFence(this.#connector, check, session =>
         collection.findOneAndUpdate(
           { workflow_name: workflowName, run_id: runId },
           [
             {
               $set: {
-                workflow_name: workflowName,
-                run_id: runId,
-                // If snapshot doesn't exist, use default; otherwise merge
                 snapshot: {
                   $mergeObjects: [
-                    // Start with default snapshot if document is new
-                    { $ifNull: ['$snapshot', defaultSnapshot] },
-                    // Merge the new context entry
+                    '$snapshot',
                     {
-                      context: {
-                        $mergeObjects: [{ $ifNull: [{ $ifNull: ['$snapshot.context', {}] }, {}] }, contextUpdate],
-                      },
-                    },
-                    // Merge the new request context
-                    {
-                      requestContext: {
-                        $mergeObjects: [
-                          { $ifNull: [{ $ifNull: ['$snapshot.requestContext', {}] }, {}] },
-                          requestContext,
-                        ],
-                      },
+                      context: { $mergeObjects: ['$snapshot.context', { $literal: contextUpdate }] },
+                      requestContext: { $mergeObjects: ['$snapshot.requestContext', { $literal: requestContext }] },
                     },
                   ],
                 },
                 updatedAt: now,
-                // Only set createdAt if it doesn't exist
-                createdAt: { $ifNull: ['$createdAt', now] },
               },
             },
           ],
-          { upsert: true, returnDocument: 'after', session },
+          { returnDocument: 'after', session },
         ),
       );
 
@@ -515,7 +515,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
             {
               $set: {
                 snapshot: {
-                  $mergeObjects: ['$snapshot', state],
+                  $mergeObjects: ['$snapshot', { $literal: state }],
                 },
                 updatedAt: new Date(),
               },
@@ -567,6 +567,9 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     createdAt,
     updatedAt,
     fence,
+    expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -575,29 +578,42 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     createdAt?: Date;
     updatedAt?: Date;
     fence?: RunFence;
-  }): Promise<void> {
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+  }): Promise<boolean> {
     const check = this.#runFenceCheck(fence, runId, 'persistWorkflowSnapshot');
     try {
       const now = new Date();
       const collection = await this.getCollection(TABLE_WORKFLOW_SNAPSHOT);
-      await withRunFence(this.#connector, check, session =>
-        collection.updateOne(
-          { workflow_name: workflowName, run_id: runId },
-          {
-            $set: {
-              workflow_name: workflowName,
-              run_id: runId,
-              resourceId,
-              snapshot,
-              updatedAt: updatedAt ?? now,
-            },
-            $setOnInsert: {
-              createdAt: createdAt ?? now,
-            },
-          },
-          { upsert: true, session },
-        ),
-      );
+      const run = { workflow_name: workflowName, run_id: runId };
+      const guards = snapshotGuards({ expectedStatus, expectedLastTriggerEventId });
+      const guarded = requireStoredRun || Object.keys(guards).length > 0;
+      const row = { ...run, ...(resourceId !== undefined && { resourceId }), snapshot, updatedAt: updatedAt ?? now };
+      const created = { createdAt: createdAt ?? now };
+
+      const write = async (session?: ClientSession) => {
+        // A guarded upsert would insert a second document for a run its guards reject.
+        const { matchedCount, upsertedCount } = await collection.updateOne(
+          { ...run, ...guards },
+          { $set: row, $setOnInsert: created },
+          { upsert: !guarded, session },
+        );
+        if (matchedCount || upsertedCount) return true;
+        if (requireStoredRun) return false;
+        if (await collection.findOne(run, { projection: { _id: 1 }, readPreference: 'primary', session })) return false;
+        await collection.insertOne({ ...row, ...created }, { session });
+        return true;
+      };
+
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await withRunFence(this.#connector, check, write);
+        } catch (error) {
+          // Another first write of the run got in between: check the guards against it.
+          if (!isDuplicateKeyError(error) || attempt === MAX_WRITE_ATTEMPTS) throw error;
+        }
+      }
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -761,16 +777,21 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     runId,
     workflowName,
     fence,
+    expectedStatus,
+    expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void> {
     const check = this.#runFenceCheck(fence, runId, 'deleteWorkflowRunById');
     try {
       const collection = await this.getCollection(TABLE_WORKFLOW_SNAPSHOT);
+      const guards = snapshotGuards({ expectedStatus, expectedGuardedOnlySnapshotId });
       await withRunFence(this.#connector, check, session =>
-        collection.deleteOne({ workflow_name: workflowName, run_id: runId }, { session }),
+        collection.deleteOne({ workflow_name: workflowName, run_id: runId, ...guards }, { session }),
       );
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;

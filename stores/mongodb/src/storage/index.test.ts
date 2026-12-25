@@ -89,7 +89,6 @@ createTestSuite(new MongoDBStore(TEST_CONFIG), {
   datasetItemIdentity: false,
   datasetItemVersionCheck: false,
   datasetItemPurge: false,
-  workflowResultsNoopWhenRunMissing: false,
   skillsMetadataFilter: false,
 });
 
