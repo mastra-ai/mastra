@@ -473,6 +473,10 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#definitions.get(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
+
   /**
    * Run once after any restore that doesn't replay to the end: a logical dump (`pg_dump`/`pg_restore`),
    * a point-in-time recovery, or an older base backup, and after a failover to an asynchronous standby

@@ -243,6 +243,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#definitions.get(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
+
   /**
    * Run once after restoring an older copy of the database file, or after moving the app to a copy
    * that was behind (the store can't detect that). Not needed when an embedded replica only lags its

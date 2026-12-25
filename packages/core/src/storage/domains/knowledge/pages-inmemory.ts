@@ -201,6 +201,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return structuredClone(this.#definitions.get(JSON.stringify([input.name, input.fingerprint])) ?? null);
   }
 
+  listSchemaDefinitions(input: { name: string }) {
+    return [...this.#definitions].flatMap(([key, definition]) => {
+      const [name, fingerprint] = JSON.parse(key) as [string, string];
+      return name === input.name ? [{ fingerprint, definition: structuredClone(definition) }] : [];
+    });
+  }
+
   /** Strictly increasing timestamps keep newest-first orderings deterministic within one millisecond. */
   #now(): Date {
     this.#clock = Math.max(Date.now(), this.#clock + 1);

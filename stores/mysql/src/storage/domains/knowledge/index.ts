@@ -386,4 +386,8 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   override getSchemaDefinition(input: { name: string; fingerprint: string }) {
     return this.#definitions.get(input);
   }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#definitions.list(input);
+  }
 }

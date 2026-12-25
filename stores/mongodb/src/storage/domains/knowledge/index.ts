@@ -152,6 +152,10 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     return this.#pages.getSchemaDefinition(input);
   }
 
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#pages.listSchemaDefinitions(input);
+  }
+
   override materializeScope(
     input: Parameters<KnowledgePageStore['materializeScope']>[0],
   ): ReturnType<KnowledgePageStore['materializeScope']> {

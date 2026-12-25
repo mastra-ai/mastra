@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import {
   checkKnowledgeSchemaRef,
@@ -278,10 +278,10 @@ describe('reviewed importer registrations', () => {
     const importer = 'feedback';
     await store.saveImporterSchemas({ importer, propertySchemas: { feedback: reviewed, legacy: feedback } });
     const original = await store.getSchemas();
-    for (const change of [{ feedback }, { feedback: { ...reviewed, revision: 'r2' } }, { legacy: reviewed }]) {
+    for (const change of [{ feedback: { ...reviewed, strict: false } }, { legacy: { ...feedback, strict: true } }]) {
       await expect(
         store.saveImporterSchemas({ importer, propertySchemas: { extra: other, ...change } }),
-      ).rejects.toThrow(/pinned/);
+      ).rejects.toThrow(/strict/);
       expect(await store.getSchemas()).toEqual(original);
     }
   });
@@ -325,6 +325,32 @@ describe('changes to a saved importer schema', () => {
     'untyped items': (propertiesSchema?: Fields): Schema => ({ ...(propertiesSchema && { propertiesSchema }) }),
   };
   const flags = { flexible: {}, strict: { strict: true }, revisioned: { strict: true, revision: 'r1' } };
+
+  it('checks revision history after another writer switches away and back between passes', async () => {
+    const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+    const save = (revision: string, propertiesSchema: Fields) =>
+      store.saveImporterSchemas({
+        importer: 'feed',
+        propertySchemas: { slack: { strict: true, revision, propertiesSchema } },
+      });
+    await save('r1', fields);
+    const original = await store.getSchemas();
+    const sequences = store.sequences!;
+    const locked = sequences.saveImporterSchemas.bind(sequences);
+    let passes = 0;
+    const spy = vi.spyOn(sequences, 'saveImporterSchemas').mockImplementation(async input => {
+      if (++passes === 2) {
+        spy.mockRestore();
+        await save('r2', optional);
+        await save('r1', fields);
+        expect(await store.getSchemas()).toEqual(original);
+      }
+      return locked(input);
+    });
+    await expect(save('r2', fields)).rejects.toThrow(/"r2" already names another definition/);
+    expect(passes).toBe(2);
+    expect(await store.getSchemas()).toEqual(original);
+  });
 
   describe.each(Object.keys(flags) as (keyof typeof flags)[])('%s', flag => {
     const schema = (place: keyof typeof at, value?: Fields): Schema => ({ ...at[place](value), ...flags[flag] });
@@ -392,6 +418,36 @@ describe('changes to a saved importer schema', () => {
       const marked = await save(deploy(false, fields), deploy(true, fields));
       await marked.result;
       expect(await marked.sensitive()).toEqual(['deploy']);
+    });
+
+    it('keeps a type sensitive under another revision, also when the revision drops the type', async () => {
+      const deploy = { deploy: { propertiesSchema: fields, sensitive: true } } satisfies Schema['types'];
+      const required = { ...added, required: ['env', 'region'] };
+      const unmarked = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: required } }, ...flags[flag], revision: 'r2' },
+      );
+      await unmarked.result;
+      expect((await unmarked.resolved())?.types).toEqual({ deploy: { propertiesSchema: required, sensitive: true } });
+      expect(await unmarked.sensitive()).toEqual(['deploy']);
+
+      const dropped = await save(
+        { types: deploy, ...flags[flag] },
+        { types: { note: { propertiesSchema: fields } }, ...flags[flag], revision: 'r2' },
+      );
+      await dropped.result;
+      expect(await dropped.sensitive()).toEqual(['deploy']);
+    });
+
+    it('keeps the mark of a type without properties that a strict revision drops', async () => {
+      if (flags[flag].strict) return;
+      const { result, resolved, sensitive } = await save(
+        { types: { deploy: { propertiesSchema: fields }, secret: { sensitive: true } }, ...flags[flag] },
+        { types: { deploy: { propertiesSchema: fields } }, strict: true, revision: 'r2' },
+      );
+      await result;
+      expect((await resolved())?.types?.secret).toEqual({ sensitive: true });
+      expect(await sensitive()).toEqual(['secret']);
     });
 
     it.each(['type', 'untyped items'] as const)('refuses any other change and saves nothing: %s', async place => {

@@ -31,4 +31,12 @@ export class LibSQLKnowledgeSchemaDefinitions {
     });
     return rows[0] ? JSON.parse(String(rows[0].definition)) : null;
   }
+
+  async list(input: { name: string }): Promise<{ fingerprint: string; definition: KnowledgePropertySchema }[]> {
+    const { rows } = await this.db.execute({
+      sql: `SELECT fingerprint, definition FROM ${TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS} WHERE name = ?`,
+      args: [input.name],
+    });
+    return rows.map(row => ({ fingerprint: String(row.fingerprint), definition: JSON.parse(String(row.definition)) }));
+  }
 }

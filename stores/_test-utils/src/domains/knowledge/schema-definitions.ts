@@ -2,7 +2,7 @@ import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
 import type { KnowledgePropertySchema, KnowledgeStorage } from '@mastra/core/storage';
 import { MastraCompositeStore } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * `dropDefinitions` removes the definitions table, leaving the database as an earlier version made it.
@@ -101,6 +101,212 @@ export function createKnowledgeSchemaDefinitionTests(
       });
       const { fingerprint } = edited.schemaBinding!;
       expect(await store.getSchemaDefinition!({ name: 'books', fingerprint })).toEqual(first);
+    });
+
+    it('lists the definitions stored for one schema', async () => {
+      const store = await setup();
+      expect(await store.listSchemaDefinitions!({ name: 'books' })).toEqual([]);
+      await store.saveSchemaDefinition!({ name: 'books', fingerprint: 'f1', definition: first });
+      await store.saveSchemaDefinition!({ name: 'books', fingerprint: 'f2', definition: second });
+      await store.saveSchemaDefinition!({ name: 'other', fingerprint: 'f1', definition: second });
+      const listed = await store.listSchemaDefinitions!({ name: 'books' });
+      expect(listed.sort((a, b) => (a.fingerprint < b.fingerprint ? -1 : 1))).toEqual([
+        { fingerprint: 'f1', definition: first },
+        { fingerprint: 'f2', definition: second },
+      ]);
+    });
+
+    it('keeps pages on an earlier revision editable by their own definitions', async () => {
+      const store = await setup();
+      const revised = (revision: string, definition: KnowledgePropertySchema) => ({
+        strict: true,
+        revision,
+        ...definition,
+      });
+      const { page } = await open(store, revised('r1', first)).upsertPage({ ...at('one'), ...facts });
+      // The page's first definition doesn't list `note`; a later one with the same revision does.
+      const { page: noted } = await open(store, revised('r1', second)).upsertPage({
+        ...at('one'),
+        properties: { price: 1, note: 'kept' },
+        expected: { id: page.id, version: page.version },
+      });
+      const third: KnowledgePropertySchema = {
+        types: {
+          book: { propertiesSchema: { type: 'object', properties: { isbn: { type: 'string' } }, required: ['isbn'] } },
+        },
+      };
+      const knowledge = open(store, revised('r2', third));
+      const { page: edited } = await knowledge.upsertPage({ ...at('one'), body: 'edited' });
+      expect(edited).toMatchObject({
+        body: 'edited',
+        properties: { price: 1, note: 'kept' },
+        schemaBinding: noted.schemaBinding,
+      });
+      const { page: created } = await knowledge.upsertPage({ ...at('two'), ...facts, properties: { isbn: '1' } });
+      expect(created.schemaBinding!.revision).toBe('r2');
+      await expect(
+        knowledge.upsertPage({
+          ...at('one'),
+          properties: { isbn: '1' },
+          expected: { id: page.id, version: edited.version },
+        }),
+      ).rejects.toThrow(/isbn|price/);
+    });
+
+    it.runIf(dropDefinitions)(
+      'keeps pages on an earlier revision read-only in a database without stored definitions',
+      async () => {
+        const store = await setup();
+        const { page } = await open(store, { ...first, revision: 'r1' }).upsertPage({ ...at('one'), ...facts });
+        await dropDefinitions!();
+        await store.init();
+        expect(await store.listSchemaDefinitions!({ name: 'books' })).toEqual([]);
+        await expect(
+          open(store, { ...first, revision: 'r2' }).upsertPage({ ...at('one'), body: 'edited' }),
+        ).rejects.toThrow(/definition/);
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject(facts);
+      },
+    );
+
+    describe('an importer that declares a new revision', () => {
+      const save = (store: KnowledgeStorage, books: KnowledgePropertySchema) =>
+        store.saveImporterSchemas({ importer: 'shop', propertySchemas: { books } });
+      const third: KnowledgePropertySchema = {
+        strict: true,
+        revision: 'r2',
+        types: {
+          book: { propertiesSchema: { type: 'object', properties: { isbn: { type: 'string' } }, required: ['isbn'] } },
+        },
+      };
+
+      it('takes the revision and keeps the earlier definition, also when no page was saved with it', async ({
+        skip,
+      }) => {
+        const store = await setup();
+        if (!store.importers) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        expect(await save(store, third)).toEqual({ saved: ['shop/books'] });
+        expect((await store.getSchemas())['shop/books']).toMatchObject(third);
+        expect((await store.listSchemaDefinitions!({ name: 'shop/books' })).map(entry => entry.definition)).toEqual([
+          r1,
+        ]);
+        // An earlier version of the importer can run again.
+        expect(await save(store, r1)).toEqual({ saved: ['shop/books'] });
+        expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+      });
+
+      describe('that was used before', () => {
+        const r1 = (properties: Record<string, { type: 'string' | 'number' }>, required: string[]) =>
+          ({
+            strict: true,
+            revision: 'r1',
+            types: { book: { propertiesSchema: { type: 'object', properties, required } } },
+          }) satisfies KnowledgePropertySchema;
+        const older = r1({ price: { type: 'number' } }, ['price']);
+        const grown = r1({ price: { type: 'number' }, note: { type: 'string' } }, ['price']);
+        async function bookOnR1(store: KnowledgeStorage) {
+          await store.materializeScope({
+            address: 'docs:acme',
+            declaration: 'docs:$id',
+            name: 'Acme',
+            provenance: { author: 'host' },
+          });
+          const open = () =>
+            new Knowledge({
+              storage: new MastraCompositeStore({ id: 'schema-definitions', domains: { knowledge: store } }),
+              scopes: { 'docs:$id': {} },
+            });
+          const dune = { ...at('dune'), name: 'Dune', author: 'ana' };
+          await save(store, older);
+          await save(store, grown);
+          const { page } = await open().upsertPage({
+            ...dune,
+            schema: 'shop/books',
+            type: 'book',
+            properties: { price: 3, note: 'signed' },
+          });
+          return {
+            page,
+            edit: (body: string) =>
+              open().upsertPage({ ...dune, body, expected: { id: page.id, version: page.version } }),
+          };
+        }
+
+        it('keeps the optional properties saved under it, so its pages stay editable', async ({ skip }) => {
+          const store = await setup();
+          if (!store.importers) return skip();
+          const { page, edit } = await bookOnR1(store);
+          await save(store, third);
+          await save(store, older);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(grown);
+          const edited = await edit('from an older importer');
+          expect(edited).toMatchObject({ status: 'updated', page: { properties: page.properties } });
+        });
+
+        it('is refused with another shape, and keeps the current schema', async ({ skip }) => {
+          const store = await setup();
+          if (!store.importers) return skip();
+          const { edit } = await bookOnR1(store);
+          await save(store, third);
+          for (const reused of [r1({ isbn: { type: 'string' } }, ['isbn']), { ...older, strict: false }])
+            await expect(save(store, reused)).rejects.toThrow(/"r1" already names another definition/);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(third);
+          expect(await edit('still editable')).toMatchObject({ status: 'updated' });
+        });
+      });
+
+      it('checks intervening revisions even if the original fingerprint is current again', async ({ skip }) => {
+        const store = await setup();
+        if (!store.importers) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        const sequences = store.sequences!;
+        const locked = sequences.saveImporterSchemas.bind(sequences);
+        let passes = 0;
+        const spy = vi.spyOn(sequences, 'saveImporterSchemas').mockImplementation(async input => {
+          if (++passes === 2) {
+            spy.mockRestore();
+            await save(store, third);
+            await save(store, r1);
+          }
+          return locked(input);
+        });
+        await expect(save(store, { ...r1, revision: 'r2' })).rejects.toThrow(/"r2" already names another definition/);
+        expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+      });
+
+      it('keeps the current revision when reading previous definitions fails', async ({ skip }) => {
+        const store = await setup();
+        if (!store.importers || !dropDefinitions) return skip();
+        const r1 = { strict: true, revision: 'r1', ...first };
+        await save(store, r1);
+        const keep = store.saveSchemaDefinition!.bind(store);
+        vi.spyOn(store, 'saveSchemaDefinition').mockImplementationOnce(async input => {
+          await keep(input);
+          await dropDefinitions();
+        });
+        try {
+          await expect(save(store, third)).rejects.toThrow(/mastra_knowledge_schema_definitions/);
+          expect((await store.getSchemas())['shop/books']).toMatchObject(r1);
+        } finally {
+          await store.init();
+        }
+      });
+    });
+
+    it('refuses a new importer revision on a store that cannot list definitions', async ({ skip }) => {
+      const store = await setup();
+      if (!store.importers) return skip();
+      const save = (revision: string) =>
+        store.saveImporterSchemas({
+          importer: 'shop',
+          propertySchemas: { books: { strict: true, revision, ...first } },
+        });
+      await save('r1');
+      Object.defineProperty(store, 'listSchemaDefinitions', { value: undefined });
+      await expect(save('r2')).rejects.toThrow(/can only change its revision/);
+      expect((await store.getSchemas())['shop/books']).toMatchObject({ revision: 'r1' });
     });
 
     it('removes definitions with the pages', async () => {

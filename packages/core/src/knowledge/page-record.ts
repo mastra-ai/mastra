@@ -76,6 +76,24 @@ export function hasPageFacts(input: PageFactsInput): boolean {
   );
 }
 
+/** The first definition the properties fit; when they fit none, the first one's refusal. */
+function fittingDefinition(
+  definitions: KnowledgePropertySchema[],
+  type: string | null,
+  properties: Record<string, unknown> | null,
+): KnowledgePropertySchema {
+  const refusals: unknown[] = [];
+  for (const resolvedSchema of definitions) {
+    try {
+      checkKnowledgeProperties({ resolvedSchema, type, properties });
+      return resolvedSchema;
+    } catch (error) {
+      refusals.push(error);
+    }
+  }
+  throw refusals[0];
+}
+
 /** Resolve the whole resulting record before a writer creates parents, links or projections. */
 export async function pageRecord(
   storage: KnowledgeStorage,
@@ -138,13 +156,14 @@ export async function pageRecord(
   if (schema !== undefined) {
     if (!schemas || (current && !current.schemaBinding))
       throw new PageRecordInvalidError('schema', 'Missing page schema binding.');
-    const { resolved, binding } = await schemas.record(schema, type ?? null, {
+    const { definitions, binding, stored } = await schemas.record(schema, type ?? null, {
       protected: parent?.requireStrictPages,
       binding: current?.schemaBinding,
     });
-    checkKnowledgeProperties({ resolvedSchema: resolved, type: type ?? null, properties: facts.properties ?? null });
+    const resolved = fittingDefinition(definitions, type ?? null, facts.properties ?? null);
     facts.schema = schema;
     facts.schemaBinding = { ...binding, strict: resolved.strict === true };
+    if (stored) return facts;
     if (options.definitions) options.definitions.set(schema, resolved);
     else await schemas.saveDefinitions(storage, new Map([[schema, resolved]]));
   } else if (parent?.requireStrictPages || current?.schemaBinding) {
