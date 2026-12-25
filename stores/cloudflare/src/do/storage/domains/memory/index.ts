@@ -25,6 +25,7 @@ import {
 import type {
   RunFence,
   StorageResourceType,
+  StorageListMessagesByResourceIdInput,
   StorageListMessagesInput,
   StorageListMessagesOutput,
   StorageMetadataFilter,
@@ -40,9 +41,11 @@ import type {
 
 import { DODB } from '../../db';
 import type { DODomainConfig } from '../../db';
-import { DB_NOW_MS, executeFenced, runFenceGuard } from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, executeAllFenced, executeFenced, runFenceGuard } from '../../db/run-fencing';
 import type { RunFenceCheck } from '../../db/run-fencing';
 import { createSqlBuilder } from '../../sql-builder';
+import { MemoryTransactions, toResource } from '../../transactions/memory';
+import type { Row, Statement, TransactionBody } from '../../transactions/plan';
 import { deserializeValue, inJsonArray, isArrayOfRecords } from '../utils';
 
 function addSqliteMetadataFilter(
@@ -105,11 +108,21 @@ export class MemoryStorageDO extends MemoryStorage {
   };
 
   override readonly supportsPartialThreadUpdate = true;
+  /** These need transactions, so a store given only `ctx.storage.sql` goes without. */
+  override readonly supportsAtomicWorkingMemoryMerge: boolean;
   #db: DODB;
+  #transactions: MemoryTransactions;
 
   constructor(config: DODomainConfig) {
     super();
     this.#db = new DODB(config);
+    this.#transactions = new MemoryTransactions('CLOUDFLARE_DO', {
+      threads: this.#db.getTableName(TABLE_THREADS),
+      messages: this.#db.getTableName(TABLE_MESSAGES),
+      resources: this.#db.getTableName(TABLE_RESOURCES),
+      fences: this.#fencesTable,
+    });
+    this.supportsAtomicWorkingMemoryMerge = this.#db.atomic;
   }
 
   async init(): Promise<void> {
@@ -220,24 +233,47 @@ export class MemoryStorageDO extends MemoryStorage {
     return resolved && { claimsTable: this.#fencesTable, fence: resolved, operation };
   }
 
-  async getResourceById({ resourceId }: { resourceId: string }): Promise<StorageResourceType | null> {
-    const resource = await this.#db.load<StorageResourceType>({
-      tableName: TABLE_RESOURCES,
-      keys: { id: resourceId },
-    });
+  /**
+   * Runs a transaction body, wrapping what storage throws. `callerError` tells the error of a callback the body ran,
+   * which reaches the caller as it is.
+   */
+  async #transact<T>(
+    operation: string,
+    check: RunFenceCheck | undefined,
+    details: Record<string, string>,
+    body: () => TransactionBody<T>,
+    callerError?: { thrown?: unknown },
+  ): Promise<T> {
+    try {
+      return await this.#db.transact(check, body);
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError && error.category === ErrorCategory.USER) throw error;
+      if (callerError && 'thrown' in callerError && error === callerError.thrown) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('CLOUDFLARE_DO', operation, 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details,
+        },
+        error,
+      );
+    }
+  }
 
-    if (!resource) return null;
+  async getResourceById({ resourceId }: { resourceId: string }): Promise<StorageResourceType | null> {
+    // Not `load()`, which parses text that looks like JSON: working memory is text, and often holds a JSON document.
+    const row = (await this.#db.executeQuery({
+      sql: `SELECT * FROM ${this.#db.getTableName(TABLE_RESOURCES)} WHERE id = ?`,
+      params: [resourceId],
+      first: true,
+    })) as Row | null;
+
+    if (!row) return null;
 
     try {
-      return {
-        ...resource,
-        createdAt: ensureDate(resource.createdAt) as Date,
-        updatedAt: ensureDate(resource.updatedAt) as Date,
-        metadata:
-          typeof resource.metadata === 'string'
-            ? (JSON.parse(resource.metadata || '{}') as Record<string, unknown>)
-            : resource.metadata,
-      };
+      return toResource(row);
     } catch (error) {
       const mastraError = new MastraError(
         {
@@ -313,6 +349,24 @@ export class MemoryStorageDO extends MemoryStorage {
     }
   }
 
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    if (!this.#db.atomic) return super.mergeResourceWorkingMemory({ resourceId, merge });
+    const callerError: { thrown?: unknown } = {};
+    return this.#transact(
+      'MERGE_RESOURCE_WORKING_MEMORY',
+      this.#runFenceCheck(undefined, 'mergeResourceWorkingMemory'),
+      { resourceId },
+      () => this.#transactions.mergeWorkingMemory(resourceId, rethrowing(callerError, merge)),
+      callerError,
+    );
+  }
+
   async updateResource({
     resourceId,
     workingMemory,
@@ -352,8 +406,13 @@ export class MemoryStorageDO extends MemoryStorage {
 
     const fullTableName = this.#db.getTableName(TABLE_RESOURCES);
 
-    const columns = ['workingMemory', 'metadata', 'updatedAt'];
-    const values = [updatedResource.workingMemory, JSON.stringify(updatedResource.metadata), updatedAt.toISOString()];
+    // Only what the caller gave: working memory read above can be older than a merge that landed since.
+    const columns = ['metadata', 'updatedAt'];
+    const values = [JSON.stringify(updatedResource.metadata), updatedAt.toISOString()];
+    if (workingMemory !== undefined) {
+      columns.push('workingMemory');
+      values.push(workingMemory);
+    }
 
     const query = createSqlBuilder().update(fullTableName, columns, values).where('id = ?', resourceId);
     const guard = runFenceGuard(check);
@@ -579,30 +638,46 @@ export class MemoryStorageDO extends MemoryStorage {
     const columns = Object.keys(processedRecord);
     const values = Object.values(processedRecord);
 
-    // Specify which columns to update on conflict (all except id)
+    // A thread saved again keeps its owner and createdAt.
     const updateMap: Record<string, string> = {
-      resourceId: 'excluded.resourceId',
       title: 'excluded.title',
       metadata: 'excluded.metadata',
-      createdAt: 'excluded.createdAt',
       updatedAt: 'excluded.updatedAt',
     };
 
     // Use the new insert method with ON CONFLICT
-    const query = createSqlBuilder().insert(
-      fullTableName,
-      columns,
-      values as (string | number | boolean | null | undefined)[],
-      ['id'],
-      updateMap,
-      runFenceGuard(check),
-    );
+    const { sql, params } = createSqlBuilder()
+      .insert(
+        fullTableName,
+        columns,
+        values as (string | number | boolean | null | undefined)[],
+        ['id'],
+        updateMap,
+        runFenceGuard(check),
+      )
+      .build();
 
     try {
-      await executeFenced(this.#db, check, query.build());
-      return thread;
+      // Skips the update when the id belongs to another resource, which would split the thread's ownership from its
+      // messages'. No row comes back then.
+      const [saved] = (await this.#db.executeQuery({
+        sql: `${sql} WHERE ${fullTableName}.resourceId = excluded.resourceId RETURNING *`,
+        params,
+      })) as Row[];
+      if (!saved) {
+        if (check) await assertRunFence(this.#db, check);
+        throw new MastraError({
+          id: createStorageErrorId('CLOUDFLARE_DO', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+      return { ...thread, createdAt: new Date(saved.createdAt as string) };
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError && error.category === ErrorCategory.USER) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('CLOUDFLARE_DO', 'SAVE_THREAD', 'FAILED'),
@@ -628,6 +703,11 @@ export class MemoryStorageDO extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
+    if (this.#db.atomic) {
+      return this.#transact('UPDATE_THREAD', check, { threadId: id }, () =>
+        this.#transactions.updateThread(id, { title, metadata }),
+      );
+    }
     const thread = await this.getThreadById({ threadId: id });
     try {
       if (!thread) {
@@ -687,22 +767,76 @@ export class MemoryStorageDO extends MemoryStorage {
     }
   }
 
-  async deleteThread({ threadId }: { threadId: string }): Promise<void> {
-    const fullTableName = this.#db.getTableName(TABLE_THREADS);
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    if (!this.#db.atomic) return super.updateThreadMetadata({ id, resourceId, update, fence });
+    const callerError: { thrown?: unknown } = {};
+    return this.#transact(
+      'UPDATE_THREAD_METADATA',
+      this.#runFenceCheck(fence, 'updateThreadMetadata'),
+      { threadId: id },
+      () => this.#transactions.updateThreadMetadata({ id, resourceId, update: rethrowing(callerError, update) }),
+      callerError,
+    );
+  }
 
+  /** Messages first: without `ctx.storage`, a move that fails in between can then be repeated. */
+  override async updateThreadResourceId({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId: string;
+  }): Promise<StorageThreadType> {
+    const thread = await this.getThreadById({ threadId });
+    if (!thread) throw new Error(`Thread "${threadId}" not found`);
+    if (thread.resourceId === resourceId) return thread;
+
+    const updatedAt = new Date();
     try {
-      // Delete associated messages first to avoid orphaned data
-      const messagesTableName = this.#db.getTableName(TABLE_MESSAGES);
-      const deleteMessagesQuery = createSqlBuilder().delete(messagesTableName).where('thread_id = ?', threadId);
+      await executeAllFenced(this.#db, undefined, [
+        {
+          sql: `UPDATE ${this.#db.getTableName(TABLE_MESSAGES)} SET resourceId = ? WHERE thread_id = ?`,
+          params: [resourceId, threadId],
+        },
+        {
+          sql: `UPDATE ${this.#db.getTableName(TABLE_THREADS)} SET resourceId = ?, updatedAt = ? WHERE id = ?`,
+          params: [resourceId, updatedAt.toISOString(), threadId],
+        },
+      ]);
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('CLOUDFLARE_DO', 'UPDATE_THREAD_RESOURCE_ID', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { threadId, resourceId },
+        },
+        error,
+      );
+    }
+    return { ...thread, resourceId, updatedAt };
+  }
 
-      const { sql: messagesSql, params: messagesParams } = deleteMessagesQuery.build();
-      await this.#db.executeQuery({ sql: messagesSql, params: messagesParams });
-
-      // Then delete the thread
-      const deleteThreadQuery = createSqlBuilder().delete(fullTableName).where('id = ?', threadId);
-
-      const { sql: threadSql, params: threadParams } = deleteThreadQuery.build();
-      await this.#db.executeQuery({ sql: threadSql, params: threadParams });
+  async deleteThread({ threadId }: { threadId: string }): Promise<void> {
+    try {
+      // Messages first, so a delete that fails in between leaves no orphans
+      await executeAllFenced(this.#db, undefined, [
+        {
+          sql: `DELETE FROM ${this.#db.getTableName(TABLE_MESSAGES)} WHERE thread_id = ?`,
+          params: [threadId],
+        },
+        { sql: `DELETE FROM ${this.#db.getTableName(TABLE_THREADS)} WHERE id = ?`, params: [threadId] },
+      ]);
     } catch (error) {
       throw new MastraError(
         {
@@ -753,34 +887,35 @@ export class MemoryStorageDO extends MemoryStorage {
         throw new Error(`Thread ${missingThreadId} not found`);
       }
 
-      // Prepare all messages for insertion (set timestamps, thread_id, etc.)
-      const messagesToInsert = messages.map(message => {
-        const createdAt = message.createdAt ? new Date(message.createdAt) : now;
-        return {
-          id: message.id,
-          thread_id: message.threadId!,
-          content: typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
-          createdAt: createdAt.toISOString(),
-          role: message.role,
-          type: message.type || 'v2',
-          resourceId: message.resourceId,
-        };
-      });
-
-      // Insert messages, then update every affected thread's updatedAt. In order: a fenced save that
-      // lost its run must stop at its first refused statement, before anything after it lands.
-      await this.#db.batchUpsert({
-        tableName: TABLE_MESSAGES,
-        records: messagesToInsert,
-        check,
-      });
+      const table = this.#db.getTableName(TABLE_MESSAGES);
       const guard = runFenceGuard(check);
-      for (const tid of uniqueThreadIds) {
-        await executeFenced(this.#db, check, {
-          sql: `UPDATE ${this.#db.getTableName(TABLE_THREADS)} SET updatedAt = ? WHERE id = ?${guard ? ` AND ${guard.sql}` : ''}`,
-          params: [now.toISOString(), tid, ...(guard?.params ?? [])],
-        });
-      }
+      const guardParams = guard?.params ?? [];
+      const upserts = messages.map(
+        (message): Statement => ({
+          sql: `INSERT INTO ${table} (id, thread_id, content, createdAt, role, type, resourceId)
+            SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard?.sql ?? '1'}
+            ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id, content = excluded.content,
+              createdAt = ${table}.createdAt, role = excluded.role, type = excluded.type,
+              resourceId = excluded.resourceId`,
+          params: [
+            message.id,
+            message.threadId,
+            typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+            (message.createdAt ? new Date(message.createdAt) : now).toISOString(),
+            message.role,
+            message.type || 'v2',
+            message.resourceId,
+            ...guardParams,
+          ],
+        }),
+      );
+      await executeAllFenced(this.#db, check, [
+        ...upserts,
+        {
+          sql: `UPDATE ${this.#db.getTableName(TABLE_THREADS)} SET updatedAt = ? WHERE ${inJsonArray('id')}${guard ? ` AND ${guard.sql}` : ''}`,
+          params: [now.toISOString(), JSON.stringify(uniqueThreadIds), ...guardParams],
+        },
+      ]);
 
       this.logger.debug(`Saved ${messages.length} messages`);
       const list = new MessageList().add(messages, 'memory');
@@ -956,7 +1091,7 @@ export class MemoryStorageDO extends MemoryStorage {
   }
 
   public async listMessages(args: StorageListMessagesInput): Promise<StorageListMessagesOutput> {
-    const { threadId, resourceId, include, filter, perPage: perPageInput, page = 0, orderBy } = args;
+    const { threadId } = args;
 
     // Normalize threadId to array
     const threadIds = Array.isArray(threadId) ? threadId : [threadId];
@@ -972,6 +1107,35 @@ export class MemoryStorageDO extends MemoryStorage {
         new Error('threadId must be a non-empty string or array of non-empty strings'),
       );
     }
+
+    return this.#listMessages(threadIds, args);
+  }
+
+  public override async listMessagesByResourceId(
+    args: StorageListMessagesByResourceIdInput,
+  ): Promise<StorageListMessagesOutput> {
+    if (typeof args.resourceId !== 'string' || !args.resourceId.trim()) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('CLOUDFLARE_DO', 'LIST_MESSAGES_BY_RESOURCE_ID', 'INVALID_QUERY'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          details: { resourceId: args.resourceId ?? '' },
+        },
+        new Error('resourceId is required'),
+      );
+    }
+    return this.#listMessages(undefined, args);
+  }
+
+  /** Lists the messages of `threadIds`, or without them every message of `resourceId`. */
+  async #listMessages(
+    threadIds: string[] | undefined,
+    args: Omit<StorageListMessagesInput, 'threadId'>,
+  ): Promise<StorageListMessagesOutput> {
+    const { resourceId, include, filter, perPage: perPageInput, page = 0, orderBy } = args;
+    const inThreads = threadIds ? inJsonArray('thread_id') : '1';
+    const threadParams = threadIds ? [JSON.stringify(threadIds)] : [];
 
     if (page < 0) {
       throw new MastraError(
@@ -996,9 +1160,9 @@ export class MemoryStorageDO extends MemoryStorage {
       let query = `
         SELECT id, content, role, type, createdAt, thread_id AS threadId, resourceId
         FROM ${fullTableName}
-        WHERE ${inJsonArray('thread_id')}
+        WHERE ${inThreads}
       `;
-      const queryParams: unknown[] = [JSON.stringify(threadIds)];
+      const queryParams: unknown[] = [...threadParams];
 
       if (resourceId) {
         query += ` AND resourceId = ?`;
@@ -1057,8 +1221,8 @@ export class MemoryStorageDO extends MemoryStorage {
       const paginatedCount = paginatedMessages.length;
 
       // Get total count
-      let countQuery = `SELECT count() as count FROM ${fullTableName} WHERE ${inJsonArray('thread_id')}`;
-      const countParams: unknown[] = [JSON.stringify(threadIds)];
+      let countQuery = `SELECT count() as count FROM ${fullTableName} WHERE ${inThreads}`;
+      const countParams: unknown[] = [...threadParams];
 
       if (resourceId) {
         countQuery += ` AND resourceId = ?`;
@@ -1166,7 +1330,7 @@ export class MemoryStorageDO extends MemoryStorage {
       // A date range is therefore treated like a metadata filter: rely on the pagination window.
       const hasMore =
         perPageInput !== false &&
-        (metadataFilter || dateRange?.start || dateRange?.end || returnedThreadMessageIds.size < total) &&
+        (!threadIds || metadataFilter || dateRange?.start || dateRange?.end || returnedThreadMessageIds.size < total) &&
         offset + paginatedCount < total;
 
       return {
@@ -1182,11 +1346,11 @@ export class MemoryStorageDO extends MemoryStorage {
           id: createStorageErrorId('CLOUDFLARE_DO', 'LIST_MESSAGES', 'FAILED'),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          text: `Failed to list messages for thread ${Array.isArray(threadId) ? threadId.join(',') : threadId}: ${
+          text: `Failed to list messages for ${threadIds ? `thread ${threadIds.join(',')}` : `resource ${resourceId}`}: ${
             error instanceof Error ? error.message : String(error)
           }`,
           details: {
-            threadId: Array.isArray(threadId) ? threadId.join(',') : threadId,
+            threadId: threadIds?.join(',') ?? '',
             resourceId: resourceId ?? '',
           },
         },
@@ -1287,25 +1451,30 @@ export class MemoryStorageDO extends MemoryStorage {
         });
       }
 
-      // Update each message
-      for (const msg of updatedMessages) {
-        const contentStr = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
-        const updateQuery = createSqlBuilder()
-          .update(fullTableName, ['content', 'role', 'type'], [contentStr, msg.role as string, msg.type as string])
-          .where('id = ?', msg.id);
-        if (guard) updateQuery.andWhere(guard.sql, ...guard.params);
-
-        await executeFenced(this.#db, check, updateQuery.build());
-      }
-
-      // Update thread's updatedAt timestamp
-      const threadIds = [...new Set(updatedMessages.map(m => m.threadId))];
-      for (const tid of threadIds) {
-        await executeFenced(this.#db, check, {
-          sql: `UPDATE ${threadsTableName} SET updatedAt = ? WHERE id = ?${guard ? ` AND ${guard.sql}` : ''}`,
-          params: [now, tid, ...(guard?.params ?? [])],
-        });
-      }
+      const guardSql = guard ? ` AND ${guard.sql}` : '';
+      const guardParams = guard?.params ?? [];
+      const statements = updatedMessages.map(
+        (msg): Statement => ({
+          sql: `UPDATE ${fullTableName} SET content = ?, role = ?, type = ?,
+            thread_id = COALESCE(?, thread_id), resourceId = COALESCE(?, resourceId) WHERE id = ?${guardSql}`,
+          params: [
+            typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content),
+            msg.role,
+            msg.type,
+            msg.threadId,
+            msg.resourceId,
+            msg.id,
+            ...guardParams,
+          ],
+        }),
+      );
+      // The threads the messages were in, and the ones they are in now
+      const threadIds = [...new Set([...existingMessages, ...updatedMessages].map(m => m.threadId))];
+      statements.push({
+        sql: `UPDATE ${threadsTableName} SET updatedAt = ? WHERE ${inJsonArray('id')}${guardSql}`,
+        params: [now, JSON.stringify(threadIds), ...guardParams],
+      });
+      await executeAllFenced(this.#db, check, statements);
 
       // Return updated messages in the expected format
       const list = new MessageList().add(updatedMessages, 'memory');
@@ -1332,10 +1501,20 @@ export class MemoryStorageDO extends MemoryStorage {
     const check = this.#runFenceCheck(options?.fence, 'deleteMessages');
 
     try {
-      const query = createSqlBuilder().delete(fullTableName).where(inJsonArray('id'), JSON.stringify(messageIds));
+      const named = `${inJsonArray('id')}`;
+      const ids = JSON.stringify(messageIds);
       const guard = runFenceGuard(check);
-      if (guard) query.andWhere(guard.sql, ...guard.params);
-      await executeFenced(this.#db, check, query.build());
+      const guardSql = guard ? ` AND ${guard.sql}` : '';
+      const guardParams = guard?.params ?? [];
+      await executeAllFenced(this.#db, check, [
+        // First, while the messages still tell which threads they are in
+        {
+          sql: `UPDATE ${this.#db.getTableName(TABLE_THREADS)} SET updatedAt = ?
+            WHERE id IN (SELECT thread_id FROM ${fullTableName} WHERE ${named})${guardSql}`,
+          params: [new Date().toISOString(), ids, ...guardParams],
+        },
+        { sql: `DELETE FROM ${fullTableName} WHERE ${named}${guardSql}`, params: [ids, ...guardParams] },
+      ]);
       this.logger.debug(`Deleted ${messageIds.length} messages`);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
@@ -1351,4 +1530,16 @@ export class MemoryStorageDO extends MemoryStorage {
       );
     }
   }
+}
+
+/** `callback`, noting the error it throws, to tell it from an error of storage. */
+function rethrowing<A, R>(callerError: { thrown?: unknown }, callback: (arg: A) => R): (arg: A) => R {
+  return arg => {
+    try {
+      return callback(arg);
+    } catch (error) {
+      callerError.thrown = error;
+      throw error;
+    }
+  };
 }
