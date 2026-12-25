@@ -21,7 +21,7 @@ const report = createWorkflow({
 
 **Upgrading**
 
-- **Upgrade all servers that share the database together.** Evented agents now store new runs in storage v2, which an older version can't read. To upgrade one server at a time, set `durable.storageVersion: 1` first and remove it once every server is upgraded.
+- Upgrade all servers that share the database together: stop the old ones before the new ones take traffic. Evented agents now store new runs with version 2, which an older version can't read. An older server also doesn't see pending signals, and an old and a new server can both run a turn on the same thread. Setting `durable.storageVersion: 1` doesn't make a rolling upgrade safe, because it covers runs only.
 - Requires `@mastra/core` 1.90.0 or later and MySQL 8.0.17 or later.
 - `init()` adds a `signalRunId` column to `mastra_threads` and creates two tables for storage v2. Run it once if you set `disableInit`.
 - `saveThread()` now throws when the thread belongs to another resource, instead of moving it, and keeps the stored `createdAt`. Use `updateThreadResourceId()` to move a thread:

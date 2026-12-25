@@ -293,7 +293,7 @@ Several processes can share one MySQL database. Each write that depends on store
 
 The memory domain keeps the [pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) of evented agents as rows of `mastra_messages` under a reserved thread ID that starts with `mastra-queue:`. Every process that shares the database sees them. When the run saves its messages, the row moves to its thread and becomes a normal message. Message reads by thread or resource don't return a pending signal, and deleting a thread deletes its pending signals with its messages. Saving a thread whose ID starts with `mastra-queue:`, or saving or listing messages under such an ID, fails.
 
-`init()` adds one nullable column for pending signals, `signalRunId` on `mastra_threads`. Upgrade every process before you rely on signals between processes: an older version doesn't delete a thread's pending signals with the thread.
+`init()` adds one nullable column for pending signals, `signalRunId` on `mastra_threads`.
 
 If you set `skipDefaultIndexes`, create your own index on `mastra_messages` that starts with `thread_id`. Without it, each signal read scans the whole table.
 
@@ -315,7 +315,11 @@ export const reportWorkflow = createWorkflow({
 
 `init()` creates the `mastra_workflow_runs` and `mastra_workflow_run_entries` tables. Runs already stored as version 1 stay readable and can still be resumed.
 
-Evented agents use version 2 for new runs unless you set [`durable.storageVersion`](/reference/agents/durable-agent). An older version of `@mastra/mysql` can't read these runs, so upgrade every process that shares the database, or set `storageVersion: 1` until you have.
+Evented agents use version 2 for new runs unless you set [`durable.storageVersion`](/reference/agents/durable-agent).
+
+### Upgrade from an older version
+
+Upgrade all servers that share the database together: stop the old ones before the new ones take traffic. Evented agents store new runs with version 2, which an older version of `@mastra/mysql` can't read. An older server also doesn't see pending signals, and an old and a new server can both run a turn on the same thread. Setting `durable.storageVersion: 1` doesn't make a rolling upgrade safe, because it covers runs only.
 
 ### Thread ownership
 
