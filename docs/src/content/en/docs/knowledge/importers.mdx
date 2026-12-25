@@ -156,8 +156,8 @@ const propertySchemas = {
     types: {
       deploy: {
         propertiesSchema: {
-          type: 'object',
-          properties: { env: { type: 'string' }, region: { type: 'string' } },
+          type: 'object' as const,
+          properties: { env: { type: 'string' as const }, region: { type: 'string' as const } },
           required: ['env', 'region'],
         },
       },
