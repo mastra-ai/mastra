@@ -1,5 +1,16 @@
 # @internal/playground
 
+## 1.45.0-alpha.18
+
+### Patch Changes
+
+- Studio now waits for a pause in typing before searching Knowledge. Changing the text cancels the previous request, and clearing the box keeps old results out of the next search. ([#34529](https://github.com/mastra-ai/mastra/pull/34529))
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`858c478`](https://github.com/mastra-ai/mastra/commit/858c478ec3a199681fb8416ad33643b3b8b12cc9), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+  - @mastra/playground-ui@75.2.0-alpha.18
+  - @mastra/client-js@1.67.0-alpha.18
+  - @mastra/react@1.20.0-alpha.18
+
 ## 1.45.0-alpha.17
 
 ### Patch Changes

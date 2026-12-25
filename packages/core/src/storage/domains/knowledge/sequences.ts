@@ -1,5 +1,5 @@
 import { createKnowledgeUlid } from './base';
-import { isJsonValue, parseKnowledgeSequenceTime } from './json';
+import { isJsonValue, parseKnowledgeSequenceTime, withoutUndefinedProperties } from './json';
 import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
@@ -779,12 +779,13 @@ function canonicalJson(root: unknown): string {
 export function knowledgeSequenceItemContent(
   input: UpsertKnowledgeSequenceItemInput,
 ): Pick<KnowledgeSequenceItemRecord, 'type' | 'title' | 'body' | 'links' | 'properties'> {
+  const properties = withoutUndefinedProperties(input.properties);
   return {
     type: input.type ?? null,
     title: input.title || null,
     body: input.body || null,
     links: (input.links ?? []).map(link => (link.title ? { url: link.url, title: link.title } : { url: link.url })),
-    properties: input.properties && Object.keys(input.properties).length > 0 ? { ...input.properties } : null,
+    properties: properties && Object.keys(properties).length > 0 ? { ...properties } : null,
   };
 }
 
@@ -842,7 +843,8 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type, stampScopeIds } = input;
+  const { title, links, type, stampScopeIds } = input;
+  const properties = withoutUndefinedProperties(input.properties);
   if (stampScopeIds != null) {
     if (!Array.isArray(stampScopeIds) || stampScopeIds.length === 0) {
       invalid('stampScopeIds', 'must be a non-empty list, or null for none.');

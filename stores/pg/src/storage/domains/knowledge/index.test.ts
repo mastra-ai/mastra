@@ -679,7 +679,7 @@ createKnowledgeImportersStorageTests(async () => {
               [IMPORTERS_UNPROVISIONED_SCHEMA],
             )
           ).rows[0].n,
-        ) === 9,
+        ) === 10,
     },
     concurrentTransactions: true,
     cleanup: async () => {
