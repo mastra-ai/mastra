@@ -1,0 +1,363 @@
+# Managed agents that plan, build and review work from GitHub on a Factory Work board.
+# Create a project from it with: mastra projects create --config software-factory.project.yaml
+# It holds no credentials. The browser setup page asks for the GitHub account and repository, and
+# the GitHub organization where each agent gets its own GitHub App, so its commits, pull requests
+# and reviews show up under its own name.
+version: 1
+project:
+  name: Software Factory
+connections:
+  github:
+    provider: github-app
+agents:
+  planner:
+    name: Planner
+    instructions: Plan the requested change. Present the plan for human approval before implementation.
+    codingPrompt: true
+    browser: false
+    connectionAllowlist: []
+    # The Planner only reads the code.
+    vault:
+      github:
+        preset: read_only
+  builder:
+    name: Builder
+    instructions: Implement the approved plan on the work branch and verify the change. Return to
+      planning if the plan is invalid.
+    codingPrompt: true
+    browser: false
+    connectionAllowlist: []
+    # The Builder pushes branches and opens pull requests.
+    vault:
+      github:
+        preset: code
+  reviewer:
+    name: Reviewer
+    instructions: Review the proposed change against its requirements and tests. Report approval or
+      request changes. Do not merge.
+    codingPrompt: true
+    browser: false
+    connectionAllowlist: []
+    # Posting a pull request review needs write access.
+    vault:
+      github:
+        preset: code
+factory:
+  boards:
+    work:
+      name: Work
+      phases:
+        - key: intake
+          name: Intake
+          kind: resting
+          nextPhases:
+            - planning
+            - pr-review
+            - done
+            - canceled
+        - key: planning
+          name: Planning
+          kind: working
+          nextPhases:
+            - execute
+            - intake
+            - done
+            - canceled
+          runner:
+            agent: planner
+            skill: factory-plan
+            context: work
+          exitTool:
+            id: submit_plan
+            autoApprove: false
+            approved: advance
+          outcomes:
+            - key: advance
+              label: Plan approved
+              to: execute
+            - key: rest
+              label: Needs a person before planning can go on
+              to: intake
+            - key: done
+              label: Already done; nothing to build
+              to: done
+            - key: cancel
+              label: Not worth doing
+              to: canceled
+        - key: execute
+          name: Building
+          kind: working
+          nextPhases:
+            - pr-review
+            - planning
+            - done
+            - canceled
+          runner:
+            agent: builder
+            skill: factory-build
+            context: work
+            goal:
+              objective: Build the plan approved in Planning for this work item. Done when every step of that plan
+                is implemented on the work branch; the plan's verification gates (the tests,
+                typecheck and lint it names, else the narrowest relevant ones) were run on the final
+                head and passed; the branch is pushed; and the builder reported its outcome with
+                factory_report_outcome (review after opening the change request, or replan if the
+                plan proved wrong); the builder's latest message names the outcome and the pushed
+                head. Factory moves the card once the run ends. Also done, with no outcome reported
+                and the card left in Building, when the change request was opened but is tracked on
+                its own card and the builder's latest message posts its link and says a person
+                should confirm it is reviewed there. Continue while any of that is missing. Waiting
+                only when the agent asked a person a question it cannot answer from the repository.
+              maxRuns: 20
+          tools:
+            - source_control_create_change_request
+            - source_control_hand_off_change_request
+          outcomes:
+            - key: review
+              label: Change request opened for review
+              to: pr-review
+            - key: replan
+              label: The plan proved wrong
+              to: planning
+            - key: done
+              label: Nothing left to change
+              to: done
+            - key: cancel
+              label: Not worth doing
+              to: canceled
+        - key: pr-review
+          name: Review
+          kind: working
+          nextPhases:
+            - intake
+            - planning
+            - execute
+            - done
+            - canceled
+          runner:
+            agent: reviewer
+            skill: factory-review
+            context: review
+          tools:
+            - source_control_review_change_request
+            - source_control_request_reviewers
+          outcomes:
+            - key: approve
+              label: Approved
+              to: pr-review
+            - key: request-changes
+              label: Changes requested
+              to: execute
+        - key: done
+          name: Done
+          kind: terminal
+          nextPhases:
+            - pr-review
+        - key: canceled
+          name: Canceled
+          kind: terminal
+          nextPhases:
+            - intake
+            - pr-review
+  rules:
+    - name: Outside authors wait in Intake
+      on:
+        - work_item.opened
+      when:
+        operator: AND
+        conditions:
+          - field: source.integration
+            operator: in
+            value:
+              - github
+              - gitlab
+          - field: item.trusted
+            operator: equals
+            value: false
+      target:
+        boardKey: work
+        phaseKey: intake
+    - name: Pull requests from outside authors wait in Intake
+      on:
+        - pull_request.opened
+      when:
+        operator: AND
+        conditions:
+          - field: source.integration
+            operator: in
+            value:
+              - github
+              - gitlab
+          - field: source.kind
+            operator: equals
+            value: pull_request
+          - field: item.trusted
+            operator: equals
+            value: false
+      target:
+        boardKey: work
+        phaseKey: intake
+    - name: Pull requests go to Review
+      on:
+        - pull_request.opened
+      when:
+        operator: AND
+        conditions:
+          - field: source.kind
+            operator: equals
+            value: pull_request
+      target:
+        boardKey: work
+        phaseKey: pr-review
+    - name: Closed issues go to Done
+      on:
+        - work_item.closed
+      when:
+        operator: AND
+        conditions:
+          - field: event.reason
+            operator: equals
+            value: completed
+      target:
+        boardKey: work
+        phaseKey: done
+    - name: Issues closed as not planned go to Canceled
+      on:
+        - work_item.closed
+      when:
+        operator: AND
+        conditions:
+          - field: event.reason
+            operator: equals
+            value: canceled
+      target:
+        boardKey: work
+        phaseKey: canceled
+    - name: Reopened issues go back to Intake
+      on:
+        - work_item.reopened
+      target:
+        boardKey: work
+        phaseKey: intake
+    - name: Merged pull requests go to Done
+      on:
+        - pull_request.merged
+      target:
+        boardKey: work
+        phaseKey: done
+    - name: Pull requests closed unmerged go to Canceled
+      on:
+        - pull_request.closed
+      when:
+        operator: AND
+        conditions:
+          - field: source.kind
+            operator: equals
+            value: pull_request
+      target:
+        boardKey: work
+        phaseKey: canceled
+    - name: Issues whose pull request closed unmerged go back to Intake
+      on:
+        - pull_request.closed
+      when:
+        operator: AND
+        conditions:
+          - field: source.kind
+            operator: not_equals
+            value: pull_request
+          - field: pullRequest.working
+            operator: equals
+            value: true
+      target:
+        boardKey: work
+        phaseKey: intake
+    - name: Pushes to a reviewed pull request re-review it
+      on:
+        - pull_request.synchronized
+      when:
+        operator: AND
+        conditions:
+          - field: card.phase
+            operator: not_in
+            value:
+              - intake
+          - field: actor.trusted
+            operator: equals
+            value: true
+      target:
+        boardKey: work
+        phaseKey: pr-review
+    - name: Requested reviews go to Review
+      on:
+        - pull_request.review_requested
+      when:
+        operator: AND
+        conditions:
+          - field: actor.trusted
+            operator: equals
+            value: true
+          - operator: OR
+            conditions:
+              - field: pullRequest.trusted
+                operator: equals
+                value: true
+              - field: pullRequest.working
+                operator: equals
+                value: true
+      target:
+        boardKey: work
+        phaseKey: pr-review
+    - name: Pull requests a card's session opens go to Review
+      on:
+        - pull_request.opened
+      when:
+        operator: AND
+        conditions:
+          - field: source.kind
+            operator: not_equals
+            value: pull_request
+          - field: actor.trusted
+            operator: equals
+            value: true
+          - field: pullRequest.closesIssue
+            operator: not_equals
+            value: true
+      target:
+        boardKey: work
+        phaseKey: pr-review
+    - name: Trusted pull requests take a waiting issue to Review
+      on:
+        - pull_request.opened
+      when:
+        operator: AND
+        conditions:
+          - field: pullRequest.trusted
+            operator: equals
+            value: true
+          - field: pullRequest.closesIssue
+            operator: equals
+            value: true
+          - field: closedIssue.phase
+            operator: in
+            value:
+              - intake
+          - field: closedIssue.hasPullRequest
+            operator: equals
+            value: false
+      target:
+        boardKey: work
+        phaseKey: pr-review
+    - name: Everything else goes to Work › Intake
+      on:
+        - work_item.opened
+      target:
+        boardKey: work
+        phaseKey: intake
+  versionControl:
+    repo:
+      connection: github
+  intake:
+    - source: repo
+      issues: true
+      pullRequests: true

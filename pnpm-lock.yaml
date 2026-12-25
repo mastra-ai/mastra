@@ -4621,6 +4621,9 @@ importers:
       tinyglobby:
         specifier: ^0.2.17
         version: 0.2.17
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
       yocto-spinner:
         specifier: npm:@socketregistry/yocto-spinner@^1.0.25
         version: '@socketregistry/yocto-spinner@1.0.25'

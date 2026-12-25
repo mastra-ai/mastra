@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from './__fixtures__/platform-api.js';
 
@@ -18,6 +20,64 @@ beforeEach(async () => {
 }, 60_000);
 
 describe('mastra projects', () => {
+  it('validates a config and returns a resumable setup link without creating the project', async () => {
+    const count = platform.projects.size;
+    const file = join(cli.env.HOME!, 'project.yaml');
+    await writeFile(file, 'version: 1\nproject:\n  name: Research Bot\n');
+    const args = ['projects', 'create', '--config', file];
+    expect(await cli.json([...args, '--validate-only'])).toEqual({ valid: true });
+    cli.env.MASTRA_STUDIO_URL = platform.url;
+    const setup = await cli.json<{ setupUrl: string; setupId: string }>(args);
+    expect(setup.setupUrl).toBe(`${platform.url}/orgs/org_1/projects/create/config/${setup.setupId}`);
+    await writeFile(file, 'version: 2');
+    const invalid = await cli.run([...args, '--no-open']);
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain(
+      [
+        `The project config is invalid (2 problems) in ${file}:`,
+        '  version: Found 2. Allowed values: 1.',
+        '  project: Missing required field "project" (object).',
+        'See https://mastra.ai/reference/cli/project-config',
+      ].join('\n'),
+    );
+    expect(platform.projects.size).toBe(count);
+  }, 120_000);
+
+  it('reads a JSON config', async () => {
+    const file = join(cli.env.HOME!, 'project.json');
+    await writeFile(file, JSON.stringify({ version: 1, project: { name: 'Research Bot' } }));
+    expect(await cli.json(['projects', 'create', '--config', file, '--validate-only'])).toEqual({ valid: true });
+  }, 60_000);
+
+  it('rejects a config it cannot read, saying where the problem is, before calling the platform', async () => {
+    const count = platform.projects.size;
+    const stderr = async (args: string[]) => {
+      const result = await cli.run(['projects', 'create', ...args]);
+      expect(result.exitCode).toBe(1);
+      return result.stderr;
+    };
+    const yaml = join(cli.env.HOME!, 'project.yaml');
+    await writeFile(yaml, 'version: 1\nproject:\n  name: [Research Bot\n');
+    expect(await stderr(['--config', yaml, '--validate-only'])).toMatch(
+      new RegExp(`Invalid project config in ${yaml}: .* at line 4, column 1`),
+    );
+    await writeFile(yaml, 'version: 1\nproject: &project\n  name: Research Bot\ncopy: *project\n');
+    expect(await stderr(['--config', yaml, '--validate-only'])).toContain(
+      `Invalid project config in ${yaml}: YAML aliases (*name) are not allowed.`,
+    );
+    const json = join(cli.env.HOME!, 'project.json');
+    await writeFile(json, '{\n  "version": 1\n  "project": {}\n}');
+    expect(await stderr(['--config', json, '--validate-only'])).toMatch(
+      new RegExp(`Invalid project config in ${json}: .*line 3 column 3`),
+    );
+    expect(await stderr(['Research Bot', '--config', yaml])).toContain(
+      'Set the name and region in the project config.',
+    );
+    expect(await stderr(['Research Bot', '--validate-only'])).toContain('--validate-only and --no-open need --config');
+    expect(await stderr(['Research Bot', '--no-open'])).toContain('--validate-only and --no-open need --config');
+    expect(platform.projects.size).toBe(count);
+  }, 120_000);
+
   it('creates, lists and deletes projects in the organization', async () => {
     const listed = await cli.json<{ id: string; slug: string }[]>(['projects', 'list']);
     expect(listed).toContainEqual(expect.objectContaining({ id: projectId, slug: 'research-bot' }));

@@ -1182,7 +1182,29 @@ mastra projects create "Support Desk" --region eu
 mastra projects delete <project> [--yes]
 ```
 
-`projects create` prints the new project's ID as `MASTRA_PROJECT_ID`. `projects delete` takes the project's ID or slug and deletes the project and everything in it. It asks you to confirm first. Pass `--yes` to skip the prompt, which scripts and CI need.
+`projects create <name>` prints the new project's ID as `MASTRA_PROJECT_ID`.
+
+To create a project of managed agents from a config, sign in with `mastra auth login` and pass a YAML or JSON file instead of a name and `--region`. You need permission to create projects. The file describes the agents, their instructions and tools, Knowledge pages, and Factory boards and intake rules. See [Project config](/reference/cli/project-config) for every field. Start with this `project.yaml`:
+
+```yaml
+version: 1
+project:
+  name: Support Desk
+agents:
+  support:
+    name: Support
+    instructions: Answer billing questions using the project handbook.
+    browser: false
+```
+
+```bash
+mastra projects create --config project.yaml --validate-only
+mastra projects create --config project.yaml --no-open
+```
+
+`--validate-only` checks the file on the platform without starting setup. Otherwise, the CLI prints a setup link and opens it in your browser unless you pass `--no-open` or `--json`. Open the link as the same user in the same organization. The setup page asks for the accounts, repositories and secrets the config needs, so credentials never go in the file. Review the instructions and permissions before creating resources. Setup runs in steps. If interrupted, reopen the same link within 23 hours to resume. Running the command again starts a separate setup.
+
+`projects delete` takes the project's ID or slug and deletes the project and everything in it. It asks you to confirm first. Pass `--yes` to skip the prompt, which scripts and CI need.
 
 ## `mastra agents`
 
