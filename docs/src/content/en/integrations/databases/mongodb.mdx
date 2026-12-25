@@ -67,7 +67,7 @@ These limits apply:
 - When a server dies in the middle of a write, MongoDB keeps that write's locks until the transaction expires. Other servers wait for it before they continue the same run or thread. The server parameter `transactionLifetimeLimitSeconds` sets this time, 60 seconds by default.
 - Pending signals need the unique index on `id` of the `mastra_messages` collection. If you set `skipDefaultIndexes`, create it yourself.
 - Don't shard the `mastra_messages`, `mastra_workflow_runs` or `mastra_workflow_run_entries` collections.
-- Servers on an older version of `@mastra/mongodb` don't see pending signals or runs stored with version 2, so upgrade every server before you send signals or start durable agents.
+- Upgrade all servers that share the database together. Evented agents store new runs with version 2, which an older version of `@mastra/mongodb` can't read. To upgrade one server at a time, set [`durable.storageVersion: 1`](/reference/agents/durable-agent) on `Mastra` first, and remove it once every server is upgraded. This option covers runs only. Until every server is upgraded, an older one doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
 
 `saveThread()` keeps the resource and creation date of a thread that exists, and throws when you save it for another resource. Move a thread and its messages with `updateThreadResourceId()`.
 
