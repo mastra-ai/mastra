@@ -339,6 +339,11 @@ export interface SerializableDurableOptions {
    */
   transform?: {
     targets?: ToolPayloadTransformTarget[];
+    /**
+     * The call passed its own transform that rewrites the transcript. A worker without the
+     * run registry cannot apply it, so it must not save tool results to the stored thread.
+     */
+    callTranscript?: boolean;
   };
   /**
    * Serializable shadow of the per-call `isTaskComplete` policy. The

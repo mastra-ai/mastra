@@ -10,10 +10,7 @@ import { takeDelegationFailure } from '../../../../loop/shared/delegation-outcom
 import { normalizeModelOutput } from '../../../../loop/shared/normalize-model-output';
 import { readToolResultFromMessageList } from '../../../../loop/shared/read-tool-result';
 import { dispatchBackgroundTool } from '../../../../loop/shared/steps/background-dispatch-core';
-import {
-  applyBackgroundToolExecution,
-  applyBackgroundToolResult,
-} from '../../../../loop/shared/steps/background-task-result-core';
+import { applyBackgroundToolExecution } from '../../../../loop/shared/steps/background-task-result-core';
 import { executeToolCall } from '../../../../loop/shared/steps/execute-tool-core';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
 import {
@@ -160,6 +157,7 @@ import {
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
+import { createBackgroundResultApplier, foldStoredBackgroundResults } from '../shared/background-result-applier';
 import {
   CompletionOutcome,
   hasRunEnded,
@@ -586,6 +584,28 @@ function runAutoResumeSuspendPayload(
 ): { __autoResumeSuspendedTools?: boolean } {
   const value = carried ?? registryEntry?.autoResumeSuspendedTools ?? startOptions?.autoResumeSuspendedTools;
   return value === undefined ? {} : { __autoResumeSuspendedTools: value };
+}
+
+const recalledThreadSaves = new Map<string, Promise<void>>();
+
+/** Tries before a recalled save leaves the result to the run's own fold. */
+const MAX_RECALLED_SAVE_ATTEMPTS = 3;
+
+/** A recalled message changed in storage after the recall, so saving the copy would undo that change. */
+class RecalledThreadChangedError extends Error {}
+
+/** Waits for earlier recalled saves on `threadId` in this process; call the returned function when done. */
+async function acquireRecalledThreadSave(threadId: string): Promise<() => void> {
+  const previous = recalledThreadSaves.get(threadId) ?? Promise.resolve();
+  let release!: () => void;
+  const done = new Promise<void>(resolve => (release = resolve));
+  const current = previous.then(() => done);
+  recalledThreadSaves.set(threadId, current);
+  await previous;
+  return () => {
+    release();
+    if (recalledThreadSaves.get(threadId) === current) recalledThreadSaves.delete(threadId);
+  };
 }
 
 /**
@@ -2605,7 +2625,12 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ...typedInput.providerMetadata,
             mastra: {
               ...(typeof typedInput.providerMetadata?.mastra === 'object' ? typedInput.providerMetadata.mastra : {}),
-              backgroundTask: { taskId, status },
+              backgroundTask: {
+                taskId,
+                status,
+                // Only this run's registry holds the call's transform, so another run must not fold it.
+                ...(status === 'running' && agentOptions?.transform?.callTranscript ? { callTranscript: true } : {}),
+              },
             },
           },
           tool,
@@ -2993,105 +3018,215 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           },
 
           onResult: async (params: any) => {
-            if (!messageList) {
-              if (info.disposition === 'awaited') {
-                const error = new Error('Cannot reconcile an awaited background task without a message list');
-                resolveReconciliation({ error });
-                throw error;
-              }
-              resolveReconciliation({});
-              return;
-            }
-
+            const notifyFinished = () => {
+              if (info.disposition === 'awaited' || !state?.threadId || !state?.resourceId) return;
+              const owner = Object.values(mastra?.listAgents?.() ?? {}).find(agent => agent.id === initData.agentId);
+              void owner?.__notifyBackgroundTaskFinished({
+                threadId: state.threadId,
+                resourceId: state.resourceId,
+                taskId: params.taskId,
+                toolCallId: params.toolCallId,
+                toolName: params.toolName,
+                status: params.status === 'failed' ? 'failed' : 'completed',
+                requestContext: restoreRequestContext(
+                  initData.requestContextEntries,
+                  requestContext,
+                  getLiveRunRequestContext(registryEntry, runId, requestContext),
+                  scopeGrant,
+                ),
+              });
+            };
+            // A worker that did not prepare the run has no live conversation: apply the result to the
+            // stored thread instead, so it is saved and the thread hears the task finished.
+            let list = messageList;
+            let recalled = false;
+            // Each recalled save rewrites whole messages, so two tasks on one message saving at once
+            // would each put back the other's placeholder. Saves for one thread take turns.
+            const releaseThread =
+              !list && info.disposition !== 'awaited' && memory && state?.threadId
+                ? await acquireRecalledThreadSave(state.threadId)
+                : undefined;
             try {
+              // This reads and rewrites the stored thread, so it needs the same memory permissions as
+              // the step's own saves. Without them, leave the result to the run's background check.
+              const mayRecall = async () => {
+                if (!state?.threadId || !state.resourceId || state.memoryConfig?.readOnly) return false;
+                // The call's own transcript transform lives only in the preparing process's registry;
+                // without it, a result the caller asked to redact would be saved as-is.
+                if (
+                  agentOptions?.transform?.callTranscript &&
+                  !getRunRegistryEntry(runId, mastra as Mastra | undefined)?.toolPayloadTransform
+                ) {
+                  return false;
+                }
+                const authorizationRequestContext = restoreRequestContext(
+                  initData.requestContextEntries,
+                  requestContext,
+                  getLiveRunRequestContext(registryEntry, runId, requestContext),
+                  effectiveScopeGrant(),
+                );
+                const checks = getDurableMemoryAuthorizationChecks(
+                  getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                );
+                try {
+                  for (const permission of [MastraFGAPermissions.MEMORY_READ, MastraFGAPermissions.MEMORY_WRITE]) {
+                    await authorizeDurableMemory(checks, {
+                      mastra: mastra as Mastra | undefined,
+                      user: authorizationRequestContext.get('user'),
+                      threadId: state.threadId,
+                      resourceId: state.resourceId,
+                      agentId: initData.agentId,
+                      requestContext: authorizationRequestContext,
+                      permission,
+                      actor,
+                    });
+                  }
+                  return true;
+                } catch (error) {
+                  logger?.warn?.('Not saving a background result to the stored thread: memory access was denied', {
+                    runId,
+                    taskId: params.taskId,
+                    error,
+                  });
+                  return false;
+                }
+              };
+              // Recalled messages are saved whole, so the save first checks that none changed in storage
+              // since the recall; otherwise it would put back a copy missing what was saved meanwhile, or
+              // restore a message deleted meanwhile.
+              let recalledSnapshot: Map<string, string> | undefined;
+              const snapshotOf = (messages: any[]) =>
+                new Map(messages.map((m: any) => [m.id as string, JSON.stringify(m.content)]));
+              const assertRecalledUnchanged = async () => {
+                if (!recalledSnapshot || !memory || !state?.threadId) return;
+                const { messages } = await memory.recall({
+                  threadId: state.threadId,
+                  resourceId: state.resourceId,
+                  perPage: false,
+                });
+                const stored = snapshotOf(messages);
+                for (const [id, content] of recalledSnapshot) {
+                  if (stored.get(id) !== content) throw new RecalledThreadChangedError();
+                }
+              };
+              const canRecall = !list && info.disposition !== 'awaited' && memory && (await mayRecall());
               // Resolve the mapping tool at completion time: the registry entry
               // may have been rebuilt (or expired) if the task finished after a
               // process restart.
               const liveEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-              const mappingTool = liveEntry?.tools?.[toolName] ?? tool;
-              const baseProviderMetadata = withAgentWorkflowToolMarker(typedInput.providerMetadata, mappingTool);
-              // Resolve the tool-level transform from the live registry at
-              // completion, since the entry may have been rebuilt after dispatch.
-              // Use the same resolved run/agent/Mastra policy as the other chunks.
-              const transformForTranscript = async (result: unknown) => {
-                const failed = params.status === 'failed';
-                const transformCarrier = await applyToolPayloadTransformToChunk(
-                  {
-                    type: failed ? 'tool-error' : 'tool-result',
-                    payload: {
-                      toolCallId: params.toolCallId,
-                      toolName: params.toolName,
-                      args: cleanedArgs,
-                      ...(failed ? { error: params.error } : { result: params.result }),
-                    },
-                    metadata: {} as Record<string, any>,
-                  },
-                  {
-                    policy: toolPayloadTransform,
-                    toolTransform: (mappingTool as { transform?: any })?.transform,
-                    tools: toolsForTransform,
-                    logger: logger as any,
-                    transformInput: {
-                      providerMetadata: typedInput.providerMetadata as Record<string, unknown> | undefined,
-                    },
-                  },
-                );
-                const transcriptArgsTransform = getTransformedToolPayload(
-                  transformCarrier.metadata,
-                  'transcript',
-                  'input-available',
-                );
-                const transcriptResultTransform = getTransformedToolPayload(
-                  transformCarrier.metadata,
-                  'transcript',
-                  failed ? 'error' : 'output-available',
-                );
-                return {
-                  transcriptArgs: hasTransformedToolPayload(transcriptArgsTransform)
-                    ? transcriptArgsTransform.transformed
-                    : cleanedArgs,
-                  transcriptResult: hasTransformedToolPayload(transcriptResultTransform)
-                    ? transcriptResultTransform.transformed
-                    : result,
-                  providerMetadata: withToolPayloadTransformProviderMetadata(
-                    baseProviderMetadata as any,
-                    transformCarrier.metadata,
-                  ) as any,
-                };
-              };
-              const toModelOutput = mappingTool.toModelOutput;
-              // Later steps apply this result again (see below); they reuse these instead of calling the tool's hooks twice.
-              let transcript: ReturnType<typeof transformForTranscript> | undefined;
-              let modelOutput: Promise<unknown> | undefined;
-              const applyTo = (list: MessageList, flush: () => Promise<void>) =>
-                applyBackgroundToolResult({
-                  params,
-                  currentRunId: runId,
-                  hasResumeData: resumeData != null,
-                  args: cleanedArgs,
-                  messageList: list,
-                  approvalGrant: approvalGrant as Record<string, unknown> | undefined,
-                  baseProviderMetadata: baseProviderMetadata as any,
-                  transformForTranscript: result => (transcript ??= transformForTranscript(result)),
-                  toModelOutput:
-                    toModelOutput && (output => (modelOutput ??= Promise.resolve().then(() => toModelOutput(output)))),
-                  // Respect a custom idGenerator for the fallback appended message —
-                  // parity with main, which reads generateId from its run scope.
-                  generateId: mastra ? () => (mastra as Mastra).generateId() : undefined,
-                  logger: logger as any,
-                  flush,
-                });
-              await applyTo(messageList, async () => {
-                const threadId = state?.threadId;
-                if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {
-                  // Like a late suspend, the result can land after the run settled: the write carries its claim.
-                  await runFencedToClaim(claimFenceArgs, () =>
-                    saveQueueManager.flushMessages(messageList, threadId, state.memoryConfig, {
-                      beforePersist: assertNotSuperseded,
-                    }),
-                  );
-                }
+              const applyTo = createBackgroundResultApplier({
+                params,
+                currentRunId: runId,
+                hasResumeData: resumeData != null,
+                args: cleanedArgs,
+                providerMetadata: typedInput.providerMetadata,
+                approvalGrant: approvalGrant as Record<string, unknown> | undefined,
+                tool: liveEntry?.tools?.[toolName] ?? tool,
+                toolPayloadTransform,
+                tools: toolsForTransform,
+                mastra: mastra as Mastra | undefined,
+                logger: logger as any,
               });
+              const applyAndSave = (target: MessageList) =>
+                applyTo(target, async () => {
+                  const threadId = state?.threadId;
+                  // Other tasks on the recalled messages may have finished in another process; save their
+                  // stored results too rather than their placeholders.
+                  const manager = liveEntry?.backgroundTaskManager ?? bgManager;
+                  if (recalled && manager) {
+                    await foldStoredBackgroundResults({
+                      list: target,
+                      runId,
+                      agentId: initData.agentId,
+                      registryEntry: liveEntry,
+                      bgManager: manager,
+                      mastra: mastra as Mastra | undefined,
+                      fallbackTools: toolsForTransform,
+                      callTranscriptTransform: agentOptions?.transform?.callTranscript,
+                    });
+                  }
+                  if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {
+                    // Like a late suspend, the result can land after the run settled: the write carries its claim.
+                    await runFencedToClaim(claimFenceArgs, () =>
+                      saveQueueManager.flushMessages(target, threadId, state.memoryConfig, {
+                        beforePersist: async () => {
+                          await assertNotSuperseded();
+                          await assertRecalledUnchanged();
+                        },
+                      }),
+                    );
+                  }
+                });
+
+              let applied = false;
+              try {
+                if (list) {
+                  await applyAndSave(list);
+                  applied = true;
+                } else if (canRecall) {
+                  for (let attempt = 0; attempt < MAX_RECALLED_SAVE_ATTEMPTS; attempt++) {
+                    const { messages } = await memory.recall({
+                      threadId: state.threadId,
+                      resourceId: state.resourceId,
+                      perPage: false,
+                    });
+                    // Until the call is saved, the run that made it is still live and folds the result in
+                    // itself; applying it here would save a second message for the same call.
+                    // Providers reuse tool-call ids, so look for this task's placeholder, not just the id.
+                    // An untagged call only counts while it is unsettled (same rule as updateToolInvocation).
+                    const hasCall = messages.some((m: any) =>
+                      m.content?.parts?.some((p: any) => {
+                        if (p.toolInvocation?.toolCallId !== toolCallId) return false;
+                        const partTaskId = p.providerMetadata?.mastra?.backgroundTask?.taskId;
+                        if (partTaskId) return partTaskId === params.taskId;
+                        return p.toolInvocation.state === 'call' || p.toolInvocation.state === 'partial-call';
+                      }),
+                    );
+                    if (!hasCall) break;
+                    recalled = true;
+                    recalledSnapshot = snapshotOf(messages);
+                    try {
+                      await applyAndSave(
+                        createRunMessageList({
+                          mastra,
+                          threadId: state.threadId,
+                          resourceId: state.resourceId,
+                        }).add(messages, 'memory'),
+                      );
+                      applied = true;
+                      break;
+                    } catch (error) {
+                      if (!(error instanceof RecalledThreadChangedError)) throw error;
+                    }
+                  }
+                  if (!applied && recalled) {
+                    logger?.warn?.(
+                      'Not saving a background result: the stored thread kept changing while it was saved',
+                      {
+                        runId,
+                        taskId: params.taskId,
+                      },
+                    );
+                  }
+                }
+              } catch (error) {
+                resolveReconciliation({ error });
+                throw error;
+              }
+
+              if (!applied) {
+                if (info.disposition === 'awaited') {
+                  const error = new Error('Cannot reconcile an awaited background task without a message list');
+                  resolveReconciliation({ error });
+                  throw error;
+                }
+                resolveReconciliation({});
+                // The run's background check folds the stored result into its transcript; the thread still
+                // hears the task finished, as when the result is applied here.
+                notifyFinished();
+                return;
+              }
+
               if (info.disposition !== 'awaited' && liveEntry) {
                 // Later steps rebuild the transcript from workflow state; they apply this result too.
                 recordBackgroundResult(liveEntry, params.taskId, params.toolCallId, reconciliationComplete).apply =
@@ -3101,26 +3236,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 validationError:
                   params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
               });
-              if (info.disposition !== 'awaited' && state?.threadId && state?.resourceId) {
-                const owner = Object.values(mastra?.listAgents?.() ?? {}).find(agent => agent.id === initData.agentId);
-                void owner?.__notifyBackgroundTaskFinished({
-                  threadId: state.threadId,
-                  resourceId: state.resourceId,
-                  taskId: params.taskId,
-                  toolCallId: params.toolCallId,
-                  toolName: params.toolName,
-                  status: params.status === 'failed' ? 'failed' : 'completed',
-                  requestContext: restoreRequestContext(
-                    initData.requestContextEntries,
-                    requestContext,
-                    getLiveRunRequestContext(registryEntry, runId, requestContext),
-                    scopeGrant,
-                  ),
-                });
-              }
-            } catch (error) {
-              resolveReconciliation({ error });
-              throw error;
+              notifyFinished();
+            } finally {
+              releaseThread?.();
             }
           },
 
