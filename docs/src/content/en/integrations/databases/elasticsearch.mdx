@@ -12,6 +12,17 @@ The Elasticsearch storage implementation provides agent memory, workflow snapsho
 
 `ElasticSearchStore` currently implements the `memory`, `workflows`, and `scores` storage domains.
 
+:::warning[Deprecated]
+
+Storing `memory` and `workflows` in Elasticsearch is deprecated. Both domains still work, with these limits:
+
+- Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine.
+- Durable agents on several servers can't hold a thread in storage, and writes from a server that lost a run aren't rejected. See [run ownership](/docs/harness/durable-agents#run-ownership).
+
+Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for these domains. The `scores` domain and [`ElasticSearchVector`](/integrations/vectors/elasticsearch) aren't deprecated.
+
+:::
+
 ## Installation
 
 ```bash npm2yarn

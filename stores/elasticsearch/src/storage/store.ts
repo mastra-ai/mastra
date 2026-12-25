@@ -16,6 +16,9 @@ import type { ElasticSearchConfig } from './types';
  * ElasticSearch. Shares the same connection config surface as
  * `ElasticSearchVector`, so both can reuse one client or connection config.
  *
+ * The `memory` and `workflows` domains are deprecated, see {@link MemoryElasticSearch} and
+ * {@link WorkflowsElasticSearch}. The `scores` domain and `ElasticSearchVector` are not.
+ *
  * @example
  * ```typescript
  * // Using connection parameters
