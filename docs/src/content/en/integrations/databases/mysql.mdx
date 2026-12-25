@@ -19,6 +19,8 @@ npm install @mastra/mysql@latest
 
 ## Usage
 
+`MySQLStore` requires MySQL 8.0.17 or later. MariaDB isn't supported.
+
 Add the MySQL connection string to `.env`. The user needs permission to create tables in the database:
 
 ```bash title=".env"
@@ -327,7 +329,7 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 
 - Run IDs, workflow IDs, thread IDs, and message IDs hold at most 191 characters.
 - One step result, or the full state of a run, must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), which is 64 MB by default. A larger value fails with an error. Raise the setting if your steps return more.
-- Thread and message IDs ignore upper and lower case, so `Thread-1` and `thread-1` are the same thread.
+- Thread and message IDs ignore case, accents, and trailing spaces, so `Thread-1` and `thread-1` are the same thread.
 - Transactions run at `READ COMMITTED`. A server that sets `binlog_format` to `STATEMENT` rejects these writes. The default, `ROW`, works.
 - On the evented engine, items of a `foreach` that run concurrently can overwrite each other's results in version 1 runs. Use `storageVersion: 2` for evented workflows that run `foreach` with a `concurrency` above 1.
 

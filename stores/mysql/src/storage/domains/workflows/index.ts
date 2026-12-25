@@ -220,37 +220,6 @@ function retiredPreviousStep(
   return [previous.stepId, continuedResult(stored, previous.result)];
 }
 
-/**
- * The arguments of `appendWorkflowRunEntriesContinuing`, as `WorkflowRunContinuingAppend` in
- * `@mastra/core` declares them. Declared here from types every core in the peer range exports, so the
- * emitted declarations still type-check against a core older than that type. The check below keeps the
- * two the same.
- */
-type ContinuingAppendArgs = {
-  workflowName: string;
-  runId: string;
-  steps: Record<string, StepResult<any, any, any, any>>;
-  statePatch?: StatePatchOp[];
-  requestContext?: Record<string, any>;
-  headerPatch?: UpdateWorkflowStateOptions;
-  fence?: RunFence;
-} & (
-  | {
-      continued: { stepId: string; eventId: string };
-      startGuard: Omit<WorkflowStepStartGuard, 'previousStep'>;
-      completionGuard?: undefined;
-    }
-  | {
-      continued: { stepId: string; eventId?: never };
-      completionGuard: WorkflowStepCompletionGuard & { pruneOnly: true };
-      startGuard?: undefined;
-    }
-);
-
-// Identical types, not only mutually assignable ones: an optional field on one side only differs.
-type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-void (true satisfies SameType<ContinuingAppendArgs, WorkflowRunContinuingAppend>);
-
 /** What `appendWorkflowRunEntries` without a header and `appendWorkflowRunEntriesContinuing` take. */
 type HeaderlessAppend = {
   steps: Record<string, StepResult<any, any, any, any>>;
@@ -1261,7 +1230,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
    * unless step patches follow it.
    */
   async appendWorkflowRunEntriesContinuing(
-    args: ContinuingAppendArgs,
+    args: WorkflowRunContinuingAppend,
   ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const key = { workflowName: args.workflowName, runId: args.runId };
     return this.#append('appendWorkflowRunEntriesContinuing', key, args, true);
