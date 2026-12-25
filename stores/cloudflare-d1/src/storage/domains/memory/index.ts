@@ -3,13 +3,19 @@ import type { MastraMessageContentV2 } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import {
+  assertNotQueueThreadId,
   createStorageErrorId,
   ensureDate,
+  isQueueThreadId,
   isRunFenceConflictError,
   MemoryStorage,
+  pendingQueueThreadId,
+  queuedQueueThreadId,
   resolveRunFence,
+  RunFenceConflictError,
   RUN_FENCING_TABLE_SCHEMAS,
   serializeDate,
+  takenQueueThreadId,
   TABLE_MEMORY_RUN_FENCES,
   TABLE_MESSAGES,
   TABLE_THREADS,
@@ -23,7 +29,10 @@ import {
   retentionCutoffMs,
 } from '@mastra/core/storage';
 import type {
+  PendingSignalEnqueueResult,
   RunFence,
+  StorageCloneThreadInput,
+  StorageCopyThreadOutput,
   StorageResourceType,
   StorageListMessagesByResourceIdInput,
   StorageListMessagesInput,
@@ -43,8 +52,15 @@ import type { D1DomainConfig } from '../../db';
 import { assertRunFence, DB_NOW_MS, executeAllFenced, executeFenced, runFenceGuard } from '../../db/run-fencing';
 import type { RunFenceCheck } from '../../db/run-fencing';
 import { createSqlBuilder } from '../../sql-builder';
-import { MemoryTransactions, toResource } from '../../transactions/memory';
+import {
+  MemoryTransactions,
+  NOT_A_SIGNAL,
+  savedCreatedAt,
+  SIGNAL_THREAD_COLUMNS,
+  toResource,
+} from '../../transactions/memory';
 import type { Row, Statement, TransactionBody } from '../../transactions/plan';
+import { write } from '../../transactions/plan';
 import { deserializeValue, inJsonArray, isArrayOfRecords } from '../utils';
 
 function addSqliteMetadataFilter(
@@ -109,6 +125,7 @@ export class MemoryStorageD1 extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   /** These need writes that are all or nothing, which only the Workers binding provides. */
   override readonly supportsAtomicWorkingMemoryMerge: boolean;
+  override readonly supportsPendingSignals: boolean;
   #db: D1DB;
   #transactions: MemoryTransactions;
 
@@ -122,6 +139,7 @@ export class MemoryStorageD1 extends MemoryStorage {
       fences: this.#fencesTable,
     });
     this.supportsAtomicWorkingMemoryMerge = this.#db.atomic;
+    this.supportsPendingSignals = this.#db.atomic;
   }
 
   async init(): Promise<void> {
@@ -137,6 +155,15 @@ export class MemoryStorageD1 extends MemoryStorage {
     await this.#db.createTable({
       tableName: TABLE_MEMORY_RUN_FENCES as TABLE_NAMES,
       schema: RUN_FENCING_TABLE_SCHEMAS[TABLE_MEMORY_RUN_FENCES],
+    });
+    await this.#db.alterTable({
+      tableName: TABLE_THREADS,
+      schema: { ...TABLE_SCHEMAS[TABLE_THREADS], ...SIGNAL_THREAD_COLUMNS },
+      ifNotExists: Object.keys(SIGNAL_THREAD_COLUMNS),
+    });
+    const messages = this.#db.getTableName(TABLE_MESSAGES);
+    await this.#db.executeQuery({
+      sql: `CREATE INDEX IF NOT EXISTS ${messages}_thread_createdat_idx ON ${messages} (thread_id, createdAt)`,
     });
   }
 
@@ -443,8 +470,9 @@ export class MemoryStorageD1 extends MemoryStorage {
     if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
 
     try {
+      const { signalRunId: _signalRunId, ...fields } = thread as StorageThreadType & { signalRunId?: unknown };
       return {
-        ...thread,
+        ...fields,
         createdAt: ensureDate(thread.createdAt) as Date,
         updatedAt: ensureDate(thread.updatedAt) as Date,
         metadata:
@@ -509,7 +537,10 @@ export class MemoryStorageD1 extends MemoryStorage {
     const { field, direction } = this.parseOrderBy(orderBy);
     const fullTableName = this.#db.getTableName(TABLE_THREADS);
 
-    const mapRowToStorageThreadType = (row: Record<string, any>): StorageThreadType => ({
+    const mapRowToStorageThreadType = ({
+      signalRunId: _signalRunId,
+      ...row
+    }: Record<string, any>): StorageThreadType => ({
       ...(row as StorageThreadType),
       createdAt: ensureDate(row.createdAt) as Date,
       updatedAt: ensureDate(row.updatedAt) as Date,
@@ -618,6 +649,7 @@ export class MemoryStorageD1 extends MemoryStorage {
   }
 
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
+    assertNotQueueThreadId(thread.id, 'saveThread');
     const fullTableName = this.#db.getTableName(TABLE_THREADS);
     const check = this.#runFenceCheck(fence, 'saveThread');
 
@@ -768,6 +800,14 @@ export class MemoryStorageD1 extends MemoryStorage {
     );
   }
 
+  override async copyThread(args: StorageCloneThreadInput): Promise<StorageCopyThreadOutput> {
+    if (!this.#db.atomic) return super.copyThread(args);
+    assertNotQueueThreadId(args.newThreadId, 'copyThread');
+    return this.#transact('CLONE_THREAD', undefined, { sourceThreadId: args.sourceThreadId }, () =>
+      this.#transactions.copyThread(args),
+    );
+  }
+
   /** Messages first: without the Workers binding, a move that fails in between can then be repeated. */
   override async updateThreadResourceId({
     threadId,
@@ -807,12 +847,20 @@ export class MemoryStorageD1 extends MemoryStorage {
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
+    if (isQueueThreadId(threadId)) return;
+
     try {
+      const rowsOf = [
+        threadId,
+        pendingQueueThreadId(threadId),
+        takenQueueThreadId(threadId),
+        queuedQueueThreadId(threadId),
+      ];
       await executeAllFenced(this.#db, undefined, [
         { sql: `DELETE FROM ${this.#db.getTableName(TABLE_THREADS)} WHERE id = ?`, params: [threadId] },
         {
-          sql: `DELETE FROM ${this.#db.getTableName(TABLE_MESSAGES)} WHERE thread_id = ?`,
-          params: [threadId],
+          sql: `DELETE FROM ${this.#db.getTableName(TABLE_MESSAGES)} WHERE thread_id IN (?, ?, ?, ?)`,
+          params: rowsOf,
         },
       ]);
     } catch (error) {
@@ -835,6 +883,7 @@ export class MemoryStorageD1 extends MemoryStorage {
   }): Promise<{ messages: MastraDBMessage[] }> {
     const { messages } = args;
     if (messages.length === 0) return { messages: [] };
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'saveMessages');
     const check = this.#runFenceCheck(args.fence, 'saveMessages');
 
     try {
@@ -879,7 +928,7 @@ export class MemoryStorageD1 extends MemoryStorage {
       const upserts = await this.#db.upserts({
         tableName: TABLE_MESSAGES,
         records: messagesToInsert,
-        createdAt: `${this.#db.getTableName(TABLE_MESSAGES)}.createdAt`,
+        createdAt: savedCreatedAt(this.#db.getTableName(TABLE_MESSAGES)),
         check,
       });
       const guard = runFenceGuard(check);
@@ -1107,6 +1156,8 @@ export class MemoryStorageD1 extends MemoryStorage {
         new Error('threadId must be a non-empty string or array of non-empty strings'),
       );
     }
+
+    for (const id of threadIds) assertNotQueueThreadId(id, 'listMessages');
 
     return this.#listMessages(threadIds, args);
   }
@@ -1375,6 +1426,7 @@ export class MemoryStorageD1 extends MemoryStorage {
     if (!messages.length) {
       return [];
     }
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'updateMessages');
     const check = this.#runFenceCheck(args.fence, 'updateMessages');
     const guard = runFenceGuard(check);
     const guardSql = guard ? ` AND ${guard.sql}` : '';
@@ -1386,7 +1438,7 @@ export class MemoryStorageD1 extends MemoryStorage {
 
     try {
       // Get existing messages
-      const selectQuery = `SELECT id, content, role, type, createdAt, thread_id AS threadId, resourceId FROM ${fullTableName} WHERE ${inJsonArray('id')}`;
+      const selectQuery = `SELECT id, content, role, type, createdAt, thread_id AS threadId, resourceId FROM ${fullTableName} WHERE ${inJsonArray('id')} AND ${NOT_A_SIGNAL}`;
       const existingMessages = (await this.#db.executeQuery({
         sql: selectQuery,
         params: [JSON.stringify(messageIds)],
@@ -1520,7 +1572,7 @@ export class MemoryStorageD1 extends MemoryStorage {
 
     try {
       // Get unique thread IDs from messages before deleting
-      const selectQuery = `SELECT DISTINCT thread_id FROM ${fullTableName} WHERE ${inJsonArray('id')}`;
+      const selectQuery = `SELECT DISTINCT thread_id FROM ${fullTableName} WHERE ${inJsonArray('id')} AND ${NOT_A_SIGNAL}`;
       const threadResults = (await this.#db.executeQuery({
         sql: selectQuery,
         params: [JSON.stringify(messageIds)],
@@ -1532,7 +1584,7 @@ export class MemoryStorageD1 extends MemoryStorage {
       const guardParams = guard?.params ?? [];
       await executeAllFenced(this.#db, check, [
         {
-          sql: `DELETE FROM ${fullTableName} WHERE ${inJsonArray('id')}${guardSql}`,
+          sql: `DELETE FROM ${fullTableName} WHERE ${inJsonArray('id')} AND ${NOT_A_SIGNAL}${guardSql}`,
           params: [JSON.stringify(messageIds), ...guardParams],
         },
         {
@@ -1552,6 +1604,103 @@ export class MemoryStorageD1 extends MemoryStorage {
         error,
       );
     }
+  }
+
+  // Pending agent signals. Only with the Workers binding, see `supportsPendingSignals`.
+
+  /** The fence of a claim or close, which must belong to the run it acts for. */
+  #signalFenceCheck(fence: RunFence | undefined, runId: string, operation: string): RunFenceCheck | undefined {
+    if (!fence) return undefined;
+    if (fence.runId !== runId) throw new RunFenceConflictError(fence, operation);
+    return { claimsTable: this.#fencesTable, fence, operation };
+  }
+
+  override async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'setSignalRun');
+    return this.#transact('SET_SIGNAL_RUN', undefined, { threadId, runId }, () =>
+      write(this.#transactions.setSignalRun(threadId, runId)),
+    );
+  }
+
+  override async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
+    assertNotQueueThreadId(threadId, 'getSignalRun');
+    return this.#transact('GET_SIGNAL_RUN', undefined, { threadId }, () => this.#transactions.getSignalRun(threadId));
+  }
+
+  override async enqueuePendingSignal({
+    message,
+    toRunId,
+    queued,
+  }: {
+    message: MastraDBMessage;
+    toRunId?: string;
+    queued?: boolean;
+  }): Promise<PendingSignalEnqueueResult> {
+    const { id, threadId, resourceId } = message;
+    if (!threadId) throw new Error('Thread ID is required');
+    if (!resourceId) throw new Error('Resource ID is required');
+    assertNotQueueThreadId(threadId, 'enqueuePendingSignal');
+    return this.#transact('ENQUEUE_PENDING_SIGNAL', undefined, { threadId, id }, () =>
+      this.#transactions.enqueueSignal({ message: { ...message, threadId }, toRunId, queued }),
+    );
+  }
+
+  override async claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    const check = this.#signalFenceCheck(fence, runId, 'claimPendingSignals');
+    return this.#transact('CLAIM_PENDING_SIGNALS', check, { threadId, runId }, () =>
+      this.#transactions.claimSignals({ threadId, runId, consumedIds }),
+    );
+  }
+
+  override async closeSignalRun({
+    threadId,
+    runId,
+    consumedIds,
+    fence,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+    fence?: RunFence;
+  }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'closeSignalRun');
+    const check = this.#signalFenceCheck(fence, runId, 'closeSignalRun');
+    return this.#transact('CLOSE_SIGNAL_RUN', check, { threadId, runId }, () =>
+      write(this.#transactions.closeSignalRun({ threadId, runId, consumedIds, fenced: !!check })),
+    );
+  }
+
+  override async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
+    assertNotQueueThreadId(threadId, 'cancelPendingSignals');
+    return this.#transact('CANCEL_PENDING_SIGNALS', undefined, { threadId }, () =>
+      this.#transactions.cancelSignals({ threadId, ids, forRunId }),
+    );
+  }
+
+  override async listPendingSignals({ threadId }: { threadId: string }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'listPendingSignals');
+    return this.#transact('LIST_PENDING_SIGNALS', undefined, { threadId }, () =>
+      this.#transactions.listSignals(threadId),
+    );
   }
 }
 
