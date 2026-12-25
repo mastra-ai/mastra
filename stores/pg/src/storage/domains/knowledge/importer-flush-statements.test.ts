@@ -103,7 +103,10 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       label: 'Tickets',
       propertySchemas: {
         ticket: {
-          types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+          types: {
+            other: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } },
+            issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } },
+          },
         },
       },
     }) {
@@ -154,6 +157,24 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
+    const batch = (change: boolean): KnowledgeImporterOp[] =>
+      Array.from({ length: 200 }, (_, i) => ({
+        op: 'upsert',
+        item: {
+          sourceId: `switch-${i}`,
+          title: `Switch ${i}`,
+          body: 'same',
+          schema: 'ticket',
+          type: change ? 'other' : 'issue',
+          properties: { count: i },
+          ...(change && { rewriteFrom: [{ revision: null, type: 'issue' }] }),
+        },
+      }));
+    expect((await flush(batch(false))).receipt.created).toBe(200);
+    const switched = await flush(batch(true));
+    expect(switched.receipt).toMatchObject({ updated: 200, refused: [] });
+    expect(switched.receipt).not.toHaveProperty('fallback');
+    taken.push(switched.statements);
     // Four more than a plain save: the stored property schemas are read once, then the one definition
     // used is kept (one insert inside a savepoint).
     expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(63);

@@ -3775,6 +3775,60 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       };
       return { knowledge, run, sequencePage };
     }
+    const deploy = (revision: string) =>
+      sequenceSetup(undefined, {
+        ticket: {
+          revision,
+          strict: true,
+          types: {
+            issue: {
+              propertiesSchema: { type: 'object', properties: { count: { type: 'number' } }, required: ['count'] },
+            },
+          },
+        },
+      });
+    const tickets = (n: number, from?: string) =>
+      Array.from({ length: n }, (_, i) =>
+        upsert({
+          sourceId: `ticket-${i}`,
+          schema: 'ticket',
+          type: 'issue',
+          properties: { count: i },
+          fingerprint: 'same',
+          ...(from && { rewriteFrom: [{ revision: from, type: 'issue' }] }),
+        }),
+      );
+    it('rewrites 200 bound pages without falling back or letting an older deployment move them back', async () => {
+      const old = deploy('r1');
+      expect(await old.run(tickets(200))).toMatchObject({ counts: { created: 200 } });
+      const { page } = await old.sequencePage('feed/ticket-0');
+      const next = deploy('r3');
+      const receipt = await next.run(tickets(200, 'r1'));
+      expect(receipt).toMatchObject({ counts: { updated: 200, refused: 0 } });
+      expect(receipt.counts).not.toHaveProperty('fallbacks');
+      expect(await old.run(tickets(1, 'r0'))).toMatchObject({ counts: { refused: 0 } });
+      expect((await next.sequencePage('feed/ticket-0')).page).toMatchObject({
+        id: page!.id,
+        schemaBinding: { revision: 'r3' },
+      });
+    });
+    it('refuses an entire rewrite flush after registration drift, but accepts ordinary edits', async () => {
+      const old = deploy('r2');
+      await old.run(tickets(2));
+      const next = deploy('r3');
+      const host = next.knowledge.importers!.host;
+      const start = await host.startRun('b1');
+      if (start.status !== 'started') throw new Error('not started');
+      const store = await next.knowledge.getStorage();
+      await store.saveImporterSchemas({ importer: 'feed', propertySchemas: { ticket: { revision: 'r1' } } });
+      await expect(
+        flushOnce(host, start.runId, start.generation, 1, [upsert({ sourceId: 'other' }), ...tickets(1, 'r2')]),
+      ).rejects.toMatchObject({ code: 'schema_changed' });
+      expect(await store.importers!.getFlush(start.runId, start.generation, 1)).toBeFalsy();
+      expect((await next.sequencePage('feed/other')).page).toBeFalsy();
+      expect(await flushOnce(host, start.runId, start.generation, 1, tickets(1))).toMatchObject({ refused: [] });
+    });
+
     const channel = (sequence: KnowledgeImportItem['sequence'] = {}): Op => ({
       op: 'upsert',
       item: { sourceId: 'general', title: 'General', body: '', sequence },
