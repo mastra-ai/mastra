@@ -1,5 +1,6 @@
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { ThreadsPanelProvider } from '@mastra/playground-ui/domains/agents/chat';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
@@ -10,6 +11,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { AgentOverviewPanel } from '@/domains/agents/components/agent-overview-panel/agent-overview-panel';
 import { AgentPlaygroundView } from '@/domains/agents/components/agent-playground/agent-playground-view';
+import { ThreadsPanelShortcuts } from '@/domains/agents/components/threads-panel-shortcuts';
 import { AgentEditFormProvider } from '@/domains/agents/context/agent-edit-form-context';
 import { useAgentCmsForm } from '@/domains/agents/hooks/use-agent-cms-form';
 import { isCodeBackedAgent } from '@/domains/agents/utils/agent-source';
@@ -207,4 +209,14 @@ function AgentPlayground() {
   );
 }
 
-export default AgentPlayground;
+function AgentPlaygroundPage() {
+  const { agentId } = useParams();
+  return (
+    <ThreadsPanelProvider key={agentId}>
+      <ThreadsPanelShortcuts />
+      <AgentPlayground />
+    </ThreadsPanelProvider>
+  );
+}
+
+export default AgentPlaygroundPage;

@@ -2,11 +2,7 @@ import type { CSSProperties, Ref, RefObject } from 'react';
 import { useImperativeHandle, useRef, useState } from 'react';
 import type { PanelImperativeHandle, PanelProps } from 'react-resizable-panels';
 import { Panel, usePanelRef } from 'react-resizable-panels';
-import { PanelEdgeIcon } from './panel-edge-icon';
-import { panelIconButtonClass } from './panel-icon-button';
-import { Kbd } from '@/ds/components/Kbd';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
-import { Icon } from '@/ds/icons';
+import { PanelToggleButton } from './panel-toggle-button';
 import { cn } from '@/lib/utils';
 
 /** Programmatic control over a CollapsiblePanel (distinct from the library's panel handle). */
@@ -119,31 +115,17 @@ export const CollapsiblePanel = ({
       </div>
 
       {isCollapsed && !hideExpandButton && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Expand panel"
-              onClick={expand}
-              className={cn(
-                panelIconButtonClass,
-                'absolute top-2 z-10',
-                'transition-[color,opacity] duration-300 starting:opacity-0',
-                direction === 'left' ? 'left-2' : 'right-2',
-              )}
-            >
-              <Icon>
-                <PanelEdgeIcon side={direction} />
-              </Icon>
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side={direction === 'left' ? 'right' : 'left'}>
-            <span className="inline-flex items-center gap-1.5">
-              Expand panel
-              {expandShortcut && <Kbd size="xs">{expandShortcut}</Kbd>}
-            </span>
-          </TooltipContent>
-        </Tooltip>
+        <PanelToggleButton
+          side={direction}
+          label="Expand panel"
+          shortcut={expandShortcut}
+          onClick={expand}
+          className={cn(
+            'absolute top-2 z-10',
+            'transition-[color,opacity] duration-300 starting:opacity-0',
+            direction === 'left' ? 'left-2' : 'right-2',
+          )}
+        />
       )}
     </Panel>
   );
