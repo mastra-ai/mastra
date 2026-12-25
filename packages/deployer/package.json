@@ -114,7 +114,7 @@
     "fs-extra": "^11.4.1",
     "get-tsconfig": "^4.14.3",
     "hono": "^4.13.13",
-    "local-pkg": "^1.2.1",
+    "local-pkg": "^2.0.0",
     "resolve.exports": "^2.0.4",
     "rollup": "^4.71.0",
     "rollup-plugin-esbuild": "^6.2.1",

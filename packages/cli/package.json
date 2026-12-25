@@ -68,7 +68,7 @@
     "fs-extra": "^11.4.1",
     "get-port": "^7.2.0",
     "https-proxy-agent": "^9.1.0",
-    "local-pkg": "^1.2.1",
+    "local-pkg": "^2.0.0",
     "openapi-fetch": "^0.17.0",
     "picocolors": "^1.1.1",
     "posthog-node": "^5.57.1",
