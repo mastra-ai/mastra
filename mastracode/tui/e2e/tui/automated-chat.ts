@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from './expect.js';
@@ -36,5 +37,15 @@ export const automatedChatScenario: McE2eScenario = {
 
     terminal.keyCtrlC();
     runtime.printScreen('after Ctrl-C', terminal);
+  },
+  verifyAimockRequests(requests) {
+    const titleRequests = requests.filter(request => JSON.stringify(request).includes('generate a short title'));
+    assert.equal(titleRequests.length, 1, 'expected exactly one title request');
+    assert.ok(
+      JSON.stringify(titleRequests[0]).includes(
+        "write the title in the same language the user's messages are written in",
+      ),
+      'the title request asks for a title in the language of the user messages',
+    );
   },
 };

@@ -57,6 +57,7 @@ type MemoryConfig = {
   embedder?: unknown;
   options: {
     generateTitle: {
+      instructions: string;
       model: (args: { requestContext: RequestContextStub }) => unknown;
     };
     observationalMemory: {
@@ -257,6 +258,16 @@ describe('getDynamicMemory', () => {
     expect(config.storage).toEqual({ storage: true });
     expect(config.options.generateTitle).not.toBe(false);
     expect(config.options.observationalMemory).toBe(false);
+  });
+
+  it('asks for titles in the language of the user messages', async () => {
+    const { config } = await createMemoryConfig({ projectPath: '/tmp/project' });
+
+    // Mastra Code's title instructions replace Core's default entirely, so they
+    // must carry Core's same-language rule themselves.
+    expect(config.options.generateTitle.instructions).toContain(
+      "write the title in the same language the user's messages are written in",
+    );
   });
 
   it('can suppress title generation independently from observational memory in E2E scenarios', async () => {
