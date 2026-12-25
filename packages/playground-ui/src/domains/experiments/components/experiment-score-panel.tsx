@@ -3,6 +3,7 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { IconReceiptBill } from '@/ds/icons/central/IconReceiptBill';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
@@ -26,17 +27,25 @@ function isCodeBasedScorer(score: ClientScoreRowData): boolean {
 
 export function ExperimentScorePanel({ score, onNext, onPrevious, onClose, onShowTrace }: ExperimentScorePanelProps) {
   return (
-    <DataPanel open={!!score} onClose={onClose} title={score ? `Score ${score.scorerId}` : 'Score'} depth={2}>
-      {score && (
-        <ExperimentScorePanelBody
-          score={score}
-          onNext={onNext}
-          onPrevious={onPrevious}
-          onClose={onClose}
-          onShowTrace={onShowTrace}
-        />
-      )}
-    </DataPanel>
+    <Drawer
+      side="right"
+      open={!!score}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
+    >
+      <DrawerContent aria-label={score ? `Score ${score.scorerId}` : 'Score'} showCloseButton={false} depth={2}>
+        {score && (
+          <ExperimentScorePanelBody
+            score={score}
+            onNext={onNext}
+            onPrevious={onPrevious}
+            onClose={onClose}
+            onShowTrace={onShowTrace}
+          />
+        )}
+      </DrawerContent>
+    </Drawer>
   );
 }
 

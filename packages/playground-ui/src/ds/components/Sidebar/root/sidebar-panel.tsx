@@ -40,6 +40,7 @@ export function SidebarPanel({ children, className, mobileMode = 'drawer' }: Sid
     toggleSidebar,
     setGestureActive,
     panelRef,
+    mobileWidth,
   } = useSidebar();
   const isCollapsed = state === 'collapsed';
   const isHidden = isCollapsed && collapsedWidth === 0;
@@ -206,10 +207,8 @@ export function SidebarPanel({ children, className, mobileMode = 'drawer' }: Sid
         <DrawerContent
           data-mobile-mode="drawer"
           finalFocus={mobileTriggerRef}
-          className={cn(
-            'w-3/4 max-w-(--sidebar-width-mobile) overflow-hidden rounded-none border-0 bg-sidebar text-foreground',
-            className,
-          )}
+          width={`min(75%, ${mobileWidth}px)`}
+          className={className}
         >
           <VisuallyHidden asChild>
             <DrawerTitle>Navigation</DrawerTitle>

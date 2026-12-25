@@ -60,7 +60,7 @@ describe('TracePanel, fully composed — span panel slot', () => {
 
     const spanDetail = screen.getByTestId('span-detail');
     // Same card: the slot lives inside the panel's single <section> root.
-    expect(document.body.querySelector('[data-slot="data-panel-popup"] section')?.contains(spanDetail)).toBe(true);
+    expect(document.body.querySelector('[data-slot="drawer-popup"] section')?.contains(spanDetail)).toBe(true);
     // Trace content still renders alongside it.
     expect(screen.getByText(/agent run/i)).toBeTruthy();
   });
@@ -190,7 +190,7 @@ describe('TracePanel, fully composed — className passthrough', () => {
   it('applies the provided className to the panel root', () => {
     render(<FullTracePanel {...baseProps} className="h-full" />);
 
-    expect(document.body.querySelector('[data-slot="data-panel-popup"] section')?.className).toContain('h-full');
+    expect(document.body.querySelector('[data-slot="drawer-popup"] section')?.className).toContain('h-full');
   });
 });
 

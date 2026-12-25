@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { DataPanel } from '@/ds/components/DataPanel';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
 
 export interface TraceThreadPanelViewProps {
   /** Keep the panel mounted and toggle `open` so the drawer animates in and out. */
@@ -10,7 +11,7 @@ export interface TraceThreadPanelViewProps {
   onClose: () => void;
   /** The drawer takes the full frame while a span detail is open in the thread; otherwise it opens wide. */
   hasSelectedSpan?: boolean;
-  /** Sibling-drawer elevation (see `DataPanel`); defaults to 2, above the trace panel. */
+  /** Sibling-drawer elevation (see `DrawerContent`); defaults to 2, above the trace panel. */
   depth?: 1 | 2 | 3;
   /** Accessible drawer name; defaults to the thread id. */
   title?: string;
@@ -29,25 +30,32 @@ export function TraceThreadPanelView({
   children,
 }: TraceThreadPanelViewProps) {
   return (
-    <DataPanel
+    <Drawer
+      side="right"
       open={open}
-      onClose={onClose}
-      title={title ?? `Thread ${threadId}`}
-      depth={depth}
-      size={hasSelectedSpan ? 'full' : 'wide'}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
     >
-      <DataPanel.Header>
-        <DataPanel.HeaderContent>
-          <DataPanel.Heading>
-            Thread
-            <DataPanel.CopyId id={threadId} />
-          </DataPanel.Heading>
-        </DataPanel.HeaderContent>
-        <DataPanel.HeaderActions>
-          <DataPanel.CloseButton onClick={onClose} label="Close thread" tooltip="Close thread" />
-        </DataPanel.HeaderActions>
-      </DataPanel.Header>
-      <div className="min-h-0 flex-1">{children}</div>
-    </DataPanel>
+      <DrawerContent
+        aria-label={title ?? `Thread ${threadId}`}
+        showCloseButton={false}
+        depth={depth}
+        size={hasSelectedSpan ? 'full' : 'wide'}
+      >
+        <DataPanel.Header>
+          <DataPanel.HeaderContent>
+            <DataPanel.Heading>
+              Thread
+              <DataPanel.CopyId id={threadId} />
+            </DataPanel.Heading>
+          </DataPanel.HeaderContent>
+          <DataPanel.HeaderActions>
+            <DataPanel.CloseButton onClick={onClose} label="Close thread" tooltip="Close thread" />
+          </DataPanel.HeaderActions>
+        </DataPanel.Header>
+        <div className="min-h-0 flex-1">{children}</div>
+      </DrawerContent>
+    </Drawer>
   );
 }

@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 
 import { useTracePanel } from './trace-panel-context';
 import { DataPanel } from '@/ds/components/DataPanel';
-import type { DataPanelDrawerProps } from '@/ds/components/DataPanel';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
+import type { DrawerContentProps } from '@/ds/components/Drawer';
 
 export interface TracePanelFrameProps {
   /**
@@ -13,11 +14,11 @@ export interface TracePanelFrameProps {
   /** Accessible name; defaults to the trace id. */
   title?: string;
   /** Drawer width; defaults to `wide` since the panel lays out several columns. */
-  size?: DataPanelDrawerProps['size'];
-  /** Drawer width as CSS, in place of `size`'s, e.g. to fit the header row (see `DataPanel`). */
-  width?: DataPanelDrawerProps['width'];
+  size?: DrawerContentProps['size'];
+  /** Drawer width as CSS, in place of `size`'s, e.g. to fit the header row (see `DrawerContent`). */
+  width?: DrawerContentProps['width'];
   /** Drawer elevation when opened next to sibling drawers. */
-  depth?: DataPanelDrawerProps['depth'];
+  depth?: DrawerContentProps['depth'];
   className?: string;
   /** Above the header, e.g. the feedback the reader came from. */
   banner?: ReactNode;
@@ -66,7 +67,7 @@ export function TracePanelFrame({
     if (!traceId) return null;
     return (
       <>
-        <DataPanel variant="inline" title={name} className={className}>
+        <DataPanel title={name} className={className}>
           {rows}
         </DataPanel>
         {dialogs}
@@ -75,17 +76,24 @@ export function TracePanelFrame({
   }
   return (
     <>
-      <DataPanel
+      <Drawer
+        side="right"
         open={!!traceId}
-        onClose={onClose}
-        title={name}
-        size={size}
-        width={width}
-        depth={depth}
-        className={className}
+        onOpenChange={open => {
+          if (!open) onClose();
+        }}
       >
-        {rows}
-      </DataPanel>
+        <DrawerContent
+          aria-label={name}
+          showCloseButton={false}
+          depth={depth}
+          size={size}
+          width={width}
+          className={className}
+        >
+          {rows}
+        </DrawerContent>
+      </Drawer>
       {dialogs}
     </>
   );

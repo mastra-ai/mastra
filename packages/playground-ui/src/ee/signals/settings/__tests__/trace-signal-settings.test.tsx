@@ -108,7 +108,7 @@ describe('TraceSignalSettingsButton', () => {
     expect(settingsButton.getAttribute('aria-expanded')).toBe('true');
     expect(await screen.findByText('Custom signals')).toBeTruthy();
     expect(screen.getByText('1 of 7 active organization definitions')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Trace signal settings' })).toBeNull());
   });
 

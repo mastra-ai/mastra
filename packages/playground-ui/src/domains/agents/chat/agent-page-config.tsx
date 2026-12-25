@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { AgentPageDock } from './agent-page';
 import { Button } from '@/ds/components/Button';
-import { Drawer, DrawerBackdrop, DrawerPopup, DrawerPortal, DrawerTitle, DrawerViewport } from '@/ds/components/Drawer';
+import { Drawer, DrawerContent } from '@/ds/components/Drawer';
 import { Kbd } from '@/ds/components/Kbd';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { PanelEdgeIcon } from '@/lib/resize/panel-edge-icon';
@@ -50,15 +50,9 @@ export function AgentPageConfig({ dock, shortcut, children, renderPage }: AgentP
       )}
       {mobile ? (
         <Drawer side="right" open={drawerOpen} onOpenChange={setDrawerOpen}>
-          <DrawerPortal>
-            <DrawerBackdrop />
-            <DrawerViewport>
-              <DrawerPopup className="w-[calc(100vw-2.5rem)] max-w-md">
-                <DrawerTitle className="sr-only">Config</DrawerTitle>
-                <div className="flex min-h-0 flex-1 flex-col">{panel}</div>
-              </DrawerPopup>
-            </DrawerViewport>
-          </DrawerPortal>
+          <DrawerContent aria-label="Config" showCloseButton={false}>
+            <div className="flex min-h-0 flex-1 flex-col">{panel}</div>
+          </DrawerContent>
         </Drawer>
       ) : (
         <Mount>{panel}</Mount>

@@ -1,4 +1,5 @@
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { Drawer, DrawerContent } from '@mastra/playground-ui/components/Drawer';
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
 import { useIsMobile } from '@mastra/playground-ui/hooks/use-is-mobile';
 import { SpanDetailPanel } from '@/domains/spans/components/span-detail-panel';
@@ -38,18 +39,24 @@ export function SpanDetailSidePanel({ selection, spans, onSelect, onClose, onSho
   // The drawer stays mounted so it animates in and out; `selection` drives `open`.
   if (isMobile) {
     return (
-      <DataPanel open={!!selection} onClose={onClose} title="Span details">
-        {view}
-      </DataPanel>
+      <Drawer
+        side="right"
+        open={!!selection}
+        onOpenChange={open => {
+          if (!open) onClose();
+        }}
+      >
+        <DrawerContent aria-label="Span details" showCloseButton={false}>
+          {view}
+        </DrawerContent>
+      </Drawer>
     );
   }
   if (!view) return null;
 
   return (
     <RouteSidePanel owner="span-detail">
-      <DataPanel variant="inline" title="Span details">
-        {view}
-      </DataPanel>
+      <DataPanel title="Span details">{view}</DataPanel>
     </RouteSidePanel>
   );
 }

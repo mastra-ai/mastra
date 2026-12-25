@@ -3,6 +3,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { DataKeysAndValues } from '@mastra/playground-ui/components/DataKeysAndValues';
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { Drawer, DrawerContent } from '@mastra/playground-ui/components/Drawer';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -28,26 +29,34 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
   const { data: task, isSuccess } = useMcpServerTask(serverId, taskKey);
 
   return (
-    <DataPanel open={taskKey !== undefined} onClose={close} title={task?.surface ?? 'Task'}>
-      <DataPanel.Header>
-        <DataPanel.Heading>
-          <Icon size="sm" tone="muted">
-            <IconChecklist />
-          </Icon>
-          <span className="truncate">{task ? `${task.surface} task` : 'Task'}</span>
-        </DataPanel.Heading>
-        <DataPanel.HeaderActions>
-          <DataPanel.CloseButton tooltip="Close task" onClick={close} />
-        </DataPanel.HeaderActions>
-      </DataPanel.Header>
-      <DataPanel.Content blocks>
-        {task ? (
-          <McpTaskDrawerBody key={task.taskKey} serverId={serverId} task={task} />
-        ) : (
-          isSuccess && <Txt tone="muted">This task is no longer listed.</Txt>
-        )}
-      </DataPanel.Content>
-    </DataPanel>
+    <Drawer
+      side="right"
+      open={taskKey !== undefined}
+      onOpenChange={open => {
+        if (!open) close();
+      }}
+    >
+      <DrawerContent aria-label={task?.surface ?? 'Task'} showCloseButton={false}>
+        <DataPanel.Header>
+          <DataPanel.Heading>
+            <Icon size="sm" tone="muted">
+              <IconChecklist />
+            </Icon>
+            <span className="truncate">{task ? `${task.surface} task` : 'Task'}</span>
+          </DataPanel.Heading>
+          <DataPanel.HeaderActions>
+            <DataPanel.CloseButton tooltip="Close task" onClick={close} />
+          </DataPanel.HeaderActions>
+        </DataPanel.Header>
+        <DataPanel.Content blocks>
+          {task ? (
+            <McpTaskDrawerBody key={task.taskKey} serverId={serverId} task={task} />
+          ) : (
+            isSuccess && <Txt tone="muted">This task is no longer listed.</Txt>
+          )}
+        </DataPanel.Content>
+      </DrawerContent>
+    </Drawer>
   );
 }
 

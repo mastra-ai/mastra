@@ -65,9 +65,8 @@ export function NoiseDetailPanel({
         }
       }}
       open={signalName !== undefined}
-      overlay="none"
       side="right"
-      variant="floating"
+      modal={false}
     >
       <DrawerContent>
         <DrawerHeader divided>

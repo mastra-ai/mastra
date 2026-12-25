@@ -143,7 +143,7 @@ describe('ExperimentItemSidePanel', () => {
 
       const result = await findInlineResult();
 
-      expect(result?.getAttribute('data-variant')).toBe('inline');
+      expect(result?.closest('[data-slot="drawer-popup"]')).toBeNull();
     });
 
     it('keeps the result outside the studio frame and out of a modal dialog', async () => {

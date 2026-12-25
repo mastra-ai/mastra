@@ -1,6 +1,6 @@
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import type { ReactNode } from 'react';
-import type { DataPanelProps } from '@/ds/components/DataPanel';
+import type { DrawerContentProps } from '@/ds/components/Drawer';
 
 export type CreateDatasetDialogRenderProps = {
   open: boolean;
@@ -25,8 +25,8 @@ export type SaveAsDatasetItemDialogProps = {
   breadcrumb: ReactNode;
   isOpen: boolean;
   onClose: () => void;
-  /** Sibling-drawer elevation (see `DataPanel`); render after the panel it covers. */
-  depth?: DataPanelProps['depth'];
+  /** Sibling-drawer elevation (see `DrawerContent`); render after the panel it covers. */
+  depth?: DrawerContentProps['depth'];
   source?: AddDatasetItemParams['source'];
   /** The dataset field: `SaveAsDatasetItemDialog.DatasetPicker` with the host's datasets, or its skeleton. */
   picker: ReactNode;
