@@ -6,12 +6,14 @@ import {
   TABLE_WORKFLOW_RUN_OWNERS,
   RUN_FENCING_TABLE_SCHEMAS,
   WorkflowsStorage,
+  assertWorkflowStepGuard,
   createStorageErrorId,
   hasErrorCode,
   normalizePerPage,
   matchesExpectedWorkflowStatus,
   matchesRunFence,
   isRunFenceConflictError,
+  isWorkflowStepConflictError,
   resolveRunFence,
   executeRetentionPrune,
   resolveRetentionTargets,
@@ -34,6 +36,8 @@ import type {
   PruneResult,
   RetentionTablesDescriptor,
   TableRetentionPolicy,
+  WorkflowStepCompletionGuard,
+  WorkflowStepStartGuard,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
 import type { Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
@@ -87,7 +91,7 @@ const RUN_ID = quoteIdentifier('runId', 'column name');
 const OWNER_ID = quoteIdentifier('ownerId', 'column name');
 const LEASE_EXPIRES_AT = quoteIdentifier('leaseExpiresAt', 'column name');
 const UPDATED_AT = quoteIdentifier('updatedAt', 'column name');
-const RUN_OWNER_COLUMNS = `generation, ${OWNER_ID} AS ownerId, ${LEASE_EXPIRES_AT} AS leaseExpiresAt, ${DB_NOW_MS} AS nowMs`;
+const RUN_OWNER_COLUMNS = `generation, ${OWNER_ID} AS ownerId, ${LEASE_EXPIRES_AT} AS leaseExpiresAt, ${UPDATED_AT} AS updatedAt, ${DB_NOW_MS} AS nowMs`;
 /** Run ids per query in `getRunOwnerships`, keeping each prepared statement small. */
 const RUN_OWNERSHIP_BATCH_SIZE = 500;
 
@@ -99,6 +103,7 @@ function toRunOwnershipRecord(runId: string, row: RowDataPacket): RunOwnershipRe
     ownerId: String(row.ownerId),
     leaseExpiresAt: leaseExpiresAt === null ? null : new Date(leaseExpiresAt),
     live: leaseExpiresAt !== null && leaseExpiresAt > Number(row.nowMs),
+    updatedAt: new Date(Number(row.updatedAt)),
   };
 }
 
@@ -136,6 +141,33 @@ function mapWorkflowRow(row: WorkflowRow): WorkflowRun {
     createdAt: parseDateTime(row.createdAt) ?? new Date(),
     updatedAt: parseDateTime(row.updatedAt) ?? new Date(),
   };
+}
+
+/**
+ * A step result written by a guarded continuation: the given result, keeping the stored
+ * metadata it doesn't override, and marked so the continuation doesn't start again.
+ */
+function continuedResult(
+  stored: { metadata?: Record<string, any> } | undefined,
+  given: StepResult<any, any, any, any>,
+): StepResult<any, any, any, any> {
+  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
+}
+
+/**
+ * The predecessor result a start guard retires along with the step it starts: only while the
+ * stored predecessor is still the successful occurrence the guard continues from.
+ */
+function retiredPreviousStep(
+  context: WorkflowRunState['context'],
+  stepId: string,
+  startGuard: WorkflowStepStartGuard | undefined,
+): [string, StepResult<any, any, any, any>] | undefined {
+  const previous = startGuard?.previousStep;
+  if (!previous || previous.stepId === stepId) return undefined;
+  const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
+  if (stored?.status !== 'success' || stored.metadata?.startedBy !== previous.eventId) return undefined;
+  return [previous.stepId, continuedResult(stored, previous.result)];
 }
 
 export class WorkflowsMySQL extends WorkflowsStorage {
@@ -207,6 +239,14 @@ export class WorkflowsMySQL extends WorkflowsStorage {
   }
 
   supportsConcurrentUpdates(): boolean {
+    return true;
+  }
+
+  supportsGuardedRunDeletes(): boolean {
+    return true;
+  }
+
+  supportsWorkflowStepGuards(): boolean {
     return true;
   }
 
@@ -450,19 +490,41 @@ export class WorkflowsMySQL extends WorkflowsStorage {
   async deleteWorkflowRunById({
     runId,
     workflowName,
-    fence,
+    fence: explicitFence,
+    expectedStatus,
+    expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void> {
+    const fence = resolveRunFence(this, explicitFence, runId);
+    const guarded = expectedStatus !== undefined || expectedGuardedOnlySnapshotId !== undefined;
     try {
-      await withRunFence(this.pool, RUN_OWNERS_TABLE, resolveRunFence(this, fence, runId), 'deleteWorkflowRunById', q =>
-        q.execute(
-          `DELETE FROM ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
-          [workflowName, runId],
-        ),
-      );
+      await inTransaction(this.pool, async connection => {
+        if (fence) await assertRunFence(connection, RUN_OWNERS_TABLE, fence, 'deleteWorkflowRunById');
+        const run = `${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`;
+        if (guarded) {
+          // The row stays locked until the delete, so the run checked is the run deleted.
+          const [rows] = await connection.execute<RowDataPacket[]>(
+            `SELECT JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')) AS status,
+                    JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.guardedOnlySnapshotId')) AS guardedOnlySnapshotId
+             FROM ${run} FOR UPDATE`,
+            [workflowName, runId],
+          );
+          const stored = rows[0];
+          if (!stored || !matchesExpectedWorkflowStatus(stored.status, expectedStatus)) return;
+          if (
+            expectedGuardedOnlySnapshotId !== undefined &&
+            stored.guardedOnlySnapshotId !== expectedGuardedOnlySnapshotId
+          ) {
+            return;
+          }
+        }
+        await connection.execute(`DELETE FROM ${run}`, [workflowName, runId]);
+      });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -485,6 +547,8 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     requestContext,
     state,
     fence: explicitFence,
+    startGuard,
+    completionGuard,
   }: {
     workflowName: string;
     runId: string;
@@ -493,51 +557,50 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     requestContext?: Record<string, any>;
     state?: Record<string, any>;
     fence?: RunFence;
+    startGuard?: WorkflowStepStartGuard;
+    completionGuard?: WorkflowStepCompletionGuard;
   }): Promise<Record<string, StepResult<any, any, any, any>>> {
     const fence = resolveRunFence(this, explicitFence, runId);
-    const connection = await this.pool.getConnection();
     try {
-      await connection.beginTransaction();
-      if (fence) await assertRunFence(connection, RUN_OWNERS_TABLE, fence, 'updateWorkflowResults');
-      const [rows] = await connection.execute<RowDataPacket[]>(
-        `SELECT snapshot FROM ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ? FOR UPDATE`,
-        [workflowName, runId],
-      );
-      if (!Array.isArray(rows) || rows.length === 0) {
-        await connection.rollback();
-        throw new MastraError({
-          id: 'MYSQL_WORKFLOWS_UPDATE_RESULTS_NOT_FOUND',
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.USER,
-          details: { workflowName, runId },
-        });
-      }
+      return await inTransaction(this.pool, async connection => {
+        if (fence) await assertRunFence(connection, RUN_OWNERS_TABLE, fence, 'updateWorkflowResults');
+        const [rows] = await connection.execute<RowDataPacket[]>(
+          `SELECT snapshot FROM ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ? FOR UPDATE`,
+          [workflowName, runId],
+        );
+        if (!rows[0]) {
+          assertWorkflowStepGuard({ snapshot: null, stepId, startGuard, completionGuard });
+          return {};
+        }
 
-      const currentSnapshot = parseSnapshot(rows[0]!.snapshot) as WorkflowRunState;
-      const context = { ...(currentSnapshot.context ?? {}) };
+        const currentSnapshot = parseSnapshot(rows[0].snapshot) as WorkflowRunState;
+        const context = { ...(currentSnapshot.context ?? {}) };
+        assertWorkflowStepGuard({ snapshot: { ...currentSnapshot, context }, stepId, startGuard, completionGuard });
 
-      context[stepId] = result;
-      if (state !== undefined) {
-        (context as Record<string, unknown>).__state = state;
-      }
+        // A prune only marks the step; state and request context stay as stored.
+        const pruneOnly = completionGuard?.pruneOnly;
+        context[stepId] = pruneOnly ? continuedResult(context[stepId], result) : result;
+        if (state !== undefined && !pruneOnly) {
+          (context as Record<string, unknown>).__state = state;
+        }
+        const retired = retiredPreviousStep(context, stepId, startGuard);
+        if (retired) context[retired[0]] = retired[1];
 
-      const updatedSnapshot: WorkflowRunState = {
-        ...currentSnapshot,
-        context,
-        requestContext: { ...(currentSnapshot.requestContext ?? {}), ...(requestContext ?? {}) },
-      };
+        const updatedSnapshot: WorkflowRunState = {
+          ...currentSnapshot,
+          context,
+          requestContext: { ...currentSnapshot.requestContext, ...(pruneOnly ? {} : requestContext) },
+        };
 
-      await connection.execute(
-        `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
-        [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
-      );
+        await connection.execute(
+          `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
+          [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
+        );
 
-      await connection.commit();
-
-      return context;
+        return context;
+      });
     } catch (error) {
-      await connection.rollback();
-      if (error instanceof MastraError) {
+      if (error instanceof MastraError || isWorkflowStepConflictError(error)) {
         throw error;
       }
       throw new MastraError(
@@ -549,8 +612,6 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         },
         error,
       );
-    } finally {
-      connection.release();
     }
   }
 
@@ -566,39 +627,31 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     fence?: RunFence;
   }): Promise<WorkflowRunState | undefined> {
     const fence = resolveRunFence(this, explicitFence, runId);
-    const connection = await this.pool.getConnection();
     try {
-      await connection.beginTransaction();
-      if (fence) await assertRunFence(connection, RUN_OWNERS_TABLE, fence, 'updateWorkflowState');
-      const [rows] = await connection.execute<RowDataPacket[]>(
-        `SELECT snapshot FROM ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ? FOR UPDATE`,
-        [workflowName, runId],
-      );
-      if (!Array.isArray(rows) || rows.length === 0) {
-        await connection.rollback();
-        return undefined;
-      }
+      return await inTransaction(this.pool, async connection => {
+        if (fence) await assertRunFence(connection, RUN_OWNERS_TABLE, fence, 'updateWorkflowState');
+        const [rows] = await connection.execute<RowDataPacket[]>(
+          `SELECT snapshot FROM ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ? FOR UPDATE`,
+          [workflowName, runId],
+        );
+        if (!rows[0]) return undefined;
 
-      const existing = parseSnapshot(rows[0]!.snapshot) as WorkflowRunState;
+        const existing = parseSnapshot(rows[0].snapshot) as WorkflowRunState;
 
-      const { expectedStatus, ...state } = opts;
-      if (!matchesExpectedWorkflowStatus(existing.status, expectedStatus)) {
-        await connection.rollback();
-        return undefined;
-      }
+        const { expectedStatus, ...state } = opts;
+        if (!matchesExpectedWorkflowStatus(existing.status, expectedStatus)) return undefined;
 
-      // Merge opts into the snapshot
-      const updatedSnapshot = { ...existing, ...state };
+        // Merge opts into the snapshot
+        const updatedSnapshot = { ...existing, ...state };
 
-      await connection.execute(
-        `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
-        [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
-      );
-      await connection.commit();
+        await connection.execute(
+          `UPDATE ${formatTableName(TABLE_WORKFLOW_SNAPSHOT)} SET ${quoteIdentifier('snapshot', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?`,
+          [toSnapshotJson(updatedSnapshot), transformToSqlValue(new Date()), workflowName, runId],
+        );
 
-      return updatedSnapshot;
+        return updatedSnapshot;
+      });
     } catch (error) {
-      await connection.rollback();
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
@@ -609,8 +662,6 @@ export class WorkflowsMySQL extends WorkflowsStorage {
         },
         error,
       );
-    } finally {
-      connection.release();
     }
   }
 
@@ -623,6 +674,8 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -632,17 +685,24 @@ export class WorkflowsMySQL extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
     const now = new Date();
     const expectedStatuses =
       expectedStatus === undefined ? undefined : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
-    const guard =
+    let guard =
       expectedStatuses === undefined
         ? ''
         : expectedStatuses.length === 0
           ? ' AND FALSE'
           : ` AND JSON_UNQUOTE(JSON_EXTRACT(${quoteIdentifier('snapshot', 'column name')}, '$.status')) IN (${expectedStatuses.map(() => '?').join(', ')})`;
+    const guardArgs: (string | null)[] = [...(expectedStatuses ?? [])];
+    if (expectedLastTriggerEventId !== undefined) {
+      guard += ` AND JSON_UNQUOTE(JSON_EXTRACT(${quoteIdentifier('snapshot', 'column name')}, '$.appliedTriggerEventIds[last]')) <=> ?`;
+      guardArgs.push(expectedLastTriggerEventId);
+    }
     const createdAtValue = createdAt ?? now;
     const updatedAtValue = updatedAt ?? now;
     const tableName = formatTableName(TABLE_WORKFLOW_SNAPSHOT);
@@ -656,7 +716,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
           const update = () =>
             q.execute<ResultSetHeader>(
               `UPDATE ${tableName}
-           SET ${quoteIdentifier('resourceId', 'column name')} = ?,
+           SET ${quoteIdentifier('resourceId', 'column name')} = COALESCE(?, ${quoteIdentifier('resourceId', 'column name')}),
                ${quoteIdentifier('snapshot', 'column name')} = ?,
                ${quoteIdentifier('updatedAt', 'column name')} = ?
            WHERE ${quoteIdentifier('workflow_name', 'column name')} = ? AND ${quoteIdentifier('run_id', 'column name')} = ?${guard}`,
@@ -666,7 +726,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
                 transformToSqlValue(updatedAtValue),
                 workflowName,
                 runId,
-                ...(expectedStatuses ?? []),
+                ...guardArgs,
               ],
             );
           const [updateResult] = await update();
@@ -675,8 +735,9 @@ export class WorkflowsMySQL extends WorkflowsStorage {
           if (updateResult.affectedRows > 0) {
             return true;
           }
+          if (requireStoredRun) return false;
 
-          if (expectedStatuses !== undefined) {
+          if (guard) {
             // The guard refused an existing row or there is no row yet. A plain insert tells the two
             // apart: it fails with a duplicate key when the row exists.
             try {
@@ -705,7 +766,7 @@ export class WorkflowsMySQL extends WorkflowsStorage {
           await q.execute(
             `INSERT INTO ${tableName} (${quoteIdentifier('workflow_name', 'column name')}, ${quoteIdentifier('run_id', 'column name')}, ${quoteIdentifier('resourceId', 'column name')}, ${quoteIdentifier('snapshot', 'column name')}, ${quoteIdentifier('createdAt', 'column name')}, ${quoteIdentifier('updatedAt', 'column name')})
            VALUES (?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE ${quoteIdentifier('resourceId', 'column name')} = VALUES(${quoteIdentifier('resourceId', 'column name')}), ${quoteIdentifier('snapshot', 'column name')} = VALUES(${quoteIdentifier('snapshot', 'column name')}), ${quoteIdentifier('updatedAt', 'column name')} = VALUES(${quoteIdentifier('updatedAt', 'column name')})`,
+           ON DUPLICATE KEY UPDATE ${quoteIdentifier('resourceId', 'column name')} = COALESCE(VALUES(${quoteIdentifier('resourceId', 'column name')}), ${quoteIdentifier('resourceId', 'column name')}), ${quoteIdentifier('snapshot', 'column name')} = VALUES(${quoteIdentifier('snapshot', 'column name')}), ${quoteIdentifier('updatedAt', 'column name')} = VALUES(${quoteIdentifier('updatedAt', 'column name')})`,
             [
               workflowName,
               runId,
