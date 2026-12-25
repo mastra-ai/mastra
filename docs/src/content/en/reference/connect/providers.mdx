@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 37 providers (1335 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 42 providers (1645 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -29,6 +29,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/fireflies.svg" /> [Fireflies.ai](#firefliesai) | `fireflies` | 27 |
 | <ProviderLogo slug="github" mono /> [GitHub](#github) | `github` | 49 |
 | <ProviderLogo slug="gitlab" /> [GitLab](#gitlab) | `gitlab` | 44 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/gong.svg" /> [Gong](#gong) | `gong` | 64 |
 | <ProviderLogo slug="googleanalytics" /> [Google Analytics](#google-analytics) | `google-analytics` | 11 |
 | <ProviderLogo slug="googlecalendar" /> [Google Calendar](#google-calendar) | `google-calendar` | 43 |
 | <ProviderLogo slug="googledocs" /> [Google Docs](#google-docs) | `google-docs` | 37 |
@@ -48,12 +49,16 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://svgl.app/library/openai.svg" mono /> [OpenAI](#openai) | `openai` | 26 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/outlook.svg" /> [Microsoft Outlook](#microsoft-outlook) | `outlook` | 30 |
 | <ProviderLogo slug="posthog" /> [PostHog](#posthog) | `posthog` | 67 |
+| <ProviderLogo slug="quickbooks" /> [QuickBooks](#quickbooks) | `quickbooks` | 47 |
 | <ProviderLogo slug="resend" mono /> [Resend](#resend) | `resend` | 80 |
+| <ProviderLogo slug="salesforce" /> [Salesforce](#salesforce) | `salesforce` | 28 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sendgrid.svg" /> [SendGrid](#sendgrid) | `sendgrid` | 53 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sharepoint-online.svg" /> [SharePoint Online](#sharepoint-online) | `sharepoint-online` | 53 |
+| <ProviderLogo slug="shopify" /> [Shopify](#shopify) | `shopify` | 156 |
 | <ProviderLogo src="https://svgl.app/library/slack.svg" /> [Slack](#slack) | `slack` | 52 |
 | <ProviderLogo slug="snowflake" /> [Snowflake](#snowflake) | `snowflake` | 15 |
 | <ProviderLogo slug="supabase" /> [Supabase](#supabase) | `supabase` | 27 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/workday.svg" /> [Workday](#workday) | `workday` | 15 |
 | <ProviderLogo src="https://svgl.app/library/workos.svg" /> [WorkOS](#workos) | `workos` | 40 |
 | <ProviderLogo slug="zendesk" mono /> [Zendesk](#zendesk) | `zendesk` | 36 |
 
@@ -449,6 +454,77 @@ Provider ID: `gitlab` · 44 tools
 | `gitlab_update_merge_request` | Update a merge request in GitLab. |
 | `gitlab_update_project` | Update a project in GitLab. |
 | `gitlab_update_release` | Update a release in GitLab. |
+
+## Gong
+
+Provider ID: `gong` · 64 tools
+
+| Tool | Description |
+| - | - |
+| `gong_add_call_users_access` | Grant individual users access to specific calls. |
+| `gong_ask_entity` | Ask a natural language question about a Gong entity using AI. |
+| `gong_assign_prospects_cool_off_override` | Assign prospects to a Gong Engage flow bypassing the cool-off period restriction. |
+| `gong_create_meeting` | Create a new Gong meeting (Beta). |
+| `gong_create_permission_profile` | Create a new permission profile in a Gong workspace |
+| `gong_delete_crm_integration` | Delete a registered generic CRM integration from Gong. |
+| `gong_delete_data_for_email` | Erase all Gong data associated with an email address (GDPR / data privacy). |
+| `gong_delete_data_for_phone` | Erase all Gong data associated with a phone number (GDPR / data privacy) |
+| `gong_delete_meeting` | Delete a Gong meeting (Beta). |
+| `gong_fetch_call_extensive_data` | Fetch detailed Gong call data including content, interaction, and collaboration fields for specific calls. |
+| `gong_fetch_call_transcripts` | Fetch a page of Gong call transcripts, optionally filtered by date range, workspace, or call IDs. Use the returned nextCursor to retrieve subsequent pages. |
+| `gong_get_bulk_assignment_results` | Poll the results of a bulk prospect-to-flow assignment job. |
+| `gong_get_call` | Retrieve a single call from Gong. |
+| `gong_get_call_media` | Retrieve the media download URL for a Gong call recording |
+| `gong_get_call_transcript` | Retrieve the transcript for a single Gong call. |
+| `gong_get_call_users_access` | Retrieve the list of users that have individual access to a specific call. |
+| `gong_get_coaching_metrics` | Retrieve all coaching metrics from Gong. |
+| `gong_get_crm_entities` | Retrieve CRM objects (accounts, contacts, deals, leads) from the Gong CRM integration. |
+| `gong_get_crm_entity_schema` | List CRM entity schema fields registered in Gong |
+| `gong_get_crm_request_status` | Check the status of an async CRM upload request. |
+| `gong_get_data_for_email` | Retrieve all Gong references associated with a specific email address. |
+| `gong_get_data_for_phone` | Retrieve all Gong references associated with a specific phone number. |
+| `gong_get_entity_brief` | Generate an AI brief for a CRM entity using Gong's AI briefer |
+| `gong_get_flow_steps` | Retrieve details and steps for one or more Gong Engage flows. |
+| `gong_get_integration_settings` | Retrieve Gong integration settings. |
+| `gong_get_logs` | Retrieve Gong audit logs by type and time range. |
+| `gong_get_meeting_integration_status` | Validate the Gong meeting integration status. |
+| `gong_get_permission_profile` | Retrieve a specific Gong permission profile by ID. |
+| `gong_get_scorecard` | Retrieve a single scorecard from Gong. |
+| `gong_get_stats_activity_aggregate` | Retrieve aggregated activity statistics for defined users on a specific date. |
+| `gong_get_stats_activity_aggregate_by_period` | Retrieve aggregated activity statistics for users over a date range, grouped by time period. |
+| `gong_get_stats_activity_day_by_day` | Retrieve daily activity statistics for applicable users over a date range. |
+| `gong_get_stats_activity_scorecards` | Retrieve answered scorecard statistics for reviewed users or specific scorecards over a date range. |
+| `gong_get_stats_interaction` | Retrieve interaction statistics for users on a specific date |
+| `gong_get_tracker` | Retrieve a single keyword tracker from Gong. |
+| `gong_get_user` | Retrieve a single user from Gong. |
+| `gong_get_user_settings_history` | Retrieve the settings change history for a specific Gong user. |
+| `gong_get_workspace` | Retrieve a single Gong workspace by ID. |
+| `gong_list_call_outcomes` | List all configured call outcomes in Gong. |
+| `gong_list_call_transcripts` | List call transcripts from Gong using date-range or other filters. |
+| `gong_list_calls` | List calls from Gong with optional date-range filters. |
+| `gong_list_flow_folders` | List Gong Engage flow folders |
+| `gong_list_flow_prospects` | List prospects and their current flow assignment status. |
+| `gong_list_flows` | List Gong Engage flows owned by a specific user. |
+| `gong_list_library_folders` | Retrieve all Gong library folders. |
+| `gong_list_permission_profile_users` | List all users attached to a specific Gong permission profile |
+| `gong_list_permission_profiles` | List all permission profiles in a Gong workspace. |
+| `gong_list_scorecards` | List scorecards from Gong |
+| `gong_list_tasks` | List tasks for the current Gong user. |
+| `gong_list_trackers` | List keyword trackers from Gong. |
+| `gong_list_users` | List users from Gong |
+| `gong_list_workspaces` | List all workspaces in the Gong account. |
+| `gong_post_digital_interaction` | Post a digital interaction event to Gong (web visits, email opens, content engagement, etc.) |
+| `gong_register_crm_integration` | Register a generic CRM integration with Gong |
+| `gong_remove_call_users_access` | Remove individual user access from specific calls |
+| `gong_remove_prospects_from_flow` | Unassign prospects from an Engage flow by their flow instance IDs. |
+| `gong_unassign_flow_by_crm_id` | Unassign prospects from an Engage flow using their CRM prospect IDs |
+| `gong_update_integration_settings` | Update Gong integration settings. |
+| `gong_update_meeting` | Update an existing Gong meeting (Beta). |
+| `gong_update_permission_profile` | Update an existing Gong permission profile. |
+| `gong_update_task` | Update a Gong task for the current user. |
+| `gong_upload_call` | Create a call record in Gong from an external telephony or recording system (step 1 of the two-step ingestion flow) |
+| `gong_upload_crm_entities` | Upload CRM objects (accounts, contacts, deals, leads) to Gong. |
+| `gong_upload_crm_entity_schema` | Upload or update the object schema fields for a CRM entity type in Gong. |
 
 ## Google Analytics
 
@@ -1257,6 +1333,60 @@ Provider ID: `posthog` · 67 tools
 | `posthog_update_property_definition` | Update a property definition in PostHog. |
 | `posthog_update_survey` | Update a survey in PostHog. |
 
+## QuickBooks
+
+Provider ID: `quickbooks` · 47 tools
+
+| Tool | Description |
+| - | - |
+| `quickbooks_create_account` | Create a QuickBooks Online chart of accounts entry. |
+| `quickbooks_create_bill` | Create a vendor bill with expense or item lines |
+| `quickbooks_create_credit_memo` | Create a QuickBooks credit memo. |
+| `quickbooks_create_customer` | Create a customer record in QuickBooks Online |
+| `quickbooks_create_deposit` | Create a bank deposit transaction |
+| `quickbooks_create_invoice` | Create a customer invoice with line items |
+| `quickbooks_create_item` | Create a product or service item |
+| `quickbooks_create_journal_entry` | Create a QuickBooks journal entry |
+| `quickbooks_create_payment` | Record a customer payment against invoices |
+| `quickbooks_create_purchase_order` | Create a QuickBooks purchase order |
+| `quickbooks_create_vendor` | Create a vendor record in QuickBooks Online. |
+| `quickbooks_get_account` | Retrieve an account by ID. |
+| `quickbooks_get_bill` | Retrieve a bill by ID. |
+| `quickbooks_get_credit_memo` | Retrieve a QuickBooks credit memo by ID. |
+| `quickbooks_get_customer` | Retrieve a customer by ID. |
+| `quickbooks_get_deposit` | Retrieve a deposit by ID |
+| `quickbooks_get_estimate` | Retrieve an estimate by ID. |
+| `quickbooks_get_invoice` | Retrieve an invoice by ID |
+| `quickbooks_get_item` | Retrieve an item by ID. |
+| `quickbooks_get_journal_entry` | Retrieve a QuickBooks journal entry by ID. |
+| `quickbooks_get_payment` | Retrieve a payment by ID. |
+| `quickbooks_get_purchase_order` | Retrieve a QuickBooks purchase order by ID. |
+| `quickbooks_get_vendor` | Retrieve a vendor by ID |
+| `quickbooks_list_accounts` | List accounts with the QuickBooks query endpoint |
+| `quickbooks_list_credit_memos` | List QuickBooks credit memos. |
+| `quickbooks_list_customers` | List customers with the QuickBooks query endpoint. |
+| `quickbooks_list_deposits` | List deposits with the QuickBooks query endpoint. |
+| `quickbooks_list_estimates` | List estimates with the QuickBooks query endpoint |
+| `quickbooks_list_invoices` | List invoices with the QuickBooks query endpoint |
+| `quickbooks_list_items` | List items with the QuickBooks query endpoint. |
+| `quickbooks_list_journal_entries` | List QuickBooks journal entries with optional filtering and pagination. |
+| `quickbooks_list_payments` | List payments using the QuickBooks query endpoint. |
+| `quickbooks_list_purchase_orders` | List QuickBooks purchase orders |
+| `quickbooks_list_vendors` | List vendors with the QuickBooks query endpoint. |
+| `quickbooks_query_entities` | Run a custom QuickBooks SQL-like query over supported entities |
+| `quickbooks_send_invoice` | Email an invoice using QuickBooks delivery settings |
+| `quickbooks_update_account` | Update an account using its current SyncToken |
+| `quickbooks_update_bill` | Update a bill using its current SyncToken |
+| `quickbooks_update_credit_memo` | Update a QuickBooks credit memo |
+| `quickbooks_update_deposit` | Update a deposit using its current SyncToken. |
+| `quickbooks_update_estimate` | Update an existing estimate in QuickBooks with sparse update support. |
+| `quickbooks_update_invoice` | Update an invoice using its current SyncToken |
+| `quickbooks_update_item` | Update a QuickBooks item using its current SyncToken with sparse update support. |
+| `quickbooks_update_journal_entry` | Update a QuickBooks journal entry. |
+| `quickbooks_update_payment` | Update a payment using its current SyncToken. |
+| `quickbooks_update_purchase_order` | Update a QuickBooks purchase order |
+| `quickbooks_update_vendor` | Update a vendor using its current SyncToken |
+
 ## Resend
 
 Provider ID: `resend` · 80 tools
@@ -1349,6 +1479,41 @@ Connect Resend with an API key that has **Full access** permission. A **Sending 
 | `resend_update_webhook` | Update an existing webhook in Resend. |
 | `resend_verify_domain` | Verify domain in Resend. |
 | `resend_verify_domain_claim` | Verify a domain claim in Resend. |
+
+## Salesforce
+
+Provider ID: `salesforce` · 28 tools
+
+| Tool | Description |
+| - | - |
+| `salesforce_composite_batch_request` | Execute multiple independent Salesforce REST subrequests in one batch call |
+| `salesforce_composite_graph_request` | Execute a dependent graph of subrequests in one composite graph call. Supports up to 500 subrequests across multiple graphs with automatic rollback on failure. |
+| `salesforce_composite_request` | Execute multiple Salesforce REST subrequests in one composite call. |
+| `salesforce_create_record` | Create a Salesforce sObject record for a specified object type. |
+| `salesforce_create_sobject_collection` | Create multiple sObject records in one collection request. |
+| `salesforce_delete_record` | Delete a Salesforce sObject record by type and record ID. |
+| `salesforce_delete_sobject_collection` | Delete multiple records in one sObject collection request. |
+| `salesforce_describe_global` | List available sObject types and global metadata for the org. |
+| `salesforce_describe_sobject` | Retrieve schema metadata for a specific sObject type |
+| `salesforce_get_current_user` | Retrieve the current Salesforce user and org identity context. |
+| `salesforce_get_limits` | Retrieve current org API usage and platform limits |
+| `salesforce_get_quick_action_defaults` | Retrieve default field values for a quick action |
+| `salesforce_get_record` | Retrieve a Salesforce record by object type and record ID |
+| `salesforce_get_record_by_external_id` | Retrieve a record by external ID field and value. |
+| `salesforce_get_sobject_basic_info` | Retrieve basic metadata for a specific sObject type including object properties, recent items, and URIs for related resources. |
+| `salesforce_list_available_resources` | Discover supported Salesforce REST resource versions and root URLs. |
+| `salesforce_list_quick_actions` | List quick actions available in the org or on an sObject |
+| `salesforce_list_recent_items` | List recently viewed records visible to the authenticated user |
+| `salesforce_parameterized_search_records` | Run a parameterized search request across Salesforce objects. |
+| `salesforce_query_all_records` | Run a SOQL query that also includes deleted and archived records. |
+| `salesforce_query_records` | Run a SOQL query and return matching records |
+| `salesforce_retrieve_query_more` | Continue a SOQL query using a nextRecordsUrl locator |
+| `salesforce_search_records` | Run a SOSL search across searchable Salesforce objects |
+| `salesforce_update_record` | Partially update a Salesforce record by object type and record ID. |
+| `salesforce_update_record_by_external_id` | Update a record by external ID field and value. |
+| `salesforce_update_sobject_collection` | Update multiple records in one sObject collection request |
+| `salesforce_upsert_record` | Create or update a Salesforce record using an external ID field. |
+| `salesforce_upsert_sobject_collection` | Upsert multiple records using external IDs in one collection request |
 
 ## SendGrid
 
@@ -1470,6 +1635,169 @@ Provider ID: `sharepoint-online` · 53 tools
 | `sharepoint_online_update_site_page` | Update a modern site page draft. |
 | `sharepoint_online_upload_drive_item` | Upload small file content directly to a site drive (≤4 MB). For larger files use create-drive-upload-session. |
 
+## Shopify
+
+Provider ID: `shopify` · 156 tools
+
+| Tool | Description |
+| - | - |
+| `shopify_accept_fulfillment_request` | Accept a fulfillment request for a Shopify fulfillment order. |
+| `shopify_activate_automatic_discount` | Activate an automatic Shopify discount. |
+| `shopify_activate_discount_code` | Activate a code-based Shopify discount |
+| `shopify_activate_inventory_item_at_location` | Activate tracking for a Shopify inventory item at a location. |
+| `shopify_approve_return` | Approve a return request on a Shopify order. |
+| `shopify_calculate_draft_order` | Calculate totals and taxes for a Shopify draft order without creating it. |
+| `shopify_calculate_refund` | Calculate a suggested refund amount for a Shopify order. |
+| `shopify_cancel_fulfillment` | Cancel a Shopify fulfillment |
+| `shopify_cancel_fulfillment_request` | Cancel a pending fulfillment request on a Shopify fulfillment order. |
+| `shopify_cancel_order` | Cancel a Shopify order. |
+| `shopify_cancel_return` | Cancel a return on a Shopify order. |
+| `shopify_close_order` | Close a Shopify order to prevent further changes. |
+| `shopify_close_return` | Close a return on a Shopify order. |
+| `shopify_complete_draft_order` | Complete a Shopify draft order and convert it into an order. |
+| `shopify_create_automatic_discount` | Create an automatic basic Shopify discount. |
+| `shopify_create_automatic_discount_bxgy` | Create an automatic buy X get Y Shopify discount. |
+| `shopify_create_automatic_discount_free_shipping` | Create an automatic free shipping Shopify discount. |
+| `shopify_create_collection` | Create a Shopify collection. |
+| `shopify_create_company` | Create a B2B company in Shopify. |
+| `shopify_create_customer` | Create a Shopify customer record. |
+| `shopify_create_customer_address` | Add an address to a Shopify customer. |
+| `shopify_create_discount_code_basic` | Create a basic code discount in Shopify. |
+| `shopify_create_discount_code_bxgy` | Create a buy X get Y code discount in Shopify. |
+| `shopify_create_discount_code_free_shipping` | Create a free shipping code discount in Shopify. |
+| `shopify_create_draft_order` | Create a Shopify draft order with line items and customer details. |
+| `shopify_create_file` | Create a file resource in Shopify after staging an upload |
+| `shopify_create_fulfillment` | Create a fulfillment for fulfillable order line items. |
+| `shopify_create_gift_card` | Create a Shopify gift card. |
+| `shopify_create_market` | Create a Shopify market for international selling. |
+| `shopify_create_metafield_definition` | Create a Shopify metafield definition for a resource type. |
+| `shopify_create_metaobject` | Create a Shopify metaobject entry. |
+| `shopify_create_metaobject_definition` | Create a Shopify metaobject definition. |
+| `shopify_create_product` | Create a Shopify product. |
+| `shopify_create_product_media` | Attach media to an existing Shopify product |
+| `shopify_create_product_options` | Create one or more options on a Shopify product. |
+| `shopify_create_product_variants` | Create one or more variants for a Shopify product. |
+| `shopify_create_refund` | Create a refund for a Shopify order |
+| `shopify_create_return` | Create a return for a Shopify order. |
+| `shopify_create_staged_upload` | Request staged upload targets before uploading files to Shopify. |
+| `shopify_create_url_redirect` | Create a URL redirect in a Shopify store. |
+| `shopify_create_webhook_subscription` | Create a webhook subscription in Shopify. |
+| `shopify_deactivate_automatic_discount` | Deactivate an automatic Shopify discount. |
+| `shopify_deactivate_discount_code` | Deactivate a code-based Shopify discount. |
+| `shopify_deactivate_inventory_item_at_location` | Deactivate tracking for a Shopify inventory item at a location. |
+| `shopify_decline_return` | Decline a return request on a Shopify order. |
+| `shopify_delete_automatic_discount` | Delete an automatic Shopify discount. |
+| `shopify_delete_collection` | Delete a Shopify collection by GraphQL ID. |
+| `shopify_delete_customer` | Delete a Shopify customer record. |
+| `shopify_delete_customer_address` | Delete an address from a Shopify customer. |
+| `shopify_delete_discount_code` | Delete a code-based Shopify discount. |
+| `shopify_delete_draft_order` | Delete a Shopify draft order. |
+| `shopify_delete_files` | Delete one or more Shopify file resources. |
+| `shopify_delete_market` | Delete a Shopify market. |
+| `shopify_delete_metafield_definition` | Delete a Shopify metafield definition. |
+| `shopify_delete_metafields` | Delete Shopify metafields in one call. |
+| `shopify_delete_metaobject` | Delete a Shopify metaobject entry. |
+| `shopify_delete_metaobject_definition` | Delete a Shopify metaobject definition. |
+| `shopify_delete_product` | Delete a Shopify product by GraphQL ID. |
+| `shopify_delete_product_media` | Delete media from a Shopify product. |
+| `shopify_delete_product_options` | Delete one or more options from a Shopify product. |
+| `shopify_delete_product_variants` | Delete one or more variants from a Shopify product. |
+| `shopify_delete_url_redirect` | Delete a URL redirect from a Shopify store. |
+| `shopify_delete_webhook_subscription` | Delete a Shopify webhook subscription. |
+| `shopify_disable_gift_card` | Disable a Shopify gift card. |
+| `shopify_generate_customer_activation_url` | Generate an account activation URL for a Shopify customer. |
+| `shopify_get_collection` | Retrieve a Shopify collection by GraphQL ID. |
+| `shopify_get_company` | Retrieve a Shopify B2B company by GraphQL ID. |
+| `shopify_get_customer` | Retrieve a Shopify customer by GraphQL ID. |
+| `shopify_get_customer_by_identifier` | Retrieve a Shopify customer by email, phone, or other supported identifier. |
+| `shopify_get_customer_segment` | Retrieve a Shopify customer segment by GraphQL ID. |
+| `shopify_get_discount` | Retrieve a Shopify discount node by GraphQL ID. |
+| `shopify_get_draft_order` | Retrieve a Shopify draft order by GraphQL ID. |
+| `shopify_get_file` | Retrieve a Shopify file resource by GraphQL ID. |
+| `shopify_get_fulfillment` | Retrieve a Shopify fulfillment by GraphQL ID. |
+| `shopify_get_fulfillment_order` | Retrieve a Shopify fulfillment order by GraphQL ID. |
+| `shopify_get_gift_card` | Retrieve a Shopify gift card by GraphQL ID. |
+| `shopify_get_inventory_item` | Retrieve a Shopify inventory item by GraphQL ID. |
+| `shopify_get_location` | Retrieve a Shopify location by GraphQL ID. |
+| `shopify_get_market` | Retrieve a Shopify market by GraphQL ID. |
+| `shopify_get_metaobject` | Retrieve a Shopify metaobject by GraphQL ID. |
+| `shopify_get_metaobject_by_handle` | Retrieve a Shopify metaobject by type and handle. |
+| `shopify_get_order` | Retrieve a Shopify order by GraphQL ID. |
+| `shopify_get_order_by_identifier` | Retrieve a Shopify order by the documented order identifier input. |
+| `shopify_get_product` | Retrieve a Shopify product by GraphQL ID. |
+| `shopify_get_product_by_identifier` | Retrieve a Shopify product by handle or another supported identifier. |
+| `shopify_get_return` | Retrieve a Shopify return by GraphQL ID. |
+| `shopify_get_shop` | Retrieve Shopify shop metadata for the connected store. |
+| `shopify_hold_fulfillment_order` | Place a hold on a Shopify fulfillment order to pause fulfillment. |
+| `shopify_list_abandoned_checkouts` | List abandoned checkouts in a Shopify store. |
+| `shopify_list_collections` | List Shopify collections with cursor pagination. |
+| `shopify_list_companies` | List Shopify B2B companies with cursor pagination. |
+| `shopify_list_customer_segments` | List Shopify customer segments with cursor pagination. |
+| `shopify_list_customers` | List Shopify customers with cursor pagination and optional search query. |
+| `shopify_list_discounts` | List Shopify discount nodes with pagination. |
+| `shopify_list_draft_orders` | List Shopify draft orders with cursor pagination. |
+| `shopify_list_events` | List Shopify store events for the activity feed. |
+| `shopify_list_files` | List Shopify file resources with cursor pagination. |
+| `shopify_list_fulfillment_orders` | List fulfillment orders visible to the app. |
+| `shopify_list_gift_cards` | List Shopify gift cards with cursor pagination. |
+| `shopify_list_inventory_levels` | List inventory levels for a location or inventory item. |
+| `shopify_list_locations` | List Shopify locations for the connected store. |
+| `shopify_list_markets` | List Shopify markets for the connected store. |
+| `shopify_list_metafield_definitions` | List Shopify metafield definitions for a resource type. |
+| `shopify_list_metaobject_definitions` | List Shopify metaobject definitions with pagination. |
+| `shopify_list_metaobjects` | List Shopify metaobjects by type with pagination. |
+| `shopify_list_order_transactions` | List payment transactions for a Shopify order. |
+| `shopify_list_orders` | List Shopify orders with cursor pagination and query filters. |
+| `shopify_list_products` | List Shopify products with cursor pagination and optional search query. |
+| `shopify_list_publications` | List available Shopify sales channel publications. |
+| `shopify_list_refunds` | List refunds for a Shopify order. |
+| `shopify_list_url_redirects` | List URL redirects in a Shopify store. |
+| `shopify_list_webhook_subscriptions` | List webhook subscriptions registered for the Shopify app. |
+| `shopify_mark_order_as_paid` | Mark a Shopify order as fully paid. |
+| `shopify_move_fulfillment_order` | Move a Shopify fulfillment order to a different location. |
+| `shopify_move_inventory_quantities` | Move inventory quantities between Shopify locations. |
+| `shopify_open_order` | Reopen a closed Shopify order |
+| `shopify_publish_resource` | Publish a Shopify resource to one or more sales channels. |
+| `shopify_reject_fulfillment_request` | Reject a fulfillment request on a Shopify fulfillment order. |
+| `shopify_release_fulfillment_hold` | Release a hold on a Shopify fulfillment order. |
+| `shopify_send_customer_account_invite` | Send an account invite email to a Shopify customer. |
+| `shopify_send_draft_order_invoice` | Send the invoice email for a Shopify draft order. |
+| `shopify_set_customer_email_marketing_consent` | Update email marketing consent for a Shopify customer. |
+| `shopify_set_customer_sms_marketing_consent` | Update SMS marketing consent for a Shopify customer. |
+| `shopify_set_inventory_quantities` | Set absolute inventory quantities for tracked items. |
+| `shopify_set_metafields` | Create or update Shopify metafields in one call. |
+| `shopify_submit_fulfillment_request` | Submit a fulfillment request to a third-party fulfillment service. |
+| `shopify_tags_add` | Add tags to a Shopify resource. |
+| `shopify_tags_remove` | Remove tags from a Shopify resource. |
+| `shopify_unpublish_resource` | Unpublish a Shopify resource from one or more sales channels. |
+| `shopify_update_automatic_discount` | Update an automatic basic Shopify discount. |
+| `shopify_update_automatic_discount_bxgy` | Update an automatic buy X get Y Shopify discount. |
+| `shopify_update_automatic_discount_free_shipping` | Update an automatic free shipping Shopify discount. |
+| `shopify_update_collection` | Update a Shopify collection. |
+| `shopify_update_company` | Update a Shopify B2B company. |
+| `shopify_update_customer` | Update a Shopify customer. |
+| `shopify_update_customer_address` | Update an address on a Shopify customer |
+| `shopify_update_discount_code_basic` | Update a basic code discount in Shopify. |
+| `shopify_update_discount_code_bxgy` | Update a buy X get Y code discount in Shopify. |
+| `shopify_update_discount_code_free_shipping` | Update a free shipping code discount in Shopify. |
+| `shopify_update_draft_order` | Update a Shopify draft order. |
+| `shopify_update_file` | Update metadata for a Shopify file resource. |
+| `shopify_update_fulfillment_tracking` | Update tracking details on a Shopify fulfillment. |
+| `shopify_update_gift_card` | Update a Shopify gift card. |
+| `shopify_update_inventory_item` | Update mutable fields on a Shopify inventory item. |
+| `shopify_update_market` | Update a Shopify market. |
+| `shopify_update_metafield_definition` | Update a Shopify metafield definition. |
+| `shopify_update_metaobject` | Update a Shopify metaobject entry. |
+| `shopify_update_metaobject_definition` | Update a Shopify metaobject definition. |
+| `shopify_update_order` | Update editable Shopify order fields. |
+| `shopify_update_product` | Update a Shopify product. |
+| `shopify_update_product_media` | Update media details for a Shopify product |
+| `shopify_update_product_options` | Update options on a Shopify product. |
+| `shopify_update_product_variants` | Update one or more variants for a Shopify product. |
+| `shopify_update_url_redirect` | Update a URL redirect in a Shopify store. |
+| `shopify_update_webhook_subscription` | Update a Shopify webhook subscription. |
+| `shopify_upsert_metaobject` | Create or update a Shopify metaobject by type and handle. |
+
 ## Slack
 
 Provider ID: `slack` · 52 tools
@@ -1584,6 +1912,38 @@ Provider ID: `supabase` · 27 tools
 | `supabase_update_storage_object` | Update a storage object in Supabase. |
 | `supabase_update_table_rows` | Update rows in a Supabase table. |
 | `supabase_upsert_table_row` | Insert or update a row in a Supabase table, merging on conflict. |
+
+## Workday
+
+Provider ID: `workday` · 15 tools
+
+:::note
+
+Workday OAuth requires an administrator to register an API client for each customer tenant and configure its credentials and redirect URI with the integration operator. Users in that tenant then authorize access by signing in to Workday, without registering their own API clients. API client registration and per-customer credential configuration happen outside this toolset.
+
+The Mastra provider key is `workday`, backed by Nango’s `workday-oauth` integration. Supply `authorizationDomain`, `tokenDomain`, and `tenant` in the connection config. Use the hostnames from your tenant’s authorization and token endpoints, without `https://` or paths. The API client scopes and the signed-in user’s Workday permissions must allow the requested operations. WQL queries require the WQL service to be enabled in the tenant.
+
+Existing `workday-cc` connections also work with `providers: ['workday']` and the same `workday_*` tool keys. If both connection types exist, select a specific `connectionId`. Every tool reads `tenant` from the connection config first and falls back to metadata.
+
+:::
+
+| Tool | Description |
+| - | - |
+| `workday_execute_wql_query` | Execute a Workday Query Language (WQL) query and return structured tabular results |
+| `workday_get_custom_object_definition` | Get a single custom object definition by id. |
+| `workday_get_job_requisition` | Get a single job requisition by id. |
+| `workday_get_organization` | Get a single organization by id |
+| `workday_get_supervisory_organization` | Get a single supervisory organization by id. |
+| `workday_get_time_off_detail` | Get a single time-off entry's details. |
+| `workday_get_worker` | Get a single worker's record by id. |
+| `workday_get_worker_compensation` | Get a worker's compensation details (base pay, compensation plans, etc.). |
+| `workday_list_job_requisitions` | List open/filled job requisitions. |
+| `workday_list_organizations` | List organizations (cost centers, companies, regions, etc.). |
+| `workday_list_supervisory_organizations` | List supervisory organizations (Workday management-hierarchy org units) |
+| `workday_list_worker_absence_balances` | List a worker's current absence/PTO plan balances |
+| `workday_list_worker_time_off` | List a worker's time-off/absence entries. |
+| `workday_list_workers` | List worker (employee/contingent worker) records. |
+| `workday_submit_time_off_request` | Submit a new time-off request for a worker |
 
 ## WorkOS
 
