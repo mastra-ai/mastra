@@ -177,3 +177,53 @@ The installer copies `.env.example` to `.env` without adding platform credential
 1. Open the deployed Factory URL and sign in. Import an issue from your connected repository and run an investigation to confirm the agent can use its sandbox.
 
 The build writes the server and Factory UI to `.mastra/output`. You can also package this output for a container deployment. See the [Mastra server deployment guide](https://mastra.ai/docs/deployment/mastra-server) for running the build directly with Node.js.
+
+## Run intake workers
+
+If you run all workers on one host, you don't need an allowlist. If you separate the API and workers, give both hosts the same integrations, encryption keys, Factory database and workflow storage. Use a workflow store that supports guarded run deletion, such as LibSQL or PostgreSQL. Intake doesn't require Redis.
+
+`MASTRA_WORKERS=false` disables registered Mastra workers on an API host. It doesn't make the host API-only: the Factory decision dispatcher starts separately and can still claim decisions. On worker hosts, add these names to your existing allowlist:
+
+- `factory-intake` processes accepted observations. `orchestration` recovers interrupted runs.
+- `factory-discovery-<id>` handles imports and periodic checks. Replace `<id>` with each enabled provider ID: `github`, `gitlab`, `linear`, `jira`, `incidentio` or `vanta`.
+- `scheduler` runs managed schedules. Discovery uses a timer when scheduling is disabled, the schedule store is unavailable or cron can't represent the interval.
+
+Keep your dispatch, Platform event polling, migration and alert workers. For Platform GitHub, include `connect-events` to receive webhooks for organizations using the GitHub app on Mastra Connect. Keep `platform-github-events` for legacy polling or issue reconciliation. If your deployment uses both paths, include both workers. Run discovery even if you disable periodic GitHub checks: a repository link can still queue an import.
+
+### Upgrade or roll back intake
+
+Update `MASTRA_WORKERS` before you restart. If another entry matches, Factory can start without warning about a removed worker. Include `factory-intake` once, even when you run several providers.
+
+| Removed worker | Replacement workers |
+| --- | --- |
+| `github-pull-request-reconcile` | `factory-discovery-github`, `factory-intake` |
+| `gitlab-issue-reconcile` | `factory-discovery-gitlab`, `factory-intake` |
+| `linear-issue-reconcile` | `factory-discovery-linear`, `factory-intake` |
+| `jira-issue-reconcile` | `factory-discovery-jira`, `factory-intake` |
+| `incidentio-issue-reconcile` | `factory-discovery-incidentio`, `factory-intake` |
+| `vanta-issue-reconcile` | `factory-discovery-vanta`, `factory-intake` |
+
+1. Pause incoming deliveries and configuration changes. Let any old imports finish, then stop the old workers. Don't run both versions against the same database.
+1. Back up storage and [run migrations](/configure/migrations). Replace provider intake reconciliation workers with the discovery workers above. Start workers before resuming incoming deliveries.
+1. Check that a matching issue reaches the expected board. A successful webhook response confirms acceptance, not card creation.
+
+### Drain intake before rolling back
+
+Older workers can't process pending observations. Use the current version throughout the drain.
+
+1. Pause webhook delivery upstream, block link and selection changes and stop provider polling on every replica. Keep discovery running until the query below shows zero imports and scan requests. Check that the last scans finished successfully.
+1. Stop the scheduler and every `factory-discovery-<id>` worker across all replicas. Pausing managed schedules alone leaves timer-based discovery running. For a maintenance window, stop the other hosts and restart one current-version host with `MASTRA_WORKERS=factory-intake,orchestration` and no incoming traffic. The dispatcher continues processing decisions.
+1. Wait for in-flight discovery and intake runs to finish. Run this read-only query against the Factory database, using the configured schema. It counts work across all projects, including delayed retries and leased decisions.
+
+```sql
+SELECT 'imports' AS kind, COUNT(*) AS remaining FROM factory_intake_discovery
+UNION ALL SELECT 'scan requests', COUNT(*) FROM factory_discovery_clocks WHERE requested = TRUE
+UNION ALL SELECT 'deliveries', COUNT(*) FROM factory_intake_deliveries WHERE status IN ('ready', 'queued')
+UNION ALL SELECT 'decisions', COUNT(*) FROM factory_deferred_decisions WHERE status IN ('pending', 'retry', 'leased')
+UNION ALL SELECT 'quarantined deliveries', COUNT(*) FROM factory_intake_deliveries WHERE status = 'failed'
+UNION ALL SELECT 'failed decisions', COUNT(*) FROM factory_deferred_decisions WHERE status = 'failed';
+```
+
+Wait for the first four counts to reach zero. Investigate failures separately: quarantined deliveries won't retry automatically. Recover any outstanding work before downgrading. If imports or scan requests remain, restart the corresponding discovery workers to process them, then stop those workers again.
+
+Stop the remaining Factory processes and repeat the query to catch late writes. Only restore the previous version and worker settings after confirming the drain. If work can't drain, preserve the database and encryption keys and repair the current deployment first.

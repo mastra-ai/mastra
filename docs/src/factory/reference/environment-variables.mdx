@@ -9,6 +9,8 @@ This reference describes the generated Factory Server. Set local values in its i
 
 ## Server and storage
 
+`MASTRA_WORKERS` controls registered Mastra workers on this host. Leave it unset for all registered workers, use `false` to disable them or supply a comma-separated allowlist. The Factory decision dispatcher starts separately and can still claim work with `MASTRA_WORKERS=false`. See [Run intake workers](/deployment#run-intake-workers) before changing an existing list.
+
 | Variable | Default or condition | Purpose |
 | - | - | - |
 | `PORT` | The development server normally starts at 4111. | Listening port. Keep the local public URL aligned with it. |
@@ -143,7 +145,7 @@ Metric records count toward your observability usage. See [Health metrics](/conf
 | `MASTRACODE_GITHUB_RECONCILE_INTERVAL_MS` | 3600000 | Self-managed GitHub reconciliation interval in milliseconds, unless overridden by the issue- or PR-specific interval. |
 | `MASTRACODE_GITHUB_ISSUE_RECONCILE_INTERVAL_MS` | Value of the interval above | Self-managed GitHub issue reconciliation interval in milliseconds. |
 | `MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS` | Value of the interval above | Self-managed GitHub pull-request reconciliation interval in milliseconds. |
-| `MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS` | 300000 | How often the GitHub reconciler looks for pull-request cards it hasn't created yet. |
+| `MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS` | Smaller of 300000 and the pull request reconciliation interval | How often the GitHub reconciler looks for pull-request cards it hasn't created yet. |
 | `MASTRACODE_GITLAB_RECONCILE_INTERVAL_MS` | 300000 | GitLab issue reconciliation interval in milliseconds. `MASTRACODE_GITLAB_ISSUE_RECONCILE_INTERVAL_MS` is the older name and is used when this one is unset. |
 | `MASTRA_PLATFORM_GITLAB_POLLING_ENABLED` | Enabled | Platform GitLab event polling. |
 | `MASTRA_PLATFORM_GITLAB_POLLING_INTERVAL_MS` | 20000 | Positive polling interval in milliseconds. |
