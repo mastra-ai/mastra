@@ -22,6 +22,7 @@
     "@mastra/observability": "e2e-test",
     "@mastra/server": "e2e-test",
     "@inner/alias-source": "workspace:*",
+    "@inner/dynamic-lazy": "workspace:*",
     "@inner/inner-tools": "workspace:*",
     "@inner/hello-world": "workspace:*",
     "@inner/optional-peer-host": "workspace:*",
