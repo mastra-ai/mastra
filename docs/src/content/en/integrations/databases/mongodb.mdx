@@ -54,16 +54,16 @@ Some features write several documents together, which needs MongoDB transactions
 | [Pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) shared by every server | Yes | No, each server keeps its own in memory |
 | Storage version 2 of [workflow runs](/reference/workflows/workflow) and [durable agents](/reference/agents/durable-agent) | Yes | No |
 
-The store asks the server which of the two it is, in `init()` or on the first `getStore()` call. If you pass a domain such as `MemoryStorageMongoDB` to a [`MastraCompositeStore`](/reference/storage/composite) that sets `disableInit`, call the domain's `detectTransactions()` once before you start agents or workflows. Without that call, the domain works as on a standalone server.
+The store asks the server whether it has transactions, in `init()` or on the first `getStore()` call. If you pass a domain such as `MemoryStorageMongoDB` to a [`MastraCompositeStore`](/reference/storage/composite) that sets `disableInit`, call the domain's `detectTransactions()` once before you start agents or workflows. Without that call, the domain works as on a standalone server.
 
 These limits apply:
 
 - MongoDB stores at most 16 MiB in one document. With storage version 1, that's the limit of a whole workflow run. With version 2, it's the limit of one step result, and of the workflow's state.
-- With storage version 1, the items of a `foreach` that finish at the same moment can overwrite each other's result in an evented workflow. Use version 2 for these workflows.
+- With storage version 1, the items of a `foreach` that finish at the same moment can overwrite each other's result in an evented workflow, and the run may then never finish. Use version 2 for these workflows.
 - When a server dies in the middle of a write, MongoDB keeps that write's locks until the transaction expires. Other servers wait for it before they continue the same run or thread. The server parameter `transactionLifetimeLimitSeconds` sets this time, 60 seconds by default.
 - Pending signals need the unique index on `id` of the `mastra_messages` collection. If you set `skipDefaultIndexes`, create it yourself.
 - Don't shard the `mastra_messages`, `mastra_workflow_runs` or `mastra_workflow_run_entries` collections.
-- When you upgrade from a version without these features, replace every server before you send signals or start durable agents. An older server doesn't see pending signals or runs stored with version 2.
+- Servers on an older version of `@mastra/mongodb` don't see pending signals or runs stored with version 2, so upgrade every server before you send signals or start durable agents.
 
 `saveThread()` keeps the resource and creation date of a thread that exists, and throws when you save it for another resource. Move a thread and its messages with `updateThreadResourceId()`.
 
