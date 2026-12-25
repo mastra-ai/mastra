@@ -1,6 +1,6 @@
 /**
  * Integration tests against the real Inworld API.
- * Run with: INWORLD_API_KEY=<key> npx vitest run src/integration.test.ts
+ * Run with: INWORLD_API_KEY=<key> npx vitest run src/integration.e2e.test.ts
  *
  * These tests are skipped if INWORLD_API_KEY is not set.
  *
