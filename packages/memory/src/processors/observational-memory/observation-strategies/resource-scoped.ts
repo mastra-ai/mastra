@@ -24,6 +24,8 @@ import {
   getBufferedChunks,
   getDurableObservedMessageIds,
   getLastObservedMessageCursor,
+  isBoundaryMessageKnown,
+  isMessageAtOrBeforeCursor,
   sortThreadsByOldestMessage,
 } from '../message-utils';
 import type { ObservationGroup } from '../observation-groups';
@@ -113,11 +115,17 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const { threads: resourceThreads } = await this.storage.listThreads({ filter: { resourceId: this.resourceId } });
       allThreads = resourceThreads.filter(thread => !parseThreadBranchMetadata(thread));
     }
-    const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();
+    const threadMetadataMap = new Map<
+      string,
+      { lastObservedAt?: string; lastObservedMessageCursor?: { createdAt: string; id: string } }
+    >();
 
     for (const thread of allThreads) {
       const omMetadata = getThreadOMMetadata(thread.metadata);
-      threadMetadataMap.set(thread.id, { lastObservedAt: omMetadata?.lastObservedAt });
+      threadMetadataMap.set(thread.id, {
+        lastObservedAt: omMetadata?.lastObservedAt,
+        lastObservedMessageCursor: omMetadata?.lastObservedMessageCursor,
+      });
       if (omMetadata) {
         this.priorMetadataByThread.set(thread.id, omMetadata);
       }
@@ -140,10 +148,9 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       if (messages.length > 0) this.messagesByThread.set(currentThreadId, messages);
     } else {
       // Equal-timestamp messages are only separated from the cursor by their IDs; with no IDs
-      // recorded, read strictly after the cursor so a message at it is not offered again.
-      const coversEqualTimestamps =
-        (Array.isArray(record.observedMessageIds) ? record.observedMessageIds.length : 0) > 0 ||
-        getDurableObservedMessageIds(record).length > 0;
+      // recorded and no thread cursor on the boundary, read strictly after it so a message at it
+      // is not offered again.
+      const hasObservedIds = isBoundaryMessageKnown(record);
       // A thread with no cursor yet is read newest-first up to the window, not in full. When the
       // whole resource has never been observed, the window also bounds all threads together.
       const historyWindow = {
@@ -154,7 +161,12 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const threadMessages: MastraDBMessage[] = [];
       const threadOf = new Map<MastraDBMessage, string>();
       for (const thread of allThreads) {
-        const threadLastObservedAt = threadMetadataMap.get(thread.id)?.lastObservedAt;
+        const threadMeta = threadMetadataMap.get(thread.id);
+        const threadLastObservedAt = threadMeta?.lastObservedAt;
+        const boundaryCursor = hasObservedIds ? undefined : threadMeta?.lastObservedMessageCursor;
+        const coversEqualTimestamps =
+          hasObservedIds ||
+          (!!threadLastObservedAt && boundaryCursor?.createdAt === new Date(threadLastObservedAt).toISOString());
         const startDate = threadLastObservedAt
           ? new Date(
               coversEqualTimestamps
@@ -175,6 +187,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
             ).messages;
         for (const msg of messages) {
           if (msg.role === 'system') continue;
+          if (startDate && boundaryCursor && isMessageAtOrBeforeCursor(msg, boundaryCursor)) continue;
           threadMessages.push(msg);
           threadOf.set(msg, thread.id);
         }

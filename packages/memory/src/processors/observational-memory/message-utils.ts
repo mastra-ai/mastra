@@ -109,6 +109,21 @@ export function hasUnobservedParts(message: MastraDBMessage): boolean {
 }
 
 /**
+ * Whether the observation boundary is identified by something other than its timestamp, so a message in the
+ * boundary's own millisecond can be decided by id: the record lists observed ids (an id it does not list is
+ * unobserved), or the thread cursor sits exactly on the boundary.
+ */
+export function isBoundaryMessageKnown(
+  record: ObservationalMemoryRecord,
+  cursor?: { createdAt: string; id: string },
+): boolean {
+  if (!record.lastObservedAt) return false;
+  if (Array.isArray(record.observedMessageIds) && record.observedMessageIds.length > 0) return true;
+  if (getDurableObservedMessageIds(record).length > 0) return true;
+  return cursor?.createdAt === new Date(record.lastObservedAt).toISOString();
+}
+
+/**
  * Compute a cursor pointing at the latest message by createdAt.
  * Used to derive a stable observation boundary for replay pruning.
  */
@@ -334,7 +349,10 @@ export function filterObservedMessages(opts: {
   const allMessages = getObservableMessages(messageList);
   const useMarkerBoundaryPruning = opts.useMarkerBoundaryPruning ?? true;
   const preserveMessageIds = opts.preserveMessageIds ?? new Set<string>();
-  const observedIds = new Set<string>(Array.isArray(record?.observedMessageIds) ? record.observedMessageIds : []);
+  const observedIds = new Set<string>([
+    ...(Array.isArray(record?.observedMessageIds) ? record.observedMessageIds : []),
+    ...(record ? getDurableObservedMessageIds(record) : []),
+  ]);
 
   let markerMessageIndex = -1;
   let markerMessage: MastraDBMessage | null = null;
@@ -401,8 +419,11 @@ export function filterObservedMessages(opts: {
       }
 
       if (lastObservedAt && msg.createdAt) {
-        const msgDate = new Date(msg.createdAt);
-        if (msgDate <= lastObservedAt) {
+        const msgTime = new Date(msg.createdAt).getTime();
+        const boundaryTime = new Date(lastObservedAt).getTime();
+        // The ids and cursor above already dropped the observed messages in the boundary's own millisecond.
+        // The timestamp decides only when neither identifies the boundary.
+        if (msgTime < boundaryTime || (msgTime === boundaryTime && !isBoundaryMessageKnown(record, derivedCursor))) {
           if (hasPendingPair) continue;
           messagesToRemove.push(msg.id);
         }
