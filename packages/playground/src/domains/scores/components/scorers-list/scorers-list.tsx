@@ -1,15 +1,15 @@
-import type { GetScorerResponse, RouteResponse } from '@mastra/client-js';
-import { Badge } from '@mastra/playground-ui/components/Badge';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import type { RouteResponse } from '@mastra/client-js';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
-import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { sortBy } from '@mastra/playground-ui/sort/sort-by';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useMemo } from 'react';
+import { ScorerRow } from './scorer-row';
+import type { ScorersListItem } from './scorer-row';
 
-export type ScorersListItem = GetScorerResponse & { id: string };
+export type { ScorersListItem };
 
 export type ScorersSortKey = 'name' | 'source' | 'agents' | 'workflows';
 export type ScorersSort = ListSort<ScorersSortKey>;
@@ -37,6 +37,8 @@ export interface ScorersListProps {
 }
 
 const COLUMNS = 'minmax(0,1fr) minmax(0,1.5fr) auto auto auto';
+const CENTERED = { align: 'center' } as const;
+const LOADING_COLUMNS = [{}, {}, {}, CENTERED, CENTERED];
 
 export function ScorersList({
   scorers,
@@ -49,8 +51,6 @@ export function ScorersList({
   selectedScorerId,
   keyboardGlobal = true,
 }: ScorersListProps) {
-  const { paths, Link } = useLinkComponent();
-
   const scorerData = useMemo<ScorersListItem[]>(
     () =>
       Object.entries(scorers).map(([key, scorer]) => ({
@@ -74,10 +74,6 @@ export function ScorersList({
   }, [scorerData, search, sourceFilter, sort]);
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: keyboardGlobal });
-
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
 
   const sortFor = (key: ScorersSortKey) => (sort?.key === key ? sort.direction : undefined);
 
@@ -131,60 +127,19 @@ export function ScorersList({
         )}
       </DataList.Top>
 
-      {filteredData.map((scorer, index) => {
-        const name = scorer.scorer.config?.name || scorer.id;
-        const description = scorer.scorer.config?.description || '';
-        const agentCount = scorer.agentIds?.length ?? 0;
-        const workflowCount = scorer.workflowIds?.length ?? 0;
-        const isTrajectory = scorer.scorer.config?.type === 'trajectory';
-
-        const cells = (
-          <>
-            <DataList.NameCell>
-              <span className="flex max-w-full min-w-0 items-center gap-1.5">
-                <span className="min-w-0 truncate">{name}</span>
-                {isTrajectory && (
-                  <Badge size="xs" variant="purple" className="shrink-0">
-                    trajectory
-                  </Badge>
-                )}
-              </span>
-            </DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.Cell>
-              <Badge size="xs" variant={scorer.source === 'code' ? 'blue' : 'neutral'}>
-                {scorer.source}
-              </Badge>
-            </DataList.Cell>
-            <DataList.TextCell align="center">{agentCount || ''}</DataList.TextCell>
-            <DataList.TextCell align="center">{workflowCount || ''}</DataList.TextCell>
-          </>
-        );
-
-        if (onSelectScorer) {
-          return (
-            <DataList.RowButton
-              key={scorer.id}
-              featured={selectedScorerId === scorer.id}
-              onClick={() => onSelectScorer(scorer)}
-              {...getRowProps(index)}
-            >
-              {cells}
-            </DataList.RowButton>
-          );
-        }
-
-        return (
-          <DataList.RowLink
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading scorers" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((scorer, index) => (
+          <ScorerRow
             key={scorer.id}
-            to={paths.scorerLink(scorer.id)}
-            LinkComponent={Link}
-            {...getRowProps(index)}
-          >
-            {cells}
-          </DataList.RowLink>
-        );
-      })}
+            scorer={scorer}
+            featured={selectedScorerId === scorer.id}
+            onSelect={onSelectScorer}
+            rowProps={getRowProps(index)}
+          />
+        ))
+      )}
     </DataList>
   );
 }

@@ -20,6 +20,7 @@ import { DataListRowButton } from './data-list-row-button';
 import { DataListRowLink } from './data-list-row-link';
 import { DataListRowStatic } from './data-list-row-static';
 import { DataListRowWrapper } from './data-list-row-wrapper';
+import { DataListLoadingHeader, DataListLoadingRows } from './data-list-skeleton';
 import { DataListSortableTopCell } from './data-list-sortable-top-cell';
 import { DataListSpacer } from './data-list-spacer';
 import { DataListSubheader } from './data-list-subheader';
@@ -68,4 +69,6 @@ export const DataList = Object.assign(DataListRoot, {
   SubHeading: DataListSubHeading,
   Spacer: DataListSpacer,
   NextPageLoading: DataListNextPageLoading,
+  LoadingHeader: DataListLoadingHeader,
+  LoadingRows: DataListLoadingRows,
 });

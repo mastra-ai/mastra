@@ -49,7 +49,7 @@ export default function Workflows() {
   if (isPending) {
     return (
       <WorkflowsPageLayout actionRow={actionRow}>
-        <WorkflowsList.Skeleton />
+        <WorkflowsList.Skeleton sort={sort} onSortChange={(direction, key) => setSort({ key, direction })} />
       </WorkflowsPageLayout>
     );
   }

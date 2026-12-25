@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { TracesListColumn } from './traces-list-column';
 import { TracesListHeader } from './traces-list-header';
 import { TracesListRoot } from './traces-list-root';
-import { DataListSkeletonRows } from '@/ds/components/DataList';
+import { DataList } from '@/ds/components/DataList';
 
 export type TracesListSkeletonProps = {
   /** The columns the list will show, so the headers stay put once the rows arrive. */
@@ -14,13 +14,13 @@ export type TracesListSkeletonProps = {
   header?: ReactNode;
 };
 
-/** The list while the host loads its first page: the same columns and headers, skeleton rows under them. */
+/** The list while the host loads its first page: the same columns and headers, loading rows under them. */
 export function TracesListSkeleton({ columns, listId, label, header = <TracesListHeader /> }: TracesListSkeletonProps) {
   return (
-    <div role="status" aria-label={label} className="h-full min-h-0">
+    <div className="h-full min-h-0">
       <TracesListRoot rows={[]} columns={columns} listId={listId}>
         {header}
-        <DataListSkeletonRows columnCount={columns.length} />
+        <DataList.LoadingRows label={label} columns={columns} />
       </TracesListRoot>
     </div>
   );

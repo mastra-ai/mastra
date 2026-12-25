@@ -1,7 +1,19 @@
 import { LOGS_LIST_VIEW_COLUMNS } from './logs-list-view-columns';
-import { LogsDataListSkeleton } from '@/ds/components/LogsDataList';
+import { LogsListViewHeader } from './logs-list-view-header';
+import type { LogsListViewHeaderProps } from './logs-list-view-header';
+import { DataList } from '@/ds/components/DataList';
+import { LogsDataList } from '@/ds/components/LogsDataList';
 
-/** The logs list while the host loads the first page, in the list's columns. */
-export function LogsListViewSkeleton() {
-  return <LogsDataListSkeleton columns={LOGS_LIST_VIEW_COLUMNS} fit="container" />;
+export type LogsListViewSkeletonProps = LogsListViewHeaderProps;
+
+/** The logs list while the host loads the first page: the list's own headers over loading rows. */
+export function LogsListViewSkeleton({ timestampSort, onSortChange }: LogsListViewSkeletonProps) {
+  return (
+    <LogsDataList columns={LOGS_LIST_VIEW_COLUMNS} className="min-w-0" fit="container">
+      <DataList.LoadingHeader>
+        <LogsListViewHeader timestampSort={timestampSort} onSortChange={onSortChange} />
+      </DataList.LoadingHeader>
+      <DataList.LoadingRows label="Loading logs" />
+    </LogsDataList>
+  );
 }

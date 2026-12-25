@@ -1,7 +1,7 @@
 import type { McpServerInfo, McpServerTask } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import { FilterBar } from '@mastra/playground-ui/components/FilterBar';
 import type { FilterBarField, FilterBarItem, FilterBarOperator } from '@mastra/playground-ui/components/FilterBar';
 import { Input } from '@mastra/playground-ui/components/Input';
@@ -153,8 +153,7 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
         </ActionRow>
       )}
 
-      {isLoading && <DataListSkeleton columns={COLUMNS} />}
-      {data && !unavailable && (
+      {(isLoading || (data && !unavailable)) && (
         <DataList columns={COLUMNS} scrollRef={containerRef}>
           <DataList.Top>
             <DataList.TopCell>Surface</DataList.TopCell>
@@ -167,19 +166,23 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
             <DataList.TopCell>Client</DataList.TopCell>
           </DataList.Top>
 
-          {tasks.length === 0 && (
+          {data && tasks.length === 0 && (
             <DataList.NoMatch message={filtered ? 'No tasks match these filters' : 'No tasks yet'} />
           )}
 
-          {tasks.map((task, index) => (
-            <McpTaskRow
-              key={task.taskKey}
-              serverId={server.id}
-              task={task}
-              rowProps={getRowProps(index)}
-              onFilterClient={() => setFilters({ ...filters, client: task.principalKey })}
-            />
-          ))}
+          {isLoading ? (
+            <DataList.LoadingRows label="Loading tasks" />
+          ) : (
+            tasks.map((task, index) => (
+              <McpTaskRow
+                key={task.taskKey}
+                serverId={server.id}
+                task={task}
+                rowProps={getRowProps(index)}
+                onFilterClient={() => setFilters({ ...filters, client: task.principalKey })}
+              />
+            ))
+          )}
         </DataList>
       )}
 

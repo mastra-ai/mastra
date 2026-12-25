@@ -1,22 +1,21 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
 import { PROMPTS_LIST_COLUMNS } from './prompts-list-columns';
+import { PromptsListHeader } from './prompts-list-header';
+import type { PromptsListHeaderProps } from './prompts-list-header';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
-import type { DataListSort } from '@/ds/components/DataList';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
 import { filterBySearch } from '@/lib/search/search-score';
 import { truncateString } from '@/utils/truncate-string';
 
-export interface PromptsListProps {
+export interface PromptsListProps extends PromptsListHeaderProps {
   promptBlocks: StoredPromptBlockResponse[];
   search?: string;
   page?: number;
   pageCount?: number;
   onPageChange?: (page: number) => void;
-  updatedSort?: DataListSort;
-  onSortChange?: (sort: DataListSort, key: string) => void;
 }
 
 export function PromptsList({
@@ -53,19 +52,7 @@ export function PromptsList({
         )
       }
     >
-      <DataList.Top>
-        <DataList.TopCell>Name</DataList.TopCell>
-        <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCell align="center">Has Draft</DataList.TopCell>
-        <DataList.TopCell align="center">Is Published</DataList.TopCell>
-        {onSortChange ? (
-          <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
-            Updated
-          </DataList.SortableTopCell>
-        ) : (
-          <DataList.TopCell>Updated</DataList.TopCell>
-        )}
-      </DataList.Top>
+      <PromptsListHeader updatedSort={updatedSort} onSortChange={onSortChange} />
 
       {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
 

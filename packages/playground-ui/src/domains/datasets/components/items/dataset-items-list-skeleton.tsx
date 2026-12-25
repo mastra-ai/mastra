@@ -1,11 +1,18 @@
 import { datasetItemsGridColumns } from './dataset-items-columns';
-import { DataListSkeleton } from '@/ds/components/DataList';
+import { DatasetItemsHeaderCells } from './dataset-items-header-cells';
+import type { DatasetItemsHeaderCellsProps } from './dataset-items-header-cells';
+import { DataList } from '@/ds/components/DataList';
 
-/** The list's place while the host loads the items: the same columns, skeleton rows. */
-export function DatasetItemsListSkeleton() {
+/** The list's place while the host loads the items: the real header over loading rows. */
+export function DatasetItemsListSkeleton({ sort, onSortChange }: DatasetItemsHeaderCellsProps) {
   return (
-    <div role="status" aria-label="Loading items" className="h-full min-h-0">
-      <DataListSkeleton columns={datasetItemsGridColumns(false)} fit="container" />
-    </div>
+    <DataList columns={datasetItemsGridColumns(false)} fit="container">
+      <DataList.LoadingHeader>
+        <DataList.Top>
+          <DatasetItemsHeaderCells sort={sort} onSortChange={onSortChange} />
+        </DataList.Top>
+      </DataList.LoadingHeader>
+      <DataList.LoadingRows label="Loading items" />
+    </DataList>
   );
 }

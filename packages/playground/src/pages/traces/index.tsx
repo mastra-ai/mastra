@@ -1,5 +1,6 @@
 import type { EntityType } from '@mastra/core/observability';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+import { tracesListIdForScope } from '@mastra/playground-ui/domains/traces/components/traces-explorer/traces-explorer-support';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
@@ -79,7 +80,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     return (
       <TracesPageFrame isScoped={isScoped}>
         <h1 className="sr-only">Traces</h1>
-        <TracesPageSkeleton columnPreferences={columns.preferences} />
+        <TracesPageSkeleton columnPreferences={columns.preferences} listId={tracesListIdForScope(scope)} />
       </TracesPageFrame>
     );
   }

@@ -66,7 +66,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   if (datasets.isPending || pagingExperiments) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
-        <DatasetsList.Skeleton />
+        <DatasetsList.Skeleton sort={sort} onSortChange={onSortChange} />
       </DatasetsPageLayout>
     );
   }

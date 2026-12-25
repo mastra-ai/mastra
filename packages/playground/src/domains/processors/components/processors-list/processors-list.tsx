@@ -1,16 +1,12 @@
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
-import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconFileArrowRightIn } from '@mastra/playground-ui/icons/central/IconFileArrowRightIn';
 import { IconFileArrowRightOut } from '@mastra/playground-ui/icons/central/IconFileArrowRightOut';
-import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { sortBy } from '@mastra/playground-ui/sort/sort-by';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
-import { truncateString } from '@mastra/playground-ui/utils/truncate-string';
-import type { ProcessorInfo, ProcessorPhase } from '@mastra/react/hooks/processors';
+import type { ProcessorInfo } from '@mastra/react/hooks/processors';
 import { useMemo } from 'react';
-
-const phaseKeys: ProcessorPhase[] = ['input', 'inputStep', 'outputStep', 'outputStream', 'outputResult'];
+import { ProcessorRow } from './processor-row';
 
 export type ProcessorsSortKey = 'name' | 'agents';
 export type ProcessorsSort = ListSort<ProcessorsSortKey>;
@@ -28,9 +24,10 @@ const sortAccessors = {
   agents: (processor: ProcessorInfo) => processor.agentIds?.length ?? 0,
 };
 
-export function ProcessorsList({ processors, isLoading, search = '', sort, onSortChange }: ProcessorsListProps) {
-  const { paths, Link } = useLinkComponent();
+const CENTERED = { align: 'center' } as const;
+const LOADING_COLUMNS = [{}, {}, CENTERED, CENTERED, CENTERED, CENTERED, CENTERED, CENTERED];
 
+export function ProcessorsList({ processors, isLoading, search = '', sort, onSortChange }: ProcessorsListProps) {
   const processorData = useMemo(
     () => Object.values(processors ?? {}).filter(p => p.phases && p.phases.length > 0),
     [processors],
@@ -46,10 +43,6 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
   }, [processorData, search, sort]);
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto auto auto auto auto auto" />;
-  }
 
   const sortFor = (key: ProcessorsSortKey) => (sort?.key === key ? sort.direction : undefined);
 
@@ -119,31 +112,17 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
         )}
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Processors match your search" /> : null}
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No Processors match your search" />
+      ) : null}
 
-      {filteredData.map((processor, index) => {
-        const name = truncateString(processor.name || processor.id, 50);
-        const description = truncateString(processor.description ?? '', 200);
-        const agentsCount = processor.agentIds?.length ?? 0;
-        const phaseSet = new Set(processor.phases || []);
-
-        const linkTo = processor.isWorkflow
-          ? paths.workflowLink(processor.id) + '/graph'
-          : paths.processorLink(processor.id);
-
-        return (
-          <DataList.RowLink key={processor.id} to={linkTo} LinkComponent={Link} {...getRowProps(index)}>
-            <DataList.NameCell>{name}</DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            {phaseKeys.map(key => (
-              <DataList.TextCell key={key} align="center">
-                {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-              </DataList.TextCell>
-            ))}
-            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
-          </DataList.RowLink>
-        );
-      })}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading processors" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((processor, index) => (
+          <ProcessorRow key={processor.id} processor={processor} rowProps={getRowProps(index)} />
+        ))
+      )}
     </DataList>
   );
 }
