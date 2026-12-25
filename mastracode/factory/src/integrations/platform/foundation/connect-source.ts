@@ -66,7 +66,7 @@ export function connectReconcileWorkers(args: {
 export function connectEventRoute(args: {
   binding: PlatformConnectBinding;
   handle: (event: PlatformConnectEventDelivery) => Promise<void>;
-  reconcile: () => void;
+  reconcile: () => void | Promise<void>;
   recentKeys?: Set<string>;
   recentKeyLimit?: number;
 }): PlatformConnectEventRoute {

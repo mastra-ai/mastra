@@ -271,6 +271,8 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
     return attachLinearIssueReconciler(this, ctx) ?? null;
   }
 
+  acceptIssue?: import('./connect-events.js').LinearConnectEventDeps['accept'];
+
   /**
    * Linear webhooks of migrated workspaces, from their connections' event logs. The
    * route exists from boot, before any workspace is migrated, so a workspace
@@ -292,6 +294,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       projects: ctx.storage.projects,
       workItems,
       ingest,
+      accept: this.acceptIssue,
       recentKeys: this.#recentEventKeys,
       onUnverifiedDropped: () => (this.#unverifiedEventsDropped += 1),
     });

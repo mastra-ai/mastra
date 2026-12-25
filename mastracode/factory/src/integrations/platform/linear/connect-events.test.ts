@@ -1,11 +1,15 @@
 import type { FactoryLinearRuleContext } from '@internal/factory-contract';
 import type { WorkerDeps } from '@mastra/core/worker';
-
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
+import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
+import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
+
 import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
+import { createIntakeWorkflow } from '../../intake-workflow.js';
 import { defaultLinearRules } from '../../linear/default-rules.js';
+import { linearIntake } from '../../linear/event-intake.js';
 import type { LinearRulesIngress } from '../../linear/rules.js';
 import { PlatformConnectEventPoller } from '../foundation/connect-event-poller.js';
 import type { PlatformConnectEventPollerStorage } from '../foundation/connect-event-poller.js';
@@ -450,12 +454,12 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
       storage: { projects: seeded.projects },
       runtime: { configVersion: 'test-v1', workItems: seeded.workItems, boards: createBoardRegistry() },
     } as unknown as IntegrationContext;
-    return { context };
+    return { context, storage: seeded.storage };
   }
 
   /** The integration with a rule that records the issues it observes, and the poller with its route. */
-  async function start(fake: FakeLinear) {
-    const { context } = await seedCard();
+  async function start(fake: FakeLinear, durable = false) {
+    const { context, storage } = await seedCard();
     const observed: Array<{ title: string; state: string; tracked: boolean }> = [];
     const linear = new PlatformLinearIntegration({ connect: fake.platform.connect() });
     // Integrations always run their built-in handlers; swap one in to record what reaches it.
@@ -468,6 +472,8 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
       }),
     });
     // Registered at boot, whether or not any workspace is migrated yet.
+    const deliveries = new IntakeDeliveries(storage, createPlaintextFactorySecretEncryption());
+    const adapter = durable ? linearIntake(linear, context, deliveries) : undefined;
     const route = linear.connectEventRoute(context);
     expect(route).not.toBeNull();
     let saved: unknown = null;
@@ -493,26 +499,55 @@ describe('PlatformLinearIntegration through the Connect event poller', () => {
       await worker.stop();
       linear.migration.stop();
     });
-    return { linear, observed, route: route! };
+    return { linear, observed, route: route!, deliveries, adapter, projects: context.storage.projects };
   }
 
-  it("routes a linear event to Linear's handler, which updates the tracked card", async () => {
-    const fake = await startFakeLinear();
-    const connectionId = fake.connect(linearWorkspace());
-    const { observed } = await start(fake);
-    // The poller starts a connection it hasn't read before at the present moment.
-    await vi.waitFor(() => expect(eventReads(fake, connectionId)).toBeGreaterThan(0));
+  it.each([false, true, 'detached', 'rebound', 'unknown-project', 'other-org'] as const)(
+    "routes a linear event to Linear's handler, which updates the tracked card (durable: %s)",
+    async durable => {
+      const fake = await startFakeLinear();
+      const connectionId = fake.connect(linearWorkspace());
+      const { linear, observed, deliveries, adapter, projects } = await start(fake, !!durable);
+      // The poller starts a connection it hasn't read before at the present moment.
+      await vi.waitFor(() => expect(eventReads(fake, connectionId)).toBeGreaterThan(0));
 
-    logWebhook(fake, connectionId, {
-      id: `${Date.now() + 1}-0`,
-      sourceEventId: 'delivery-1',
-      payload: issueWebhook({ title: 'Fix intake (renamed)' }),
-    });
+      logWebhook(fake, connectionId, {
+        id: `${Date.now() + 1}-0`,
+        sourceEventId: 'delivery-1',
+        payload: issueWebhook({ title: 'Fix intake (renamed)' }),
+      });
 
-    await vi.waitFor(() =>
-      expect(observed).toEqual([{ title: 'Fix intake (renamed)', state: 'In Progress', tracked: true }]),
-    );
-  });
+      if (durable) {
+        const id = await vi.waitFor(async () => {
+          const [receipt] = await deliveries.claim(2);
+          expect(receipt).toBeDefined();
+          return receipt!;
+        });
+        expect(observed).toEqual([]);
+        const workflow = createIntakeWorkflow(deliveries, adapter!.evaluate);
+        const run = await workflow.createRun({ runId: id });
+        if (typeof durable === 'string') {
+          const workspace = await linear.intake.connectionWorkspace(connectionId);
+          const lookup = vi.spyOn(linear.intake, 'connectionWorkspace');
+          if (durable === 'other-org') {
+            const other = await projects.create({ orgId: 'org-2', userId: 'user-2', input: { name: 'Other' } });
+            lookup.mockResolvedValue({ ...workspace!, resourceId: other.id });
+          } else if (durable === 'unknown-project') {
+            lookup.mockResolvedValue({ ...workspace!, resourceId: 'deleted-project' });
+          } else if (durable === 'detached') lookup.mockResolvedValue(null);
+          else lookup.mockResolvedValue({ ...workspace!, linearWorkspaceId: 'new-workspace' });
+          expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
+          expect(observed).toEqual([]);
+          return;
+        }
+        expect((await run.start({ inputData: { id } })).status).toBe('success');
+        expect(await deliveries.resolve(id)).toBeFalsy();
+      }
+      await vi.waitFor(() =>
+        expect(observed).toEqual([{ title: 'Fix intake (renamed)', state: 'In Progress', tracked: true }]),
+      );
+    },
+  );
 
   it('handles the first event of a workspace migrated after boot, without a restart', async () => {
     const fake = await startFakeLinear();
