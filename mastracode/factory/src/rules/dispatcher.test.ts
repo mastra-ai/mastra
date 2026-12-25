@@ -12363,11 +12363,26 @@ describe('review status comment lifecycle', () => {
         ...options,
       }).runOnce(at);
     };
-    return { storage, lostAt, conversation, reclaim, transitionService: queued.transitionService };
+    const recordVerdict = (reviewedHeadSha = 'head-1', after = 60_000) =>
+      storage.update({
+        orgId: 'org-1',
+        id: queued.item.id,
+        userId: 'user-1',
+        patch: {
+          metadata: {
+            pullRequestHeadSha: 'head-1',
+            reviewVerdict: 'approve',
+            reviewedHeadSha,
+            reviewedAt: new Date(lost!.createdAt.getTime() + after).toISOString(),
+          },
+        },
+      });
+    return { storage, lostAt, conversation, reclaim, recordVerdict, transitionService: queued.transitionService };
   }
 
   it('finalizes a review whose worker was lost once a re-claim finds the landed run over', async () => {
-    const { storage, lostAt, conversation, reclaim } = await lostReview('review-status-replay');
+    const { storage, lostAt, conversation, reclaim, recordVerdict } = await lostReview('review-status-replay');
+    await recordVerdict();
 
     await reclaim('worker-2', new Date(lostAt.getTime() + 125_000));
 
@@ -12382,8 +12397,29 @@ describe('review status comment lifecycle', () => {
     expect(body).toContain('"startedAt":"2030-01-01T00:00:00.000Z"');
   });
 
-  it('waits out a landed run that never reached the open-run ledger before finalizing it', async () => {
-    const { storage, lostAt, conversation, transitionService } = await lostReview('review-status-replay-live');
+  it.each([
+    ['no verdict', undefined],
+    ['a verdict on another commit', ['head-0', 60_000]],
+    ['a verdict from before it was asked for', ['head-1', -60_000]],
+  ] as const)('runs a lost review again when its landed run left %s (#32010)', async (_case, verdict) => {
+    const { storage, lostAt, conversation, reclaim, recordVerdict } = await lostReview('review-status-no-verdict');
+    if (verdict) await recordVerdict(...verdict);
+
+    await reclaim('worker-2', new Date(lostAt.getTime() + 125_000));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    // The next attempt delivers a new kickoff rather than finding the lost one again.
+    expect(record).toMatchObject({ status: 'retry', failureCode: 'session_unavailable', deliveryGeneration: 1 });
+    expect(conversation.events.map(event => event.phase)).toEqual(['retrying']);
+    expect(conversation.comments()[0]!.body).not.toContain('Review finished');
+  });
+
+  it.each([
+    ['finalizes it on its verdict', true],
+    ['runs it again without one', false],
+  ])('waits out a landed run that never reached the open-run ledger, then %s', async (_case, reviewed) => {
+    const { storage, lostAt, conversation, recordVerdict, transitionService } =
+      await lostReview('review-status-replay-live');
     const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
     // The lost worker delivered the kickoff but died before recording the run start, and the run is still going here.
     const { controller, emitAgentEnd, getAgentEndListenerCount } = createSession(undefined, {
@@ -12408,11 +12444,115 @@ describe('review status comment lifecycle', () => {
     expect(conversation.events).toEqual([]);
     expect(conversation.comments()[0]!.body).toContain('Reviewing…');
 
+    if (reviewed) await recordVerdict();
     controller.listActiveThreadRuns.mockReturnValue([]);
     emitAgentEnd('complete');
     await tick;
+    if (!reviewed) {
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+        status: 'retry',
+        failureCode: 'session_unavailable',
+        attempts: 2,
+        deliveryGeneration: 1,
+      });
+      expect(conversation.events.map(event => event.phase)).toEqual(['retrying']);
+      expect(conversation.comments()[0]!.body).not.toContain('Review finished');
+
+      // The retry sends a new kickoff, and still counts toward the attempt limit.
+      const retry = createSession(undefined, {
+        agentEndReason: 'complete',
+        initialDeliveredSignalIds: [record!.id],
+      });
+      await new FactoryDecisionDispatcher({
+        controller: retry.controller as never,
+        transitionService,
+        storage,
+        ownerId: 'worker-3',
+        boards: autoStartingBoards(),
+        reportReviewStatus: conversation.reportReviewStatus,
+      }).runOnce(new Date(lostAt.getTime() + 125_000));
+      expect(retry.session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(retry.session.sendSignal.mock.calls[0]![0].id).toBe(`${record!.id}:retry:1`);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ attempts: 3 });
+      return;
+    }
     expect(conversation.events).toEqual([expect.objectContaining({ phase: 'completed', attempt: 2, replayed: true })]);
     expect(conversation.comments()[0]!.body).toContain('Review finished');
+  });
+
+  /** The lost review's run is still live in this process, and a re-claim is watching it. */
+  async function watchedReplay(
+    key: string,
+    options: (
+      review: Awaited<ReturnType<typeof lostReview>>,
+    ) => Partial<ConstructorParameters<typeof FactoryDecisionDispatcher>[0]> = () => ({}),
+  ) {
+    const review = await lostReview(key);
+    const { storage, lostAt, conversation, transitionService } = review;
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, emitAgentEnd, getAgentEndListenerCount } = createSession(undefined, {
+      initialDeliveredSignalIds: [record!.id],
+    });
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: 'thread-1' }]);
+    const tick = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-2',
+      boards: autoStartingBoards(),
+      reportReviewStatus: conversation.reportReviewStatus,
+      ...options(review),
+    }).runOnce(new Date(lostAt.getTime() + 2_000));
+    await vi.waitFor(() => expect(getAgentEndListenerCount()).toBe(1));
+    const leave = () => controller.listActiveThreadRuns.mockReturnValue([]);
+    const decision = async () => (await storage.listDeferredDecisions('org-1', PROJECT_ID))[0];
+    return { ...review, tick, leave, emitAgentEnd, decision };
+  }
+
+  it('runs a replayed review again when its live run aborts without a verdict', async () => {
+    const { tick, leave, emitAgentEnd, decision } = await watchedReplay('review-replay-aborted');
+    leave();
+    emitAgentEnd('aborted');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'retry', failureCode: 'session_unavailable' });
+  });
+
+  it('runs a replayed review again when its live run vanishes without an end', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { tick, leave, decision } = await watchedReplay('review-replay-vanished');
+      leave();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await tick;
+      expect(await decision()).toMatchObject({ status: 'retry', failureCode: 'session_unavailable' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not run a replayed review again once a person stopped it', async () => {
+    const { storage, tick, leave, emitAgentEnd, decision } = await watchedReplay('review-replay-stopped');
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    leave();
+    emitAgentEnd('aborted');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'superseded', failureCode: null });
+  });
+
+  it('finalizes a replayed review on a verdict that persists after its run ends', async () => {
+    const { conversation, tick, leave, emitAgentEnd, decision } = await watchedReplay(
+      'review-replay-late-verdict',
+      ({ recordVerdict }) => ({
+        reconcileRunBinding: async () => {
+          await recordVerdict();
+        },
+      }),
+    );
+    leave();
+    emitAgentEnd('complete');
+    await tick;
+    expect(await decision()).toMatchObject({ status: 'succeeded' });
+    expect(conversation.events).toEqual([expect.objectContaining({ phase: 'completed', replayed: true })]);
   });
 
   it('never lets a re-claim that fails before its replay guard speak over the live run', async () => {
