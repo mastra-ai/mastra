@@ -1,5 +1,23 @@
 # @mastra/deployer
 
+## 1.92.0-alpha.19
+
+### Minor Changes
+
+- Added `bundleModule()` to `@mastra/deployer/build`. It bundles one TypeScript module and its imports without running it. ([#34468](https://github.com/mastra-ai/mastra/pull/34468))
+
+  ```ts
+  import { bundleModule } from '@mastra/deployer/build';
+
+  const path = await bundleModule('/app/src/settings.ts', '/app/.mastra/settings');
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+  - @mastra/server@1.92.0-alpha.19
+
 ## 1.92.0-alpha.18
 
 ### Patch Changes

@@ -1,5 +1,48 @@
 # @mastra/pg
 
+## 1.42.0-alpha.16
+
+### Minor Changes
+
+- Added the table that will let Knowledge importers save pages first and fill in their text later. Nothing uses it yet. ([#34398](https://github.com/mastra-ai/mastra/pull/34398))
+
+  Knowledge setup creates the table on new and existing databases. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you don't use importers. Knowledge setup needs a role that can create tables. If yours can't, run that SQL as the owner and set `disableInit: true`.
+
+- Added storage support for filling an imported page's text after the page was saved, without overwriting text someone saved in the meantime. This prepares for a later importer feature; no importer uses it yet. ([#34425](https://github.com/mastra-ai/mastra/pull/34425))
+
+  Knowledge importer storage gained three optional, experimental methods: `declarePageFill`, `fillPage` and `listPageFills`. Knowledge setup adds the table on PostgreSQL and LibSQL.
+
+  Page saves and deletes use the table even without importers. With `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading.
+
+- You can now give a Knowledge property schema a new `revision` without blocking the pages saved with the earlier one. New pages use the new definition. Existing pages stay editable while their values fit a definition stored for their own revision. ([#34444](https://github.com/mastra-ai/mastra/pull/34444))
+
+  ```ts
+  import { Knowledge } from '@mastra/core/knowledge';
+  import { LibSQLStore } from '@mastra/libsql';
+
+  const knowledge = new Knowledge({
+    storage: new LibSQLStore({ id: 'tickets', url: 'file:./knowledge.db' }),
+    scopes: { 'team:$id': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: {
+      tickets: {
+        revision: 'v2', // was 'v1'
+        strict: true,
+        types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+      },
+    },
+  });
+  ```
+
+  Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
+
+  For configured schemas, Knowledge warns about risky changes under the same `revision` by comparing the current definition with the stored definition the page started with, if available. Importers must use a new revision for changes such as a new required property. Stores have a new experimental `listSchemaDefinitions({ name })` method.
+
+### Patch Changes
+
+- Fixed Knowledge importer runs failing when one item holds text the database can't save. That is half of a surrogate pair (for example, an emoji cut in two) on any store, or a NUL character on PostgreSQL and LibSQL. LibSQL could also save the item without the text after the NUL. Now only that item is refused as `invalid`, with its field, and the rest of the run is saved. Remove the character and send the item again to import it. ([#34470](https://github.com/mastra-ai/mastra/pull/34470))
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+
 ## 1.42.0-alpha.15
 
 ### Minor Changes
