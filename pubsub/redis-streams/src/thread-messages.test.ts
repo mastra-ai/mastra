@@ -257,6 +257,52 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message queued from another server'
     expect(await d.storedCount('queued answered')).toBe(1);
     expect(d.events('model-open', 'Q')).toHaveLength(1);
   }, 180_000);
+
+  // A client that got no reply in time sends it again, and can reach another server. (#25778)
+  it('and sent again under its id, is answered once, and each attempt is told the same run', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const [owner, cold] = await d.servers('owner', 'cold');
+    d.hold('first');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    const queue = { cmd: 'queue', id: `retried-${d.events('model-open')[0]!.runId}`, text: 'queued: and then?' };
+    const [one, two] = await Promise.all([owner.ask(queue, 'queued'), cold.ask(queue, 'queued')]);
+    expect(one).toMatchObject({ accepted: { action: 'deliver' } });
+    expect(two.accepted).toEqual(one.accepted);
+    expect(await d.pendingSignals()).toHaveLength(1);
+
+    d.release('first');
+    await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the message');
+    await until(async () => (await d.threadRun()) === null, 'its turn to give up the thread');
+    for (const server of [owner, cold]) expect((await server.ask(queue, 'queued')).accepted).toEqual(one.accepted);
+    expect((await cold.ask({ cmd: 'stream', text: 'ask: what is my name?' }, 'done')).error).toBeUndefined();
+    expect(d.events('model-open', 'Q')).toHaveLength(1);
+    expect(await d.storedCount('queued: and then?')).toBe(1);
+  }, 180_000);
+});
+
+// The message was only in that server's memory before, so it was lost with it (#32782, #25778).
+describe.concurrent.each(ENGINES)('%s: a message queued on the server of the running turn', (engine: Engine) => {
+  it('is answered once by another server when its own died before the turn ended', async ctx => {
+    const d = await startDeployment(ctx, engine);
+    const owner = await d.server('owner');
+    d.hold('first');
+    owner.send({ cmd: 'stream', text: 'name: my name is Arthur' });
+    await d.opened('first');
+    const queued = await owner.ask({ cmd: 'queue', text: 'queued: and then?' }, 'queued');
+    expect(queued).toMatchObject({ accepted: { action: 'deliver' } });
+    await owner.kill();
+    d.release('first');
+
+    const other = await d.server('other');
+    expect((await other.ask({ cmd: 'stream', text: 'direct: hello' }, 'done', 120_000)).error).toBeUndefined();
+    await until(async () => (await d.storedCount('queued answered')) > 0, 'the answer to the queued message');
+    // By the end of a later turn, a second answer would have been asked for too.
+    expect((await other.ask({ cmd: 'stream', text: 'look: a later turn' }, 'done')).error).toBeUndefined();
+    expect(d.events('model-open', 'Q').map(call => call.server)).toEqual(['other']);
+    expect(await d.storedCount('queued: and then?')).toBe(1);
+    expect(await d.pendingSignals()).toEqual([]);
+  }, 240_000);
 });
 
 // The server that started the turn runs none of its steps: another server's workers run them.

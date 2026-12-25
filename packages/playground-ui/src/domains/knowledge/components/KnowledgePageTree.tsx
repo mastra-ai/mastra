@@ -89,8 +89,8 @@ export function KnowledgePageTree({
   pinnedIds?: readonly string[];
   selectedPageId?: string | null;
   onSelect: (page: KnowledgePagePayload) => void;
-  /** Ids open on first render; defaults to every root. */
-  initiallyExpanded?: string[];
+  /** Ids open on first render; everything starts closed without it. */
+  initiallyExpanded?: Iterable<string>;
   /** True for a page whose children are not loaded yet, so it can still be opened. */
   mayHaveChildren?: (page: KnowledgePagePayload) => boolean;
   onExpandedChange?: (expanded: ReadonlySet<string>) => void;
@@ -104,9 +104,7 @@ export function KnowledgePageTree({
 }) {
   const roots = useMemo(() => buildPageTree(pages), [pages]);
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-  const [expanded, setExpanded] = useState<Set<string>>(
-    () => new Set(initiallyExpanded ?? roots.map(root => root.page.id)),
-  );
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(initiallyExpanded));
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
 
@@ -261,10 +259,13 @@ export function KnowledgePageTree({
       case 'ArrowUp':
         focus(keyAt(index - 1));
         break;
-      case 'ArrowRight':
+      case 'ArrowRight': {
+        const below = entries[index + 1];
         if (row?.hasChildren && !row.expanded) toggle(row.page.id, true);
-        else if (row?.expanded) focus(keyAt(index + 1));
+        // Enters the first child. An opened row whose children are still loading has none to enter.
+        else if (row?.expanded && below && entryDepth(below) > depth) focus(entryKey(below));
         break;
+      }
       case 'ArrowLeft': {
         if (row?.expanded) {
           toggle(row.page.id, false);

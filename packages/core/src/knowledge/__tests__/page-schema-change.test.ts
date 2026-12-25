@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
@@ -97,6 +97,21 @@ describe('changing a schema pages already use', () => {
         schemaBinding: page.schemaBinding,
       });
     }
+  });
+
+  it('tries the warning lookup again after a read failure', async () => {
+    const { store, page: current } = await setup();
+    const warn = vi.fn();
+    const schemas = new KnowledgeSchemaRuntime(
+      { tickets: define({ count, note }, {}, ['count', 'note']) },
+      async () => store,
+      warn,
+    );
+    const lookup = vi.spyOn(store, 'getSchemaDefinition').mockRejectedValueOnce(new Error('read failed'));
+    await expect(pageRecord(store, schemas, {}, { current })).rejects.toThrow('read failed');
+    await expect(pageRecord(store, schemas, {}, { current })).rejects.toThrow(/note/);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it('warns once when a change that needs a new revision keeps the old one', async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import {
   checkKnowledgeSchemaRef,
@@ -325,6 +325,32 @@ describe('changes to a saved importer schema', () => {
     'untyped items': (propertiesSchema?: Fields): Schema => ({ ...(propertiesSchema && { propertiesSchema }) }),
   };
   const flags = { flexible: {}, strict: { strict: true }, revisioned: { strict: true, revision: 'r1' } };
+
+  it('checks revision history after another writer switches away and back between passes', async () => {
+    const store = await new Knowledge({ storage: new InMemoryStore(), scopes: {} }).getStorage();
+    const save = (revision: string, propertiesSchema: Fields) =>
+      store.saveImporterSchemas({
+        importer: 'feed',
+        propertySchemas: { slack: { strict: true, revision, propertiesSchema } },
+      });
+    await save('r1', fields);
+    const original = await store.getSchemas();
+    const sequences = store.sequences!;
+    const locked = sequences.saveImporterSchemas.bind(sequences);
+    let passes = 0;
+    const spy = vi.spyOn(sequences, 'saveImporterSchemas').mockImplementation(async input => {
+      if (++passes === 2) {
+        spy.mockRestore();
+        await save('r2', optional);
+        await save('r1', fields);
+        expect(await store.getSchemas()).toEqual(original);
+      }
+      return locked(input);
+    });
+    await expect(save('r2', fields)).rejects.toThrow(/"r2" already names another definition/);
+    expect(passes).toBe(2);
+    expect(await store.getSchemas()).toEqual(original);
+  });
 
   describe.each(Object.keys(flags) as (keyof typeof flags)[])('%s', flag => {
     const schema = (place: keyof typeof at, value?: Fields): Schema => ({ ...at[place](value), ...flags[flag] });
