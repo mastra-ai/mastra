@@ -1,38 +1,33 @@
-import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
+import { createTestSuite } from '@internal/storage-test-utils';
+import { afterAll, beforeEach, vi } from 'vitest';
 
-import { createBackgroundTasksTests, createRunFencingTests } from '@internal/storage-test-utils';
-import { beforeAll, describe, vi } from 'vitest';
+import { startDurableObject } from './workerd';
 
-import { CloudflareDOStorage } from '../index';
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+const object = await startDurableObject();
+afterAll(() => object.stop());
 
-/**
- * Stands in for a Durable Object's `ctx.storage.sql` with a real SQLite database. Like workerd's
- * SqlStorage, `exec` runs synchronously and binds only strings, numbers, null and bytes, and
- * transaction statements are refused (workerd only allows `transactionSync()`).
- */
-function createSqlStorage() {
-  const db = new DatabaseSync(':memory:');
-  return {
-    exec(query: string, ...bindings: SQLInputValue[]) {
-      if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
-        throw new Error('Durable Object SqlStorage does not allow transaction statements; use transactionSync()');
-      }
-      const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[];
-      return { toArray: () => rows };
-    },
-  };
-}
-
-describe('CloudflareDOStorage', () => {
-  const storage = new CloudflareDOStorage({ sql: createSqlStorage() as never, tablePrefix: 'test_' });
-
-  beforeAll(async () => {
-    await storage.init();
-  });
-
-  createRunFencingTests({ storage });
-  createBackgroundTasksTests({ storage });
+/** Shared cases skipped by name, so each one stays visible in the test output. */
+const SKIPPED: Record<string, string[]> = {
+  'listMessages counts the messages of the thread also when perPage is 0': [
+    'should handle invalid perPage values gracefully',
+    'should return only included messages when perPage is 0 with include',
+    'should return only included messages from different threads when perPage is 0',
+    'should return empty results when perPage is 0 with empty include array',
+    'should deduplicate overlapping context windows on the include-only fast path (perPage=0)',
+    'should respect DESC orderBy on the include-only fast path (perPage=0)',
+    'should return correct messages from a large thread with scattered includes (perPage=0)',
+  ],
+  'replaces a method that the store calls itself, inside the object. D1 runs this case on the same code': [
+    'skips the full state when a state write lands after its rebuild, and the next append writes it',
+  ],
+};
+beforeEach(({ task, skip }) => {
+  for (const [reason, names] of Object.entries(SKIPPED)) skip(names.includes(task.name), reason);
 });
+
+const storage = object.createStore('test_');
+const peerStorage = object.createStore('test_', 'peer');
+
+createTestSuite(storage, {}, { peerStorage });

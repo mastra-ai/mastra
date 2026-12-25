@@ -1,8 +1,8 @@
-import type { SqlStorage } from '@cloudflare/workers-types';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createStorageErrorId, MastraCompositeStore } from '@mastra/core/storage';
 import type { StorageDomains } from '@mastra/core/storage';
 
+import type { DOConnection, DODomainConfig } from './storage/db';
 import { BackgroundTasksStorageDO } from './storage/domains/background-tasks';
 import { MemoryStorageDO } from './storage/domains/memory';
 import { ScoresStorageDO } from './storage/domains/scores';
@@ -16,9 +16,7 @@ export { DODB } from './storage/db';
 /**
  * Configuration for CloudflareDOStorage using Durable Objects SqlStorage
  */
-export interface CloudflareDOStorageConfig {
-  /** SqlStorage instance from Durable Objects ctx.storage.sql */
-  sql: SqlStorage;
+export type CloudflareDOStorageConfig = DOConnection & {
   /** Optional prefix for table names */
   tablePrefix?: string;
   /**
@@ -41,12 +39,12 @@ export interface CloudflareDOStorageConfig {
    * // No auto-init, tables must already exist
    */
   disableInit?: boolean;
-}
+};
 
 /**
  * Cloudflare Durable Objects storage adapter for Mastra.
  *
- * Uses the synchronous SqlStorage API available in Durable Objects
+ * Uses the SQLite storage of a Durable Object
  * to provide thread-based memory storage, workflow persistence, and scoring.
  *
  * Access domain-specific storage via `getStore()`:
@@ -62,7 +60,7 @@ export interface CloudflareDOStorageConfig {
  *   constructor(ctx: DurableObjectState, env: Env) {
  *     super(ctx, env);
  *     this.storage = new CloudflareDOStorage({
- *       sql: ctx.storage.sql,
+ *       storage: ctx.storage,
  *       tablePrefix: 'mastra_'
  *     });
  *   }
@@ -91,7 +89,10 @@ export class CloudflareDOStorage extends MastraCompositeStore {
         );
       }
 
-      const domainConfig = { sql: config.sql, tablePrefix: config.tablePrefix };
+      const { tablePrefix } = config;
+      const domainConfig: DODomainConfig = config.storage
+        ? { storage: config.storage, tablePrefix }
+        : { sql: config.sql!, tablePrefix };
 
       this.stores = {
         memory: new MemoryStorageDO(domainConfig),

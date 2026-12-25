@@ -1,4 +1,4 @@
-import type { SqlStorage } from '@cloudflare/workers-types';
+import type { DurableObjectStorage, SqlStorage, SqlStorageValue } from '@cloudflare/workers-types';
 import { MastraBase } from '@mastra/core/base';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import {
@@ -13,24 +13,37 @@ import type { TABLE_NAMES, StorageColumn } from '@mastra/core/storage';
 import { deserializeValue } from '../domains/utils';
 import { createSqlBuilder } from '../sql-builder';
 import type { SqlParam, SqlQueryOptions } from '../sql-builder';
-import { executeFenced, runFenceGuard } from './run-fencing';
+import type { Row, Statement, TransactionBody } from '../transactions/plan';
+import { executeFenced, readRunFence, runFenceGuard, throwUnlessCurrent } from './run-fencing';
 import type { RunFenceCheck } from './run-fencing';
 
-export interface DODBConfig {
-  sql: SqlStorage;
-  tablePrefix?: string;
-}
+/** Where a store keeps its data: `ctx.storage` of a Durable Object, or only its SQL API. */
+export type DOConnection =
+  | {
+      /** `ctx.storage` of a Durable Object with SQLite storage */
+      storage: DurableObjectStorage;
+      sql?: undefined;
+    }
+  | {
+      /**
+       * `ctx.storage.sql` of a Durable Object
+       * @deprecated Pass `storage: ctx.storage`. The SQL API alone has no transactions, so pending signals, storage v2
+       * and evented workflows stay off.
+       */
+      sql: SqlStorage;
+      storage?: undefined;
+    };
+
+export type DODBConfig = DOConnection & { tablePrefix?: string };
 
 /**
  * Configuration for standalone domain usage with Durable Objects.
  */
-export interface DODomainConfig {
-  sql: SqlStorage;
-  tablePrefix?: string;
-}
+export type DODomainConfig = DODBConfig;
 
 export class DODB extends MastraBase {
   private sql: SqlStorage;
+  private storage?: DurableObjectStorage;
   private tablePrefix: string;
 
   constructor(config: DODBConfig) {
@@ -38,8 +51,38 @@ export class DODB extends MastraBase {
       component: 'STORAGE',
       name: 'DO_DB',
     });
-    this.sql = config.sql;
+    this.storage = config.storage;
+    this.sql = config.storage?.sql ?? config.sql!;
     this.tablePrefix = config.tablePrefix || '';
+  }
+
+  /** Whether several statements can be written all or nothing, which takes `ctx.storage`. */
+  get atomic(): boolean {
+    return !!this.storage;
+  }
+
+  private run({ sql, params }: Statement): Row[] {
+    return this.sql.exec<Record<string, SqlStorageValue>>(sql, ...this.formatSqlParams(params)).toArray();
+  }
+
+  /**
+   * Runs `body` and writes its plan in one transaction, behind `check`'s fence. The transaction is synchronous, so no
+   * other request of this object runs between what the body reads and what it writes, and the plan's guards aren't
+   * needed. An error rolls it back.
+   */
+  async transact<T>(check: RunFenceCheck | undefined, body: () => TransactionBody<T>): Promise<T> {
+    if (!this.storage) throw new Error('This operation needs `storage: ctx.storage` in the store config');
+    return this.storage.transactionSync(() => {
+      if (check) {
+        const [row] = this.run(readRunFence(check));
+        throwUnlessCurrent(check, row);
+      }
+      const steps = body();
+      let step = steps.next();
+      while (!step.done) step = steps.next(step.value.map(statement => this.run(statement)));
+      const { statements = [], result } = step.value;
+      return result(statements.map(statement => this.run(statement)));
+    });
   }
 
   async hasColumn(table: string, column: string): Promise<boolean> {
@@ -68,7 +111,8 @@ export class DODB extends MastraBase {
   }
 
   private formatSqlParams(params: SqlParam[]): (string | number | null)[] {
-    return params.map(p => (p === undefined || p === null ? null : p) as string | number | null);
+    // SqlStorage binds no booleans.
+    return params.map(p => (typeof p === 'boolean' ? Number(p) : (p ?? null)));
   }
 
   /**
@@ -189,9 +233,11 @@ export class DODB extends MastraBase {
   async createTable({
     tableName,
     schema,
+    compositePrimaryKey,
   }: {
     tableName: TABLE_NAMES;
     schema: Record<string, StorageColumn>;
+    compositePrimaryKey?: string[];
   }): Promise<void> {
     try {
       const fullTableName = this.getTableName(tableName);
@@ -208,6 +254,9 @@ export class DODB extends MastraBase {
       const tableConstraints: string[] = [];
       if (tableName === TABLE_WORKFLOW_SNAPSHOT) {
         tableConstraints.push('UNIQUE (workflow_name, run_id)');
+      }
+      if (compositePrimaryKey) {
+        tableConstraints.push(`PRIMARY KEY (${compositePrimaryKey.join(', ')})`);
       }
 
       const query = createSqlBuilder().createTable(fullTableName, columnDefinitions, tableConstraints);
