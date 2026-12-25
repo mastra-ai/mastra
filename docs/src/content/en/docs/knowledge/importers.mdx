@@ -212,7 +212,9 @@ Use two flushes. In one flush, the removal has no effect and the page keeps its 
 
 This method only works if removal deletes the page. Knowledge keeps a page the importer took over, another binding's folder, or a parent with any remaining child, including one added by hand. These pages keep their old revision and refuse values that don't fit it.
 
-A run can succeed with refused items. Check the run's `counts.refused` and the page's `schemaBinding.revision`. The example uses `strict: true` so a refusal prevents the cursor from advancing.
+A run can succeed with refused items. At each `ctx.state.set()` checkpoint, `strict: true` fails the run without saving that checkpoint if any item was refused during the run. This option is separate from the schema's `strict` setting.
+
+If the run handles only this ticket, a compatible update in one flush leaves `counts.refused` and `counts.removed` at zero. If your host supports `ctx.items.lookup([sourceId])`, compare the item's `pageId` before removal and after the replacement checkpoint. Only a recreated page gets a new ID.
 
 ## Place items in a tree
 
