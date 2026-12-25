@@ -260,9 +260,11 @@ With `storage: ctx.storage`, the store writes related rows in one transaction. I
 - Step guards for evented workflows, so a repeated step delivery doesn't run a finished step again.
 - Workflows with `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
 - [Signals](/docs/signals/overview) sent to a running agent, stored with the thread. Only one run at a time takes them.
-- Merging of working memory and thread metadata written at the same time by two requests.
+- Merging of concurrent writes to working memory and thread metadata.
 
-Each Durable Object has its own private database. Always use the same object for a thread, for example by deriving the object's name from the thread ID. Two objects don't see each other's threads or runs.
+Each Durable Object has its own private database, so an object can't see the threads or runs of another one. To always reach the same object for a thread, derive the object's name from the thread ID.
+
+Don't use a gradual deployment when you switch to `storage: ctx.storage`, because an older Worker version that serves the same objects misses pending signals and runs stored with version 2. After the switch, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2.
 
 A Durable Object stores at most 8 MB in one row. A message, or a workflow run with storage version 1, fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
 

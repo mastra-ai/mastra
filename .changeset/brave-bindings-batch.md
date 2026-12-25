@@ -21,6 +21,9 @@ With REST credentials or a custom client these features stay off, because Cloudf
 **Upgrade notes**
 
 - Requires `@mastra/core` 1.90.0 or later.
+- Upgrade every Worker that shares the database together, without a gradual deployment. An older Worker doesn't see pending signals or runs stored with version 2.
+- With the binding, evented agents now run on the evented engine, and their new runs use storage version 2.
+- Keep the `concurrency` of `.foreach()` at 10 or lower. Parallel writes to one run retry on conflict, and a write that conflicts 50 times throws.
 - If you use `disableInit: true`, run `init()` against the database before you deploy, which adds one column and two tables.
 - `saveThread()` now throws when the thread ID belongs to another resource. Use `updateThreadResourceId()` to move a thread with its messages.
 

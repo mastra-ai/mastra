@@ -87,7 +87,7 @@ export default {
 
 ### Using with REST API
 
-For scripts and other code outside Workers, such as creating the tables from CI, use the REST API. The [durable features](#durable-features) need the Workers binding and stay off with the REST API or a custom client. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
+For scripts and other code outside Workers, such as creating the tables from CI, use the REST API. The [durable features](#durable-features) need the Workers binding and stay off with the REST API or a custom client. Workflow runs that a Worker stored with version 2 aren't visible over REST. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
 
 ```bash title=".env"
 CLOUDFLARE_ACCOUNT_ID=your-account-id
@@ -296,9 +296,13 @@ With the Workers binding, `D1Store` writes related rows in one D1 batch, which D
 - Evented workflows can use D1 as their store. Each step delivery is checked against the stored run, so a repeated delivery doesn't run a finished step again.
 - Workflows can set `storageVersion: 2`, which stores each step result in its own row instead of rewriting the whole run.
 - [Signals](/docs/signals/overview) sent to a running agent are stored with the thread, and only one run at a time takes them.
-- Working memory and thread metadata written at the same time by two Workers are merged.
+- Concurrent writes to working memory and thread metadata are merged.
 
-D1 has no transaction that stays open while your code decides what to write. When two Workers change the same run or thread at the same time, `D1Store` reads again and retries, so many parallel steps on one run cost extra queries.
+Upgrade every Worker that shares the database together, and don't use a gradual deployment for this upgrade. A Worker on an older version doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
+
+D1 has no transaction that stays open while your code decides what to write. When another write changes the same run or thread first, `D1Store` reads again and retries. The number of queries grows faster than the number of parallel writers: in a local test, 10 parallel results on one run took about 70 queries and 50 took about 740. A write that conflicts 50 times throws an error, and its result isn't saved.
+
+Cloudflare limits the [queries per Worker invocation](https://developers.cloudflare.com/d1/platform/limits/) to 1,000 on the Free plan and 10,000 by default on the Paid plan. Keep the `concurrency` of [`.foreach()`](/reference/workflows/workflow-methods/foreach) at 10 or lower, and avoid larger `.parallel()` blocks.
 
 Pass the database binding itself, not a session from `withSession()`. A session can read from a replica that's behind, so a Worker could miss what another one wrote.
 
