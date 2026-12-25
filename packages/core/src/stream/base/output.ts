@@ -850,6 +850,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     resumedText,
     finishUsageIsTotal,
     onFinishComplete,
+    onFinishSettled,
     getTerminalRequest,
     onTracingTripwire,
   }: {
@@ -872,6 +873,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     finishUsageIsTotal?: boolean;
     /** @internal Successful loop cleanup, after the agent's awaited final memory save. */
     onFinishComplete?: () => Promise<void>;
+    /** @internal The `finish` chunk's lifecycle ended, with the error that ended it, if any. */
+    onFinishSettled?: (error?: Error) => void;
     /** @internal Caller-local terminal metadata, taking precedence over queued step chunks. */
     getTerminalRequest?: () => LLMStepResult<OUTPUT>['request'] | undefined;
     /** Internal tracing state, never serialized into finish chunks. */
@@ -1197,9 +1200,33 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     let structuredOutputErrored = false;
 
+    // Report, exactly once, how the output's finish handling ended — after the `finish` chunk's
+    // lifecycle (memory save, processors, onFinish, cleanup), or when the stream fails, is
+    // cancelled or ends before reaching it — so a caller holding the run's terminal can always
+    // publish it.
+    let finishSettled = false;
+    const settleOnce = (error?: unknown) => {
+      if (finishSettled || !onFinishSettled) return;
+      finishSettled = true;
+      if (error === undefined) onFinishSettled();
+      else onFinishSettled(getErrorFromUnknown(error, { fallbackMessage: 'Agent stream failed' }));
+    };
+    const settleFinish =
+      (transform: Transformer<ChunkType<OUTPUT>, ChunkType<OUTPUT>>['transform'] & {}) =>
+      async (chunk: ChunkType<OUTPUT>, controller: TransformStreamDefaultController<ChunkType<OUTPUT>>) => {
+        if (!onFinishSettled) return transform(chunk, controller);
+        try {
+          await transform(chunk, controller);
+        } catch (error) {
+          settleOnce(error);
+          throw error;
+        }
+        if (chunk.type === 'finish') settleOnce();
+      };
+
     this.#baseStream = processedStream.pipeThrough(
       new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
-        transform: async (chunk, controller) => {
+        transform: settleFinish(async (chunk, controller) => {
           // A stream that fails after a tool input finished but before its final tool-call
           // still records the call built from the streamed args. Calls with no streamed args
           // stay pending: the error may be retried, and the retry delivers the real tool-call.
@@ -2452,8 +2479,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           }
           self.#emitChunk(chunk);
           controller.enqueue(chunk);
-        },
+        }),
+        cancel: reason => settleOnce(reason ?? new Error('Agent stream was cancelled before it finished')),
         flush: () => {
+          settleOnce(finishSettled ? undefined : new Error('Agent stream ended before it finished'));
           if (self.#delayedPromises.object.status.type === 'pending') {
             // always resolve a pending object promise in flush (with the buffered object
             // if the stream produced one, otherwise undefined) if it hasn't been rejected

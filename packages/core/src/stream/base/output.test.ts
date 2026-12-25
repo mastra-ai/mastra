@@ -143,6 +143,119 @@ function createToolResultChunk(runId: string, toolCallId: string): ChunkType {
 }
 
 describe('MastraModelOutput', () => {
+  describe('onFinishSettled', () => {
+    const settle = async (hooks: { onFinish?: () => void; onFinishComplete?: () => Promise<void> }) => {
+      const runId = 'finish-settled';
+      const onFinishSettled = vi.fn();
+      const output = new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream: createChunkStream([
+          createTextDeltaChunk(runId, 'hello'),
+          createStepFinishChunk(runId),
+          createFinishChunk(runId),
+        ]),
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId, onFinish: hooks.onFinish },
+        onFinishComplete: hooks.onFinishComplete,
+        onFinishSettled,
+      });
+      await output.consumeStream().catch(() => {});
+      return onFinishSettled;
+    };
+
+    it('reports a finished lifecycle once, without an error', async () => {
+      expect(await settle({})).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('reports an onFinish that throws', async () => {
+      const settled = await settle({
+        onFinish: () => {
+          throw new Error('onFinish failed');
+        },
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'onFinish failed' }));
+    });
+
+    const settleBeforeFinish = async (
+      stream: ReadableStream<ChunkType>,
+      options: { onStepFinish?: () => void } = {},
+      read: (output: MastraModelOutput) => Promise<unknown> = output => output.consumeStream(),
+    ) => {
+      const onFinishSettled = vi.fn();
+      const output = new MastraModelOutput({
+        model: { modelId: 'test-model', provider: 'test', version: 'v3' },
+        stream,
+        messageList: new MessageList({ threadId: 'test-thread' }),
+        messageId: 'msg-1',
+        options: { runId: 'settle-early', ...options },
+        onFinishSettled,
+      });
+      await read(output).catch(() => {});
+      await vi.waitFor(() => expect(onFinishSettled).toHaveBeenCalled());
+      return onFinishSettled;
+    };
+
+    it('reports a transform that throws on a chunk before finish', async () => {
+      const runId = 'settle-early';
+      const settled = await settleBeforeFinish(
+        createChunkStream([createTextDeltaChunk(runId, 'hi'), createStepFinishChunk(runId), createFinishChunk(runId)]),
+        {
+          onStepFinish: () => {
+            throw new Error('step hook failed');
+          },
+        },
+      );
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'step hook failed' }));
+    });
+
+    it('reports a source stream that errors before finish', async () => {
+      const runId = 'settle-early';
+      const stream = new ReadableStream<ChunkType>({
+        start(controller) {
+          controller.enqueue(createTextDeltaChunk(runId, 'hi'));
+          controller.error(new Error('source failed'));
+        },
+      });
+      const settled = await settleBeforeFinish(stream);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(settled.mock.calls[0][0]).toBeInstanceOf(Error);
+    });
+
+    it('reports a consumer that cancels the stream before finish', async () => {
+      const runId = 'settle-early';
+      const stream = new ReadableStream<ChunkType>({
+        start(controller) {
+          controller.enqueue(createTextDeltaChunk(runId, 'hi'));
+        },
+      });
+      const settled = await settleBeforeFinish(stream, {}, async output => {
+        const reader = output._getBaseStream().getReader();
+        await reader.read();
+        await reader.cancel(new Error('consumer left'));
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'consumer left' }));
+    });
+
+    it('reports a stream that ends without finish', async () => {
+      const runId = 'settle-early';
+      const settled = await settleBeforeFinish(
+        createChunkStream([createTextDeltaChunk(runId, 'hi'), createStepFinishChunk(runId)]),
+      );
+      expect(settled).toHaveBeenCalledOnce();
+      expect(settled.mock.calls[0][0]).toBeInstanceOf(Error);
+    });
+
+    it('reports a throw after onFinish, outside the output processors', async () => {
+      const settled = await settle({
+        onFinishComplete: async () => {
+          throw new Error('cleanup failed');
+        },
+      });
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'cleanup failed' }));
+    });
+  });
+
   it('completes finish hooks after a non-structured error with an early result promise', async () => {
     const runId = 'non-structured-error';
     const error = new Error('boom');
