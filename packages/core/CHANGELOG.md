@@ -1,5 +1,76 @@
 # @mastra/core
 
+## 1.92.0-alpha.18
+
+### Minor Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+- Added `defineKnowledgeConfig()`, which declares Knowledge scopes and property schemas from the Zod objects your app already uses. Knowledge then accepts the same properties your app does. ([#34448](https://github.com/mastra-ai/mastra/pull/34448))
+
+  ```ts
+  import { Knowledge, defineKnowledgeConfig } from '@mastra/core/knowledge';
+  import { z } from 'zod';
+
+  const ticket = z.strictObject({ subject: z.string(), urgent: z.boolean().optional() });
+
+  const definition = defineKnowledgeConfig({
+    scopes: { 'team:$teamId': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: { support: { strict: true, types: { ticket } } },
+  });
+
+  const knowledge = new Knowledge({ id: 'acme', ...definition });
+  ```
+
+  A rule Knowledge can't run, such as `.refine()` or `.min()`, throws an error naming the field. For other validators, pass the JSON Schema they export.
+
+  Knowledge page and sequence writes now accept a top-level property set to `undefined` and leave it out. Before, they refused the write.
+
+- `TimeSignalProvider` now accepts `timeOrigin` in Unix milliseconds. Pass the start time used by your elapsed-time formatter. Changing it gives the model a fresh time snapshot instead of reusing the previous run's elapsed time on the same thread. ([#34511](https://github.com/mastra-ai/mastra/pull/34511))
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed))
+
+- Fixed an important bug where a message queued with `queueMessage()` or `queueSignal()` on a [durable agent on shared storage](https://mastra.ai/docs/signals/running-across-processes#durable-agents-on-shared-storage) could run with another user's permissions. Each queued message now starts its own run, as its sender. Fixes [#32782](https://github.com/mastra-ai/mastra/issues/32782) and [#25778](https://github.com/mastra-ai/mastra/issues/25778). ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
+  - Queued messages are stored before they are accepted, so they survive a crash. The sender's auth token is never stored.
+  - Calling `queueSignal()` again with the same signal `id` returns the `runId` of the first call instead of answering twice.
+  - On these agents, a message queued without `ifIdle.streamOptions` no longer inherits the request context of the running turn. Pass `requestContext` if it needs one.
+  - `accepted.runId` is now always the run that answers the message. Behind another server's run, it used to be that run.
+  - When you upgrade, stop the old processes before new ones queue messages. An old process can still add a stored message to another run.
+
+- Reduced database calls when `knowledge.reembed()` prepares search for pages without notes or sequence items. ([#34519](https://github.com/mastra-ai/mastra/pull/34519))
+
+- Fixed stopping a thread sometimes cancelling a turn that had only just started, while the reply on another server kept running and the stop was reported as done. The stop now goes to the running reply, and fails if storage can't tell which run that is. ([#34449](https://github.com/mastra-ai/mastra/pull/34449))
+
+- Knowledge tools now identify four input errors by ID, so callers can report the reason without logging private arguments. The messages stay the same. ([#34507](https://github.com/mastra-ai/mastra/pull/34507))
+
+  - `KNOWLEDGE_SEARCH_SCOPE_IS_PAGE`: `scope` contains a page reference instead of a scope address.
+  - `KNOWLEDGE_SEARCH_INCOMPATIBLE_FILTERS`: the search combines `pageProperties` with item filters.
+  - `KNOWLEDGE_SEARCH_QUERY_REQUIRED`: the query is empty and no `pageProperties` filter was supplied.
+  - `KNOWLEDGE_PIN_INVALID_DEPTH_OPTION`: `depth` was supplied for an operation other than pinning a list.
+
 ## 1.92.0-alpha.17
 
 ### Patch Changes

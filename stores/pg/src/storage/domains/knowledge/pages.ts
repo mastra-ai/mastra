@@ -3117,7 +3117,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!words.length && !input.properties) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
 
-    // Builds the readable page and note sources, once to count word frequencies and once to rank.
+    // Builds the readable page and note sources, for ranking and, for multiple words, counting frequencies.
     const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
@@ -3158,22 +3158,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
       );
       return rows.map(row => ({ type: 'page', page: toPage(row) }));
     }
-    const noteStats = noteSource();
-    const [pageCount] = await this.#rows(
-      this.#client,
-      `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
-      pageStats.params.values,
-    );
-    const [noteCount] = await this.#rows(
-      this.#client,
-      `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
-      noteStats.params.values,
-    );
-    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
-    const weights = knowledgeSearchTermWeights(
-      words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
-      stat(pageCount, 'total') + stat(noteCount, 'total'),
-    );
+    // Every single-word hit gets the same internal score, so its weight cannot affect order.
+    let weights = [1];
+    if (words.length > 1) {
+      const noteStats = noteSource();
+      const [pageCount] = await this.#rows(
+        this.#client,
+        `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
+        pageStats.params.values,
+      );
+      const [noteCount] = await this.#rows(
+        this.#client,
+        `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
+        noteStats.params.values,
+      );
+      const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+      weights = knowledgeSearchTermWeights(
+        words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
+        stat(pageCount, 'total') + stat(noteCount, 'total'),
+      );
+    }
     const sum = (has: string[], value: (i: number) => string | number) =>
       has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
 

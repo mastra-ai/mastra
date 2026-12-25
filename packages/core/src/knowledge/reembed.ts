@@ -1,6 +1,6 @@
 import { encodeKnowledgeSequenceCursor, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge';
 import type { KnowledgeNote, KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -79,13 +79,6 @@ function decode(cursor: string, scope: string | undefined): Position {
     throw new Error('Knowledge reembed: the cursor was returned for a different scope.');
   }
   return position;
-}
-
-/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
-export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
-  if (error instanceof EmbeddingPaused) return 'paused';
-  const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-  return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
 }
 
 function message(error: unknown): string {
