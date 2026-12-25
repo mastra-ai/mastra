@@ -279,8 +279,8 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
   #indexes?: MongoDBIndexConfig[];
-  /** Set by {@link detectTransactions}. */
-  #supportsJournal = false;
+  /** What the connection string says, until {@link detectTransactions} has asked the deployment. */
+  #supportsJournal: boolean;
 
   /** Collections managed by this domain */
   static readonly MANAGED_COLLECTIONS = [
@@ -304,6 +304,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   constructor(config: MongoDBDomainConfig) {
     super();
     this.#connector = resolveMongoDBConfig(config);
+    this.#supportsJournal = this.#connector.expectsTransactions;
     this.#skipDefaultIndexes = config.skipDefaultIndexes;
     // Filter indexes to only those for collections managed by this domain
     this.#indexes = config.indexes?.filter(idx =>
@@ -1765,7 +1766,10 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     try {
       if (storageVersion !== 1 && (await this.#hasJournal())) {
         const { runs } = await this.#journal();
-        const run = await runs.findOne({ _id: { workflowName, runId } }, { projection: { status: 1 } });
+        const run = await runs.findOne(
+          { _id: { workflowName, runId } },
+          { projection: { status: 1 }, readPreference: 'primary' },
+        );
         if (run) return run.status;
       }
       if (storageVersion === 2) return null;

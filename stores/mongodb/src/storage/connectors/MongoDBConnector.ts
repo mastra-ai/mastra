@@ -97,6 +97,16 @@ export class MongoDBConnector {
   }
 
   /**
+   * What the connection string says about transactions before the deployment is asked: true when it
+   * names a replica set, an SRV record or several hosts, where the driver never uses a standalone server.
+   */
+  get expectsTransactions(): boolean {
+    if (!this.#client) return false;
+    const { replicaSet, srvHost, hosts } = this.#client.options;
+    return Boolean(replicaSet || srvHost) || hosts.length > 1;
+  }
+
+  /**
    * Whether the deployment supports multi-document transactions (replica set
    * or sharded cluster). Standalone servers and custom connector handlers
    * don't. The answer is cached once a probe completes; a probe that fails

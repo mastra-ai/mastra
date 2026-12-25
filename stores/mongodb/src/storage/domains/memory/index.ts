@@ -237,8 +237,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   override readonly supportsAtomicWorkingMemoryMerge = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
-  /** Set by {@link detectTransactions}. */
-  override supportsPendingSignals = false;
+  /** What the connection string says, until {@link detectTransactions} has asked the deployment. */
+  override supportsPendingSignals: boolean;
 
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
@@ -269,6 +269,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   constructor(config: MongoDBDomainConfig) {
     super();
     this.#connector = resolveMongoDBConfig(config);
+    this.supportsPendingSignals = this.#connector.expectsTransactions;
     this.#skipDefaultIndexes = config.skipDefaultIndexes;
     // Filter indexes to only those for collections managed by this domain
     this.#indexes = config.indexes?.filter(idx =>

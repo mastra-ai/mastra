@@ -35,11 +35,16 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
   describeStepClaimCases({ getStorage: () => store, stepGuards: true });
   describeLoopCallbackFailures({ getStorage: () => store });
   describe('finished steps', () => {
-    // These run a foreach on storage v1, where this store replaces a step's result instead of merging
-    // its items, so items that finish together overwrite each other. Storage v2 merges them.
-    const FOREACH_ON_V1 = /^(concurrent )?foreach( before a step)?: /;
+    // An evented foreach writes one item at a time and relies on the store to merge it into the step's
+    // result. On storage v1 this store replaces the result, so finished items go missing from the
+    // stored run, at any concurrency. Storage v2 merges them.
+    const LOSES_ITEMS_ON_V1 = [
+      'foreach: a finished step redelivered while the run goes on, or after it ended, does not run again',
+      'concurrent foreach: a step end or step dispatch delivered after the run ended does not advance the run',
+      'concurrent foreach before a step: a step end or step dispatch delivered after the run ended does not advance the run',
+    ];
     beforeEach(ctx => {
-      if (FOREACH_ON_V1.test(ctx.task.name)) ctx.skip();
+      if (LOSES_ITEMS_ON_V1.includes(ctx.task.name)) ctx.skip();
     });
 
     describeFinishedOccurrenceCases({
