@@ -25,12 +25,14 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
   StorageBrowserRef,
   StorageMemoryRef,
 } from '@mastra/core/storage';
+import { alignStoredAgentModelList } from '@mastra/core/storage';
 import { convertSchemaToZod } from '@mastra/schema-compat';
 
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
@@ -48,6 +50,16 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** The fallback entry an Agent runs for a saved model-list entry. */
+function runtimeModelListEntry(entry: StorageModelListEntry) {
+  return {
+    id: entry.id,
+    model: `${entry.provider}/${entry.modelId}`,
+    enabled: entry.enabled,
+    maxRetries: entry.maxRetries,
+  };
+}
 
 type AgentEditorConfig =
   | false
@@ -283,6 +295,19 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
     );
     if ('workspace' in providedConfig) {
       await this.ensureStoredWorkspaceRefs(providedConfig.workspace);
+    }
+
+    if (
+      (providedConfig.model !== undefined || providedConfig.modelList !== undefined) &&
+      !this.getCodeDefinedAgent(input.id)
+    ) {
+      const saved = await store.getByIdResolved(input.id, { status: 'draft' });
+      const { model, modelList } = alignStoredAgentModelList(
+        { model: providedConfig.model, modelList: providedConfig.modelList },
+        saved ?? {},
+      );
+      if (model !== undefined) providedConfig.model = model;
+      if (modelList !== undefined) providedConfig.modelList = modelList;
     }
 
     if (Object.keys(providedConfig).length > 0) {
@@ -1143,6 +1168,12 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
+    // A conditional model keeps choosing per request; a static model runs the saved list in its saved order.
+    const modelList =
+      typeof model === 'string' && storedAgent.modelList?.length
+        ? storedAgent.modelList.map(runtimeModelListEntry)
+        : undefined;
+
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
     // model-level settings (temperature, topP, etc.) are forwarded at request time.
@@ -1246,7 +1277,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: modelList ?? model,
       memory,
       tools,
       workflows,

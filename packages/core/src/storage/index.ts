@@ -3,6 +3,7 @@ export * from './factory-storage';
 export * from './retention';
 export * from './types';
 export * from './constants';
+export * from './stored-agent-model-list';
 export * from './mock';
 export * from './filesystem';
 export * from './filesystem-db';
