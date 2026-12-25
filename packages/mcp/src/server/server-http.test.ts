@@ -314,6 +314,49 @@ describe('MCPServer over Streamable HTTP (2026-07-28)', () => {
     }
   });
 
+  it('ends subscriptions/listen at once and keeps tool streaming with subscriptions: false (#27651)', async () => {
+    const quiet = new MCPServer({
+      name: 'No Subscriptions Server',
+      version: '1.0.0',
+      subscriptions: false,
+      tools: makeTools(),
+      resources: {
+        listResources: async () => [{ uri: 'test://resource', name: 'Test resource' }],
+        getResourceContent: async () => ({ text: 'resource content' }),
+      },
+      prompts: { listPrompts: async () => [{ name: 'greet' }] },
+    });
+    const quietServed = await serveHTTP(quiet);
+    const client = await connectClient(quietServed.url);
+    try {
+      expect(client.getServerCapabilities()).toMatchObject({ tools: {}, resources: {}, prompts: {} });
+      expect(JSON.stringify(client.getServerCapabilities())).not.toMatch(/listChanged|subscribe/);
+
+      const subscription = await client.listen({
+        toolsListChanged: true,
+        promptsListChanged: true,
+        resourcesListChanged: true,
+        resourceSubscriptions: ['test://resource'],
+      });
+      expect(subscription.honoredFilter).toEqual({});
+      await expect(subscription.closed).resolves.toBe('graceful');
+
+      const progress: number[] = [];
+      const result = await client.callTool(
+        { name: 'progressTool', arguments: {} },
+        { onprogress: update => progress.push(update.progress) },
+      );
+      expect(textOf(result)).toContain('progressed');
+      expect(progress).toEqual([1, 2]);
+      expect((await client.listResources()).resources).toHaveLength(1);
+      expect((await client.listPrompts()).prompts).toHaveLength(1);
+      await expect(quiet.toolActions.notifyListChanged()).resolves.toBeUndefined();
+    } finally {
+      await client.close();
+      await quietServed.close();
+    }
+  });
+
   describe('per-request logging', () => {
     const collect = (client: Client) => {
       const messages: Array<{ level: string; data: unknown }> = [];
