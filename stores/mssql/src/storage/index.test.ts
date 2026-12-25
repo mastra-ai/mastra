@@ -50,7 +50,7 @@ const DOMAIN_CONFIG = {
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-console.log('Not running MSSQL tests in CI. You can enable them if you want to test them locally.');
+// Needs a live SQL Server and ENABLE_TESTS=true; `pnpm test` starts the database.
 if (process.env.ENABLE_TESTS === 'true') {
   createTestSuite(new MSSQLStore(TEST_CONFIG), {
     deterministicScorePagination: true,

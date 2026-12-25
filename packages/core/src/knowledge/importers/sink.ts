@@ -74,6 +74,7 @@ import type {
   KnowledgeImportRefusalReason,
   KnowledgeImporterPageOp,
 } from './types';
+import { unstorableFieldFinder } from './unstorable-text';
 
 /**
  * Applies one flush's ops to pages and the node map, on a transaction view. Pages are found by id
@@ -674,8 +675,17 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
   };
   // Ops that can never land are refused before anything is read, so both save paths skip them.
   const rekey = !!storage.getCapabilities().supportsPageRekey;
+  const unstorable = unstorableFieldFinder(storage);
   let ops = input.ops.filter(op => {
     const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
+    // Pages keep these three as escaped JSON text, which holds any string.
+    const lost = op.op === 'remove' ? unstorable({ sourceId }) : unstorable(op.item, ['properties', 'schema', 'type']);
+    if (lost) {
+      // Nothing could be saved under such an ID, so its removal is done.
+      if (op.op === 'remove') result.accepted.push({ sourceId, removed: true });
+      else result.refused.push({ sourceId, reason: 'invalid', field: lost });
+      return false;
+    }
     // The anchor sits at least one level below the scope; the depth under where it is now is checked
     // once it is read.
     const message =

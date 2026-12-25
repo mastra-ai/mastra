@@ -24,6 +24,7 @@ import type {
   KnowledgeImporterSequenceOp,
   KnowledgeImportItemCounts,
 } from './types';
+import { unstorableFieldFinder } from './unstorable-text';
 
 /** Item IDs agents write their own items under (step A); an importer never takes one. */
 export const KNOWLEDGE_SEQUENCE_AGENT_ITEM_PREFIX = 'agent:';
@@ -170,7 +171,17 @@ export async function applyKnowledgeImportSequenceOps(
     result.items.refused++;
   };
   const bySequence = new Map<string, KnowledgeImporterSequenceOp[]>();
+  // Whether `properties` can hold it depends on the store, which refuses the item itself if not.
+  const unstorable = unstorableFieldFinder(storage);
   for (const op of input.ops) {
+    const { externalId, ...item } = op.op === 'sequenceItem' ? op.sequenceItem : op;
+    const lost = unstorable({ sequence: op.sequence, externalId, ...item }, ['properties']);
+    if (lost) {
+      // Nothing could be saved under such an ID, so its removal is done.
+      if (op.op === 'sequenceItem') refuse(op.sequence, externalId, 'invalid', lost);
+      else result.accepted.push({ sourceId: op.sequence, externalId });
+      continue;
+    }
     const group = bySequence.get(op.sequence);
     if (group) group.push(op);
     else bySequence.set(op.sequence, [op]);

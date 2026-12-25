@@ -10,6 +10,7 @@ import type {
   KnowledgeImporterRunReceipt,
   KnowledgeImporterState,
 } from './types';
+import { LONE_SURROGATE } from './unstorable-text';
 
 /**
  * Run options from the host's trusted caller. A remote host may ignore them: its run ID, fire key
@@ -331,6 +332,10 @@ export function normalizeKnowledgeImporterFinish(
  * §3.2.2.2).
  */
 export function canonicalJson(value: unknown): string {
+  return writeCanonicalJson(value, wellFormed);
+}
+
+function writeCanonicalJson(value: unknown, check: (text: string) => string): string {
   // An explicit stack instead of recursion, so any depth JSON.parse can produce serializes.
   const out: string[] = [];
   const open = new Set<object>();
@@ -359,7 +364,7 @@ export function canonicalJson(value: unknown): string {
         out.push(JSON.stringify(current));
         continue;
       case 'string':
-        out.push(JSON.stringify(wellFormed(current)));
+        out.push(JSON.stringify(check(current)));
         continue;
       case 'object': {
         if (open.has(current)) throw new TypeError("Canonical JSON can't hold a cycle.");
@@ -381,7 +386,7 @@ export function canonicalJson(value: unknown): string {
             .sort();
           next.push({ text: '{' });
           keys.forEach((key, index) => {
-            next.push({ text: `${index ? ',' : ''}${JSON.stringify(wellFormed(key))}:` }, { value: record[key] });
+            next.push({ text: `${index ? ',' : ''}${JSON.stringify(check(key))}:` }, { value: record[key] });
           });
           next.push({ text: '}' });
         }
@@ -400,14 +405,15 @@ export function canonicalJson(value: unknown): string {
  * A flush's digest: lowercase hex SHA-256 of the canonical JSON of `{ ops, state }`, with an absent
  * `state` as null. Runners send it; hosts recompute it from the body they received. The body is
  * checked with `parseKnowledgeImporterFlushBody` first, so only payloads that survive a JSON round
- * trip unchanged get a digest.
+ * trip unchanged get a digest. A lone UTF-16 surrogate in an item is written as the lowercase
+ * escape JSON.stringify gives it (`\ud800`), so the host can refuse that one item.
  */
 export async function knowledgeImporterFlushDigest(flush: {
   ops: KnowledgeImporterOp[];
   state?: KnowledgeImporterState;
 }): Promise<string> {
   const { ops, state } = parseKnowledgeImporterFlushBody(flush);
-  const bytes = new TextEncoder().encode(canonicalJson({ ops, state: state ?? null }));
+  const bytes = new TextEncoder().encode(writeCanonicalJson({ ops, state: state ?? null }, text => text));
   const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -417,8 +423,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
-
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function wellFormed(value: string): string {
   if (LONE_SURROGATE.test(value)) throw new TypeError('Canonical JSON refuses strings with a lone UTF-16 surrogate.');
@@ -491,7 +495,7 @@ const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
 function checkString(value: unknown, where: string, nonEmpty = false): string {
   if (typeof value !== 'string') throw new TypeError(`${where} must be a string.`);
   if (nonEmpty && !value) throw new TypeError(`${where} must not be empty.`);
-  return wellFormed(value);
+  return value;
 }
 
 function checkDenseArray(value: unknown, where: string): unknown[] {
@@ -504,7 +508,7 @@ function checkDenseArray(value: unknown, where: string): unknown[] {
 
 /**
  * A copy of plain JSON that survives the wire unchanged: dense arrays, plain objects, finite
- * numbers and well-formed strings. Undefined members are left out, as JSON.stringify leaves them.
+ * numbers and strings. Undefined members are left out, as JSON.stringify leaves them.
  */
 function checkJson(value: unknown, where: string): unknown {
   // An explicit stack instead of recursion, so any depth JSON.parse can produce is copied. Paths
@@ -545,7 +549,7 @@ function checkJson(value: unknown, where: string): unknown {
       continue;
     }
     if (typeof current === 'string') {
-      set(wellFormed(current));
+      set(current);
       continue;
     }
     if (typeof current === 'object' && open.has(current)) throw new TypeError(`${pathOf(frame)} holds a cycle.`);
@@ -570,13 +574,13 @@ function checkJson(value: unknown, where: string): unknown {
     open.add(current);
     stack.push({ leave: current, finish: () => set({ ...members }) });
     const keys = Object.keys(current).filter(key => current[key] !== undefined);
-    for (const key of keys) members[wellFormed(key)] = undefined;
+    for (const key of keys) members[key] = undefined;
     for (let index = keys.length - 1; index >= 0; index--) {
       const key = keys[index]!;
       stack.push({
         value: current[key],
         frame: { parent: frame, key },
-        set: inner => (members[wellFormed(key)] = inner),
+        set: inner => (members[key] = inner),
       });
     }
   }
@@ -666,8 +670,9 @@ function checkFields<T>(
 
 /**
  * Checks a flush body the way every host and runner must before hashing or applying it: known ops
- * and fields only, strings where strings belong, no array holes, no lone surrogates, string-only
- * state. Returns a copy with undefined optional fields left out, so what passes hashes the same
+ * and fields only, strings where strings belong, no array holes, string-only state without lone
+ * surrogates. Lone surrogates in an item pass: the sink refuses that item and saves the rest.
+ * Returns a copy with undefined optional fields left out, so what passes hashes the same
  * before and after a JSON round trip. Throws a TypeError otherwise.
  *
  * @experimental
@@ -725,7 +730,7 @@ export function parseKnowledgeImporterFlushBody(body: { ops: unknown; state?: un
   if (!isPlainObject(body.state)) throw new TypeError('state must be an object of strings.');
   // Object.fromEntries defines own properties, so a JSON key like "__proto__" is kept as data.
   const state: KnowledgeImporterState = Object.fromEntries(
-    Object.entries(body.state).map(([key, value]) => [wellFormed(key), checkString(value, `state.${key}`)]),
+    Object.entries(body.state).map(([key, value]) => [wellFormed(key), wellFormed(checkString(value, `state.${key}`))]),
   );
   return { ops, state };
 }
