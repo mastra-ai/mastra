@@ -21,7 +21,7 @@ With REST credentials or a custom client these features stay off, because Cloudf
 **Upgrade notes**
 
 - Requires `@mastra/core` 1.90.0 or later.
-- Upgrade every Worker that shares the database together. An older Worker doesn't see pending signals or runs stored with version 2. To upgrade without downtime, set `durable.storageVersion: 1` first and remove it once every Worker is upgraded. That option only keeps runs readable by the older version. While old and new Workers run together, signals can be missed, and an old and a new Worker can both answer on the same thread.
+- Upgrade every Worker that shares the database together, and stop the old version before the new one takes traffic. Deploy to 100% of traffic at once instead of using a gradual deployment. The versions can still overlap briefly, because locations switch within a few seconds and running requests finish on the old version. To avoid that, pause new requests and let running ones finish first. An older Worker doesn't see pending signals or runs stored with version 2. If you can't stop the old version first, set `durable.storageVersion: 1` and remove it once every Worker is upgraded. That option only keeps runs readable by the older version. While old and new Workers run together, signals can be missed, and an old and a new Worker can both answer on the same thread.
 - With the binding, evented agents now run on the evented engine, and their new runs use storage version 2.
 - Keep the `concurrency` of `.foreach()` at 10 or lower. Parallel writes to one run retry on conflict, and a write that conflicts 50 times throws.
 - If you use `disableInit: true`, run `init()` against the database before you deploy, which adds one column and two tables.

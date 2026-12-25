@@ -298,9 +298,11 @@ With the Workers binding, `D1Store` writes related rows in one D1 batch, which D
 - [Signals](/docs/signals/overview) sent to a running agent are stored with the thread, and only one run at a time takes them.
 - Concurrent writes to working memory and thread metadata are merged.
 
-Upgrade every Worker that shares the database together. A Worker on an older version of `@mastra/cloudflare-d1` doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
+Upgrade every Worker that shares the database together, and stop the old version before the new one takes traffic. Deploy the new version to 100% of traffic at once with `wrangler deploy` instead of using a gradual deployment. The switch still isn't instant: Cloudflare takes [up to a few seconds](https://developers.cloudflare.com/workers/versions-and-deployments/deployment-management/) to update every location, and requests that are already running finish on the old version. To avoid any overlap, pause new requests and let running ones finish before you deploy.
 
-To upgrade without downtime, for example with a gradual deployment, first set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` so that older Workers can read the new runs:
+A Worker on an older version of `@mastra/cloudflare-d1` doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
+
+If you can't stop the old version first, for example because you need a gradual deployment, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` so that older Workers can read the new runs:
 
 ```typescript
 export const mastra = new Mastra({
