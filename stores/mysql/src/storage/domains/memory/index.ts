@@ -24,8 +24,14 @@ import {
   TABLE_RESOURCES,
   TABLE_THREADS,
   TABLE_SCHEMAS,
+  QUEUE_THREAD_PREFIX,
+  assertNotQueueThreadId,
   calculatePagination,
+  isQueueThreadId,
   normalizePerPage,
+  pendingQueueThreadId,
+  queuedQueueThreadId,
+  takenQueueThreadId,
   resolveRunFence,
   validateStorageMetadataFilter,
   createStorageErrorId,
@@ -43,6 +49,7 @@ import type {
   ObservationalMemoryRecord,
   PaginationArgs,
   PaginationInfo,
+  PendingSignalEnqueueResult,
   RunFence,
   StorageCloneThreadInput,
   StorageCloneThreadOutput,
@@ -89,6 +96,9 @@ const RUN_FENCES_TABLE = formatTableName(TABLE_MEMORY_RUN_FENCES as TABLE_NAMES)
 const RUN_ID = quoteIdentifier('runId', 'column name');
 const OWNER_ID = quoteIdentifier('ownerId', 'column name');
 const RETIRED_AT = quoteIdentifier('retiredAt', 'column name');
+const THREADS = formatTableName(TABLE_THREADS);
+const MESSAGES = formatTableName(TABLE_MESSAGES);
+const SIGNAL_RUN_COLUMN_SQL = `ALTER TABLE ${THREADS} ADD COLUMN signalRunId VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL`;
 
 /** Canonical head order: newest generation, then earliest createdAt, then lowest id. */
 const OM_HEAD_ORDER = `${quoteIdentifier('generationCount', 'column name')} DESC, ${quoteIdentifier('createdAt', 'column name')} ASC, ${quoteIdentifier('id', 'column name')} ASC`;
@@ -112,6 +122,28 @@ function emitValidationError(message: string): MastraError {
     category: ErrorCategory.USER,
     text: message,
   });
+}
+
+/**
+ * The columns' collation ignores case, so a thread named like another thread's queue but in upper
+ * case would match its queued signals. Reads and writes by thread add this byte-wise test.
+ */
+const NOT_QUEUED = `thread_id COLLATE utf8mb4_0900_bin NOT LIKE '${QUEUE_THREAD_PREFIX}%'`;
+
+/** Ids per `IN (...)` list, keeping each prepared statement small. */
+const ID_BATCH_SIZE = 500;
+
+/** Runs `statement` once per batch of `ids`, with a placeholder list for the batch. */
+async function forIdBatches(ids: string[], statement: (placeholders: string, batch: string[]) => Promise<unknown>) {
+  for (let start = 0; start < ids.length; start += ID_BATCH_SIZE) {
+    const batch = ids.slice(start, start + ID_BATCH_SIZE);
+    await statement(batch.map(() => '?').join(', '), batch);
+  }
+}
+
+/** Code unit order, which every writer locks rows in. */
+function byId(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function omCol(name: string): string {
@@ -227,6 +259,7 @@ function addMySQLMessageMetadataFilter(
 export class MemoryMySQL extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   override readonly supportsAtomicWorkingMemoryMerge = true;
+  override readonly supportsPendingSignals = true;
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
 
@@ -350,8 +383,21 @@ export class MemoryMySQL extends MemoryStorage {
     if (resolved) await assertRunFence(connection, RUN_FENCES_TABLE, resolved, operation);
   }
 
+  /** The column is not in core's shared schema, and compares run ids byte by byte. */
+  async #addSignalRunColumn(): Promise<void> {
+    if (await this.operations.hasColumn(TABLE_THREADS, 'signalRunId')) return;
+    try {
+      await this.pool.execute(SIGNAL_RUN_COLUMN_SQL);
+    } catch (error) {
+      // Just added by another process.
+      if ((error as { code?: string }).code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+    this.operations.getInitSchemaSnapshot()?.columns.get(TABLE_THREADS)?.add('signalrunid');
+  }
+
   async init(): Promise<void> {
     await this.operations.createTable({ tableName: TABLE_THREADS, schema: TABLE_SCHEMAS[TABLE_THREADS] });
+    await this.#addSignalRunColumn();
     await this.operations.createTable({ tableName: TABLE_MESSAGES, schema: TABLE_SCHEMAS[TABLE_MESSAGES] });
     await this.operations.createTable({ tableName: TABLE_RESOURCES, schema: TABLE_SCHEMAS[TABLE_RESOURCES] });
     await this.operations.createTable({
@@ -460,6 +506,7 @@ export class MemoryMySQL extends MemoryStorage {
       );
     }
     statements.push(
+      `${SIGNAL_RUN_COLUMN_SQL};`,
       generateTableSQL({
         tableName: TABLE_MEMORY_RUN_FENCES as TABLE_NAMES,
         schema: RUN_FENCING_TABLE_SCHEMAS[TABLE_MEMORY_RUN_FENCES],
@@ -609,7 +656,9 @@ export class MemoryMySQL extends MemoryStorage {
    * @param resourceId - When set, returns only the rows owned by that resource.
    */
   private async fetchMessagesForThread(threadId: string, limit?: number, resourceId?: string): Promise<MessageRow[]> {
-    const resourceCondition = resourceId ? ` AND ${quoteIdentifier('resourceId', 'column name')} = ?` : '';
+    let resourceCondition = resourceId ? ` AND ${quoteIdentifier('resourceId', 'column name')} = ?` : '';
+    // An include that names a queued row by id reads that row's own neighbors.
+    if (!isQueueThreadId(threadId)) resourceCondition += ` AND ${NOT_QUEUED}`;
     let sql = `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${formatTableName(TABLE_MESSAGES)} WHERE ${quoteIdentifier('thread_id', 'column name')} = ?${resourceCondition} ORDER BY ${quoteIdentifier('createdAt', 'column name')} ASC`;
     const params: any[] = resourceId ? [threadId, resourceId] : [threadId];
     if (limit && limit > 0) {
@@ -885,48 +934,41 @@ export class MemoryMySQL extends MemoryStorage {
     threadId: string;
     resourceId: string;
   }): Promise<StorageThreadType> {
-    const connection = await this.pool.getConnection();
     try {
-      await connection.beginTransaction();
+      return await inTransaction(this.pool, async connection => {
+        // Lock the thread row for the duration of the transaction. Concurrent transfers of the
+        // same thread block here until this transaction commits, so they cannot interleave.
+        const [rows] = await connection.execute<RowDataPacket[]>(
+          `SELECT * FROM ${formatTableName(TABLE_THREADS)} WHERE ${quoteIdentifier('id', 'column name')} = ? FOR UPDATE`,
+          [threadId],
+        );
+        const row = rows[0];
+        if (!row) {
+          throw new MastraError({
+            id: createStorageErrorId('MYSQL', 'UPDATE_THREAD_RESOURCE_ID', 'NOT_FOUND'),
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            text: `Thread "${threadId}" not found`,
+            details: { threadId },
+          });
+        }
 
-      // Lock the thread row for the duration of the transaction. Concurrent transfers of the
-      // same thread block here until this transaction commits, so they cannot interleave.
-      const [rows] = await connection.execute<RowDataPacket[]>(
-        `SELECT * FROM ${formatTableName(TABLE_THREADS)} WHERE ${quoteIdentifier('id', 'column name')} = ? FOR UPDATE`,
-        [threadId],
-      );
-      const row = rows[0];
-      if (!row) {
-        throw new MastraError({
-          id: createStorageErrorId('MYSQL', 'UPDATE_THREAD_RESOURCE_ID', 'NOT_FOUND'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.USER,
-          text: `Thread "${threadId}" not found`,
-          details: { threadId },
-        });
-      }
+        const thread = this.mapThread(row as ThreadRow);
 
-      const thread = this.mapThread(row as ThreadRow);
+        if (thread.resourceId === resourceId) return thread;
 
-      if (thread.resourceId === resourceId) {
-        await connection.commit();
-        return thread;
-      }
-
-      const updatedAt = new Date();
-      await connection.execute(
-        `UPDATE ${formatTableName(TABLE_THREADS)} SET ${quoteIdentifier('resourceId', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('id', 'column name')} = ?`,
-        [resourceId, transformToSqlValue(updatedAt), threadId],
-      );
-      await connection.execute(
-        `UPDATE ${formatTableName(TABLE_MESSAGES)} SET ${quoteIdentifier('resourceId', 'column name')} = ? WHERE ${quoteIdentifier('thread_id', 'column name')} = ?`,
-        [resourceId, threadId],
-      );
-
-      await connection.commit();
-      return { ...thread, resourceId, updatedAt };
+        const updatedAt = new Date();
+        await connection.execute(
+          `UPDATE ${formatTableName(TABLE_THREADS)} SET ${quoteIdentifier('resourceId', 'column name')} = ?, ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE ${quoteIdentifier('id', 'column name')} = ?`,
+          [resourceId, transformToSqlValue(updatedAt), threadId],
+        );
+        await connection.execute(
+          `UPDATE ${formatTableName(TABLE_MESSAGES)} SET ${quoteIdentifier('resourceId', 'column name')} = ? WHERE ${quoteIdentifier('thread_id', 'column name')} = ? AND ${NOT_QUEUED}`,
+          [resourceId, threadId],
+        );
+        return { ...thread, resourceId, updatedAt };
+      });
     } catch (error) {
-      await connection.rollback();
       if (error instanceof MastraError) {
         throw error;
       }
@@ -939,8 +981,6 @@ export class MemoryMySQL extends MemoryStorage {
         },
         error,
       );
-    } finally {
-      connection.release();
     }
   }
 
@@ -1037,6 +1077,7 @@ export class MemoryMySQL extends MemoryStorage {
   }
 
   async saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType> {
+    assertNotQueueThreadId(thread.id, 'saveThread');
     try {
       return await inTransaction(this.pool, async q => {
         await this.#assertFence(q, fence, 'saveThread');
@@ -1200,13 +1241,34 @@ export class MemoryMySQL extends MemoryStorage {
     }
   }
 
+  /**
+   * Locks thread rows, in one order, before any of their message rows, as every writer of a
+   * thread's messages does, so two writers of one thread run one after the other instead of waiting
+   * on each other's message rows. Returns the given ids whose thread exists and is now locked.
+   */
+  async #lockThreads(q: Queryable, threadIds: Iterable<string>): Promise<Set<string>> {
+    const locked = new Set<string>();
+    for (const threadId of [...new Set(threadIds)].sort(byId)) {
+      const [rows] = await q.execute<RowDataPacket[]>(`SELECT id FROM ${THREADS} WHERE id = ? FOR UPDATE`, [threadId]);
+      if (rows[0]) locked.add(threadId);
+    }
+    return locked;
+  }
+
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
+    // No thread has a reserved id; deleting by it would remove another thread's queued signals.
+    if (isQueueThreadId(threadId)) return;
     try {
-      await this.operations.batchDelete({
-        tableName: TABLE_MESSAGES,
-        keys: [{ thread_id: threadId }],
+      await inTransaction(this.pool, async q => {
+        await this.#lockThreads(q, [threadId]);
+        await q.execute(`DELETE FROM ${MESSAGES} WHERE thread_id = ? AND ${NOT_QUEUED}`, [threadId]);
+        await q.execute(`DELETE FROM ${MESSAGES} WHERE thread_id IN (?, ?, ?)`, [
+          pendingQueueThreadId(threadId),
+          takenQueueThreadId(threadId),
+          queuedQueueThreadId(threadId),
+        ]);
+        await q.execute(`DELETE FROM ${THREADS} WHERE id = ?`, [threadId]);
       });
-      await this.operations.delete({ tableName: TABLE_THREADS, keys: { id: threadId } });
     } catch (error) {
       throw new MastraError(
         {
@@ -1250,6 +1312,7 @@ export class MemoryMySQL extends MemoryStorage {
     if (messages.length === 0) {
       return { messages: [] };
     }
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'saveMessages');
 
     const threadIds = new Set<string>();
     for (const message of messages) {
@@ -1274,80 +1337,73 @@ export class MemoryMySQL extends MemoryStorage {
       }
     }
 
-    for (const threadId of threadIds) {
-      const existingThread = await this.getThreadById({ threadId });
-      if (!existingThread) {
-        throw new MastraError({
-          id: createStorageErrorId('MYSQL', 'SAVE_MESSAGES', 'NOT_FOUND'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.USER,
-          text: `Thread ${threadId} not found`,
-          details: { threadId },
-        });
-      }
-    }
-
-    const connection = await this.pool.getConnection();
     const affectedThreads = new Map<string, Date>();
-    const insertedIds: string[] = [];
+    const records = messages.map(message => {
+      const threadId = message.threadId!;
+      const createdAt = message.createdAt ? new Date(message.createdAt) : new Date();
+      const currentMax = affectedThreads.get(threadId);
+      if (!currentMax || currentMax.getTime() < createdAt.getTime()) affectedThreads.set(threadId, createdAt);
+      return {
+        id: message.id ?? globalThis.crypto.randomUUID(),
+        thread_id: threadId,
+        content: JSON.stringify(message.content ?? message),
+        role: message.role,
+        type: message.type ?? 'v2',
+        createdAt: transformToSqlValue(createdAt),
+        resourceId: message.resourceId ?? null,
+      };
+    });
+    const insertedIds = records.map(record => record.id);
 
     try {
-      await connection.beginTransaction();
-      await this.#assertFence(connection, args.fence, 'saveMessages');
-
-      for (const message of messages) {
-        if (!message.threadId) {
+      await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, args.fence, 'saveMessages');
+        const locked = await this.#lockThreads(q, threadIds);
+        for (const threadId of threadIds) {
+          if (locked.has(threadId)) continue;
           throw new MastraError({
-            id: createStorageErrorId('MYSQL', 'SAVE_MESSAGES', 'INVALID_INPUT'),
+            id: createStorageErrorId('MYSQL', 'SAVE_MESSAGES', 'NOT_FOUND'),
             domain: ErrorDomain.STORAGE,
             category: ErrorCategory.USER,
-            text: 'Message must have threadId',
-            details: { messageId: message.id ?? null },
+            text: `Thread ${threadId} not found`,
+            details: { threadId },
           });
         }
-        const createdAt = message.createdAt ? new Date(message.createdAt) : new Date();
-        const id = message.id ?? globalThis.crypto.randomUUID();
-        const record = {
-          id,
-          thread_id: message.threadId,
-          content: JSON.stringify(message.content ?? message),
-          role: message.role,
-          type: message.type ?? 'v2',
-          createdAt,
-          resourceId: message.resourceId ?? null,
-        } satisfies Record<string, any>;
-        const statement = {
-          sql: `INSERT INTO ${formatTableName(TABLE_MESSAGES)} (id, thread_id, content, role, type, createdAt, resourceId)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE thread_id = VALUES(thread_id), content = VALUES(content), role = VALUES(role), type = VALUES(type), resourceId = VALUES(resourceId)`,
-          args: [
-            record.id,
-            record.thread_id,
-            record.content,
-            record.role,
-            record.type,
-            transformToSqlValue(record.createdAt),
-            record.resourceId,
-          ],
-        };
-        await connection.execute(statement.sql, statement.args);
-        const currentMax = affectedThreads.get(record.thread_id);
-        if (!currentMax || currentMax.getTime() < createdAt.getTime()) {
-          affectedThreads.set(record.thread_id, createdAt);
+
+        // Sorted because a save can move rows out of a thread it does not lock.
+        for (const record of [...records].sort((a, b) => byId(a.id, b.id))) {
+          // A queued signal saved under its own thread becomes a message that takes the saved createdAt; any
+          // other stored row keeps its own. MySQL assigns in order, so createdAt is set before thread_id.
+          await q.execute(
+            `INSERT INTO ${MESSAGES} (id, thread_id, content, role, type, createdAt, resourceId)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               createdAt = IF(thread_id IN (
+                 CONCAT('${pendingQueueThreadId('')}', VALUES(thread_id)),
+                 CONCAT('${takenQueueThreadId('')}', VALUES(thread_id)),
+                 CONCAT('${queuedQueueThreadId('')}', VALUES(thread_id))
+               ), VALUES(createdAt), createdAt),
+               thread_id = VALUES(thread_id), content = VALUES(content), role = VALUES(role), type = VALUES(type), resourceId = VALUES(resourceId)`,
+            [
+              record.id,
+              record.thread_id,
+              record.content,
+              record.role,
+              record.type,
+              record.createdAt,
+              record.resourceId,
+            ],
+          );
         }
-        insertedIds.push(record.id);
-      }
 
-      for (const [threadId, updatedAt] of affectedThreads.entries()) {
-        await connection.execute(
-          `UPDATE ${formatTableName(TABLE_THREADS)} SET ${quoteIdentifier('updatedAt', 'column name')} = ? WHERE id = ?`,
-          [transformToSqlValue(updatedAt), threadId],
-        );
-      }
-
-      await connection.commit();
+        for (const [threadId, updatedAt] of affectedThreads) {
+          await q.execute(`UPDATE ${THREADS} SET updatedAt = ? WHERE id = ?`, [
+            transformToSqlValue(updatedAt),
+            threadId,
+          ]);
+        }
+      });
     } catch (error) {
-      await connection.rollback();
       if (error instanceof MastraError) {
         throw error;
       }
@@ -1359,8 +1415,6 @@ export class MemoryMySQL extends MemoryStorage {
         },
         error,
       );
-    } finally {
-      connection.release();
     }
 
     const { messages: persisted } = await this.listMessagesById({ messageIds: insertedIds });
@@ -1377,92 +1431,24 @@ export class MemoryMySQL extends MemoryStorage {
   }): Promise<MastraDBMessage[]> {
     const { messages } = args;
     if (!messages.length) return [];
+    for (const message of messages) assertNotQueueThreadId(message.threadId, 'updateMessages');
 
     try {
-      const { messages: existing } = await this.listMessagesById({
-        messageIds: messages.map(m => m.id),
+      const messageIds = messages.map(m => m.id);
+      const placeholders = messageIds.map(() => '?').join(', ');
+      return await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, args.fence, 'updateMessages');
+        // Without locks: it only finds the threads to lock before the message rows.
+        const [stored] = await q.execute<RowDataPacket[]>(
+          `SELECT DISTINCT thread_id FROM ${MESSAGES} WHERE id IN (${placeholders})`,
+          messageIds,
+        );
+        await this.#lockThreads(q, [
+          ...stored.flatMap(row => (row.thread_id ? [String(row.thread_id)] : [])),
+          ...messages.flatMap(message => (message.threadId ? [message.threadId] : [])),
+        ]);
+        return this.#updateLockedMessages(q, messages);
       });
-      const existingMap = new Map(existing.map(msg => [msg.id, msg]));
-
-      const updates: { keys: Record<string, any>; data: Record<string, any> }[] = [];
-      const affectedThreads = new Map<string, Date>();
-
-      for (const update of messages) {
-        const current = existingMap.get(update.id);
-        if (!current) continue;
-
-        const targetThreadId = update.threadId ?? current.threadId;
-        if (!targetThreadId) {
-          // If threadId is somehow missing, skip this update safely
-          continue;
-        }
-        const data: Record<string, any> = {};
-
-        if (update.threadId && update.threadId !== current.threadId) {
-          data.thread_id = update.threadId;
-        }
-        if (update.role) {
-          data.role = update.role;
-        }
-        if (update.type) {
-          data.type = update.type;
-        }
-        if (update.resourceId !== undefined) {
-          data.resourceId = update.resourceId;
-        }
-
-        if (update.content) {
-          const existingContent = (current.content ?? {}) as Record<string, any>;
-          const mergedContent: Record<string, any> = { ...existingContent, ...update.content };
-          if (
-            existingContent.metadata &&
-            typeof existingContent.metadata === 'object' &&
-            update.content.metadata &&
-            typeof update.content.metadata === 'object'
-          ) {
-            mergedContent.metadata = {
-              ...(existingContent.metadata as Record<string, any>),
-              ...(update.content.metadata as Record<string, any>),
-            };
-          }
-          data.content = JSON.stringify(mergedContent);
-        }
-
-        if (Object.keys(data).length === 0) {
-          continue;
-        }
-
-        updates.push({ keys: { id: update.id }, data });
-
-        const now = new Date();
-        affectedThreads.set(targetThreadId, now);
-        if (update.threadId && update.threadId !== current.threadId && current.threadId) {
-          affectedThreads.set(current.threadId, now);
-        }
-      }
-
-      if (!updates.length) {
-        return existing;
-      }
-
-      await inTransaction(this.pool, async connection => {
-        await this.#assertFence(connection, args.fence, 'updateMessages');
-        for (const { keys, data } of updates) {
-          const statement = prepareUpdateStatement({ tableName: TABLE_MESSAGES, updates: data, keys });
-          await connection.execute(statement.sql, statement.args);
-        }
-        for (const [threadId, timestamp] of affectedThreads.entries()) {
-          const statement = prepareUpdateStatement({
-            tableName: TABLE_THREADS,
-            updates: { updatedAt: timestamp },
-            keys: { id: threadId },
-          });
-          await connection.execute(statement.sql, statement.args);
-        }
-      });
-
-      const { messages: updated } = await this.listMessagesById({ messageIds: messages.map(m => m.id) });
-      return updated;
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -1476,20 +1462,121 @@ export class MemoryMySQL extends MemoryStorage {
     }
   }
 
+  /** The writes of {@link updateMessages} once the messages' threads are locked. */
+  async #updateLockedMessages(
+    q: Queryable,
+    messages: Parameters<MemoryMySQL['updateMessages']>[0]['messages'],
+  ): Promise<MastraDBMessage[]> {
+    const read = async (lock = '') => {
+      const [rows] = await q.execute<RowDataPacket[]>(
+        `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${MESSAGES}
+         WHERE id IN (${messages.map(() => '?').join(', ')}) ORDER BY createdAt ASC${lock}`,
+        messages.map(m => m.id),
+      );
+      // A queued signal is not a message yet, so it counts as missing.
+      return (rows as unknown as MessageRow[])
+        .filter(row => !isQueueThreadId(row.thread_id))
+        .map(row => this.mapMessage(row));
+    };
+    const existing = await read(' FOR UPDATE');
+    const existingMap = new Map(existing.map(msg => [msg.id, msg]));
+
+    const updates: { keys: Record<string, any>; data: Record<string, any> }[] = [];
+    const affectedThreads = new Map<string, Date>();
+
+    for (const update of messages) {
+      const current = existingMap.get(update.id);
+      if (!current) continue;
+
+      const targetThreadId = update.threadId ?? current.threadId;
+      if (!targetThreadId) {
+        // If threadId is somehow missing, skip this update safely
+        continue;
+      }
+      const data: Record<string, any> = {};
+
+      if (update.threadId && update.threadId !== current.threadId) {
+        data.thread_id = update.threadId;
+      }
+      if (update.role) {
+        data.role = update.role;
+      }
+      if (update.type) {
+        data.type = update.type;
+      }
+      if (update.resourceId !== undefined) {
+        data.resourceId = update.resourceId;
+      }
+
+      if (update.content) {
+        const existingContent = (current.content ?? {}) as Record<string, any>;
+        const mergedContent: Record<string, any> = { ...existingContent, ...update.content };
+        if (
+          existingContent.metadata &&
+          typeof existingContent.metadata === 'object' &&
+          update.content.metadata &&
+          typeof update.content.metadata === 'object'
+        ) {
+          mergedContent.metadata = {
+            ...(existingContent.metadata as Record<string, any>),
+            ...(update.content.metadata as Record<string, any>),
+          };
+        }
+        data.content = JSON.stringify(mergedContent);
+      }
+
+      if (Object.keys(data).length === 0) {
+        continue;
+      }
+
+      updates.push({ keys: { id: update.id }, data });
+
+      const now = new Date();
+      affectedThreads.set(targetThreadId, now);
+      if (update.threadId && update.threadId !== current.threadId && current.threadId) {
+        affectedThreads.set(current.threadId, now);
+      }
+    }
+
+    if (!updates.length) return existing;
+
+    for (const { keys, data } of updates) {
+      const statement = prepareUpdateStatement({ tableName: TABLE_MESSAGES, updates: data, keys });
+      await q.execute(statement.sql, statement.args);
+    }
+    for (const [threadId, timestamp] of affectedThreads.entries()) {
+      const statement = prepareUpdateStatement({
+        tableName: TABLE_THREADS,
+        updates: { updatedAt: timestamp },
+        keys: { id: threadId },
+      });
+      await q.execute(statement.sql, statement.args);
+    }
+    return read();
+  }
+
   async deleteMessages(messageIds: string[], options?: { fence?: RunFence }): Promise<void> {
     if (!messageIds.length) return;
     try {
-      await this.#fenced(options?.fence, 'deleteMessages', async q => {
+      await inTransaction(this.pool, async q => {
+        await this.#assertFence(q, options?.fence, 'deleteMessages');
         const placeholders = messageIds.map(() => '?').join(', ');
         const [rows] = await q.execute<RowDataPacket[]>(
-          `SELECT DISTINCT thread_id FROM ${formatTableName(TABLE_MESSAGES)} WHERE id IN (${placeholders})`,
+          `SELECT id, thread_id FROM ${MESSAGES} WHERE id IN (${placeholders})`,
           messageIds,
         );
-        const threadIds = (rows as { thread_id: string | null }[])
-          .map(row => row.thread_id)
-          .filter((threadId): threadId is string => Boolean(threadId));
+        // A queued signal is not a message; `cancelPendingSignals` removes a pending one.
+        const kept = (rows as { id: string; thread_id: string | null }[]).filter(
+          row => !isQueueThreadId(row.thread_id),
+        );
+        if (!kept.length) return;
+        const threadIds = [...new Set(kept.flatMap(row => (row.thread_id ? [row.thread_id] : [])))];
 
-        await q.execute(`DELETE FROM ${formatTableName(TABLE_MESSAGES)} WHERE id IN (${placeholders})`, messageIds);
+        await this.#lockThreads(q, threadIds);
+        await q.execute(
+          `DELETE FROM ${MESSAGES} WHERE id IN (${kept.map(() => '?').join(', ')})`,
+          kept.map(row => row.id),
+        );
 
         if (threadIds.length) {
           const threadPlaceholders = threadIds.map(() => '?').join(', ');
@@ -1530,6 +1617,7 @@ export class MemoryMySQL extends MemoryStorage {
 
     // Use provided ID or generate a new one
     const newThreadId = providedThreadId || globalThis.crypto.randomUUID();
+    assertNotQueueThreadId(newThreadId, 'cloneThread');
 
     // Check if the new thread ID already exists
     const existingThread = await this.getThreadById({ threadId: newThreadId });
@@ -1549,7 +1637,7 @@ export class MemoryMySQL extends MemoryStorage {
 
       // Build message query with filters
       let messageQuery = `SELECT id, thread_id, content, role, type, createdAt, resourceId
-                          FROM ${formatTableName(TABLE_MESSAGES)} WHERE thread_id = ?`;
+                          FROM ${MESSAGES} WHERE thread_id = ? AND ${NOT_QUEUED}`;
       const messageParams: any[] = [sourceThreadId];
 
       // Apply date filters
@@ -1706,6 +1794,7 @@ export class MemoryMySQL extends MemoryStorage {
     if (threadIds.length === 0 || threadIds.some(id => !id.trim())) {
       throw emitValidationError('threadId must be a non-empty string or array of non-empty strings');
     }
+    for (const id of threadIds) assertNotQueueThreadId(id, 'listMessages');
 
     const primaryThreadId = threadIds[0]!;
 
@@ -1743,6 +1832,7 @@ export class MemoryMySQL extends MemoryStorage {
         conditions.push(`${quoteIdentifier('thread_id', 'column name')} IN (${placeholders})`);
         params.push(...threadIds);
       }
+      conditions.push(NOT_QUEUED);
 
       if (resourceId) {
         conditions.push(`${quoteIdentifier('resourceId', 'column name')} = ?`);
@@ -2061,6 +2151,244 @@ export class MemoryMySQL extends MemoryStorage {
       this.logger?.error?.(mastraError.toString());
       this.logger?.trackException?.(mastraError);
       throw mastraError;
+    }
+  }
+
+  // ============================================
+  // Pending Agent Signals
+  //
+  // Lock order: a transaction locks the thread row before any message row. A send for a run holds a
+  // shared lock on it, so sends do not wait for each other; every other write holds it exclusively.
+  // Each transaction is READ COMMITTED (`inTransaction`), so a statement after a lock wait sees what
+  // committed during the wait, and an empty queue takes no gap lock that would block other sends.
+  // ============================================
+
+  #signalError(operation: string, error: unknown, details: Record<string, string>): MastraError {
+    return new MastraError(
+      {
+        id: createStorageErrorId('MYSQL', operation, 'FAILED'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.THIRD_PARTY,
+        details,
+      },
+      error,
+    );
+  }
+
+  async #lockSignalThread(
+    q: Queryable,
+    threadId: string,
+    mode: 'SHARE' | 'UPDATE' = 'UPDATE',
+  ): Promise<{ resourceId: string; signalRunId: string | null } | undefined> {
+    const [rows] = await q.execute<RowDataPacket[]>(
+      `SELECT resourceId, signalRunId FROM ${THREADS} WHERE id = ? FOR ${mode}`,
+      [threadId],
+    );
+    return rows[0] as { resourceId: string; signalRunId: string | null } | undefined;
+  }
+
+  /** Moves every row under one of a thread's queue ids to another. The caller holds the thread exclusively. */
+  async #moveSignals(q: Queryable, from: string, to: string): Promise<void> {
+    await q.execute(`UPDATE ${MESSAGES} SET thread_id = ? WHERE thread_id = ?`, [to, from]);
+  }
+
+  /** The given ids that name a pending or queued row of the thread. The caller holds the thread exclusively. */
+  async #waitingSignalIds(q: Queryable, threadId: string, ids: string[]): Promise<Set<string>> {
+    const [rows] = await q.execute<RowDataPacket[]>(`SELECT id FROM ${MESSAGES} WHERE thread_id IN (?, ?) FOR UPDATE`, [
+      pendingQueueThreadId(threadId),
+      queuedQueueThreadId(threadId),
+    ]);
+    const waiting = new Set(rows.map(row => String(row.id)));
+    return new Set(ids.filter(id => waiting.has(id)));
+  }
+
+  /**
+   * Signal rows as messages of `threadId` carrying `resourceId`, the thread's current one, ordered
+   * by createdAt, then id in code unit order.
+   */
+  #toSignalMessages(threadId: string, resourceId: string | null | undefined, rows: RowDataPacket[]): MastraDBMessage[] {
+    return rows
+      .map(row => {
+        const { resourceId: _stored, ...message } = this.mapMessage(row as MessageRow);
+        return { ...message, threadId, ...(resourceId && { resourceId }) } as MastraDBMessage;
+      })
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || byId(a.id, b.id));
+  }
+
+  override async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'setSignalRun');
+    try {
+      await inTransaction(this.pool, async q => {
+        const thread = await this.#lockSignalThread(q, threadId);
+        if (!thread || thread.signalRunId === runId) return;
+        // The run the queued rows waited for is gone.
+        await this.#moveSignals(q, queuedQueueThreadId(threadId), pendingQueueThreadId(threadId));
+        await q.execute(`UPDATE ${THREADS} SET signalRunId = ? WHERE id = ?`, [runId, threadId]);
+      });
+    } catch (error) {
+      throw this.#signalError('SET_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  override async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
+    assertNotQueueThreadId(threadId, 'getSignalRun');
+    try {
+      const [rows] = await this.pool.execute<RowDataPacket[]>(`SELECT signalRunId FROM ${THREADS} WHERE id = ?`, [
+        threadId,
+      ]);
+      return rows[0]?.signalRunId ?? null;
+    } catch (error) {
+      throw this.#signalError('GET_SIGNAL_RUN', error, { threadId });
+    }
+  }
+
+  override async enqueuePendingSignal({
+    message,
+    toRunId,
+    queued,
+  }: {
+    message: MastraDBMessage;
+    toRunId?: string;
+    queued?: boolean;
+  }): Promise<PendingSignalEnqueueResult> {
+    const { threadId, resourceId } = message;
+    if (!threadId) throw new Error('Thread ID is required');
+    if (!resourceId) throw new Error('Resource ID is required');
+    assertNotQueueThreadId(threadId, 'enqueuePendingSignal');
+    const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+    const createdAt = transformToSqlValue(message.createdAt ? new Date(message.createdAt) : new Date());
+
+    try {
+      return await inTransaction(this.pool, async q => {
+        const checksThread = toRunId !== undefined || queued;
+        const thread = checksThread ? await this.#lockSignalThread(q, threadId, 'SHARE') : undefined;
+        if (toRunId !== undefined) {
+          if (!thread || thread.resourceId !== resourceId) return 'thread-not-found';
+          if (thread.signalRunId !== toRunId) return 'run-closed';
+        }
+        // The run read here is still the signal run when this commits, so its end releases the queued row.
+        const queueId = queued && thread?.signalRunId ? queuedQueueThreadId(threadId) : pendingQueueThreadId(threadId);
+        // The row has no resource until the save moves it to its thread. A stored row is left as it is.
+        await q.execute(
+          `INSERT INTO ${MESSAGES} (id, thread_id, content, role, type, createdAt) VALUES (?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE id = id`,
+          [message.id, queueId, content, message.role, message.type ?? 'v2', createdAt],
+        );
+        return 'accepted';
+      });
+    } catch (error) {
+      throw this.#signalError('ENQUEUE_PENDING_SIGNAL', error, { threadId, messageId: message.id });
+    }
+  }
+
+  override async claimPendingSignals({
+    threadId,
+    runId,
+    consumedIds,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+  }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'claimPendingSignals');
+    try {
+      return await inTransaction(this.pool, async q => {
+        const thread = await this.#lockSignalThread(q, threadId);
+        if (thread?.signalRunId !== runId) return [];
+        await this.#moveSignals(q, pendingQueueThreadId(threadId), takenQueueThreadId(threadId));
+        // Includes rows of a run that ended without its close: taken rows belong to the thread.
+        const [rows] = await q.execute<RowDataPacket[]>(
+          `SELECT id, thread_id, content, role, type, createdAt, resourceId FROM ${MESSAGES} WHERE thread_id = ?`,
+          [takenQueueThreadId(threadId)],
+        );
+        const consumed = new Set(consumedIds);
+        return this.#toSignalMessages(
+          threadId,
+          thread.resourceId,
+          rows.filter(row => !consumed.has(row.id)),
+        );
+      });
+    } catch (error) {
+      throw this.#signalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
+    }
+  }
+
+  override async closeSignalRun({
+    threadId,
+    runId,
+    consumedIds,
+  }: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+  }): Promise<void> {
+    assertNotQueueThreadId(threadId, 'closeSignalRun');
+    try {
+      await inTransaction(this.pool, async q => {
+        const thread = await this.#lockSignalThread(q, threadId);
+        const isSignalRun = thread?.signalRunId === runId;
+        await this.#settleTakenSignals(q, threadId, consumedIds, isSignalRun);
+        if (!isSignalRun) return;
+        await this.#moveSignals(q, queuedQueueThreadId(threadId), pendingQueueThreadId(threadId));
+        await q.execute(`UPDATE ${THREADS} SET signalRunId = NULL WHERE id = ?`, [threadId]);
+      });
+    } catch (error) {
+      throw this.#signalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
+    }
+  }
+
+  /** Deletes the taken rows a run consumed and, with `release`, gives the others back as pending. */
+  async #settleTakenSignals(q: Queryable, threadId: string, consumedIds: string[], release: boolean): Promise<void> {
+    const takenThreadId = takenQueueThreadId(threadId);
+    const [rows] = await q.execute<RowDataPacket[]>(`SELECT id FROM ${MESSAGES} WHERE thread_id = ? FOR UPDATE`, [
+      takenThreadId,
+    ]);
+    const consumed = new Set(consumedIds);
+    const settled = rows.map(row => String(row.id)).filter(id => consumed.has(id));
+    await forIdBatches(settled, (placeholders, batch) =>
+      q.execute(`DELETE FROM ${MESSAGES} WHERE id IN (${placeholders})`, batch),
+    );
+    if (release) await this.#moveSignals(q, takenThreadId, pendingQueueThreadId(threadId));
+  }
+
+  override async cancelPendingSignals({
+    threadId,
+    ids,
+    forRunId,
+  }: {
+    threadId: string;
+    ids: string[];
+    forRunId?: string;
+  }): Promise<string[]> {
+    assertNotQueueThreadId(threadId, 'cancelPendingSignals');
+    if (ids.length === 0) return [];
+    try {
+      return await inTransaction(this.pool, async q => {
+        const thread = await this.#lockSignalThread(q, threadId);
+        if (forRunId !== undefined && thread?.signalRunId && thread.signalRunId !== forRunId) return [];
+        const cancelled = [...(await this.#waitingSignalIds(q, threadId, ids))];
+        await forIdBatches(cancelled, (placeholders, batch) =>
+          q.execute(`DELETE FROM ${MESSAGES} WHERE id IN (${placeholders})`, batch),
+        );
+        return cancelled;
+      });
+    } catch (error) {
+      throw this.#signalError('CANCEL_PENDING_SIGNALS', error, { threadId });
+    }
+  }
+
+  override async listPendingSignals({ threadId }: { threadId: string }): Promise<MastraDBMessage[]> {
+    assertNotQueueThreadId(threadId, 'listPendingSignals');
+    try {
+      // One statement, so the rows and the thread's resource come from one snapshot.
+      const [rows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT m.id, m.thread_id, m.content, m.role, m.type, m.createdAt, t.resourceId AS threadResourceId
+         FROM ${MESSAGES} m LEFT JOIN ${THREADS} t ON t.id = ? WHERE m.thread_id IN (?, ?)`,
+        [threadId, pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)],
+      );
+      return this.#toSignalMessages(threadId, rows[0]?.threadResourceId, rows);
+    } catch (error) {
+      throw this.#signalError('LIST_PENDING_SIGNALS', error, { threadId });
     }
   }
 

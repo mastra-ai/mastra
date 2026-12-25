@@ -33,7 +33,9 @@ describe('MySQLStore configuration validation', () => {
 
 const store = new MySQLStore(TEST_CONFIG);
 // MySQL does not persist tool mocks / tool mock reports — it rejects them.
-createTestSuite(store, { toolMocks: false, skillsMetadataFilter: false });
+// The peer has its own pool, standing in for a second process.
+const peerStore = new MySQLStore({ ...TEST_CONFIG, id: 'mysql-peer' });
+createTestSuite(store, { toolMocks: false, skillsMetadataFilter: false }, { peerStorage: peerStore });
 
 describe('MySQL dataset field fidelity', () => {
   const writer = store.stores.datasets;
@@ -81,6 +83,7 @@ describe('MySQL dataset field fidelity', () => {
 
 afterAll(async () => {
   await store.close();
+  await peerStore.close();
 });
 
 describe('retention', () => {
