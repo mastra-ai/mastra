@@ -69,6 +69,35 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+it('skips counting frequencies for one distinct word while keeping field priority', async () => {
+  const client = createClient({ url: 'file::memory:' });
+  try {
+    const store = new KnowledgeLibSQL({ client });
+    await store.init();
+    const provenance = { author: 'host' };
+    const { scope } = await store.materializeScope({
+      address: 'docs:acme',
+      declaration: 'docs:$id',
+      name: 'Acme',
+      provenance,
+    });
+    const description = await store.createPage({
+      parentId: scope.id,
+      name: 'First',
+      description: 'Zebra',
+      body: '',
+      provenance,
+    });
+    const body = await store.createPage({ parentId: scope.id, name: 'Second', body: 'zebra', provenance });
+    const execute = vi.spyOn(client, 'execute');
+    const hits = await store.searchPages({ query: 'ZEBRA zebra', read: 'all' });
+    expect(hits.map(hit => hit.page.id)).toEqual([description.id, body.id]);
+    expect(execute).toHaveBeenCalledTimes(2);
+  } finally {
+    client.close();
+  }
+});
+
 it('propagates a failed definitions CREATE like other startup failures', async () => {
   const client = createClient({ url: 'file::memory:' });
   try {

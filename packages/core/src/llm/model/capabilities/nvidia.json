@@ -64,21 +64,15 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "qwen/qwen4-35b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "effort",
         "values": ["none", "low", "high"]
-      }
-    ],
-    "nvidia/nemotron-3-ultra-550b-a55b": [
-      {
-        "type": "effort",
-        "values": ["none", "medium", "high"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
       }
     ],
     "nvidia/nemotron-3.5-lightning-30b-a3b": [
@@ -106,6 +100,17 @@
         "type": "toggle"
       }
     ],
+    "nvidia/nemotron-3-ultra-550b-a55b": [
+      {
+        "type": "effort",
+        "values": ["none", "medium", "high"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
+      }
+    ],
     "poolside/laguna-xs-2.1": [
       {
         "type": "toggle"
@@ -127,11 +132,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen/qwen4-35b-a3b": [
-      {
-        "type": "toggle"
       }
     ]
   }
