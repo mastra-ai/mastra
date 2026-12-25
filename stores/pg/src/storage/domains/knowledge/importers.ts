@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { knowledgeNulStateProblem } from '@internal/core/knowledge-compat';
 import type {
   KnowledgeImportersStorage,
   KnowledgePage,
@@ -794,6 +795,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return out;
   }
   async setState(bindingId: string, state: Record<string, string>) {
+    const problem = knowledgeNulStateProblem(state);
+    if (problem) throw new TypeError(problem);
     const keys = Object.keys(state);
     if (keys.length === 0) return;
     await this.#client.none(

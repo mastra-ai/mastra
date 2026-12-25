@@ -1,10 +1,11 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import { knowledgePositionBetween, MastraCompositeStore } from '@mastra/core/storage';
-import type { KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgePageWrite, KnowledgeStorage } from '@mastra/core/storage';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 const faq = { scope: 'org:acme', path: 'guides/faq', name: 'FAQ' };
 const conflict = { name: 'KnowledgeConflictError' };
+type Tools = Record<string, { execute?: (input: never, context: never) => unknown }>;
 
 /**
  * `Knowledge.upsertPage` with `expected` against a real adapter: it updates only the page the host
@@ -21,7 +22,7 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await store.init();
       await store.dangerouslyClearAll();
       const storage = new MastraCompositeStore({ id: 'host-writes', domains: { knowledge: store } });
-      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
     });
 
     /**
@@ -45,6 +46,193 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
         return move(input);
       };
     };
+
+    describe('text with a NUL character, on a store that cannot save it', () => {
+      const text = 'a\u0000b';
+      const provenance = { author: 'ana' };
+      const refused = (field: string) => ({ message: expect.stringMatching(new RegExp(`${field}.*NUL character`)) });
+
+      it.each(['name', 'description', 'body'])('refuses a new page and an edit with it in %s', async field => {
+        expect(store.getCapabilities().cannotSaveNulText).toBe(true);
+        await expect(knowledge.upsertPage({ ...faq, [field]: text })).rejects.toMatchObject(refused(field));
+
+        const { page, status } = await knowledge.upsertPage({ ...faq, description: 'before', body: 'before' });
+        expect(status).toBe('created');
+        await expect(knowledge.upsertPage({ ...faq, [field]: text })).rejects.toMatchObject(refused(field));
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({
+          version: 1,
+          name: faq.name,
+          description: 'before',
+          body: 'before',
+        });
+      });
+
+      it.each([
+        ['path', { path: `dir/${text}` }],
+        ['path', { path: `${text}/leaf` }],
+        ['scope', { scope: `org:${text}` }],
+        ['body', { body: text }],
+      ])('refuses a new page with it in the %s before creating its scope or parents: %j', async (field, odd) => {
+        const page = { scope: 'org:newco', path: 'dir/leaf', name: 'Leaf', ...odd };
+        await expect(knowledge.upsertPage(page)).rejects.toMatchObject(refused(field));
+        expect(await store.getScopesByAddress(['org:newco'])).toEqual([]);
+      });
+
+      it('refuses a note with it in a mention, before creating the scopes it is stamped with', async () => {
+        await knowledge.upsertPage(faq);
+        const { scope, path } = faq;
+        await expect(
+          knowledge.addNote({ scope, path, text: `See [[org:acme#${text}]]`, stamps: ['org:newco'] }),
+        ).rejects.toMatchObject(refused('text'));
+        const note = await knowledge.addNote({ scope, path, text: 'fine' });
+        await expect(knowledge.updateNote({ id: note.id, text: `[[org:acme#${text}]]` })).rejects.toMatchObject(
+          refused('text'),
+        );
+        expect(await store.getScopesByAddress(['org:newco'])).toEqual([]);
+        expect((await store.listNotes({ pageId: note.pageId, read: 'all' })).notes).toMatchObject([{ text: 'fine' }]);
+      });
+
+      it('finds no page or scope with it, and still finds the others', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        expect(await knowledge.removePage({ scope: faq.scope, path: text })).toBeNull();
+        expect(await knowledge.removePage({ scope: `org:${text}`, path: 'faq' })).toBeNull();
+        const { scopeId } = page;
+        const paths = [[text], ['guides', 'faq'], ['guides', text]];
+        const found = await store.getPagesByPaths!({ scopeId, paths, read: 'all' });
+        expect(found.map(hit => hit?.id)).toEqual([undefined, page.id, undefined]);
+        expect(await store.getScopesByAddress([`org:${text}`, faq.scope])).toMatchObject([{ id: scopeId }]);
+      });
+
+      it('refuses it in an author', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        const { scope, path } = faq;
+        const note = await knowledge.addNote({ scope, path, text: 'fine' });
+        const other = (await knowledge.upsertPage({ ...faq, path: 'guides/other' })).page;
+        const odd = { author: text };
+
+        await expect(knowledge.upsertPage({ ...faq, body: 'x', ...odd })).rejects.toMatchObject(refused('author'));
+        await expect(knowledge.addNote({ scope, path, text: 'x', ...odd })).rejects.toMatchObject(refused('author'));
+        await expect(knowledge.removePage({ scope, path, ...odd })).rejects.toMatchObject(refused('deletedBy'));
+        await expect(store.removeNote({ id: note.id, deletedBy: text, provenance })).rejects.toMatchObject(
+          refused('deletedBy'),
+        );
+        const merge = { sourceId: other.id, sourceVersion: other.version, targetId: page.id, provenance: odd };
+        await expect(store.mergePages(merge)).rejects.toMatchObject(refused('provenance'));
+        const restamp = { id: note.id, expectedVersion: note.version, stampScopeIds: [page.scopeId], provenance: odd };
+        await expect(store.restampNote(restamp)).rejects.toMatchObject(refused('provenance'));
+        if (store.restoreDeletedPage) {
+          const deleted = (await knowledge.upsertPage({ ...faq, path: 'guides/deleted' })).page;
+          const { version } = await store.deletePage({ id: deleted.id, expectedVersion: 1, deletedBy: 'ana' });
+          const restore = { id: deleted.id, expectedVersion: version, provenance: odd, validate: async () => {} };
+          await expect(store.restoreDeletedPage(restore)).rejects.toMatchObject(refused('provenance'));
+        }
+
+        for (const id of [page.id, other.id]) {
+          const live = await store.getPage({ id, read: 'all' });
+          expect(live?.version).toBe(1);
+          expect(live?.deletedAt).toBeFalsy();
+        }
+        expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toMatchObject([{ id: note.id }]);
+      });
+
+      // A run creates a thread's scope only when it first writes there.
+      it.each([
+        ['name', 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: text }],
+        ['body', 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Leaf', body: text }],
+        ['text', 'knowledge_note', { op: 'add', page: 'org:acme#guides/faq', scope: ['thread:t-1'], text }],
+      ])('refuses it in the %s of a %s call before creating a scope: %j', async (field, tool, input) => {
+        await knowledge.upsertPage(faq);
+        const tools = knowledge.createTools({ principals: ['org:acme', 'thread:t-1'] }) as Tools;
+        const call = async () => tools[tool]!.execute!(input as never, {} as never);
+        await expect(call()).rejects.toMatchObject(refused(field));
+        expect(await store.getScopesByAddress(['thread:t-1'])).toEqual([]);
+      });
+
+      it('refuses it in a page id, a position, a link and a pin', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        const parentId = page.parentId!;
+        const child = { parentId, key: 'odd', name: 'Odd', provenance };
+        await expect(store.createPage({ ...child, id: text })).rejects.toMatchObject(refused('id'));
+        await expect(store.createPage({ ...child, position: text })).rejects.toMatchObject(refused('position'));
+        await expect(
+          store.movePage({ id: page.id, expectedVersion: 1, parentId, position: text, provenance }),
+        ).rejects.toMatchObject(refused('position'));
+        await expect(
+          store.replacePageBodyLinks({ pageId: page.id, links: [{ ref: text, toPageId: null, count: 1 }] }),
+        ).rejects.toMatchObject(refused('links'));
+        const pin = { pageId: page.id, audience: ['org:acme'], createdBy: 'ana' };
+        await expect(store.addPinAudience({ ...pin, createdBy: text })).rejects.toMatchObject(refused('createdBy'));
+        await expect(store.addPinAudience({ ...pin, audience: [text] })).rejects.toMatchObject(refused('audience'));
+        await expect(
+          store.removePinAudience({ pageId: page.id, audience: ['org:acme'], removedBy: text }),
+        ).rejects.toMatchObject(refused('removedBy'));
+      });
+
+      it('refuses it in a key, for a new page and a move', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        const parentId = page.parentId!;
+        await expect(store.createPage({ parentId, key: text, name: 'Odd', provenance })).rejects.toMatchObject(
+          refused('key'),
+        );
+        await expect(
+          store.movePage({ id: page.id, expectedVersion: 1, parentId, key: text, provenance }),
+        ).rejects.toMatchObject(refused('key'));
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ key: 'faq', version: 1 });
+      });
+
+      it('refuses it in a note', async () => {
+        const { page } = await knowledge.upsertPage(faq);
+        await expect(
+          store.addNote({ pageId: page.id, text, stampScopeIds: [page.scopeId], mentions: [], provenance }),
+        ).rejects.toMatchObject(refused('text'));
+        expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toEqual([]);
+      });
+
+      it('refuses it in a new scope', async () => {
+        const scope = { address: 'org:odd', declaration: 'org:$orgId', name: 'Odd', provenance };
+        await expect(store.materializeScope({ ...scope, address: `org:${text}` })).rejects.toMatchObject(
+          refused('address'),
+        );
+        await expect(store.materializeScope({ ...scope, declaration: text })).rejects.toMatchObject(
+          refused('declaration'),
+        );
+        await expect(store.materializeScope({ ...scope, pages: [{ key: 'home', name: text }] })).rejects.toMatchObject(
+          refused('pages'),
+        );
+      });
+
+      it('refuses a batch that holds it, and writes none of it', async () => {
+        const { page } = await knowledge.upsertPage({ ...faq, body: 'before' });
+        const { scopeId } = page;
+        const update = { op: 'update' as const, id: page.id, scopeId, expectedVersion: 1, provenance };
+        const note = { op: 'add-note' as const, id: 'note-1', pageId: page.id, scopeId, mentions: [], provenance };
+        const writes: [string, KnowledgePageWrite][] = [
+          ['body', { ...update, body: text }],
+          ['name', { ...update, name: text }],
+          ['text', { ...note, text, stampScopeIds: [scopeId] }],
+          ['provenance', { ...update, body: 'x', provenance: { author: text } }],
+          ['deletedBy', { op: 'delete', id: page.id, scopeId, expectedVersion: 1, deletedBy: text }],
+        ];
+        for (const [field, write] of writes) {
+          await expect(
+            store.applyPageWrites!({
+              writes: [{ ...note, id: 'note-0', text: 'fine', stampScopeIds: [scopeId] }, write],
+            }),
+          ).rejects.toMatchObject(refused(field));
+        }
+        expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ body: 'before', version: 1 });
+        expect((await store.listNotes({ pageId: page.id, read: 'all' })).notes).toEqual([]);
+      });
+
+      it.each(['title', 'body', 'externalId'])('names the field of a sequence item with it in %s', async field => {
+        const { page } = await knowledge.upsertPage(faq);
+        await store.sequences!.markSequence({ pageId: page.id });
+        const item = { externalId: 'one', occurredAt: new Date(), body: 'x', writtenBy: 'ana', resolvedSchema: null };
+        await expect(
+          store.sequences!.upsertItem({ sequenceId: page.id, ...item, [field]: text }),
+        ).rejects.toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field });
+      });
+    });
 
     it('fills the page it read, and refuses once someone else has written it', async () => {
       const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
@@ -313,7 +501,7 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await store.init();
       await store.dangerouslyClearAll();
       const storage = new MastraCompositeStore({ id: 'host-tree-deletes', domains: { knowledge: store } });
-      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
     });
 
     /** Root, two children and one grandchild under `org:acme#wiki`, plus a page linking to the grandchild. */

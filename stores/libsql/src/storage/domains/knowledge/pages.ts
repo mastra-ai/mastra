@@ -7,6 +7,8 @@ import {
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   createKnowledgeInputErrorClass,
+  KNOWLEDGE_PAGE_WRITE_TEXT_FIELDS as TEXT_FIELDS,
+  knowledgeNulTextProblem,
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
   knowledgePageWritePlacements,
@@ -71,6 +73,14 @@ import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../
 import { KNOWLEDGE_PAGE_FILLS_DDL } from './importers';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
+
+const refuseNulText = <T extends object>(input: T, fields: readonly (keyof T & string)[]) => {
+  const problem = knowledgeNulTextProblem(input, fields);
+  if (problem) throw new KnowledgeToolInputError('KNOWLEDGE_TEXT_INVALID', problem);
+};
+const refuseNulWrites = (writes: KnowledgePageWrite[]) => {
+  for (const write of writes) refuseNulText(write as Record<string, unknown>, TEXT_FIELDS[write.op]);
+};
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 const assertKnowledgePageDescriptionWithinBound = async (description: string | undefined) =>
   (await loadPagesCore()).assertKnowledgePageDescriptionWithinBound(description);
@@ -847,6 +857,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   // Scopes
 
   async materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult> {
+    refuseNulText(input, ['address', 'declaration', 'name', 'description', 'children', 'pages', 'provenance']);
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
@@ -974,6 +985,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     to: string;
     check: (scopes: KnowledgeScopeDeclarationRename[]) => void;
   }): Promise<number> {
+    refuseNulText(input, ['to']);
     return this.#transaction(async tx => {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
@@ -1397,11 +1409,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async createPage(input: CreateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.create);
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(tx => this.#insertPage(tx, input));
   }
 
   async updatePage(input: UpdateKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.update);
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     return this.#transaction(async tx => {
@@ -1497,7 +1511,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return { moved: live.length, scopeId: newScopeId };
   }
 
-  movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
+  async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.move);
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1)
@@ -1530,6 +1545,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async mergePages(input: MergeKnowledgePagesInput): Promise<KnowledgePage> {
+    refuseNulText(input, ['provenance']);
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const source = await this.#livePage(tx, input.sourceId);
@@ -1634,10 +1650,12 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {}
 
   async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.delete);
     return this.#deletePage(input, true);
   }
 
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    refuseNulText(input, TEXT_FIELDS.delete);
     return this.#deletePage(input, false);
   }
 
@@ -1829,6 +1847,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async applyPageWrites(input: { writes: KnowledgePageWrite[] }): Promise<void> {
     const writes = input.writes;
     assertKnowledgePageWritesBatchable(writes);
+    refuseNulWrites(writes);
     if (!writes.length) return;
     const core = await loadPagesCore();
     for (const write of writes) {
@@ -2164,6 +2183,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async replacePageBodyLinks(input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0]): Promise<void> {
+    refuseNulText(input, TEXT_FIELDS['replace-links']);
     await this.#transaction(async tx => {
       await tx.execute({ sql: `DELETE FROM "${T.links}" WHERE fromPageId = ?`, args: [input.pageId] });
       if (input.links.length === 0) return;
@@ -2552,6 +2572,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   async addNote(input: AddKnowledgeNoteInput): Promise<KnowledgeNote> {
+    refuseNulText(input, TEXT_FIELDS['add-note']);
     await assertKnowledgeNoteTextWithinBound(input.text);
     return this.#transaction(async tx => {
       const page = await this.#livePage(tx, input.pageId);
@@ -2600,12 +2621,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return { note, page };
   }
 
-  restampNote(input: {
+  async restampNote(input: {
     id: string;
     expectedVersion: number;
     stampScopeIds: string[];
     provenance: KnowledgeProvenance;
   }): Promise<KnowledgeNote> {
+    refuseNulText(input, ['provenance']);
     return this.#transaction(async tx => {
       const { note, page } = await this.#noteWithPage(tx, input.id);
       if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
@@ -2631,7 +2653,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  removeNote(input: { id: string; deletedBy: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+  async removeNote(input: { id: string; deletedBy: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+    refuseNulText(input, TEXT_FIELDS['remove-note']);
     return this.#transaction(async tx => {
       const { note, page } = await this.#noteWithPage(tx, input.id);
       if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
@@ -2650,7 +2673,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  restoreNote(input: { id: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+  async restoreNote(input: { id: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
+    refuseNulText(input, ['provenance']);
     return this.#transaction(async tx => {
       const { note, page } = await this.#noteWithPage(tx, input.id);
       if (!note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
@@ -2945,7 +2969,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
 
   // Pins
 
-  addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {
+  async addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {
+    refuseNulText(input, ['audience', 'createdBy']);
     const kind = input.kind ?? 'page';
     const depth = kind === 'list' ? (input.depth ?? 1) : null;
     return this.#transaction(async tx => {
@@ -2998,7 +3023,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  removePinAudience(input: Parameters<KnowledgePageStore['removePinAudience']>[0]): Promise<KnowledgePin | null> {
+  async removePinAudience(input: Parameters<KnowledgePageStore['removePinAudience']>[0]): Promise<KnowledgePin | null> {
+    refuseNulText(input, ['removedBy']);
     return this.#transaction(async tx => {
       const existing = (
         await this.#query(tx, `SELECT * FROM "${T.pins}" WHERE pageId = ? AND kind = ?`, [
