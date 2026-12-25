@@ -184,6 +184,9 @@ const isClientConfig = (config: ClickhouseConfig): config is ClickhouseConfig & 
 /**
  * ClickHouse storage adapter for Mastra.
  *
+ * The `memory` and `workflows` domains are deprecated, see {@link MemoryStorageClickhouse} and
+ * {@link WorkflowsStorageClickhouse}. The `observability` and `scores` domains are not.
+ *
  * Access domain-specific storage via `getStore()`:
  *
  * @example
@@ -342,6 +345,9 @@ export class ClickhouseStore extends MastraCompositeStore {
  * Accepts the same configuration as `ClickhouseStore`, plus nested vNext
  * observability options. The underlying ClickHouse client is shared between every
  * domain, including observability.
+ *
+ * The `memory` and `workflows` domains are deprecated, see {@link MemoryStorageClickhouse} and
+ * {@link WorkflowsStorageClickhouse}. The `observability` and `scores` domains are not.
  *
  * @example
  * ```typescript

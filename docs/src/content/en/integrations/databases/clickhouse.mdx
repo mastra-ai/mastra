@@ -125,7 +125,19 @@ The legacy table isn't deleted. Drop it manually after verifying the migration.
 
 ### ClickHouse for every domain
 
-`ClickhouseStoreVNext` backs the `memory`, `workflows`, and `observability` domains with ClickHouse and uses the vNext observability adapter automatically. Use it when you want ClickHouse to back the entire application without wiring a composite store manually.
+`ClickhouseStoreVNext` backs the `memory`, `workflows`, `scores`, and `observability` domains with ClickHouse and uses the vNext observability adapter automatically.
+
+:::warning[Deprecated]
+
+Storing `memory` and `workflows` in ClickHouse is deprecated. Both domains still work, with these limits:
+
+- Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine.
+- Durable agents on several servers can't hold a thread in storage, and writes from a server that lost a run aren't rejected. See [run ownership](/docs/harness/durable-agents#run-ownership).
+- Canceling a suspended workflow run doesn't store the canceled status.
+
+Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for these domains, as in [observability with vNext](#observability-with-vnext-recommended). The `observability` and `scores` domains aren't deprecated.
+
+:::
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -145,7 +157,7 @@ export const mastra = new Mastra({
 
 #### Manual composition
 
-`ClickhouseStore` is the long-standing class that backs every domain with the legacy observability adapter. New projects should prefer `ClickhouseStoreVNext`. If you need to customize the composite (for example, to override one domain with a different backend), build it manually:
+`ClickhouseStore` is the long-standing class that backs the same domains with the legacy observability adapter. New projects should prefer `ClickhouseStoreVNext`. If you need to customize the composite (for example, to override one domain with a different backend), build it manually:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
