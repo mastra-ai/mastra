@@ -1,0 +1,33 @@
+---
+'@mastra/mysql': minor
+---
+
+Added durable agents and workflows across several servers on one MySQL database.
+
+- **Messages to a running agent**: a message sent to a running evented agent is stored in the database, so it reaches the run on whichever server executes it.
+- **One run per thread**: servers agree through the database on which run holds a thread, also when a server stops in the middle of a run.
+- **Workflow storage v2**: workflows can set `storageVersion: 2`, which stores each step result in its own row. Evented agents use it by default.
+- **Redelivered steps**: an old or repeated workflow event no longer replaces a newer step result, brings back a deleted run, or deletes a run that has moved on.
+- **Working memory**: servers that update different fields at the same time keep all of them.
+
+```ts
+const report = createWorkflow({
+  id: 'report',
+  inputSchema,
+  outputSchema,
+  options: { storageVersion: 2 },
+});
+```
+
+**Upgrading**
+
+- Requires `@mastra/core` 1.90.0 or later.
+- `init()` adds a `signalRunId` column to `mastra_threads` and creates two tables for storage v2. Run it once if you set `disableInit`.
+- Upgrade every server that shares the database. An older version can't read storage v2 runs.
+- `saveThread()` now throws when the thread belongs to another resource, instead of moving it, and keeps the stored `createdAt`. Use `updateThreadResourceId()` to move a thread:
+
+```ts
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' });
+```
+
+Fixed `updateSchedule()` ignoring a new `target`, so an edited schedule no longer keeps running with its old input.
