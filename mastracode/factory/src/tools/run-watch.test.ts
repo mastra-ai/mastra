@@ -127,6 +127,101 @@ describe('observeSessionRunReports', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it('holds a held call’s blocked run end until its approval notice has gone out', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-15T12:00:00Z') });
+    try {
+      const session = fakeSession();
+      const report = vi.fn(async () => {});
+      let releaseNotice: () => void = () => {};
+      const noticeInFlight = new Promise<void>(resolve => {
+        releaseNotice = resolve;
+      });
+      const onApprovalRequested = vi.fn(() => noticeInFlight);
+      observeSessionRunReports(session, report, { onApprovalRequested });
+
+      // The run opens its window when the session is watched; the gate is requested five minutes in.
+      vi.setSystemTime(new Date('2026-10-15T12:05:00Z'));
+      session.emit({
+        type: 'tool_approval_required',
+        toolCallId: 'call-1',
+        toolName: 'submit_plan',
+        args: {},
+      } as AgentControllerEvent);
+      session.emit(end('suspended'));
+
+      // The approval notice is still in flight, so the blocked report must not race it.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(report).not.toHaveBeenCalled();
+
+      releaseNotice();
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      expect(report).toHaveBeenCalledWith(
+        { status: 'blocked', toolName: 'submit_plan', toolCallId: 'call-1', approval: true },
+        // The window still opens where the run began, not when the gate was announced.
+        new Date('2026-10-15T12:00:00.000Z'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still reports the blocked run end after a rejected approval notice', async () => {
+    const session = fakeSession();
+    const report = vi.fn(async () => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onApprovalRequested = vi.fn(async () => {
+      throw new Error('notice failed');
+    });
+    observeSessionRunReports(session, report, { onApprovalRequested });
+
+    session.emit({
+      type: 'tool_approval_required',
+      toolCallId: 'call-1',
+      toolName: 'submit_plan',
+      args: {},
+    } as AgentControllerEvent);
+    session.emit(end('suspended'));
+
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    expect(report).toHaveBeenCalledWith(
+      { status: 'blocked', toolName: 'submit_plan', toolCallId: 'call-1', approval: true },
+      expect.any(Date),
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('reports a decision-only wait without waiting on a separate held call', async () => {
+    const session = fakeSession();
+    const report = vi.fn(async () => {});
+    // An approval notice that never settles is in flight; a decision-only wait ignores it.
+    const onApprovalRequested = vi.fn(() => new Promise<void>(() => {}));
+    observeSessionRunReports(session, report, { onApprovalRequested });
+
+    session.emit({
+      type: 'tool_approval_required',
+      toolCallId: 'call-1',
+      toolName: 'submit_plan',
+      args: {},
+    } as AgentControllerEvent);
+    session.emit({
+      type: 'tool_suspended',
+      toolCallId: 'call-2',
+      toolName: 'ask_user',
+      resumeSchema: JSON.stringify({
+        properties: { action: { enum: ['approved', 'rejected'] } },
+        required: ['action'],
+      }),
+    } as AgentControllerEvent);
+    session.emit(end('suspended'));
+
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    expect(report).toHaveBeenCalledWith(
+      { status: 'blocked', toolName: 'ask_user', toolCallId: 'call-2', decision: true },
+      expect.any(Date),
+    );
+  });
+
   it('reports a kickoff run as board-started when it ends after a pause the Factory answered itself', () => {
     const session = fakeSession();
     const report = vi.fn(async () => {});
@@ -694,5 +789,186 @@ describe('reportsTellingOfWaits', () => {
     await vi.waitFor(() => expect(told).toEqual(['notice:answered-by-factory', 'ended:done']));
     await new Promise(resolve => setImmediate(resolve));
     expect(told).not.toContain('engine asked');
+  });
+});
+
+/**
+ * The whole path a held approval takes, as the Factory wires it: the run observer, the wait
+ * reports, the session's approval notice and run-end backstop, over a real notification store.
+ * Only the last hop, delivery, is replaced, so it is the stored records and the wakeups that
+ * are under test.
+ */
+describe('a held approval call reaches each follower once', () => {
+  const heldApproval = () =>
+    ({
+      type: 'tool_approval_required',
+      toolCallId: 'call-1',
+      toolName: 'submit_plan',
+      args: { action: 'approve' },
+    }) as AgentControllerEvent;
+  const decisionWait = () =>
+    ({
+      type: 'tool_suspended',
+      toolCallId: 'call-2',
+      toolName: 'submit_plan',
+      resumeSchema: JSON.stringify({
+        properties: { action: { enum: ['approved', 'rejected'] } },
+        required: ['action'],
+      }),
+    }) as AgentControllerEvent;
+
+  function wiring({ row = {}, binding = true, failApprovalDelivery = false } = {}) {
+    const notifications = new InMemoryNotificationsStorage();
+    const deliveries: Array<{ sessionId: string; threadId: string; kind: string }> = [];
+    const deliver = vi.fn(
+      async (
+        target: { sessionId: string; threadId: string },
+        notification: { kind: string } & Record<string, unknown>,
+      ) => {
+        if (failApprovalDelivery && notification.kind === 'approval') throw new Error('approval delivery failed');
+        deliveries.push({ sessionId: target.sessionId, threadId: target.threadId, kind: notification.kind });
+        const record = await notifications.createNotification({
+          ...(notification as never),
+          source: 'factory-session',
+          threadId: target.threadId,
+          resourceId: target.sessionId,
+        });
+        return { notificationId: record.id, delivered: 'woken' as const };
+      },
+    );
+    const deps = {
+      sessions: {
+        getBySessionId: async () =>
+          ({
+            sessionId: 'worker',
+            orgId: 'org-1',
+            factoryProjectId: 'project-1',
+            userId: 'user-1',
+            originSessionId: null,
+            originThreadId: null,
+            title: null,
+            ...row,
+          }) as never,
+      },
+      workItems: {
+        findActiveRunBindingForSession: async () =>
+          binding
+            ? ({
+                orgId: 'org-1',
+                factoryProjectId: 'project-1',
+                workItemId: 'item-1',
+                role: 'triage',
+                threadId: 'worker-thread',
+              } as never)
+            : null,
+        findRunBindingBySession: async () => null,
+        listWorkItemSubscribers: async () =>
+          binding
+            ? ([
+                { sessionId: 'follower', threadId: 'follower-thread' },
+                { sessionId: 'worker', threadId: 'worker-thread' },
+              ] as never)
+            : ([] as never),
+        getForProject: async () =>
+          ({
+            title: 'Fix it',
+            externalSource: null,
+            metadata: {},
+            workItem: createProviderWorkItemForTests({ id: 'item-1', title: 'Fix it', source: null, metadata: null }),
+          }) as never,
+      },
+      reporting: async () => ({ deliver, notifications }),
+    };
+    const reportRunEnd = createSessionRunEndReporter(deps);
+    const notifyApproval = createSessionApprovalNotifier(deps);
+    const waits = reportsTellingOfWaits({
+      reportRunEnd: (outcome, since, run) =>
+        reportRunEnd({
+          sessionId: 'worker',
+          threadId: 'worker-thread',
+          outcome,
+          since,
+          ...(run ? { runId: run.id } : {}),
+        }),
+      notifyApproval: request => notifyApproval({ sessionId: 'worker', threadId: 'worker-thread', ...request }),
+      runPaused: async () => {},
+      answersItself: () => false,
+    });
+    const session = fakeSession();
+    observeSessionRunReports(session, waits.report, { onApprovalRequested: waits.onApprovalRequested });
+
+    // Let the notice, and the run end that waits for it, run to completion.
+    const drain = async () => {
+      for (let turn = 0; turn < 50; turn += 1) await new Promise(resolve => setImmediate(resolve));
+    };
+    return { session, notifications, deliveries, deliver, drain };
+  }
+
+  const recordsOn = (notifications: InMemoryNotificationsStorage, threadId: string) =>
+    notifications.listNotifications({ threadId, source: 'factory-session' });
+
+  it('wakes a work-item follower for the approval alone, not again at the run end', async () => {
+    const env = wiring();
+
+    env.session.emit(heldApproval());
+    env.session.emit(end('suspended'));
+    await vi.waitFor(() => expect(env.deliver).toHaveBeenCalled());
+    await env.drain();
+
+    const records = await recordsOn(env.notifications, 'follower-thread');
+    expect(records.map(record => record.kind)).toEqual(['approval']);
+    expect(records.some(record => record.attributes?.backstop === 'true')).toBe(false);
+    expect(env.deliveries.filter(delivery => delivery.threadId === 'follower-thread')).toEqual([
+      { sessionId: 'follower', threadId: 'follower-thread', kind: 'approval' },
+    ]);
+  });
+
+  it('wakes a side session’s origin for the approval alone, not again at the run end', async () => {
+    const env = wiring({
+      binding: false,
+      row: { originSessionId: 'origin', originThreadId: 'origin-thread', title: 'Look into it' },
+    });
+
+    env.session.emit(heldApproval());
+    env.session.emit(end('suspended'));
+    await vi.waitFor(() => expect(env.deliver).toHaveBeenCalled());
+    await env.drain();
+
+    const records = await recordsOn(env.notifications, 'origin-thread');
+    expect(records.map(record => record.kind)).toEqual(['approval']);
+    expect(records.some(record => record.attributes?.backstop === 'true')).toBe(false);
+    expect(env.deliveries.filter(delivery => delivery.threadId === 'origin-thread')).toHaveLength(1);
+  });
+
+  it('still sends the blocked fallback when the approval notice never reached the follower', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const env = wiring({ failApprovalDelivery: true });
+
+      env.session.emit(heldApproval());
+      env.session.emit(end('suspended'));
+      await vi.waitFor(() => expect(env.deliver).toHaveBeenCalled());
+      await env.drain();
+
+      const records = await recordsOn(env.notifications, 'follower-thread');
+      expect(records.map(record => record.kind)).toEqual(['blocked']);
+      expect(records[0]!.attributes?.backstop).toBe('true');
+      expect(env.deliveries.filter(delivery => delivery.threadId === 'follower-thread')).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('still sends one blocked fallback for a decision-only wait', async () => {
+    const env = wiring();
+
+    env.session.emit(decisionWait());
+    env.session.emit(end('suspended'));
+    await vi.waitFor(() => expect(env.deliver).toHaveBeenCalled());
+    await env.drain();
+
+    const records = await recordsOn(env.notifications, 'follower-thread');
+    expect(records.map(record => record.kind)).toEqual(['blocked']);
+    expect(env.deliveries.filter(delivery => delivery.threadId === 'follower-thread')).toHaveLength(1);
   });
 });
