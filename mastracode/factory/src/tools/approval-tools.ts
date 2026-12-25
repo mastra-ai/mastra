@@ -41,7 +41,7 @@ interface ApprovalGateSession {
     resumeData: { action: 'approved' | 'rejected'; feedback?: string };
     address: SuspensionAddress;
     requestContext?: RequestContext;
-  }): Promise<void>;
+  }): Promise<unknown>;
 }
 
 const ALREADY_ANSWERED = 'That call was already answered: someone else got there first.';

@@ -514,10 +514,16 @@ export class RemoteSession {
   async respondToToolSuspension({ resumeData, toolCallId }: { resumeData: unknown; toolCallId?: string }) {
     const id = toolCallId ?? this.#displayState.pendingSuspensions.keys().next().value;
     if (!id) throw new Error('No pending tool suspension to respond to');
-    await this.#remote.respondToToolSuspension(
+    const ack = await this.#remote.respondToToolSuspension(
       id,
       resumeData as Parameters<RemoteHandle['respondToToolSuspension']>[1],
     );
+    // The server refuses an answer when it has no such suspension or another
+    // response already claimed it (`not_pending`); either way nothing resumed.
+    if (ack?.ok === false) return { accepted: false as const, reason: 'no_pending_suspension' as const };
+    // The server takes the answer and resumes in the background; a resume that
+    // fails there arrives as an `error` event on the subscription.
+    return { accepted: true as const };
   }
 
   claimToolResponse(): boolean {

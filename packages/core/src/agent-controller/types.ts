@@ -918,7 +918,7 @@ export type AgentControllerEvent =
   | { type: 'thread_deleted'; threadId: string }
   | { type: 'thread_owner_changed'; threadId: string; fromOwnerId: string | undefined; toOwnerId: string }
   | { type: 'state_changed'; state: Record<string, unknown>; changedKeys: string[] }
-  | { type: 'agent_start' }
+  | { type: 'agent_start'; runId?: string }
   | {
       type: 'agent_end';
       reason?: 'complete' | 'aborted' | 'error' | 'suspended';
@@ -1022,6 +1022,10 @@ export type AgentControllerEvent =
   | {
       type: 'error';
       error: Error;
+      /** The run the failed operation belongs to, when it concerns one run. */
+      runId?: string;
+      /** The tool call whose answer failed, when the error is a failed tool answer. */
+      toolCallId?: string;
       /** Provider finish reason when a response ended without normal completion. */
       finishReason?: string;
       /** The processor that stopped the run, when `finishReason` is `'tripwire'`. */

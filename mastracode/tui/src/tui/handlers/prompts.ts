@@ -340,7 +340,7 @@ function resumeApprovedPlan(
   title: string,
   plan: string,
   submittedPath: string,
-): Promise<void> {
+): Promise<unknown> {
   return ctx.state.session.respondToToolSuspension({
     toolCallId,
     resumeData: { action: 'approved', path: submittedPath, title, plan },
