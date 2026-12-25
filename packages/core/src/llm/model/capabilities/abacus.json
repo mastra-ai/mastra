@@ -81,7 +81,8 @@
     "qwen4-max",
     "route-llm",
     "thinkingmachines/Inkling-2-Small",
-    "zai-org/GLM-5.3-Flash"
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.4"
   ],
   "temperature": [
     "MiniMaxAI/MiniMax-M3",
@@ -144,7 +145,8 @@
     "route-llm",
     "thinkingmachines/Inkling-2-Small",
     "zai-org/GLM-5.3",
-    "zai-org/GLM-5.3-Flash"
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.4"
   ],
   "structuredOutput": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
@@ -211,6 +213,7 @@
     "thinkingmachines/Inkling-2-Small",
     "us.amazon.ergo-1.0",
     "zai-org/GLM-5.3",
-    "zai-org/GLM-5.3-Flash"
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.4"
   ]
 }

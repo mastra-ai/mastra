@@ -68,6 +68,13 @@ function pageInput(page: KnowledgePage) {
 /** Internal checkpoint signal. Only embedding calls can request this pause. */
 export class EmbeddingPaused extends Error {}
 
+/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
+export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
+  if (error instanceof EmbeddingPaused) return 'paused';
+  const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
+  return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
+}
+
 export type KnowledgeSemanticCandidate = Source & { digest: string };
 export const pageDigest = (p: KnowledgePage) => hash([p.name, p.description, p.body]);
 export const noteDigest = (n: KnowledgeNote) => hash(n.text);
@@ -126,6 +133,62 @@ export class KnowledgeSemanticIndex {
   }
   private inspectedGeneration?: string;
   private currentSource?: () => Promise<boolean>;
+
+  private currentPages?: (ids: string[]) => Promise<string[]>;
+
+  async reconcilePages(pageIds: string[], isCurrent: (ids: string[]) => Promise<string[]>) {
+    const manifest = await this.manifest();
+    const state = (await manifest.state())?.state;
+    const indexed: string[] = [],
+      unchanged: string[] = [];
+    const result = { indexed, unchanged };
+    if (!state || !pageIds.length) return result;
+    this.inspectedGeneration = state.generation;
+    this.currentPages = isCurrent;
+    const pages = await manifest.store.getPages({ ids: [...new Set(pageIds)], read: 'all' });
+    const current = new Set(await isCurrent(pageIds));
+    const inputs = new Map(
+      pages.filter(p => !p.deletedAt && !p.isScope && current.has(p.id)).map(page => [page.id, page]),
+    );
+    if (!inputs.size) return result;
+    const before = await manifest.pagePrefixes(state.indexName, [...inputs.keys()]);
+    const batch = await this.documentBatch();
+    const needed = new Map<string, number>();
+    const already = new Set<string>();
+    for (const id of new Set(pageIds)) {
+      const page = inputs.get(id);
+      if (!page) continue;
+      const previous = before.get(id);
+      const offset = previous?.digest === pageDigest(page) ? previous.ids.length : 0;
+      // Completion is determined by the stored prefix, not a successful embed call.
+      const count = Math.min(
+        await batch.add(page, offset, failure => {
+          if (failure && pauseReason(failure.cause)) throw failure.cause;
+        }),
+        KNOWLEDGE_MAX_PAGE_CHUNKS,
+      );
+      needed.set(id, count);
+      if (offset === count) already.add(id);
+    }
+    await batch.flush();
+    const after = await manifest.pagePrefixes(state.indexName, [...needed.keys()]);
+    const latest = await manifest.store.getPages({ ids: [...needed.keys()], read: 'all' });
+    const digests = new Map(latest.filter(p => !p.deletedAt).map(p => [p.id, pageDigest(p)]));
+    const valid = new Set(await isCurrent([...needed.keys()]));
+    if ((await manifest.state())?.state.generation !== state.generation) return result;
+    for (const [id, count] of needed) {
+      const active = after.get(id);
+      if (
+        valid.has(id) &&
+        active &&
+        active.ids.length === count &&
+        active.digest === digests.get(id) &&
+        active.digest === pageDigest(inputs.get(id)!)
+      )
+        (already.has(id) ? unchanged : indexed).push(id);
+    }
+    return result;
+  }
 
   private async sourceInput(source: Source) {
     const store = await this.storage();
@@ -249,7 +312,10 @@ export class KnowledgeSemanticIndex {
   }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
     const manifest = await this.manifest();
-    const live = async () => (!this.currentSource || (await this.currentSource())) && this.#isLive(revision);
+    const live = async () =>
+      (!this.currentSource || (await this.currentSource())) &&
+      (!this.currentPages || (await this.currentPages([revision.source.id])).includes(revision.source.id)) &&
+      this.#isLive(revision);
     await this.#retry(() => manifest.publish(revision, embeddings, live, offset, this.inspectedGeneration));
     if (this.backfill) this.observedDimension = embeddings[0]!.length;
   }
@@ -261,7 +327,12 @@ export class KnowledgeSemanticIndex {
     const isLive = async (revisions: Revision[]) => {
       const ids = revisions.flatMap(({ source }) => (source.kind === 'page' ? [source.id] : []));
       const pages = ids.length ? await manifest.store.getPages({ ids, read: 'all' }) : [];
-      const digests = new Map(pages.map(page => [page.id, pageDigest(page)]));
+      const current = this.currentPages && new Set(await this.currentPages(ids));
+      const digests = new Map(
+        pages
+          .filter(page => !page.deletedAt && (!current || current.has(page.id)))
+          .map(page => [page.id, pageDigest(page)]),
+      );
       return Promise.all(
         revisions.map(revision =>
           revision.source.kind === 'page'
@@ -271,7 +342,7 @@ export class KnowledgeSemanticIndex {
       );
     };
     try {
-      const settled = await manifest.publishTogether(entries, isLive);
+      const settled = await manifest.publishTogether(entries, isLive, this.inspectedGeneration);
       if (this.backfill && settled.size) this.observedDimension = entries[0]!.embeddings[0]!.length;
       return settled;
     } catch {
@@ -338,7 +409,17 @@ export class KnowledgeSemanticIndex {
       doc.done({ cause, offset: doc.offset, rejected });
     };
     const send = async (entries: Entry[]): Promise<void> => {
-      const batch = entries.filter(({ doc }) => !doc.failed);
+      let batch = entries.filter(({ doc }) => !doc.failed);
+      if (this.currentPages && batch.length) {
+        const [live, state] = await Promise.all([
+          this.currentPages([...new Set(batch.map(e => e.doc.revision.source.id))]),
+          (await this.manifest()).state(),
+        ]);
+        if (state?.state.generation !== this.inspectedGeneration) return;
+        const ids = new Set(live);
+        for (const { doc } of batch) if (!ids.has(doc.revision.source.id)) doc.failed = true;
+        batch = batch.filter(({ doc }) => !doc.failed);
+      }
       if (!batch.length) return;
       let vectors: number[][];
       try {

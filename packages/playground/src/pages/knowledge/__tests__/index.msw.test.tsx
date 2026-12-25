@@ -168,11 +168,13 @@ describe('Knowledge page', () => {
       await waitFor(() => expect(graphQueries).toEqual(['']));
     });
 
-    it('lists every page in the tree under its scope', async () => {
+    it('lists every page in the tree under its scope once the scope is opened', async () => {
       withInstance();
       renderPage();
       const tree = await screen.findByRole('tree');
       expect(within(tree).getByText('Acme')).toBeTruthy();
+      expect(within(tree).queryByText('Payments Service')).toBeNull();
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
       expect(await within(tree).findByText('Payments Service')).toBeTruthy();
       expect(within(tree).getByText('Deploy Runbook')).toBeTruthy();
     });
@@ -276,7 +278,9 @@ describe('Knowledge page', () => {
       withInstance();
       server.use(http.get(`${api}/main/pages/page-payments`, () => HttpResponse.json(paymentsPageView)));
       renderPage();
-      fireEvent.click(await within(await screen.findByRole('tree')).findByText('Payments Service'));
+      const tree = await screen.findByRole('tree');
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
+      fireEvent.click(await within(tree).findByText('Payments Service'));
       const detail = await screen.findByRole('region', { name: 'Page details' });
       expect(await within(detail).findByText('Retries card charges three times before failing.')).toBeTruthy();
       expect(screen.getByTestId('location-search').textContent).toContain('view=graph');
@@ -642,6 +646,7 @@ describe('Knowledge page', () => {
       );
       renderPage();
       const tree = await screen.findByRole('tree');
+      fireEvent.click(await within(tree).findByRole('button', { name: 'Expand Acme' }));
       expect(await within(tree).findByText('Payments Service')).toBeTruthy();
       level = knowledgeTreeLevelWithChargebacks;
       expect(await within(tree).findByText('Chargebacks', {}, { timeout: 8_000 })).toBeTruthy();

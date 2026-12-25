@@ -196,6 +196,7 @@ export function loop<Tools extends ToolSet = ToolSet, OUTPUT = undefined>({
       onStepFinish: rest.options?.onStepFinish,
       beforeDeadlineSave: rest.options?.beforeDeadlineSave,
       onDeadlineTripwire: rest.options?.onDeadlineTripwire,
+      whileSavingReply: rest.options?.whileSavingReply,
       includeRawChunks: !!includeRawChunks,
       structuredOutput: rest.structuredOutput,
       outputProcessors,

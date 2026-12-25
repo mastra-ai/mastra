@@ -37,6 +37,7 @@ import {
 import type { RunHookEvent, RunHookUsage } from '../../run-hooks';
 import type { SaveQueueManager } from '../../save-queue';
 import { undoSavedResponseMessages } from '../../save-queue/undo-saved-response-messages';
+import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { getModelOutputForTripwire } from '../../trip-wire';
 import type { AgentMethodType } from '../../types';
 import { isSupportedLanguageModel } from '../../utils';
@@ -716,6 +717,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
         },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
+        whileSavingReply: <T>(save: () => Promise<T>) =>
+          agentThreadStreamRuntime.whileSavingReply(options.stepOwner as AbortSignal | undefined, save),
       },
       activeTools: options.activeTools,
       structuredOutput: options.structuredOutput,

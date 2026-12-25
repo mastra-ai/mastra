@@ -2,10 +2,11 @@ import {
   createKnowledgeKeepApartTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
+  createKnowledgeSchemaDefinitionTests,
   createKnowledgeTypedPageTests,
 } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
-import { afterAll, vi } from 'vitest';
+import { afterAll, it, expect, vi } from 'vitest';
 
 import { KnowledgeMongoDB } from './index';
 
@@ -19,6 +20,23 @@ const uri =
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
+
+it('restores the unique index on an existing definitions collection', async () => {
+  const dbName = 'knowledge_contract_test';
+  const store = new KnowledgeMongoDB({ uri, dbName });
+  await store.dangerouslyReset();
+  const definitions = client.db(dbName).collection('mastra_knowledge_schema_definitions');
+  await definitions.dropIndexes();
+  await store.init();
+  expect(await definitions.indexes()).toContainEqual(
+    expect.objectContaining({ key: { name: 1, fingerprint: 1 }, unique: true }),
+  );
+});
+
+createKnowledgeSchemaDefinitionTests(
+  () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),
+  () => client.db('knowledge_contract_test').dropCollection('mastra_knowledge_schema_definitions'),
+);
 
 const LEGACY_DB = 'knowledge_legacy_test';
 const client = new MongoClient(uri);

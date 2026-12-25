@@ -7,7 +7,7 @@ description: "Browse engy model IDs, capabilities, context windows, and pricing.
 
 # <img src="https://models.dev/logos/engy.svg" alt="engy logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />engy
 
-Access 13 engy models through Mastra's model router. Authentication is handled automatically using the `ENGY_API_KEY` environment variable.
+Access 14 engy models through Mastra's model router. Authentication is handled automatically using the `ENGY_API_KEY` environment variable.
 
 Learn more in the [engy documentation](https://engy.ai/pricing).
 
@@ -140,6 +140,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.135,
     "outputCost": 0.45
+  },
+  {
+    "model": "engy/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 0.7,
+    "outputCost": 2.2
   },
   {
     "model": "engy/kimi-k3",

@@ -116,7 +116,11 @@ export const supportAgent = new Agent({
 
 To edit, move, merge, or delete a page, an agent must pass the `expectedVersion` it read, so it can't replace a change it never saw. Creating a page needs no version. An admin can turn this off for an instance by setting `requireExpectedVersion: false` in its agent tool options.
 
-Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option.
+Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option. To declare your app's own scopes, apply them from code.
+
+## Declare scopes in code
+
+Declare your app's scopes and property schemas with `defineKnowledgeConfig()`, then apply them to the instance with `mastra knowledge scopes apply`. Starting a server never changes who has access. See [Apply to hosted Knowledge](/reference/knowledge/define-knowledge-config#apply-to-hosted-knowledge).
 
 ## Environment variables
 

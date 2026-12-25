@@ -675,6 +675,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
+    if (input.folderId !== undefined) throw new KnowledgeUnsupportedCapabilityError('listPageActivity folderId');
     if (!input.since && !input.until && !input.before && input.order !== 'asc' && input.after === undefined) {
       return this.request('listPageActivity', input);
     }

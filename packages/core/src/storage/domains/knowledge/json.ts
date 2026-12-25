@@ -44,6 +44,22 @@ export function isJsonValue(root: unknown, maxDepth = Infinity): boolean | 'too-
   return true;
 }
 
+/**
+ * Properties without the top-level entries that are `undefined`, which JSON would leave out: a
+ * validator keeps `{ note: undefined }` for an optional field that wasn't given. Nested ones stay, for
+ * {@link isJsonValue} to refuse. Reads no getters; anything but an object comes back as it is.
+ */
+export function withoutUndefinedProperties<T>(properties: T): T {
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return properties;
+  const descriptors = Object.getOwnPropertyDescriptors(properties) as Record<string, PropertyDescriptor>;
+  const dropped = Object.keys(descriptors).filter(
+    key => descriptors[key]!.enumerable && 'value' in descriptors[key]! && descriptors[key]!.value === undefined,
+  );
+  if (!dropped.length) return properties;
+  for (const key of dropped) delete descriptors[key];
+  return Object.create(Object.getPrototypeOf(properties), descriptors);
+}
+
 const ISO_PARTS = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
 /** The shape {@link parseKnowledgeSequenceTime} takes, for a tool's input schema; the calendar check stays in the parser. */

@@ -32,10 +32,11 @@ export function createStoredRunSignals<T>(maxEndedRuns = 1000) {
   const endOfRunChecks = new Map<string, Promise<void>>();
   /**
    * Per thread key, stored signals an end-of-run check already started a
-   * follow-up with. One still unclaimed afterwards waits for the thread's next
-   * run instead of starting another follow-up.
+   * follow-up with, and the ended run it checked for. One still unclaimed
+   * afterwards waits for the thread's next run instead of starting another
+   * follow-up.
    */
-  const followUpInputs = new Map<string, Set<string>>();
+  const followUpInputs = new Map<string, Map<string, string | undefined>>();
 
   const settlePreRunWaiters = (runId: string): void => {
     const waiters = preRunSignalWaiters.get(runId);
@@ -192,19 +193,20 @@ export function createStoredRunSignals<T>(maxEndedRuns = 1000) {
     /**
      * The first of `leftovers` no follow-up started with yet, marked as used.
      * Ids no longer among the thread's pending `rows` are forgotten first. A
-     * row a follow-up started with and left unclaimed waits for the thread's
-     * next run.
+     * row a follow-up started with and left unclaimed waits for the end of the
+     * thread's next run, so a start that keeps failing is tried once per run.
      */
     takeFollowUpInput(
       key: string,
       leftovers: CreatedAgentSignal[],
       rows: ReadonlyArray<{ id: string }>,
+      endedRunId?: string,
     ): CreatedAgentSignal | undefined {
-      const used = followUpInputs.get(key) ?? new Set<string>();
-      for (const id of used) if (!rows.some(row => row.id === id)) used.delete(id);
+      const used = followUpInputs.get(key) ?? new Map<string, string | undefined>();
+      for (const id of used.keys()) if (!rows.some(row => row.id === id)) used.delete(id);
 
-      const signal = leftovers.find(leftover => !used.has(leftover.id));
-      if (signal) used.add(signal.id);
+      const signal = leftovers.find(({ id }) => !used.has(id) || used.get(id) !== endedRunId);
+      if (signal) used.set(signal.id, endedRunId);
       if (used.size) followUpInputs.set(key, used);
       else followUpInputs.delete(key);
       return signal;

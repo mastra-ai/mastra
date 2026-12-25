@@ -144,7 +144,10 @@ describe.concurrent.each(TWO_ENGINES)('%s: a message to a turn parked on an appr
         { cmd: how === 'sent' ? 'signal' : 'queue', text: 'direct: SIGNAL_T hello' },
         how === 'sent' ? 'signal' : 'queued',
       );
-      expect(sent).toMatchObject({ accepted: { action: 'deliver', runId } });
+      expect(sent).toMatchObject({ accepted: { action: 'deliver' } });
+      // A queued message has a turn of its own, and its sender is told that turn's run.
+      if (how === 'sent') expect(sent.accepted.runId).toBe(runId);
+      else expect(sent.accepted.runId).not.toBe(runId);
       expect(await d.pendingSignals()).toHaveLength(1);
       expect(d.events('model-open').map(call => call.who)).toEqual(['A-ask']);
 
@@ -306,8 +309,10 @@ describe.concurrent.each(TWO_ENGINES)('%s: a turn asks for an approval while oth
     d.release('B');
     const approved = await until(() => owner.all('approved')[0], 'the approval to run', 30_000);
     expect(approved.reply).toBe('A paid');
-    expect((await doneOn(servers.other!)).error).toBeUndefined();
-    expect((await d.opened('A-resumed')).at - (await d.closed('B')).at).toBeLessThan(5_000);
+    const other = await doneOn(servers.other!);
+    expect(other.error).toBeUndefined();
+    // From the end of the turn, not of its model call: the turn still has its last steps to run after that.
+    expect((await d.opened('A-resumed')).at - other.at).toBeLessThan(5_000);
     expect(
       overlap(
         { open: d.events('model-open', 'A-resumed'), close: d.events('model-close', 'A-resumed') },
