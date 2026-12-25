@@ -11,14 +11,13 @@ import type {
   KnowledgeImporterWriterGuard,
   KnowledgePageFillQueue,
   KnowledgePageFillRecord,
-  KnowledgePageFillResult,
+  KnowledgePageFillState,
 } from './importers';
 import {
   KnowledgeImporterBindingConflictError,
   KnowledgeImporterRunStateError,
   KnowledgeImportersStorage,
 } from './importers';
-import type { KnowledgePageStore } from './pages';
 
 interface State {
   bindings: Map<string, KnowledgeImporterBindingRecord>;
@@ -79,10 +78,6 @@ function addCounts(into: Record<string, number>, add: Record<string, number>): R
 export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage {
   #s = empty();
 
-  constructor(private readonly pages?: Pick<KnowledgePageStore, 'getPage' | 'updatePage'>) {
-    super();
-  }
-
   textSaved(pageId: string): void {
     const fill = this.#s.fills.get(pageId);
     if (fill) fill.edited = true;
@@ -91,30 +86,39 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     this.#s.fills.delete(pageId);
   }
 
-  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
-    for (const fill of this.#s.fills.values()) {
-      if (fill.pageId === input.pageId || (!fill.edited && inQueue(fill, input) && fill.sourceId === input.sourceId))
-        throw new Error(`Knowledge page ${fill.pageId} already waits for its text`);
+  async declarePageFills({
+    pages,
+    ...queue
+  }: KnowledgePageFillQueue & { pages: KnowledgePageFillRecord[] }): Promise<void> {
+    for (const page of pages) {
+      for (const fill of this.#s.fills.values()) {
+        if (fill.pageId === page.pageId || (!fill.edited && inQueue(fill, queue) && fill.sourceId === page.sourceId))
+          throw new Error(`Knowledge page ${fill.pageId} already waits for its text`);
+      }
+      this.#s.fills.set(page.pageId, { ...queue, ...page, edited: false });
     }
-    this.#s.fills.set(input.pageId, { ...input, edited: false });
   }
-  async fillPage(
-    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
-  ): Promise<KnowledgePageFillResult> {
-    const fill = this.#s.fills.get(input.pageId);
-    const page = await this.pages?.getPage({ id: input.pageId, read: 'all' });
-    if (!page || !fill || fill.token !== input.token || !inQueue(fill, input)) return { status: 'stale' };
-    this.#s.fills.delete(input.pageId);
-    if (fill.edited) return { status: 'edited' };
-    return {
-      status: 'filled',
-      page: await this.pages!.updatePage({
-        id: page.id,
-        expectedVersion: page.version,
-        body: input.body,
-        provenance: input.provenance,
-      }),
-    };
+  async lockPageFills({
+    pages,
+    ...queue
+  }: Parameters<NonNullable<KnowledgeImportersStorage['lockPageFills']>>[0]): Promise<KnowledgePageFillState[]> {
+    return pages.map(({ pageId, token }) => {
+      const fill = this.#s.fills.get(pageId);
+      if (!fill || fill.token !== token || !inQueue(fill, queue)) return 'stale';
+      return fill.edited ? 'edited' : 'waiting';
+    });
+  }
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    for (const id of pageIds) this.#s.fills.delete(id);
+  }
+  async takeEditedPageFills(queue: KnowledgePageFillQueue): Promise<number> {
+    let taken = 0;
+    for (const [id, fill] of this.#s.fills) {
+      if (!fill.edited || !inQueue(fill, queue)) continue;
+      this.#s.fills.delete(id);
+      taken++;
+    }
+    return taken;
   }
   async listPageFills(
     input: KnowledgePageFillQueue & { after?: string; limit?: number },

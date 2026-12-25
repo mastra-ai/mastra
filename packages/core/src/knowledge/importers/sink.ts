@@ -11,6 +11,7 @@ import type {
   KnowledgeImporterNodeLink,
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
+  KnowledgePageFillState,
 } from '../../storage/domains/knowledge/importers';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/json';
 import {
@@ -64,6 +65,8 @@ import {
 } from './overlay';
 import type { ImportGatherPlan, ImportOverlayMissing, ImportOverlayRows } from './overlay';
 import type {
+  KnowledgeImportBodyCounts,
+  KnowledgeImportBodyFill,
   KnowledgeImportCounts,
   KnowledgeImportDeclaration,
   KnowledgeImportItem,
@@ -116,7 +119,11 @@ export interface KnowledgeImportChange {
 }
 
 export interface KnowledgeImportSinkResult {
-  counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
+  /** Pages whose wait for text this flush ended, and new pages whose text is still to come. */
+  waits: { drop: string[]; declared: { pageId: string; sourceId: string }[] };
+  /** What the flush's fills did; absent when it had none. */
+  bodies?: KnowledgeImportBodyCounts;
+  counts: Omit<KnowledgeImportCounts, 'refused' | 'items' | 'bodies'>;
   refused: KnowledgeImportRefusal[];
   /** Page ops applied or confirmed unchanged, excluding merged pages. */
   accepted: { sourceId: string; removed?: boolean }[];
@@ -495,6 +502,10 @@ export interface KnowledgeImportSinkInput {
   scope: KnowledgePage;
   runId: string;
   ops: KnowledgeImporterPageOp[];
+  /** The declared items whose text is still to come. */
+  awaiting?: ReadonlySet<string>;
+  /** First texts, applied after `ops`. */
+  fills?: KnowledgeImportBodyFill[];
   provenance: KnowledgeProvenance;
   /** Run one settle slice after the ops. */
   settle?: KnowledgeImportSettleBudget;
@@ -512,6 +523,15 @@ class RefusedFlush extends Error {
 }
 
 class StaleAnchor extends Error {}
+
+/** A fill, with what its ticket names and this binding's node for that page. */
+type BodyFill = KnowledgeImportBodyFill & { token: string; pageId: string; node?: KnowledgeImporterNodeRecord };
+
+/** A page's wait for its text, as `ctx.items.bodies.list` hands it out. */
+export const knowledgeImportBodyTicket = (page: { pageId: string; token: string }) => `${page.token}.${page.pageId}`;
+
+const QUEUE_OWNER = 'core';
+export const knowledgeImportBodyQueue = (bindingId: string) => ({ owner: QUEUE_OWNER, bindingId });
 
 export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
   const definitions = new Map<string, KnowledgePropertySchema>();
@@ -541,6 +561,32 @@ export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput)
 }
 
 async function applyOps(input: PageOpsInput): Promise<KnowledgeImportSinkResult> {
+  const { importers, binding, fills = [] } = input;
+  const result = await applyPages(input);
+  const { drop, declared } = result.waits;
+  if (drop.length) await importers.dropPageFills?.([...new Set(drop)]);
+  if (declared.length) {
+    await importers.declarePageFills!({
+      ...knowledgeImportBodyQueue(binding.id),
+      pages: declared.map(page => ({ ...page, token: randomUUID() })),
+    });
+  }
+  if (!fills.length) return result;
+  // The page ops may have made the binding's folder.
+  const current = (await importers.getBinding(binding.id)) ?? binding;
+  const filled = await applyPageOps({ ...input, binding: current, ops: [], settle: undefined, fills }, false);
+  if (filled.waits.drop.length) await importers.dropPageFills?.(filled.waits.drop);
+  result.refused.push(...filled.refused);
+  result.accepted.push(...filled.accepted);
+  result.changes.push(...filled.changes);
+  result.embeds.push(...filled.embeds);
+  result.applied ||= filled.applied;
+  result.bodies = filled.bodies;
+  if (filled.fallback) result.fallback ??= filled.fallback;
+  return result;
+}
+
+async function applyPages({ fills: _fills, ...input }: PageOpsInput): Promise<KnowledgeImportSinkResult> {
   const ops = order(input.ops);
   if (!ops.some(op => op.op !== 'remove')) return applyPageOps({ ...input, ops }, false);
   if (input.binding.anchorPageId) {
@@ -625,6 +671,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     changes: [],
     embeds: [],
     applied: false,
+    waits: { drop: [], declared: [] },
   };
   // Ops that can never land are refused before anything is read, so both save paths skip them.
   const rekey = !!storage.getCapabilities().supportsPageRekey;
@@ -685,7 +732,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
   const preserve = (current: KnowledgePage, parent?: KnowledgePage) => validateRecord({}, current, parent);
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
   // exists, pages waiting to move under a parent.
-  if (ops.length === 0 && !input.settle) return result;
+  if (ops.length === 0 && !input.settle && !input.fills) return result;
 
   // The page's key path from its scope, or null when its chain is broken.
   const keyPath = async (
@@ -724,11 +771,14 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
    * page that is another binding's folder stays its folder: folders are shared, so taking one over
    * never stops that binding writing or removing under it.
    */
+  /** What the op being applied does to pages waiting for their text; kept only once the op lands. */
+  let waits: KnowledgeImportSinkResult['waits'] = { drop: [], declared: [] };
   const release = async (pageId: string) => {
     const node = await importers.getNodeByPage(pageId);
     if (!node) return false;
     await queueRepairs(node.bindingId, [node.sourceId]);
     await importers.deleteNode(node.bindingId, node.sourceId);
+    waits.drop.push(pageId);
     return true;
   };
 
@@ -801,7 +851,10 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
       // be both the folder and an item under it.
       if (locked.length === target.path.length) {
         const own = await importers.getNodeByPage(parent.id);
-        if (own?.bindingId === binding.id) await importers.deleteNode(binding.id, own.sourceId);
+        if (own?.bindingId === binding.id) {
+          await importers.deleteNode(binding.id, own.sourceId);
+          result.waits.drop.push(own.pageId);
+        }
       }
       // Containers along the way are ordinary pages; only the last key is the binding's own.
       for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
@@ -980,6 +1033,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     const old = await storage.getPage({ id: node.pageId, read: 'all' });
     await importers.markLinkingNodesUnsettled(binding.id, [node.sourceId]);
     await importers.deleteNode(binding.id, node.sourceId);
+    waits.drop.push(node.pageId);
     if (old) await links(null, { pages: [old] });
   };
   const liveNodeOf = async (sourceId: string | null | undefined) => {
@@ -1351,6 +1405,8 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     // anywhere but under its parent, it waits for a settle slice to move it there.
     const original = existing ? (await owned(existing.pageId, item.sourceId)).page : undefined;
     const validate = (current?: KnowledgePage, parent?: KnowledgePage) => validateRecord(item, current, parent);
+    const awaits = !hasBody && !!input.awaiting?.has(item.sourceId);
+    let revived = false;
     if (item.path) await validate(original);
     const parentRecord = await nodeOf(item.parent);
     const parentState = parentRecord ? await stateOf(parentRecord) : null;
@@ -1422,6 +1478,13 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         throw new KnowledgeImportRefusalError('occupied');
       }
       const holder = await importers.getNodeByPage(fresh.id);
+      // Text filled in later must never replace text already there, so only this binding's own
+      // folder, as it was made, is taken over.
+      if (awaits) {
+        const folder =
+          holder?.bindingId === binding.id && holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX);
+        if (!folder || fresh.body || fresh.version !== 1) throw new KnowledgeImportRefusalError('occupied');
+      }
       renamed = fields.name !== fresh.name;
       if (holder?.bindingId === binding.id) {
         // Another of this binding's items: two sources never share a page. A path or key item
@@ -1532,6 +1595,11 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         rewrote = out.changed;
         rendered = { links: existing.links, section: out.section, unresolved: out.unresolved };
       }
+      // Back after its removal, with the notice the removal left: it waits for its text again.
+      if (awaits && existing.stub && REMOVED_BODIES.has(page.body ?? '')) {
+        revived = true;
+        fields = { ...fields, body: '' };
+      }
       const same =
         (item.properties === undefined || isDeepStrictEqual(item.properties, page.properties)) &&
         fields.name === page.name &&
@@ -1567,7 +1635,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
       // The body this item sent, or the empty one the sink created; a declare onto a page it already
       // had carries the hash on, and one that took over a page leaves it unknown.
       bodyHash:
-        hasBody || change === 'created'
+        hasBody || revived || change === 'created'
           ? knowledgeImportBodyHash(page.body ?? '')
           : existing
             ? relinkedFrom
@@ -1578,6 +1646,11 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
       adopted,
       unsettled: misplaced || (rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? [])).length > 0,
     });
+
+    if (change !== 'created' && (hasBody || held)) waits.drop.push(page.id);
+    if (awaits && (change === 'created' || revived || held)) {
+      waits.declared.push({ pageId: page.id, sourceId: item.sourceId });
+    }
 
     if (change !== 'unchanged' || existing?.stub) {
       await links(
@@ -1613,6 +1686,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
       const sourceId = op.op === 'remove' ? op.sourceId : op.item.sourceId;
       const embeds: KnowledgeImportEmbedJob[] = [];
       madeFolders = [];
+      waits = { drop: [], declared: [] };
       try {
         await storage.transaction(async tx => {
           await tx.lockStructure();
@@ -1664,6 +1738,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
                 unresolvedLinks: [],
                 bodyHash: knowledgeImportBodyHash(page.body ?? ''),
               });
+              waits.drop.push(page.id);
               await links(page);
               embeds.push({ kind: 'index', pageId: page.id });
               result.counts.stubbed++;
@@ -1741,6 +1816,8 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
           });
         });
         result.embeds.push(...embeds);
+        result.waits.drop.push(...waits.drop);
+        result.waits.declared.push(...waits.declared);
       } catch (error) {
         const reason = refusalFor(error);
         if (!reason) throw error;
@@ -1750,11 +1827,140 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     }
   };
 
+  /**
+   * Writes the first text of pages declared before it. A ticket that names no waiting page is stale.
+   * With `lockAll`, the first fill locks every page's wait at once: the caller holds the pages already.
+   */
+  const runFills = async (fills: BodyFill[], lockAll: boolean) => {
+    const bodies: KnowledgeImportBodyCounts = { filled: 0, skippedEdited: 0, stale: 0 };
+    result.bodies = bodies;
+    const known = fills.filter(fill => fill.node);
+    const states = new Map<string, KnowledgePageFillState>();
+    const stateOfWait = async (fill: BodyFill) => {
+      // One by one, a refused fill releases its locks, so an earlier answer may be out of date.
+      if (!lockAll || !states.has(fill.ticket)) {
+        const pages = lockAll ? known : [fill];
+        const locked = await input.importers.lockPageFills!({ ...knowledgeImportBodyQueue(binding.id), pages });
+        pages.forEach((page, i) => states.set(page.ticket, locked[i]!));
+      }
+      return states.get(fill.ticket)!;
+    };
+    const done = new Set<string>();
+    for (const fill of fills) {
+      const { node, pageId } = fill;
+      if (!node || done.has(pageId)) {
+        bodies.stale++;
+        continue;
+      }
+      const { sourceId } = node;
+      if ((await stateOf(node)) !== 'live') {
+        bodies.stale++;
+        done.add(pageId);
+        result.waits.drop.push(pageId);
+        continue;
+      }
+      const item = { sourceId: '', title: '', body: fill.body, links: fill.links, fingerprint: fill.fingerprint };
+      const lost = unstorable(item);
+      if (lost) {
+        result.refused.push({ sourceId, reason: 'invalid', field: lost });
+        continue;
+      }
+      const problem = knowledgeImportItemProblem(item, 1);
+      if (problem) {
+        const field = problemField(problem);
+        result.refused.push({ sourceId, reason: 'invalid', ...(field ? { field } : {}) });
+        continue;
+      }
+      try {
+        const written = await storage.transaction(async tx => {
+          await tx.lockStructure();
+          const current = await owned(pageId, sourceId);
+          const state = await stateOfWait(fill);
+          if (state !== 'waiting') return { state };
+          const rendered = await renderBody(item);
+          const record = await preserve(current.page);
+          const page = await storage.updatePage({
+            id: pageId,
+            expectedVersion: current.page.version,
+            body: rendered.body,
+            ...(record && { record }),
+            provenance,
+          });
+          await importers.saveNode({
+            ...node,
+            links: rendered.links,
+            linkSection: rendered.section,
+            unresolvedLinks: rendered.unresolved,
+            template: rendered.template,
+            fingerprint: fill.fingerprint ?? null,
+            bodyHash: knowledgeImportBodyHash(page.body ?? ''),
+            unsettled: node.unsettled || rendered.unresolved.length > 0,
+          });
+          await links(page);
+          return { state, title: page.name, path: ref(current.keys) };
+        });
+        if (written.state === 'stale') {
+          bodies.stale++;
+          continue;
+        }
+        done.add(pageId);
+        result.waits.drop.push(pageId);
+        if (written.state === 'edited') {
+          bodies.skippedEdited++;
+          continue;
+        }
+        bodies.filled++;
+        result.applied = true;
+        result.accepted.push({ sourceId });
+        result.embeds.push({ kind: 'index', pageId });
+        result.changes.push({ sourceId, pageId, change: 'updated', title: written.title!, path: written.path! });
+      } catch (error) {
+        const reason = refusalFor(error);
+        if (!reason) throw error;
+        const field = error instanceof KnowledgeImportRefusalError ? error.field : undefined;
+        result.refused.push({ sourceId, reason, ...(field && { field }) });
+      }
+    }
+  };
+
+  /** Fills pages in a few set-based statements where the store can, else one by one. */
+  const saveFills = async (fills: KnowledgeImportBodyFill[]) => {
+    const tickets = fills.map(fill => {
+      const at = fill.ticket.indexOf('.');
+      return { ...fill, token: fill.ticket.slice(0, at), pageId: at > 0 ? fill.ticket.slice(at + 1) : '' };
+    });
+    const pageIds = [...new Set(tickets.flatMap(fill => fill.pageId || []))];
+    const found = importers.getNodesByPages
+      ? await importers.getNodesByPages(pageIds)
+      : (await Promise.all(pageIds.map(id => importers.getNodeByPage(id)))).filter(node => !!node);
+    const nodes = new Map(found.filter(node => node.bindingId === binding.id).map(node => [node.pageId, node]));
+    const known: BodyFill[] = tickets.map(fill => ({ ...fill, node: nodes.get(fill.pageId) }));
+    const sourceIds = new Set([...nodes.values()].map(node => node.sourceId));
+    if (!sourceIds.size) return runFills(known, false);
+    for (const { node, links } of known) if (node) for (const link of links ?? []) sourceIds.add(link.sourceId);
+    if (canBatchImportFlush(input.storage, input.importers)) {
+      const plan = () => ({
+        paths: [],
+        positions: [],
+        notes: [],
+        subtrees: [],
+        linkTargets: [],
+        bindings: false,
+        inPlace: true,
+      });
+      const fallback = await batchedOver(anchorPage, sourceIds, plan, () => runFills(known, true));
+      if (!fallback) return;
+      result.fallback = fallback;
+    }
+    await runFills(known, false);
+  };
+
   const structured = !batchedRecords && ops.some(op => op.op !== 'remove' && hasPageFacts(op.item));
   if (structured || !canBatchImportFlush(input.storage, input.importers)) {
     if (input.work && ops.length) input.work.fallbackReason = structured ? 'structured' : 'unsupported';
     await runOps(ops);
   } else if (ops.length) await saveGroup(ops);
+  if (input.fills) await saveFills(input.fills);
 
   // A gather that overflowed has rolled back its savepoint. Split in execution order inside
   // the same flush transaction. Resolve removal depths once, before any group moves a page.

@@ -12,11 +12,9 @@ import type {
   KnowledgeImporterRunStatus,
   KnowledgeImportersStorage,
   KnowledgeImporterWriterGuard,
-  KnowledgePage,
   KnowledgePageFillQueue,
   KnowledgePageFillRecord,
-  KnowledgePageFillResult,
-  UpdateKnowledgePageInput,
+  KnowledgePageFillState,
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
@@ -240,19 +238,19 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
   /** Shared by every instance on one client: set once the node table has every optional column, which are never dropped. */
   readonly #provisioned: { importerNodeColumns: boolean };
-  readonly #updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+  readonly #inTransaction: boolean;
 
   constructor(config: {
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { importerNodeColumns: boolean };
-    /** Writes a page in this transaction; absent outside one. */
-    updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+    /** Whether this client runs inside a transaction, which page fills need. */
+    inTransaction?: boolean;
   }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { importerNodeColumns: false };
-    this.#updatePage = config.updatePage;
+    this.#inTransaction = !!config.inTransaction;
   }
 
   /**
@@ -405,57 +403,87 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     });
   }
 
-  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
-    if (!this.#updatePage) throw new Error('declarePageFill must run inside a transaction');
+  async declarePageFills(input: KnowledgePageFillQueue & { pages: KnowledgePageFillRecord[] }): Promise<void> {
+    if (!this.#inTransaction) throw new Error('declarePageFills must run inside a transaction');
+    const { owner, bindingId, pages } = input;
+    if (!pages.length) return;
     await this.#transaction(async tx => {
-      const page = await tx.execute({
-        sql: `SELECT body FROM "${PAGES}" WHERE id = ? AND deletedAt IS NULL`,
-        args: [input.pageId],
-      });
-      if (!page.rows[0]) throw new Error(`Knowledge page ${input.pageId} not found`);
+      const bodies = await this.#liveBodies(
+        tx,
+        pages.map(page => page.pageId),
+      );
+      const missing = pages.find(page => !bodies.has(page.pageId));
+      if (missing) throw new Error(`Knowledge page ${missing.pageId} not found`);
       // A version without this table can delete a waiting page and leave its row.
       await tx.execute({
-        sql: `DELETE FROM "${T.pageFills}" WHERE owner = ? AND bindingId = ? AND sourceId = ? AND state = 'waiting'
+        sql: `DELETE FROM "${T.pageFills}" WHERE owner = ? AND bindingId = ? AND state = 'waiting'
+                AND sourceId IN (SELECT value FROM json_each(?))
                 AND pageId NOT IN (SELECT id FROM "${PAGES}" WHERE id = pageId AND deletedAt IS NULL)`,
-        args: [input.owner, input.bindingId, input.sourceId],
+        args: [owner, bindingId, JSON.stringify(pages.map(page => page.sourceId))],
       });
       await tx.execute({
-        sql: `INSERT INTO "${T.pageFills}" (pageId, owner, bindingId, sourceId, token, bodyHash, state) VALUES (?, ?, ?, ?, ?, ?, 'waiting')`,
-        args: [input.pageId, input.owner, input.bindingId, input.sourceId, input.token, bodyHash(page.rows[0].body)],
+        sql: `INSERT INTO "${T.pageFills}" (pageId, owner, bindingId, sourceId, token, bodyHash, state)
+              SELECT value ->> '$[0]', ?, ?, value ->> '$[1]', value ->> '$[2]', value ->> '$[3]', 'waiting' FROM json_each(?)`,
+        args: [
+          owner,
+          bindingId,
+          JSON.stringify(
+            pages.map(page => [page.pageId, page.sourceId, page.token, bodyHash(bodies.get(page.pageId))]),
+          ),
+        ],
       });
     });
   }
 
-  async fillPage(
-    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
-  ): Promise<KnowledgePageFillResult> {
-    const updatePage = this.#updatePage;
-    if (!updatePage) throw new Error('fillPage must run inside a transaction');
+  async lockPageFills(
+    input: Parameters<NonNullable<KnowledgeImportersStorage['lockPageFills']>>[0],
+  ): Promise<KnowledgePageFillState[]> {
+    if (!this.#inTransaction) throw new Error('lockPageFills must run inside a transaction');
+    if (!input.pages.length) return [];
+    // A write transaction keeps every other writer out, so reading is enough.
     return this.#transaction(async tx => {
-      const page = (
-        await tx.execute({
-          sql: `SELECT body, version FROM "${PAGES}" WHERE id = ? AND deletedAt IS NULL`,
-          args: [input.pageId],
-        })
-      ).rows[0];
-      const row = (
-        await tx.execute({
-          sql: `DELETE FROM "${T.pageFills}" WHERE pageId = ? AND owner = ? AND bindingId = ? AND token = ? AND state IN ('waiting', 'edited') RETURNING state, bodyHash`,
-          args: [input.pageId, input.owner, input.bindingId, input.token],
-        })
-      ).rows[0];
-      if (!row || !page) return { status: 'stale' };
-      // The hash catches a save by a version that doesn't know this table.
-      if (row.state === 'edited' || row.bodyHash !== bodyHash(page.body)) return { status: 'edited' };
-      return {
-        status: 'filled',
-        page: await updatePage({
-          id: input.pageId,
-          expectedVersion: Number(page.version),
-          body: input.body,
-          provenance: input.provenance,
-        }),
-      };
+      const pageIds = input.pages.map(page => page.pageId);
+      const bodies = await this.#liveBodies(tx, pageIds);
+      const { rows } = await tx.execute({
+        sql: `SELECT pageId, token, state, bodyHash FROM "${T.pageFills}"
+              WHERE pageId IN (SELECT value FROM json_each(?)) AND owner = ? AND bindingId = ?`,
+        args: [JSON.stringify(pageIds), input.owner, input.bindingId],
+      });
+      const waits = new Map(rows.map(row => [String(row.pageId), row]));
+      return input.pages.map(({ pageId, token }) => {
+        const row = waits.get(pageId);
+        if (!row || row.token !== token || !bodies.has(pageId)) return 'stale';
+        if (row.state === 'edited') return 'edited';
+        // The hash catches a save by a version that doesn't know this table.
+        return row.state === 'waiting'
+          ? row.bodyHash === bodyHash(bodies.get(pageId))
+            ? 'waiting'
+            : 'edited'
+          : 'stale';
+      });
+    });
+  }
+
+  /** The text of the live pages among `pageIds`. */
+  async #liveBodies(tx: Executor, pageIds: string[]): Promise<Map<string, unknown>> {
+    const { rows } = await tx.execute({
+      sql: `SELECT id, body FROM "${PAGES}" WHERE id IN (SELECT value FROM json_each(?)) AND deletedAt IS NULL`,
+      args: [JSON.stringify(pageIds)],
+    });
+    return new Map(rows.map(row => [String(row.id), row.body]));
+  }
+
+  async dropPageFills(pageIds: string[]): Promise<void> {
+    if (pageIds.length) await this.#transaction(tx => this.pagesDeleted(tx, pageIds));
+  }
+
+  async takeEditedPageFills(input: KnowledgePageFillQueue): Promise<number> {
+    return this.#transaction(async tx => {
+      const { rows } = await tx.execute({
+        sql: `DELETE FROM "${T.pageFills}" WHERE owner = ? AND bindingId = ? AND state = 'edited' RETURNING pageId`,
+        args: [input.owner, input.bindingId],
+      });
+      return rows.length;
     });
   }
 

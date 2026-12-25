@@ -884,13 +884,23 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         const token = `ticket-${sourceId}`;
         const page = await fixture.store.transaction(async tx => {
           const created = await tx.createPage({ parentId: scope.id, name: sourceId, body, provenance: who });
-          await importersOf(tx).declarePageFill!({ ...queue, pageId: created.id, sourceId, token });
+          await importersOf(tx).declarePageFills!({ ...queue, pages: [{ pageId: created.id, sourceId, token }] });
           return created;
         });
         return { page, ticket: { pageId: page.id, token }, scope };
       };
+      const fillIn = async (tx: KnowledgeStorage, ticket: { pageId: string; token: string }, body: string) => {
+        const [state] = await importersOf(tx).lockPageFills!({ ...queue, pages: [ticket] });
+        if (state === 'stale') return state;
+        if (state === 'waiting') {
+          const { version } = (await tx.getPage({ id: ticket.pageId, read: 'all' }))!;
+          await tx.updatePage({ id: ticket.pageId, expectedVersion: version, body, provenance: who });
+        }
+        await importersOf(tx).dropPageFills!([ticket.pageId]);
+        return state === 'waiting' ? 'filled' : 'edited';
+      };
       const fill = (ticket: { pageId: string; token: string }, body = 'From the source.') =>
-        fixture.store.transaction(tx => importersOf(tx).fillPage!({ ...queue, ...ticket, body, provenance: who }));
+        fixture.store.transaction(tx => fillIn(tx, ticket, body));
       const listed = async () => (await importers.listPageFills!(queue)).items.map(item => item.sourceId);
       const read = async (id: string) => (await fixture.reader.getPage({ id, read: 'all' }))!;
       const person = { author: 'user:ada' };
@@ -898,10 +908,10 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
       it('fills a page nobody saved, once', async () => {
         const { page, ticket } = await waiting();
         expect(await listed()).toEqual(['src-1']);
-        expect(await fill(ticket)).toMatchObject({ status: 'filled' });
+        expect(await fill(ticket)).toBe('filled');
         expect((await read(page.id)).body).toBe('From the source.');
         expect(await listed()).toEqual([]);
-        expect(await fill(ticket, 'Again.')).toEqual({ status: 'stale' });
+        expect(await fill(ticket, 'Again.')).toBe('stale');
         expect((await read(page.id)).body).toBe('From the source.');
       });
 
@@ -912,9 +922,9 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         const { page, ticket } = await waiting();
         await fixture.store.updatePage({ id: page.id, expectedVersion: page.version, body, provenance: person });
         expect(await listed()).toEqual([]);
-        expect(await fill(ticket)).toEqual({ status: 'edited' });
+        expect(await fill(ticket)).toBe('edited');
         expect((await read(page.id)).body ?? '').toBe(body);
-        expect(await fill(ticket)).toEqual({ status: 'stale' });
+        expect(await fill(ticket)).toBe('stale');
       });
 
       it('keeps text saved in a batch, even when a later write in it only renames the page', async () => {
@@ -939,7 +949,7 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
             },
           ],
         });
-        expect(await fill(ticket)).toEqual({ status: 'edited' });
+        expect(await fill(ticket)).toBe('edited');
         expect((await read(page.id)).body).toBe('Batched.');
       });
 
@@ -958,7 +968,7 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
           parentId: folder.id,
           provenance: person,
         });
-        expect(await fill(ticket)).toMatchObject({ status: 'filled' });
+        expect(await fill(ticket)).toBe('filled');
         expect(await read(page.id)).toMatchObject({
           name: 'Better name',
           parentId: folder.id,
@@ -970,14 +980,14 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         const { page, ticket } = await waiting();
         await fixture.store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:ada' });
         expect(await listed()).toEqual([]);
-        expect(await fill(ticket)).toEqual({ status: 'stale' });
+        expect(await fill(ticket)).toBe('stale');
       });
 
       it('rolls a fill back with its transaction, and leaves the page waiting', async () => {
         const { page, ticket } = await waiting();
         await expect(
           fixture.store.transaction(async tx => {
-            await importersOf(tx).fillPage!({ ...queue, ...ticket, body: 'Lost.', provenance: who });
+            await fillIn(tx, ticket, 'Lost.');
             throw new Error('crash before commit');
           }),
         ).rejects.toThrow('crash before commit');
@@ -991,8 +1001,7 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
           store.updatePage({ id: page.id, expectedVersion: page.version, body: 'Written by Ada.', provenance: person });
         const work: Record<'person' | 'fill', (tx: KnowledgeStorage) => Promise<unknown>> = {
           person: (tx: KnowledgeStorage) => save(tx),
-          fill: (tx: KnowledgeStorage) =>
-            importersOf(tx).fillPage!({ ...queue, ...ticket, body: 'From the source.', provenance: who }),
+          fill: (tx: KnowledgeStorage) => fillIn(tx, ticket, 'From the source.'),
         };
         let release!: () => void;
         const hold = new Promise<void>(resolve => (release = resolve));
@@ -1013,7 +1022,7 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         await leading;
         const [outcome] = await settled;
         if (first === 'person') {
-          expect(outcome).toMatchObject({ status: 'fulfilled', value: { status: 'edited' } });
+          expect(outcome).toMatchObject({ status: 'fulfilled', value: 'edited' });
           expect((await read(page.id)).body).toBe('Written by Ada.');
         } else {
           // The person's save conflicts instead of overwriting, so they keep their draft and can retry.
@@ -1035,9 +1044,10 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         const { page, ticket } = await waiting();
         await fixture.store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:ada' });
         const again = await waiting();
-        expect(await fill(ticket)).toEqual({ status: 'stale' });
-        expect(await fill({ ...again.ticket, token: 'ticket-other' })).toEqual({ status: 'stale' });
-        expect(await fill(again.ticket)).toMatchObject({ status: 'filled', page: { id: again.page.id } });
+        expect(await fill(ticket)).toBe('stale');
+        expect(await fill({ ...again.ticket, token: 'ticket-other' })).toBe('stale');
+        expect(await fill(again.ticket)).toBe('filled');
+        expect((await read(again.page.id)).body).toBe('From the source.');
       });
 
       it('drops a page merged away, and still fills the page it merged into', async () => {
@@ -1050,25 +1060,23 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
           provenance: person,
         });
         expect(await listed()).toEqual(['src-2']);
-        expect(await fill(source.ticket)).toEqual({ status: 'stale' });
-        expect(await fill(target.ticket)).toMatchObject({ status: 'filled' });
+        expect(await fill(source.ticket)).toBe('stale');
+        expect(await fill(target.ticket)).toBe('filled');
       });
 
       it('stops waiting for the pages of a retired binding', async () => {
         const { ticket } = await waiting();
         await importers.retireBinding('b1');
         expect(await listed()).toEqual([]);
-        expect(await fill(ticket)).toEqual({ status: 'stale' });
+        expect(await fill(ticket)).toBe('stale');
       });
 
       it('fills and declares only inside a transaction', async ctx => {
         if (!fixture.concurrentTransactions) ctx.skip();
         const { page, ticket } = await waiting();
-        await expect(importers.fillPage!({ ...queue, ...ticket, body: 'x', provenance: who })).rejects.toThrow(
-          'inside a transaction',
-        );
+        await expect(importers.lockPageFills!({ ...queue, pages: [ticket] })).rejects.toThrow('inside a transaction');
         await expect(
-          importers.declarePageFill!({ ...queue, pageId: page.id, sourceId: 'src-2', token: 't' }),
+          importers.declarePageFills!({ ...queue, pages: [{ pageId: page.id, sourceId: 'src-2', token: 't' }] }),
         ).rejects.toThrow('inside a transaction');
       });
     });

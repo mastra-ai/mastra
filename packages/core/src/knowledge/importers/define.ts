@@ -12,13 +12,46 @@ import type {
 } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
-import type { KnowledgeImportDeclaration, KnowledgeImportItem, KnowledgeImportSequenceItem } from './types';
+import type {
+  KnowledgeImportBodyFill,
+  KnowledgeImportDeclaration,
+  KnowledgeImportItem,
+  KnowledgeImportSequenceItem,
+} from './types';
 
 /** @experimental */
 export interface KnowledgeImporterCredentialSlot {
   description: string;
   /** Default true: the host never shows or logs the value. */
   secret?: boolean;
+}
+
+/**
+ * Saves the page tree first and each page's text later, over as many runs as it takes. Knowledge
+ * keeps the list of pages that still wait, so an importer needs no list of its own.
+ * @experimental
+ */
+export interface KnowledgeImporterBodies {
+  /**
+   * As `items.declare`, for a page whose text is still to come. Declaring it again changes nothing
+   * about its text: a page that waits keeps waiting, and one that has its text is not listed again.
+   * Refused as `occupied` when a page this importer didn't make is already there.
+   */
+  declare(item: KnowledgeImportDeclaration): Promise<void>;
+  /**
+   * This binding's pages that still wait, by sourceId, from any run. Sends buffered writes first.
+   * Pass `nextCursor` back to read on; start without one to try skipped pages again.
+   */
+  list(options?: { limit?: number; cursor?: string }): Promise<{
+    items: { sourceId: string; ticket: string }[];
+    nextCursor?: string;
+  }>;
+  /**
+   * Writes the page's first text, unless someone saved its text since it was declared: theirs is
+   * kept, and the run counts it as `bodies.skippedEdited`. To replace a page's text whatever it
+   * holds, use `items.upsert`. When a fetch fails, don't fill: the page keeps waiting.
+   */
+  fill(fill: KnowledgeImportBodyFill): Promise<void>;
 }
 
 /**
@@ -55,6 +88,11 @@ export interface KnowledgeImporterItems {
    * @experimental
    */
   lookup?(sourceIds: string[]): Promise<Record<string, KnowledgeImporterItemView>>;
+  /**
+   * Undefined when the host does not support saving pages before their text.
+   * @experimental
+   */
+  bodies?: KnowledgeImporterBodies;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { KNOWLEDGE_SCHEMA_NAME } from '../../storage/domains/knowledge/schemas';
 import { parseKnowledgeSequenceTime } from '../../storage/domains/knowledge/sequences';
 import type {
+  KnowledgeImportBodyFill,
   KnowledgeImporterErrorCode,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterFlush,
@@ -56,6 +57,8 @@ export interface KnowledgeImporterCapabilities {
   contract: number;
   /** Takes `sequenceItem` and `removeSequenceItem` ops. */
   sequences: boolean;
+  /** Takes `declareBody` and `fillBody` ops, and has `listBodies`. Absent means no. @experimental */
+  bodies?: boolean;
 }
 
 /**
@@ -148,12 +151,24 @@ export interface KnowledgeImporterHost {
     generation: number;
     read: KnowledgeImporterKnowledgeRead;
   }): Promise<KnowledgeImporterKnowledgeReadResult>;
+  /**
+   * The binding's pages that still wait for their text, by sourceId, for `ctx.items.bodies.list`. At
+   * most {@link MAX_KNOWLEDGE_IMPORT_BODY_LIST} a call, which is also the default. Read-only; refuses
+   * a run that isn't running.
+   * @experimental
+   */
+  listBodies?(request: { runId: string; generation: number; limit?: number; cursor?: string }): Promise<{
+    items: { sourceId: string; ticket: string }[];
+    nextCursor?: string;
+  }>;
 }
 
 /** The most sourceIds one `readFingerprints` call takes. */
 export const MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ = 500;
 /** The most sourceIds one `readItems` call (and one `ctx.items.lookup`) takes: each may carry a whole body. */
 export const MAX_KNOWLEDGE_IMPORT_ITEM_READ = 100;
+/** The most waiting pages one `listBodies` call returns. */
+export const MAX_KNOWLEDGE_IMPORT_BODY_LIST = 500;
 /** The most pages or events one `ctx.knowledge` list returns. */
 export const MAX_KNOWLEDGE_IMPORT_KNOWLEDGE_LIST = 100;
 
@@ -460,6 +475,13 @@ const SEQUENCE_DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: 
   itemSchema: { kind: 'nonEmpty' },
 };
 
+const BODY_FILL_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
+  ticket: { kind: 'nonEmpty', required: true },
+  body: { kind: 'string', required: true },
+  links: { kind: 'links' },
+  fingerprint: { kind: 'string' },
+};
+
 const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   ...DECLARATION_FIELDS,
   description: { kind: 'string' },
@@ -664,11 +686,16 @@ export function parseKnowledgeImporterFlushBody(body: { ops: unknown; state?: un
     if (!isPlainObject(op)) throw new TypeError(`${where} must be an object.`);
     switch (op.op) {
       case 'upsert':
-      case 'declare': {
+      case 'declare':
+      case 'declareBody': {
         const extra = Object.keys(op).find(key => key !== 'op' && key !== 'item');
         if (extra) throw new TypeError(`${where} has unknown field "${extra}".`);
         const fields = op.op === 'upsert' ? ITEM_FIELDS : DECLARATION_FIELDS;
         return { op: op.op, item: checkFields(op.item, fields, `${where}.item`) } as KnowledgeImporterOp;
+      }
+      case 'fillBody': {
+        const { op: _op, ...fill } = op;
+        return { op: 'fillBody', ...checkFields<KnowledgeImportBodyFill>(fill, BODY_FILL_FIELDS, where) };
       }
       case 'remove': {
         const extra = Object.keys(op).find(key => key !== 'op' && key !== 'sourceId');
@@ -695,7 +722,7 @@ export function parseKnowledgeImporterFlushBody(body: { ops: unknown; state?: un
       }
       default:
         throw new TypeError(
-          `${where}.op must be "upsert", "declare", "remove", "sequenceItem" or "removeSequenceItem".`,
+          `${where}.op must be "upsert", "declare", "declareBody", "fillBody", "remove", "sequenceItem" or "removeSequenceItem".`,
         );
     }
   });

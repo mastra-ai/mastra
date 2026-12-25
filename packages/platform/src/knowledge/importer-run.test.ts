@@ -60,6 +60,7 @@ function knowledgeApi(options: { bindingCredentials?: Record<string, string>; fa
         return Response.json(await host.flush(body));
       }
       if (op === 'heartbeat') return Response.json(await host.heartbeat(body.runId, body.generation));
+      if (op === 'bodies') return Response.json(await host.listBodies!(body));
       if (op === 'finish') return Response.json(await host.finishRun(body));
     } catch (error: any) {
       if (error?.status === 409) return Response.json({ error: { code: error.code } }, { status: 409 });
@@ -183,7 +184,37 @@ describe('replay-v1', () => {
   });
 });
 
+/** Saves its whole tree first, then each page's text. */
+class TreeImporter extends KnowledgeImporter({ id: 'tickets', label: 'Tickets' }) {
+  async import(ctx: KnowledgeImporterContext) {
+    const { bodies } = ctx.items;
+    if (!bodies) {
+      await ctx.items.upsert({ sourceId: 't1', title: 'Ticket 1', body: 'No tree first.' });
+      return;
+    }
+    for (const id of ['t1', 't2', 't3']) await bodies.declare({ sourceId: id, title: id });
+    let cursor: string | undefined;
+    do {
+      const waiting = await bodies.list({ limit: 2, cursor });
+      for (const { sourceId, ticket } of waiting.items) await bodies.fill({ ticket, body: `Text of ${sourceId}.` });
+      cursor = waiting.nextCursor;
+    } while (cursor);
+  }
+}
+
 describe('handleImporterRun', () => {
+  it('lists the pages that wait for their text through the API, and fills them', async () => {
+    const api = knowledgeApi({ bindingCredentials: {} });
+    const { result } = await runToEnd(api, {}, { importers: [TreeImporter] });
+
+    expect(result).toMatchObject({
+      outcome: 'succeeded',
+      counts: { bodies: { filled: 3, skippedEdited: 0, stale: 0 } },
+    });
+    for (const id of ['t1', 't2', 't3']) expect(await pageBody(api.knowledge, `tickets/${id}`)).toBe(`Text of ${id}.`);
+    expect(api.calls.filter(op => op === 'bodies')).toHaveLength(2);
+  });
+
   it('claims the run with the run token, runs the importer and writes its pages through the API', async () => {
     seen = [];
     const api = knowledgeApi();

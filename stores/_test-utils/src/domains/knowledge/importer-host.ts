@@ -22,6 +22,8 @@ import { KnowledgeUnsupportedCapabilityError, MAX_KNOWLEDGE_PAGE_DEPTH } from '@
 import type { KnowledgeImporterRefusalRecord, KnowledgeStorage, MastraCompositeStore } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createKnowledgeImporterBodiesTests } from './importer-bodies';
+
 export interface KnowledgeImporterHostFixture {
   /** A store whose Knowledge domain is provisioned (pages and importer tables) and empty. */
   storage: MastraCompositeStore;
@@ -40,6 +42,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
   afterEach(async () => {
     await fixture.cleanup();
   });
+  createKnowledgeImporterBodiesTests(() => fixture);
 
   function setup(
     bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
@@ -3741,7 +3744,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             else if (op.op === 'declare') await ctx.items.declare(op.item);
             else if (op.op === 'remove') await ctx.items.remove(op.sourceId);
             else if (op.op === 'sequenceItem') await ctx.items.sequenceItem(op.sequence, op.sequenceItem);
-            else await ctx.items.removeSequenceItem(op.sequence, op.externalId);
+            else if (op.op === 'removeSequenceItem') await ctx.items.removeSequenceItem(op.sequence, op.externalId);
           }
         }
       }

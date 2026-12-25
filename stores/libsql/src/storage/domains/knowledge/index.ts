@@ -180,8 +180,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
               set importerNodeColumns(_value: boolean) {},
             }
           : shared,
-        // Outside a transaction view the page would be written in another transaction.
-        updatePage: this.#inTransaction ? input => this.#pages.updatePage(input) : undefined,
+        inTransaction: !!this.#inTransaction,
       });
     }
     if (coreFeatures.has('knowledge-sequences')) {

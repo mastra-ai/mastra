@@ -1,5 +1,6 @@
 import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
+import { KnowledgeConflictError } from '@mastra/core/storage';
 import { Client, Pool } from 'pg';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
@@ -88,10 +89,11 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       const created = await flush(pages(n, `c${n}`));
       expect(created.receipt).toMatchObject({ created: n, refused: [], pending: false });
       expect(created.receipt).not.toHaveProperty('fallback');
-      expect(created.statements).toBeLessThanOrEqual(60 + 1);
+      // One statement ends waits for a first text, and a run's first flush reports edited pages in another.
+      expect(created.statements).toBeLessThanOrEqual(60 + 3);
       const edited = await flush(pages(n, `c${n}`, 'edited'));
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
-      expect(edited.statements).toBeLessThanOrEqual(60 + 1);
+      expect(edited.statements).toBeLessThanOrEqual(60 + 3);
     }
   });
 
@@ -154,9 +156,211 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
-    // Four more than a plain save: the stored property schemas are read once, then the one definition
-    // used is kept (one insert inside a savepoint).
+    // Read stored schemas once and keep the definition used (one insert inside a savepoint).
+    // Only existing pages can have a wait to end.
     expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(63);
+  });
+
+  it('places and fills 5, 40 or 200 pages whose text comes later in as few statements', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'fill-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const run = await host.startRun('b1');
+    if (run.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const digest = await knowledgeImporterFlushDigest({ ops });
+        const receipt = await host.flush({ runId: run.runId, generation: run.generation, seq: ++seq, digest, ops });
+        const counted = query.mock.calls.filter(([sql]) => !String(sql).startsWith('SET LOCAL statement_timeout'));
+        return { receipt, statements: counted.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    const counts: Record<string, number[]> = { declared: [], filled: [], mixed: [] };
+    const waiting = async (n: number) => {
+      const { items } = await host.listBodies!({ runId: run.runId, generation: run.generation });
+      expect(items).toHaveLength(n);
+      return items;
+    };
+    const fills = (items: { sourceId: string; ticket: string }[]): KnowledgeImporterOp[] =>
+      items.map(({ sourceId, ticket }, i) => ({
+        op: 'fillBody',
+        ticket,
+        body: `Text of ${sourceId}`,
+        links: i ? [{ sourceId: items[i - 1]!.sourceId }] : [],
+        fingerprint: `v-${sourceId}`,
+      }));
+    const declares = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'declareBody',
+        item: { sourceId: `${tag}-${i}`, title: `${tag} page ${i}`, parent: i % 4 ? `${tag}-${i - (i % 4)}` : 'root' },
+      }));
+    await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+    for (const n of [5, 40, 200]) {
+      const declared = await flush(declares(n, `w${n}`));
+      expect(declared.receipt).toMatchObject({ created: n, refused: [] });
+      counts.declared!.push(declared.statements);
+      const filled = await flush(fills(await waiting(n)));
+      expect(filled.receipt).toMatchObject({ bodies: { filled: n, skippedEdited: 0, stale: 0 }, refused: [] });
+      expect(filled.receipt).not.toHaveProperty('fallback');
+      counts.filled!.push(filled.statements);
+      await flush(declares(n, `x${n}`));
+      const mixed = await flush([...fills(await waiting(n)), ...pages(n, `y${n}`)]);
+      expect(mixed.receipt).toMatchObject({ created: n, bodies: { filled: n }, refused: [] });
+      expect(mixed.receipt).not.toHaveProperty('fallback');
+      counts.mixed!.push(mixed.statements);
+    }
+    const taken = JSON.stringify(counts);
+    expect(Math.max(...counts.declared!), taken).toBeLessThanOrEqual(70);
+    expect(Math.max(...counts.filled!), taken).toBeLessThanOrEqual(70);
+    expect(Math.max(...counts.mixed!), taken).toBeLessThanOrEqual(115);
+  });
+
+  it("keeps a person's text when they save one of the pages a flush is filling", async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'fill-race', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const run = await host.startRun('b1');
+    if (run.status !== 'started') throw new Error('run did not start');
+    const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: run.runId,
+        generation: run.generation,
+        seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush(
+      1,
+      Array.from({ length: 40 }, (_, i) => ({ op: 'declareBody', item: { sourceId: `p${i}`, title: `Page ${i}` } })),
+    );
+    const { items } = await host.listBodies!({ runId: run.runId, generation: run.generation });
+    const store = await knowledge.getStorage();
+    const [scope] = await store.getScopesByAddress(['docs:acme']);
+    const pageOf = async (sourceId: string) =>
+      (await store.getPageByPath({ scopeId: scope!.id, path: ['site', sourceId], read: 'all' }))!;
+    const page = await pageOf('p7');
+
+    let commit!: () => void;
+    const held = new Promise<void>(resolve => (commit = resolve));
+    let saved!: () => void;
+    const wrote = new Promise<void>(resolve => (saved = resolve));
+    const person = store.transaction(async tx => {
+      await tx.updatePage({
+        id: page.id,
+        expectedVersion: page.version,
+        body: 'Written by Ada.',
+        provenance: { author: 'user:ada' },
+      });
+      saved();
+      await held;
+    });
+    await wrote;
+    const filling = flush(
+      2,
+      items.map(({ sourceId, ticket }) => ({ op: 'fillBody', ticket, body: `Text of ${sourceId}` })),
+    );
+    await vi.waitFor(async () => {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'`,
+        [schemaName],
+      );
+      expect(rows.length).toBeGreaterThan(0);
+    });
+    commit();
+    await person;
+    const receipt = await filling;
+    expect(receipt).toMatchObject({ bodies: { filled: 39, skippedEdited: 1, stale: 0 }, refused: [] });
+    expect(receipt).not.toHaveProperty('fallback');
+    expect((await pageOf('p7')).body).toBe('Written by Ada.');
+    expect((await pageOf('p8')).body).toBe('Text of p8');
+  });
+
+  it("checks again before it retries a refused fill, so a person's save in between stays", async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'fill-again', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const run = await host.startRun('b1');
+    if (run.status !== 'started') throw new Error('run did not start');
+    const flush = async (seq: number, ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: run.runId,
+        generation: run.generation,
+        seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush(1, [{ op: 'declareBody', item: { sourceId: 'a', title: 'A' } }]);
+    const { items } = await host.listBodies!({ runId: run.runId, generation: run.generation });
+    const store = await knowledge.getStorage();
+    const [scope] = await store.getScopesByAddress(['docs:acme']);
+    const page = async () => (await store.getPageByPath({ scopeId: scope!.id, path: ['site', 'a'], read: 'all' }))!;
+
+    const importers = Object.getPrototypeOf(store.importers) as {
+      writeNodes: unknown;
+      saveNode: (...args: unknown[]) => Promise<void>;
+    };
+    const stores = Object.getPrototypeOf(store) as { lockStructure: () => Promise<void> };
+    const { writeNodes, saveNode } = importers;
+    const { lockStructure } = stores;
+    let refused = false;
+    let saved = false;
+    // Without batch node writes, pages are filled one by one.
+    importers.writeNodes = undefined;
+    // The first fill is refused after its check, which rolls it back and releases its locks.
+    importers.saveNode = function (...args) {
+      if (refused) return saveNode.apply(this, args);
+      refused = true;
+      return Promise.reject(new KnowledgeConflictError('a'));
+    };
+    // Ada saves before the second fill starts.
+    stores.lockStructure = async function (this: unknown) {
+      if (refused && !saved) {
+        saved = true;
+        const { id, version } = await page();
+        await store.updatePage({
+          id,
+          expectedVersion: version,
+          body: 'Written by Ada.',
+          provenance: { author: 'user:ada' },
+        });
+      }
+      return lockStructure.call(this);
+    };
+    try {
+      const { ticket } = items[0]!;
+      const receipt = await flush(2, [
+        { op: 'fillBody', ticket, body: 'First.' },
+        { op: 'fillBody', ticket, body: 'Second.' },
+      ]);
+      expect(saved).toBe(true);
+      expect(receipt).toMatchObject({
+        bodies: { filled: 0, skippedEdited: 1, stale: 0 },
+        refused: [{ sourceId: 'a', reason: 'conflict' }],
+      });
+    } finally {
+      Object.assign(importers, { writeNodes, saveNode });
+      stores.lockStructure = lockStructure;
+    }
+    expect((await page()).body).toBe('Written by Ada.');
   });
 
   it('saves pages whose name more than 99 pages share in as few statements', async () => {
