@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto';
 import type {
   KnowledgeImportersStorage,
+  KnowledgePage,
+  KnowledgePageFillQueue,
+  KnowledgePageFillRecord,
+  KnowledgePageFillResult,
+  UpdateKnowledgePageInput,
   KnowledgeImporterBindingRecord,
   KnowledgeImporterFlushRecord,
   KnowledgeImporterNodeRecord,
@@ -27,6 +33,7 @@ export const PG_KNOWLEDGE_IMPORTER_TABLES = {
   flushes: 'mastra_knowledge_importer_flushes',
   changes: 'mastra_knowledge_importer_run_changes',
   refusals: 'mastra_knowledge_importer_refusals',
+  pageFills: 'mastra_knowledge_importer_page_fills',
   guard: 'mastra_knowledge_importer_writer_guard',
 } as const;
 
@@ -52,6 +59,24 @@ const runStateError = async (
 const PG_UNIQUE_VIOLATION = '23505';
 const isUniqueViolation = (error: unknown) =>
   typeof error === 'object' && error !== null && (error as { code?: unknown }).code === PG_UNIQUE_VIOLATION;
+
+export function pgKnowledgePageFillsDDL(schemaName?: string): string[] {
+  const t = tables(schemaName);
+  return [
+    `CREATE TABLE IF NOT EXISTS ${t.pageFills} (
+      page_id text PRIMARY KEY,
+      owner text NOT NULL,
+      binding_id text NOT NULL,
+      source_id text NOT NULL,
+      token text NOT NULL,
+      body_hash text NOT NULL,
+      state text NOT NULL
+    )`,
+    // One waiting page for each source item. Its earlier pages can still have rows in another state.
+    `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_waiting ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'waiting'`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_page_fills_reported ON ${t.pageFills} (owner, binding_id, source_id COLLATE "C") WHERE state = 'edited'`,
+  ];
+}
 
 /** The importer tables in `schemaName`, next to the page tables. */
 export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
@@ -132,6 +157,7 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
       first_refused_at timestamptz NOT NULL DEFAULT now(), refused_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (binding_id, source_id, external_id)
     )`,
+    ...pgKnowledgePageFillsDDL(schemaName),
     `CREATE TABLE IF NOT EXISTS ${t.changes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
       source_id text NOT NULL,
@@ -222,8 +248,18 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   readonly #schemaName?: string;
   readonly #setupLockTimeoutMs?: number;
   readonly #t: ReturnType<typeof tables>;
+  readonly #updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+  readonly #pages: string;
 
-  constructor(config: { client: DbClient; schemaName?: string; setupLockTimeoutMs?: number }) {
+  constructor(config: {
+    client: DbClient;
+    schemaName?: string;
+    setupLockTimeoutMs?: number;
+    /** Writes a page in this client's transaction; absent outside one. */
+    updatePage?: (input: UpdateKnowledgePageInput) => Promise<KnowledgePage>;
+  }) {
+    this.#updatePage = config.updatePage;
+    this.#pages = `${config.schemaName ? `"${config.schemaName}".` : ''}"mastra_knowledge_pages"`;
     this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
@@ -240,12 +276,105 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     });
   }
 
+  /** Locks the rows in page ID order, so two statements over the same pages wait instead of deadlocking. */
+  #lockedPageFills(table: string, where: string): string {
+    return `WITH locked AS MATERIALIZED (SELECT page_id FROM ${table} WHERE ${where} ORDER BY page_id FOR UPDATE)`;
+  }
+
+  async textSaved(tx: Queryable, pageIds: string[]): Promise<void> {
+    const table = this.#t.pageFills;
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[]) AND state = 'waiting'`)}
+       UPDATE ${table} f SET state = 'edited' FROM locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
+  }
+  async pagesDeleted(tx: Queryable, pageIds: string[]): Promise<void> {
+    const table = this.#t.pageFills;
+    await tx.query(
+      `${this.#lockedPageFills(table, `page_id = ANY ($1::text[])`)}
+       DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+      [pageIds],
+    );
+  }
+
+  async declarePageFill(input: KnowledgePageFillQueue & KnowledgePageFillRecord): Promise<void> {
+    if (!this.#updatePage) throw new Error('declarePageFill must run inside a transaction');
+    await this.#client.tx(async tx => {
+      const table = this.#t.pageFills;
+      const page = await tx.oneOrNone(
+        `SELECT "body" FROM ${this.#pages} WHERE "id" = $1 AND "deletedAt" IS NULL FOR UPDATE`,
+        [input.pageId],
+      );
+      if (!page) throw new Error(`Knowledge page ${input.pageId} not found`);
+      // A version without this table can delete a waiting page and leave its row.
+      await tx.query(
+        `DELETE FROM ${table} f WHERE f.owner = $1 AND f.binding_id = $2 AND f.source_id = $3 AND f.state = 'waiting'
+           AND NOT EXISTS (SELECT 1 FROM ${this.#pages} p WHERE p."id" = f.page_id AND p."deletedAt" IS NULL)`,
+        [input.owner, input.bindingId, input.sourceId],
+      );
+      await tx.query(
+        `INSERT INTO ${table} (page_id, owner, binding_id, source_id, token, body_hash, state) VALUES ($1, $2, $3, $4, $5, $6, 'waiting')`,
+        [input.pageId, input.owner, input.bindingId, input.sourceId, input.token, bodyHash(page.body)],
+      );
+    });
+  }
+
+  async fillPage(
+    input: Parameters<NonNullable<KnowledgeImportersStorage['fillPage']>>[0],
+  ): Promise<KnowledgePageFillResult> {
+    const updatePage = this.#updatePage;
+    if (!updatePage) throw new Error('fillPage must run inside a transaction');
+    return this.#client.tx(async tx => {
+      const table = this.#t.pageFills;
+      // The page before its row, the order every page write takes them in.
+      const page = await tx.oneOrNone(
+        `SELECT "body", "version", "deletedAt" FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`,
+        [input.pageId],
+      );
+      const row = await tx.oneOrNone(
+        `DELETE FROM ${table} WHERE page_id = $1 AND owner = $2 AND binding_id = $3 AND token = $4 AND state IN ('waiting', 'edited') RETURNING state, body_hash`,
+        [input.pageId, input.owner, input.bindingId, input.token],
+      );
+      if (!row || !page || page.deletedAt) return { status: 'stale' };
+      // The hash catches a save by a version that doesn't know this table.
+      if (row.state === 'edited' || row.body_hash !== bodyHash(page.body)) return { status: 'edited' };
+      return {
+        status: 'filled',
+        page: await updatePage({
+          id: input.pageId,
+          expectedVersion: Number(page.version),
+          body: input.body,
+          provenance: input.provenance,
+        }),
+      };
+    });
+  }
+
+  async listPageFills(
+    input: KnowledgePageFillQueue & { after?: string; limit?: number },
+  ): Promise<KnowledgeImporterPage<KnowledgePageFillRecord>> {
+    const table = this.#t.pageFills;
+    const limit = input.limit ?? 500;
+    const rows = await this.#client.any(
+      `SELECT f.page_id, f.source_id, f.token FROM ${table} f JOIN ${this.#pages} p ON p."id" = f.page_id AND p."deletedAt" IS NULL
+       WHERE f.owner = $1 AND f.binding_id = $2 AND f.state = 'waiting' AND ($3::text IS NULL OR f.source_id COLLATE "C" > $3::text COLLATE "C")
+       ORDER BY f.source_id COLLATE "C" LIMIT $4`,
+      [input.owner, input.bindingId, input.after ?? null, limit + 1],
+    );
+    const items = rows.slice(0, limit).map(r => ({ pageId: r.page_id, sourceId: r.source_id, token: r.token }));
+    return { items, next: rows.length > limit ? items[items.length - 1]!.sourceId : null };
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     const t = this.#t;
     await this.#client.tx(async tx => {
-      const hasRefusals = await tx.one('SELECT to_regclass($1) AS t', [t.refusals]);
+      const tables = await tx.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+        t.refusals,
+        t.pageFills,
+      ]);
       await tx.query(
-        `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+        `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
       );
       await tx.query(`UPDATE ${t.guard} SET active_path = 'new', generation = 1, first_write_at = NULL`);
     });
@@ -260,9 +389,12 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     const provisioned = await this.#client.oneOrNone(`SELECT to_regclass($1) AS t`, [this.#t.guard]);
     if (!provisioned?.t) return;
     const t = this.#t;
-    const hasRefusals = await this.#client.one('SELECT to_regclass($1) AS t', [t.refusals]);
+    const tables = await this.#client.one('SELECT to_regclass($1) AS refusals, to_regclass($2) AS fills', [
+      t.refusals,
+      t.pageFills,
+    ]);
     await this.#client.query(
-      `TRUNCATE ${hasRefusals.t ? `${t.refusals}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
+      `TRUNCATE ${tables.refusals ? `${t.refusals}, ` : ''}${tables.fills ? `${t.pageFills}, ` : ''}${t.changes}, ${t.flushes}, ${t.runs}, ${t.state}, ${t.nodeLinks}, ${t.nodes}, ${t.bindings}`,
     );
     await this.#client.query(`UPDATE ${t.guard} SET generation = generation + 1, first_write_at = NULL`);
   }
@@ -301,7 +433,15 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
   }
   /** Nodes, their links, state, runs and runs' flushes and changes go with it, by ON DELETE CASCADE. */
   async retireBinding(id: string) {
-    await this.#client.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+    await this.#client.tx(async tx => {
+      await tx.none(`DELETE FROM ${this.#t.bindings} WHERE id = $1`, [id]);
+      const table = this.#t.pageFills;
+      await tx.none(
+        `${this.#lockedPageFills(table, `owner = 'core' AND binding_id = $1`)}
+         DELETE FROM ${table} f USING locked WHERE f.page_id = locked.page_id`,
+        [id],
+      );
+    });
   }
 
   async startRun(input: {
@@ -790,3 +930,9 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     return toGuard(row);
   }
 }
+
+/** Fingerprint of a page's stored text; no text and empty text are the same. */
+const bodyHash = (body: unknown) =>
+  createHash('sha256')
+    .update(typeof body === 'string' ? body : '')
+    .digest('hex');

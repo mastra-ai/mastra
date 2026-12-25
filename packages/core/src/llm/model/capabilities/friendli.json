@@ -1,12 +1,6 @@
 {
-  "attachment": [
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-    "google/gemma-4-31B-it",
-    "zai-org/GLM-5.3-Flash",
-    "zai-org/GLM-5.4"
-  ],
+  "attachment": ["google/gemma-4-31B-it", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.4"],
   "temperature": [
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "google/gemma-4-31B-it",
     "zai-org/GLM-5.2",
     "zai-org/GLM-5.3",
@@ -14,7 +8,6 @@
     "zai-org/GLM-5.4"
   ],
   "structuredOutput": [
-    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "google/gemma-4-31B-it",
     "zai-org/GLM-5.2",
     "zai-org/GLM-5.3",
@@ -34,7 +27,7 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.4": [
+    "zai-org/GLM-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -43,7 +36,7 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.3": [
+    "zai-org/GLM-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

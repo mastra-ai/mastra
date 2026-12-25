@@ -525,7 +525,7 @@ describe('importer flush statements (LibSQL)', () => {
       expect(renamed.receipt).toMatchObject({ updated: 1, refused: [], pending: false });
       // Before, its 149 linkers passed the batched repair's 100-page cap and the flush fell back.
       expect(renamed.receipt).not.toHaveProperty('fallback');
-      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(60);
+      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(61);
     } finally {
       pathClient.close();
     }

@@ -26,6 +26,7 @@ import type {
 import type { DbClient, TxClient } from '../../client';
 import { freshLinkIndexes } from './link-indexes';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
+import { listPgSchemaDefinitions } from './schema-definitions';
 import { missingStatements, runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
@@ -1167,10 +1168,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** An advisory lock per importer holds off its other saves, including ones adding a first name. */
-  async saveImporterSchemas(input: {
-    importer: string;
-    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
-  }): Promise<void> {
+  async saveImporterSchemas(input: Parameters<KnowledgeSequencesStorage['saveImporterSchemas']>[0]): Promise<void> {
     await this.#client.tx(async tx => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `mastra-knowledge-importer-schemas:${this.#schemaName ?? ''}:${input.importer}`,
@@ -1180,7 +1178,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         input.importer,
       ]);
       const stored = Object.fromEntries(rows.map(row => [String(row.name).slice(prefix.length), row.schema]));
-      for (const [name, schema] of Object.entries(input.plan(stored))) {
+      const history = new Map<string, KnowledgePropertySchema[]>();
+      for (const name of input.historyFor ?? [])
+        history.set(
+          name,
+          (await listPgSchemaDefinitions(tx, this.#schemaName, name)).map(entry => entry.definition),
+        );
+      for (const [name, schema] of Object.entries(input.plan(stored, history))) {
         await tx.none(
           `INSERT INTO ${this.#t.schemas} ("name", "importer", "schema") VALUES ($1, $2, $3::jsonb) ON CONFLICT ("name") DO UPDATE SET "schema" = EXCLUDED."schema", "savedAt" = now()`,
           [`${prefix}${name}`, input.importer, JSON.stringify(schema)],

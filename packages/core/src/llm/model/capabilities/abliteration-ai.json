@@ -1,20 +1,28 @@
 {
-  "attachment": ["abliterated-model", "abliterated-model-large-flash", "abliterated-model-large-flash-v2"],
+  "attachment": ["abliterated-model", "abliterated-model-large-flash", "abliterated-model-large-flash-v2", "arlen-1"],
   "temperature": [
     "abliterated-model",
     "abliterated-model-large",
     "abliterated-model-large-flash",
     "abliterated-model-large-flash-v2",
-    "abliterated-model-large-v2"
+    "abliterated-model-large-v2",
+    "arlen-1"
   ],
   "structuredOutput": [
     "abliterated-model",
     "abliterated-model-large",
     "abliterated-model-large-flash",
     "abliterated-model-large-flash-v2",
-    "abliterated-model-large-v2"
+    "abliterated-model-large-v2",
+    "arlen-1"
   ],
   "reasoning": {
+    "arlen-1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "abliterated-model": [
       {
         "type": "effort",
@@ -27,12 +35,6 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "abliterated-model-large-v2": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "abliterated-model-large-flash-v2": [
       {
         "type": "effort",
@@ -43,6 +45,12 @@
       {
         "type": "effort",
         "values": ["none", "high", "max"]
+      }
+    ],
+    "abliterated-model-large-v2": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

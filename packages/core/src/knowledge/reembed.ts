@@ -1,6 +1,6 @@
-import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
+import { encodeKnowledgeSequenceCursor, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge';
 import type { KnowledgeNote, KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
-import { EmbeddingPaused, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
+import { pauseReason, KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 const DEFAULT_LIMIT = 50;
@@ -79,13 +79,6 @@ function decode(cursor: string, scope: string | undefined): Position {
     throw new Error('Knowledge reembed: the cursor was returned for a different scope.');
   }
   return position;
-}
-
-/** Caller-selected pauses are opt-in; throttling also includes wrapped SDK retry errors. */
-export function pauseReason(error: unknown): 'rateLimited' | 'paused' | undefined {
-  if (error instanceof EmbeddingPaused) return 'paused';
-  const e = error as { statusCode?: number; lastError?: { statusCode?: number } } | undefined;
-  return e?.statusCode === 429 || e?.lastError?.statusCode === 429 ? 'rateLimited' : undefined;
 }
 
 function message(error: unknown): string {
@@ -222,17 +215,23 @@ export async function reembedKnowledge(
     } while (true);
   };
 
+  // Older stores can list details without supporting the summary reads.
+  const unsupported = (error: unknown) => {
+    if (!(error instanceof KnowledgeUnsupportedCapabilityError)) throw error;
+    return undefined;
+  };
+
   /** One ordinary page with its notes and, on a sequence page, its items. */
-  const handlePage = async (page: KnowledgePage) => {
+  const handlePage = async (page: KnowledgePage, hasNotes: boolean, mayBeSequence: boolean) => {
     if (!item.body) {
       await enqueue(page);
       item = { ...item, body: true, bc: undefined };
     }
     if (!item.notes) {
-      await notesOn(page.id);
+      if (hasNotes || item.nc || item.ns) await notesOn(page.id);
       item = { ...item, notes: true };
     }
-    await itemsOn(page.id);
+    if (mayBeSequence || item.ic) await itemsOn(page.id);
   };
 
   /** Notes on a scope page (scope pages themselves aren't embedded). */
@@ -258,9 +257,17 @@ export async function reembedKnowledge(
           limit: position.skip + (limit - handled),
         });
         const pages = listing.pages.slice(position.skip);
+        const pageIds = pages.map(page => page.id);
+        const counts = pageIds.length
+          ? await storage.countNotes?.({ pageIds, read: 'all' }).catch(unsupported)
+          : undefined;
+        const summaries = pageIds.length
+          ? await storage.sequences?.listSequenceSummaries?.({ pageIds, read: 'all' }).catch(unsupported)
+          : undefined;
+        const sequences = summaries && new Set(summaries.map(summary => summary.pageId));
         for (const page of pages) {
           if (handled >= limit) break;
-          await handlePage(page);
+          await handlePage(page, counts?.[page.id] !== 0, sequences?.has(page.id) ?? true);
           done();
           handled++;
           position = { ...position, skip: position.skip + 1 };

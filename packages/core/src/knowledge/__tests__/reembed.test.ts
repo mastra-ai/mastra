@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { APICallError } from '@internal/ai-sdk-v5';
 import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { MastraVector } from '../../vector';
 import type {
@@ -218,6 +219,26 @@ describe('Knowledge reembed()', () => {
     const [s] = await store.getScopesByAddress([scope]);
     return (await store.listPages({ read: 'all', scopeId: s!.id })).pages;
   };
+
+  it('checks for notes and sequences once per listing, not once per page', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    const counts = vi.spyOn(store, 'countNotes');
+    const notes = vi.spyOn(store, 'listNotes');
+    const summaries = vi.spyOn(store.sequences!, 'listSequenceSummaries');
+    const sequence = vi.spyOn(store.sequences!, 'getSequence');
+    const result = await knowledge.reembed({ limit: 6 });
+    expect(result.embedded).toEqual({ pages: 6, notes: 1, items: 0 });
+    expect(notes).toHaveBeenCalledTimes(1);
+    expect(sequence).not.toHaveBeenCalled();
+    expect(counts).toHaveBeenCalledTimes(1);
+    expect(summaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reads notes when a store cannot count them', async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    vi.spyOn(store, 'countNotes').mockRejectedValue(new KnowledgeUnsupportedCapabilityError('countNotes'));
+    expect((await knowledge.reembed({ limit: 6 })).embedded.notes).toBe(1);
+  });
 
   describe('mixed embedding batches', () => {
     const scope = 'org:acme';
