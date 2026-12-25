@@ -5,6 +5,7 @@ import { ComboboxPrimitive, comboboxStyles } from '@/ds/components/Combobox';
 import { Spinner } from '@/ds/components/Spinner/spinner';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
+import { MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { cn } from '@/lib/utils';
 
 export type FilterBarOptionListProps<T> = {
@@ -31,7 +32,7 @@ export function FilterBarOptionLabel({ option }: { option: FilterBarOption }) {
 
 /**
  * List/status/empty rows for a `ComboboxPrimitive.Root`, laid out like the DS
- * `Combobox` popup (scroller around the list). Items come
+ * `Combobox` popup (a MenuScrollArea around the list). Items come
  * from the root's `items`; highlight and keyboard navigation are owned by Base UI.
  */
 export function FilterBarOptionList<T>({
@@ -60,7 +61,7 @@ export function FilterBarOptionList<T>({
         </ComboboxPrimitive.Status>
       )}
       <ComboboxPrimitive.Empty className={comboboxStyles.empty}>{idle ? emptyText : null}</ComboboxPrimitive.Empty>
-      <div className={cn(comboboxStyles.listScroller, 'max-h-[min(var(--spacing-dropdown),60dvh)]')}>
+      <MenuScrollArea maxHeight="min(var(--spacing-dropdown), 60dvh)" padded={false}>
         <ComboboxPrimitive.List
           aria-label={ariaLabel}
           aria-multiselectable={multiselectable}
@@ -100,7 +101,7 @@ export function FilterBarOptionList<T>({
             );
           }}
         </ComboboxPrimitive.List>
-      </div>
+      </MenuScrollArea>
     </>
   );
 }
