@@ -71,6 +71,8 @@ import type {
   CreateReflectionGenerationInput,
   UpdateObservationalMemoryConfigInput,
   RunFence,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
 } from '@mastra/core/storage';
 import { BSON } from 'mongodb';
 import type { ClientSession, Collection } from 'mongodb';
@@ -199,6 +201,13 @@ function omNoLiveHead(id: string): MastraError {
     category: ErrorCategory.THIRD_PARTY,
     details: { id },
   });
+}
+
+/** Undoes the writes of an admission that ends with `answer`. */
+class SignalRunAdmissionRollback extends Error {
+  constructor(readonly answer: TryAdmitSignalRunResult) {
+    super('Signal run admission rolled back');
+  }
 }
 
 /** A thread document as callers see it, without the fields only this store uses. */
@@ -2110,6 +2119,109 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     } catch (error) {
       throw this.#pendingSignalError('SET_SIGNAL_RUN', error, { threadId, runId });
     }
+  }
+
+  override async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, fence, predecessor } = args;
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId('MONGODB', 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+
+    const admit = () => this.#connector.runTransaction(session => this.#admitSignalRun(session, args));
+    try {
+      return await admit().catch(error => {
+        // Another server raised the predecessor's first fence in between.
+        if (isDuplicateKeyError(error)) return admit();
+        throw error;
+      });
+    } catch (error) {
+      if (error instanceof SignalRunAdmissionRollback) return error.answer;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw this.#pendingSignalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
+    }
+  }
+
+  /** The steps of {@link tryAdmitSignalRun}. It has written by the first check, so every refusal must throw. */
+  async #admitSignalRun(session: ClientSession, args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, resourceId, fence, predecessor, resume } = args;
+    const fences = await getRunClaims(this.#connector, TABLE_MEMORY_RUN_FENCES);
+    const threads = await this.getCollection(TABLE_THREADS);
+    const messages = await this.getCollection(TABLE_MESSAGES);
+
+    const touched = await fences.updateOne(
+      { _id: fence.runId, generation: fence.generation, ownerId: fence.ownerId, retiredAt: null },
+      { $inc: { fencedWrites: 1 } },
+      { session },
+    );
+    if (touched.matchedCount === 0) throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+    const predecessorRaised = predecessor ? await this.#raiseFenceIn(session, predecessor.fence) : false;
+
+    const threadNotFound = () =>
+      new MastraError({
+        id: createStorageErrorId('MONGODB', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread ${threadId} not found for resource ${resourceId}`,
+        details: { threadId, resourceId },
+      });
+    const thread = await this.#lockThread(session, threadId);
+    if (!thread) throw threadNotFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    const holder: string | null = thread.signalRunId ?? null;
+    if (holder === fence.runId) throw new SignalRunAdmissionRollback({ acquired: true });
+    if (thread.resourceId !== resourceId) throw threadNotFound();
+
+    const isFree = predecessor ? predecessorRaised && holder === predecessor.fence.runId : holder === null;
+    if (!isFree) throw new SignalRunAdmissionRollback({ acquired: false, holder });
+
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+
+    if (predecessor) {
+      await messages.deleteMany({ thread_id: takenId, id: { $in: predecessor.consumedIds } }, { session });
+      await this.#moveSignalRows(session, [takenId], pendingId);
+    }
+    await this.#moveSignalRows(session, [queuedId], pendingId);
+    await threads.updateOne({ id: threadId }, { $set: { signalRunId: fence.runId } }, { session });
+    if (resume) await this.#moveSignalRows(session, [pendingId], queuedId);
+
+    const inputIds = [...new Set(args.inputIds)];
+    if (inputIds.length > 0) {
+      const taken = await messages.updateMany(
+        { thread_id: { $in: [pendingId, queuedId] }, id: { $in: inputIds } },
+        { $set: { thread_id: takenId } },
+        { session },
+      );
+      if (taken.matchedCount < inputIds.length) {
+        throw new SignalRunAdmissionRollback({ acquired: false, holder, inputGone: true });
+      }
+    }
+    return { acquired: true };
+  }
+
+  /** {@link raiseRunFence} inside a transaction, which a duplicate key would end. */
+  async #raiseFenceIn(session: ClientSession, fence: RunFence): Promise<boolean> {
+    const fences = await getRunClaims(this.#connector, TABLE_MEMORY_RUN_FENCES);
+    const { runId, generation, ownerId } = fence;
+    const current = await fences.findOne({ _id: runId }, { session });
+    if (!current) {
+      await fences.insertOne({ _id: runId, generation, ownerId, retiredAt: null }, { session });
+      return true;
+    }
+    const isOurs = current.generation === generation && current.ownerId === ownerId;
+    if (current.generation >= generation && !isOurs) return false;
+    await fences.updateOne({ _id: runId }, { $set: { generation, ownerId, retiredAt: null } }, { session });
+    return true;
   }
 
   override async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
