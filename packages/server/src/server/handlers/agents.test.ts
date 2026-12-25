@@ -1486,6 +1486,49 @@ describe('Agent Routes Authorization', () => {
       }
     });
 
+    // https://github.com/mastra-ai/mastra/issues/33789
+    it('strips processor overrides from the body and from idle stream options', async () => {
+      const captured: any[] = [];
+      const captureRun = async (_messages: unknown, options: unknown) => {
+        captured.push(options);
+        return { text: 'ok' } as any;
+      };
+      vi.spyOn(mockAgent, 'generate').mockImplementation(captureRun as any);
+      vi.spyOn(mockAgent, 'stream').mockImplementation(captureRun as any);
+      (mockAgent as any).sendSignal = vi.fn((_input, target) => {
+        captured.push(target.ifIdle.streamOptions);
+        return { accepted: Promise.resolve({ action: 'deliver', runId: 'run-id' }), signal: { id: 'signal-id' } };
+      });
+
+      const overrides = { inputProcessors: [], outputProcessors: [], errorProcessors: [] };
+      for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE]) {
+        await (route.handler as any)({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: middlewareContext(),
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          maxSteps: 2,
+          ...overrides,
+        }).catch(() => undefined);
+      }
+      await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: middlewareContext(),
+        signal: { type: 'user-message', contents: 'hello' },
+        resourceId: 'user-a',
+        threadId: 'thread-a',
+        ifIdle: { streamOptions: { maxSteps: 2, ...overrides } },
+      });
+
+      expect(captured).toHaveLength(3);
+      for (const options of captured) {
+        expect(options.maxSteps).toBe(2);
+        for (const key of Object.keys(overrides)) expect(options).not.toHaveProperty(key);
+      }
+    });
+
     it('strips scopes from signal and message idle stream options', async () => {
       const targets: any[] = [];
       const capture = vi.fn((_input, target) => {

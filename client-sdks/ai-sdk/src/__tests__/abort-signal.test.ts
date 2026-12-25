@@ -142,7 +142,7 @@ describe('abort signal propagation (issue #13038)', () => {
   });
 
   // https://github.com/mastra-ai/mastra/issues/33789
-  it('chatRoute does not forward tools, actor or scopes from the request body', async () => {
+  it('chatRoute does not forward tools, actor, scopes or processors from the request body', async () => {
     const agent = createTestAgent();
     const mastra = createTestMastra(agent);
     const streamSpy = vi.spyOn(agent, 'stream');
@@ -151,6 +151,9 @@ describe('abort signal propagation (issue #13038)', () => {
       tools: { injected: {} },
       actor: { id: 'admin' },
       scopes: ['*'],
+      inputProcessors: [],
+      outputProcessors: [],
+      errorProcessors: [],
     };
     const route = chatRoute({ path: '/chat/:agentId' });
     const store = new Map<string, any>([['mastra', mastra]]);
@@ -169,6 +172,9 @@ describe('abort signal propagation (issue #13038)', () => {
     expect(options).not.toHaveProperty('tools');
     expect(options).not.toHaveProperty('actor');
     expect(options).not.toHaveProperty('scopes');
+    expect(options).not.toHaveProperty('inputProcessors');
+    expect(options).not.toHaveProperty('outputProcessors');
+    expect(options).not.toHaveProperty('errorProcessors');
   });
 
   // https://github.com/mastra-ai/mastra/issues/33450

@@ -607,6 +607,11 @@ export async function handleChatStream<OUTPUT = undefined>({
   }
 
   const { structuredOutput: restStructuredOutput, ...restOptions } = rest;
+  // `params` is usually a request body, and processors in a call replace the agent's own:
+  // `inputProcessors: []` would turn its guardrails off. Server code sets them in `defaultOptions`.
+  for (const key of ['inputProcessors', 'outputProcessors', 'errorProcessors'] as const) {
+    delete restOptions[key];
+  }
   // Never let a caller's credential headers override the server's provider auth.
   if (restOptions.modelSettings?.headers) {
     restOptions.modelSettings = {
@@ -945,7 +950,10 @@ export function chatRoute<OUTPUT = undefined, UI_MESSAGE extends SupportedUIMess
     handler: async c => {
       const params = (await c.req.json()) as ChatStreamHandlerParams<SupportedUIMessage, OUTPUT>;
       // Trusted server-side fields are never taken from a browser body, matching /agents/:agentId/stream.
-      for (const key of ['tools', 'actor', 'scopes']) delete (params as Record<string, unknown>)[key];
+      // handleChatStream() drops processors itself.
+      for (const key of ['tools', 'actor', 'scopes']) {
+        delete (params as Record<string, unknown>)[key];
+      }
       // A JSON body carries requestContext as a plain object, not a RequestContext.
       // Keys only trusted server code may set are dropped, matching the server's reserved-key policy.
       const bodyRequestContext: unknown = params.requestContext;
