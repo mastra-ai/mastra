@@ -24,7 +24,8 @@ export function SidebarNavFold({ open, className, children, ...props }: SidebarN
           : 'grid-rows-[0fr] opacity-0 [transition:grid-template-rows_180ms_var(--fold-ease),opacity_100ms_ease-out]',
       )}
     >
-      <SidebarNavList {...props} className={cn('min-h-0 overflow-hidden', className)}>
+      {/* Rows start at the top, so they stay in place while the space under them opens and closes. */}
+      <SidebarNavList {...props} className={cn('min-h-0 content-start overflow-hidden', className)}>
         {children}
       </SidebarNavList>
     </div>
