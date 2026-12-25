@@ -18,6 +18,7 @@ import {
   normalizePerPage,
   calculatePagination,
   resolveRunFence,
+  RunFenceConflictError,
   validateStorageMetadataFilter,
   RUN_FENCING_TABLE_SCHEMAS,
   TABLE_MEMORY_RUN_FENCES,
@@ -56,6 +57,8 @@ import type {
   StorageCopyThreadOutput,
   TABLE_NAMES,
   ThreadCloneMetadata,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
   PruneOptions,
   PruneResult,
   RetentionTablesDescriptor,
@@ -129,6 +132,13 @@ function sortInLockOrder<T>(items: T[], idOf: (item: T) => string): T[] {
     .map(item => ({ item, key: Buffer.from(idOf(item)) }))
     .sort((a, b) => Buffer.compare(a.key, b.key))
     .map(({ item }) => item);
+}
+
+/** Rolls back the transaction of `tryAdmitSignalRun` and carries the answer to return. */
+class SignalRunAdmissionRollback extends Error {
+  constructor(readonly answer: TryAdmitSignalRunResult) {
+    super('signal run admission rolled back');
+  }
 }
 
 /** The ids in the JSON array parameter `name`, which a request's limit of 2,100 parameters does not cap. */
@@ -263,6 +273,38 @@ export class MemoryMSSQL extends MemoryStorage {
         error,
       );
     }
+  }
+
+  async #raiseFence(transaction: sql.Transaction, fence: RunFence): Promise<boolean> {
+    const table = this.#runFencesTable;
+    const result = await transaction
+      .request()
+      .input('runId', fence.runId)
+      .query(`SELECT [generation], [ownerId] FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE [runId] = @runId`);
+    const row = result.recordset[0];
+    if (!row) {
+      await transaction
+        .request()
+        .input('runId', fence.runId)
+        .input('generation', sql.BigInt, fence.generation)
+        .input('ownerId', fence.ownerId)
+        .query(`INSERT INTO ${table} ([runId], [generation], [ownerId]) VALUES (@runId, @generation, @ownerId)`);
+      return true;
+    }
+    const generation = Number(row.generation);
+    const raises = generation < fence.generation;
+    const reaffirms = generation === fence.generation && String(row.ownerId) === fence.ownerId;
+    if (!raises && !reaffirms) return false;
+    // Every write un-retires the fence.
+    await transaction
+      .request()
+      .input('runId', fence.runId)
+      .input('generation', sql.BigInt, fence.generation)
+      .input('ownerId', fence.ownerId)
+      .query(
+        `UPDATE ${table} SET [generation] = @generation, [ownerId] = @ownerId, [retiredAt] = NULL WHERE [runId] = @runId`,
+      );
+    return true;
   }
 
   override async retireRunFence(fence: RunFence): Promise<boolean> {
@@ -1657,6 +1699,104 @@ export class MemoryMSSQL extends MemoryStorage {
     }
   }
 
+  async tryAdmitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, fence, predecessor } = args;
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId('MSSQL', 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+    try {
+      return await inTransaction(this.pool, tx => this.#admitSignalRun(tx, args));
+    } catch (error) {
+      if (error instanceof SignalRunAdmissionRollback) return error.answer;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw this.#signalError('TRY_ADMIT_SIGNAL_RUN', error, { threadId, runId: fence.runId });
+    }
+  }
+
+  /** The steps of {@link tryAdmitSignalRun}. Once the predecessor's fence may be raised, a refusal must throw. */
+  async #admitSignalRun(tx: sql.Transaction, args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, resourceId, fence, predecessor, resume } = args;
+
+    // Fences come before the thread, as in every fenced write, and in run id order, so two runs
+    // replacing each other cannot deadlock.
+    let predecessorRaised = false;
+    for (const current of sortInLockOrder(predecessor ? [fence, predecessor.fence] : [fence], ({ runId }) => runId)) {
+      if (current === fence) await this.#assertUnretiredFence(tx, fence);
+      else predecessorRaised = await this.#raiseFence(tx, current);
+    }
+    const thread = await this.#lockThread(tx, threadId, 'exclusive');
+    const threadNotFound = () =>
+      new MastraError({
+        id: createStorageErrorId('MSSQL', 'TRY_ADMIT_SIGNAL_RUN', 'THREAD_NOT_FOUND'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: `Thread ${threadId} not found for resource ${resourceId}`,
+        details: { threadId, resourceId },
+      });
+    if (!thread) throw threadNotFound();
+
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    const holder = thread.signalRunId;
+    if (holder === fence.runId) throw new SignalRunAdmissionRollback({ acquired: true });
+    if (thread.resourceId !== resourceId) throw threadNotFound();
+
+    const canAdmit = predecessor ? predecessorRaised && holder === predecessor.fence.runId : holder === null;
+    if (!canAdmit) throw new SignalRunAdmissionRollback({ acquired: false, holder });
+
+    const pending = pendingQueueThreadId(threadId);
+    const queued = queuedQueueThreadId(threadId);
+    if (predecessor) {
+      await this.#deleteTakenSignals(tx, threadId, predecessor.consumedIds);
+      await this.#releaseSignals(tx, threadId);
+    } else {
+      await this.#moveSignals(tx, queued, pending);
+    }
+    await this.#writeSignalRun(tx, threadId, fence.runId);
+    if (resume) await this.#moveSignals(tx, pending, queued);
+
+    const inputIds = [...new Set(args.inputIds)];
+    if (inputIds.length > 0) {
+      const taken = await tx
+        .request()
+        .input('taken', takenQueueThreadId(threadId))
+        .input('pending', pending)
+        .input('queued', queued)
+        .input('ids', JSON.stringify(inputIds))
+        .query(
+          `UPDATE ${this.#messagesTable} SET [thread_id] = @taken
+           WHERE [thread_id] IN (@pending, @queued) AND [id] IN ${idsIn('ids')}`,
+        );
+      if ((taken.rowsAffected[0] ?? 0) < inputIds.length) {
+        throw new SignalRunAdmissionRollback({ acquired: false, holder, inputGone: true });
+      }
+    }
+    return { acquired: true };
+  }
+
+  async #assertUnretiredFence(tx: sql.Transaction, fence: RunFence): Promise<void> {
+    await assertRunFence(tx, this.#runFencesTable, fence, 'tryAdmitSignalRun');
+    // The check above keeps the row locked, so what it says holds until the transaction ends.
+    const { recordset } = await tx
+      .request()
+      .input('runId', fence.runId)
+      .query(`SELECT [retiredAt] FROM ${this.#runFencesTable} WHERE [runId] = @runId`);
+    if (recordset[0]?.retiredAt !== null) throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+  }
+
+  /** Checks the fence a run's claim or close carries: it must be the run's own, retired or not. */
+  async #assertSignalFence(tx: sql.Transaction, fence: RunFence | undefined, runId: string, operation: string) {
+    if (!fence) return;
+    if (fence.runId !== runId) throw new RunFenceConflictError(fence, operation);
+    await assertRunFence(tx, this.#runFencesTable, fence, operation);
+  }
+
   async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
     assertNotQueueThreadId(threadId, 'getSignalRun');
     try {
@@ -1728,14 +1868,17 @@ export class MemoryMSSQL extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
     try {
       const { resourceId, rows } = await inTransaction(this.pool, async tx => {
+        await this.#assertSignalFence(tx, fence, runId, 'claimPendingSignals');
         const thread = await this.#lockThread(tx, threadId, 'shared');
         if (thread?.signalRunId !== runId) return { resourceId: undefined, rows: [] };
 
@@ -1755,6 +1898,7 @@ export class MemoryMSSQL extends MemoryStorage {
         rows.filter(row => !consumed.has(row.id)),
       );
     } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
       throw this.#signalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
     }
   }
@@ -1763,21 +1907,29 @@ export class MemoryMSSQL extends MemoryStorage {
     threadId,
     runId,
     consumedIds,
+    fence,
   }: {
     threadId: string;
     runId: string;
     consumedIds: string[];
+    fence?: RunFence;
   }): Promise<void> {
     assertNotQueueThreadId(threadId, 'closeSignalRun');
     try {
       await inTransaction(this.pool, async tx => {
+        await this.#assertSignalFence(tx, fence, runId, 'closeSignalRun');
         const thread = await this.#lockThread(tx, threadId, 'exclusive');
+        const isSignalRun = thread?.signalRunId === runId;
+        // The run that replaced this one settled its rows, and a row still taken belongs to that run.
+        // Without a fence, a late close still deletes what its run consumed.
+        if (fence && !isSignalRun) return;
         await this.#deleteTakenSignals(tx, threadId, consumedIds);
-        if (thread?.signalRunId !== runId) return;
+        if (!isSignalRun) return;
         await this.#releaseSignals(tx, threadId);
         await this.#writeSignalRun(tx, threadId, null);
       });
     } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
       throw this.#signalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
     }
   }
