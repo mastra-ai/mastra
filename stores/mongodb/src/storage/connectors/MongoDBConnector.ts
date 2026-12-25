@@ -1,5 +1,5 @@
 import { MongoClient } from 'mongodb';
-import type { ClientSession, Db } from 'mongodb';
+import type { ClientSession, Db, TransactionOptions } from 'mongodb';
 import packageJson from '../../../package.json';
 import type { DatabaseConfig } from '../types';
 import type { ConnectorHandler } from './base';
@@ -118,6 +118,22 @@ export class MongoDBConnector {
   }
 
   /**
+   * Creates `names` on a deployment with transactions. A transaction that reads a snapshot can't
+   * create a collection, and without default indexes nothing else would.
+   */
+  async createTransactionCollections(names: readonly string[]): Promise<void> {
+    if (!(await this.probeTransactions())) return;
+    const db = await this.getConnection();
+    for (const name of names) {
+      try {
+        await db.createCollection(name);
+      } catch (error) {
+        if ((error as { codeName?: unknown }).codeName !== 'NamespaceExists') throw error;
+      }
+    }
+  }
+
+  /**
    * Like {@link probeTransactions}, but a failed probe reads as no
    * transaction support (and is retried on the next call), so a momentary
    * outage degrades writes to non-atomic instead of failing them.
@@ -141,12 +157,38 @@ export class MongoDBConnector {
     if (!supported || !this.#client) {
       return fn(undefined);
     }
-    const session = this.#client.startSession();
+    return this.#transact(this.#client, fn);
+  }
+
+  /**
+   * Runs `fn` inside a transaction, or rejects when the deployment has none or can't be probed.
+   * `fn` can run more than once and reads one snapshot of the database. A read does not conflict
+   * with a write in MongoDB, so a check on one document that decides a write to another must
+   * modify the document it checks.
+   */
+  async runTransaction<T>(fn: (session: ClientSession) => Promise<T>): Promise<T> {
+    const supported = await this.probeTransactions();
+    if (!supported || !this.#client) {
+      throw new Error('MongoDBStore: this operation needs transactions, which need a replica set or sharded cluster.');
+    }
+    return this.#transact(this.#client, fn, {
+      readPreference: 'primary',
+      readConcern: { level: 'snapshot' },
+      writeConcern: { w: 'majority' },
+    });
+  }
+
+  async #transact<T>(
+    client: MongoClient,
+    fn: (session: ClientSession) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T> {
+    const session = client.startSession();
     try {
       let result!: T;
       await session.withTransaction(async () => {
         result = await fn(session);
-      });
+      }, options);
       return result;
     } finally {
       await session.endSession();

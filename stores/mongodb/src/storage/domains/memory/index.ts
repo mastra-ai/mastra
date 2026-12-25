@@ -240,6 +240,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
   }
 
   async init(): Promise<void> {
+    await this.#connector.createTransactionCollections(MemoryStorageMongoDB.MANAGED_COLLECTIONS);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
     await this.#warnIfOMIdIndexMissing();
@@ -278,7 +279,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
         } catch (error) {
           if (!isDuplicateKeyError(error)) throw error;
         }
-        const current = await fences.findOne({ _id: fence.runId });
+        const current = await fences.findOne({ _id: fence.runId }, { readPreference: 'primary' });
         if (current && current.generation >= fence.generation) {
           return current.generation === fence.generation && current.ownerId === fence.ownerId;
         }

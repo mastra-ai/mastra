@@ -39,6 +39,7 @@ const RUN_OWNER_PROJECTION = {
   generation: 1,
   ownerId: 1,
   leaseExpiresAt: 1,
+  updatedAt: 1,
   live: { $gt: ['$leaseExpiresAt', '$$NOW'] },
 };
 /** Run ids per query in `getRunOwnerships`, keeping each query document small. */
@@ -97,6 +98,7 @@ function toRunOwnershipRecord(doc: Document): RunOwnershipRecord {
     generation: Number(doc.generation),
     ownerId: doc.ownerId,
     leaseExpiresAt: doc.leaseExpiresAt ?? null,
+    updatedAt: doc.updatedAt,
     live: Boolean(doc.live),
   };
 }
@@ -157,6 +159,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   }
 
   async init(): Promise<void> {
+    await this.#connector.createTransactionCollections(WorkflowsStorageMongoDB.MANAGED_COLLECTIONS);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
@@ -168,7 +171,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
   async #readRunOwner(runId: string): Promise<RunOwnershipRecord | null> {
     const owners = await getRunClaims(this.#connector, TABLE_WORKFLOW_RUN_OWNERS);
-    const doc = await owners.findOne({ _id: runId }, { projection: RUN_OWNER_PROJECTION });
+    const doc = await owners.findOne({ _id: runId }, { projection: RUN_OWNER_PROJECTION, readPreference: 'primary' });
     return doc ? toRunOwnershipRecord(doc) : null;
   }
 
@@ -294,7 +297,9 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
       const owners = await getRunClaims(this.#connector, TABLE_WORKFLOW_RUN_OWNERS);
       for (let start = 0; start < ids.length; start += RUN_OWNERSHIP_BATCH_SIZE) {
         const chunk = ids.slice(start, start + RUN_OWNERSHIP_BATCH_SIZE);
-        const docs = await owners.find({ _id: { $in: chunk } }, { projection: RUN_OWNER_PROJECTION }).toArray();
+        const docs = await owners
+          .find({ _id: { $in: chunk } }, { projection: RUN_OWNER_PROJECTION, readPreference: 'primary' })
+          .toArray();
         for (const doc of docs) {
           records.set(doc._id, toRunOwnershipRecord(doc));
         }
