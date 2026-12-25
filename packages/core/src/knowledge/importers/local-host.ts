@@ -9,6 +9,7 @@ import type {
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
 import type { KnowledgePage, KnowledgeReadScope } from '../../storage/domains/knowledge/pages';
+import { readKnowledgeRegistration } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
@@ -254,6 +255,7 @@ class AdmitRefusal extends Error {
 const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
   contract: 2,
   sequences: !!storage.sequences,
+  pageRewrites: !!storage.getCapabilities().pageRewrites,
 });
 
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
@@ -920,10 +922,40 @@ export function createLocalKnowledgeImporterHost(
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
               const declared = options.propertySchemas?.(binding.importer);
+              const names = new Set(
+                pageOps.flatMap(op =>
+                  op.op !== 'remove' && op.item.rewriteFrom && op.item.schema ? [op.item.schema] : [],
+                ),
+              );
+              let registrations: Record<string, unknown> | undefined;
+              if (names.size) {
+                if (!storage.getCapabilities().pageRewrites)
+                  throw conflict('unsupported', 'Page rewrites are not supported.');
+                registrations = await tx.getSchemas();
+                for (const name of names) {
+                  const fullName = `${binding.importer}/${name}`;
+                  const expected = declared && Object.hasOwn(declared, name) ? declared[name] : undefined;
+                  const actual = Object.hasOwn(registrations, fullName)
+                    ? readKnowledgeRegistration(registrations[fullName], fullName)
+                    : undefined;
+                  if (
+                    !expected ||
+                    !actual ||
+                    actual.revision !== expected.revision ||
+                    !!actual.strict !== !!expected.strict
+                  ) {
+                    writer.warn(
+                      `Knowledge importer: ${fullName} changed before rewrite (declared ${expected?.revision}, registered ${actual?.revision}).`,
+                    );
+                    throw conflict('schema_changed', 'Importer schema changed before rewrite. Start a new run.');
+                  }
+                }
+              }
               enter('pages');
               const applied = await applyKnowledgeImportFlush({
                 work,
                 schemas: writer.schemas,
+                registrations,
                 storage: tx,
                 importers,
                 binding,

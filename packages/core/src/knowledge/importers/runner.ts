@@ -382,6 +382,12 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
 
   const push = async (handed: KnowledgeImporterOp) => {
     if (stop) throw stop;
+    if (
+      (handed.op === 'declare' || handed.op === 'upsert') &&
+      handed.item.rewriteFrom &&
+      !started.capabilities?.pageRewrites
+    )
+      throw new KnowledgeImporterHostConflictError('unsupported', 'This host cannot rewrite page records.');
     let op = handed;
     let sending: Promise<void> | undefined;
     if (maxFlushBytes !== Infinity) {

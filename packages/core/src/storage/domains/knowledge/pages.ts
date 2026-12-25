@@ -860,6 +860,7 @@ export type KnowledgePageWrite =
     }
   | {
       op: 'update';
+      rewrite?: boolean;
       id: string;
       scopeId: string;
       expectedVersion: number;

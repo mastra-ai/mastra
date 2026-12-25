@@ -52,6 +52,7 @@ export type KnowledgeImporterRunStart =
 
 /** What a host takes, sent with each run start so an importer knows before its first flush. @experimental */
 export interface KnowledgeImporterCapabilities {
+  pageRewrites?: boolean;
   /** The importer contract version; 2 adds capabilities and the `unsupported` refusal. */
   contract: number;
   /** Takes `sequenceItem` and `removeSequenceItem` ops. */
@@ -228,6 +229,7 @@ export type KnowledgeImporterKnowledgeReadResult =
 export type KnowledgeImporterHostConflictCode =
   /** seq isn't the committed seq + 1, or finish's lastSeq isn't the committed seq. */
   | 'seq_mismatch'
+  | 'schema_changed'
   /** The digest doesn't match the flush's content, or a committed seq is replayed with other content. */
   | 'digest_mismatch'
   /** The run belongs to an older generation, or the binding's writer moved on. */
@@ -424,7 +426,8 @@ type FieldKind =
   | 'urlLinks'
   | 'jsonObject'
   | 'sequence'
-  | 'segments';
+  | 'segments'
+  | 'rewriteFrom';
 
 const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   sourceId: { kind: 'nonEmpty', required: true },
@@ -435,6 +438,7 @@ const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }
   path: { kind: 'segments' },
   key: { kind: 'string' },
   schema: { kind: 'nonEmpty' },
+  rewriteFrom: { kind: 'rewriteFrom' },
   type: { kind: 'nonEmpty' },
   properties: { kind: 'jsonObject' },
   sequence: { kind: 'sequence' },
@@ -603,6 +607,18 @@ function checkFields<T>(
         break;
       case 'aliases':
         out[key] = checkDenseArray(field, at).map((alias, index) => checkString(alias, `${at}[${index}]`, true));
+        break;
+      case 'rewriteFrom':
+        out[key] = checkDenseArray(field, at).map((pair, index) =>
+          checkFields(
+            pair,
+            {
+              revision: { kind: 'nullableString', required: true },
+              type: { kind: 'nullableString', required: true },
+            },
+            `${at}[${index}]`,
+          ),
+        );
         break;
       case 'segments':
         // Empty arrays and segments are well-formed here; the sink refuses them per op as `invalid`.

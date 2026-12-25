@@ -338,6 +338,8 @@ export function knowledgeImportItemProblem(
   targetDepth: number,
   limit: number = MAX_KNOWLEDGE_PAGE_DEPTH,
 ): string | null {
+  if (item.rewriteFrom && (!item.schema || !item.properties || !item.rewriteFrom.length))
+    return 'rewriteFrom requires a schema, complete properties and predecessors';
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
   }
@@ -372,7 +374,7 @@ export function knowledgeImportItemProblem(
   return knowledgePagePathProblem(path, targetDepth, limit);
 }
 
-const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint']);
+const ITEM_PROBLEM_FIELDS = new Set(['sourceId', 'key', 'path', 'occurredAt', 'fingerprint', 'rewriteFrom']);
 /** The field a {@link knowledgeImportItemProblem} message is about, from a fixed list. */
 function problemField(problem: string): string | undefined {
   if (problem.startsWith('link rel')) return 'links';
@@ -487,6 +489,7 @@ function fallbackReason(reason: string): ImportWork['fallbackReason'] {
 export interface KnowledgeImportSinkInput {
   work?: ImportWork;
   schemas?: KnowledgeSchemaRuntime;
+  registrations?: Record<string, unknown>;
   /** A transaction view. */
   storage: KnowledgeStorage;
   importers: KnowledgeImportersStorage;
@@ -518,7 +521,7 @@ export async function applyKnowledgeImportFlush(flush: KnowledgeImportSinkInput)
   // The store's registrations are read once for the whole flush, so the definitions it stores are the
   // ones its items are checked against. Definitions of earlier revisions are read once for each schema.
   const { storage } = flush;
-  let registrations: ReturnType<KnowledgeStorage['getSchemas']> | undefined;
+  let registrations = flush.registrations ? Promise.resolve(flush.registrations) : undefined;
   const earlier = new Map<string, ReturnType<NonNullable<KnowledgeStorage['listSchemaDefinitions']>>>();
   const input = {
     ...flush,
@@ -659,16 +662,23 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     item: Partial<Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item']>,
     current?: KnowledgePage,
     parent?: KnowledgePage,
+    rewrite = false,
   ) => {
     if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
     if (storage !== input.storage && !batchedRecords) throw new KnowledgeImportBatchUnsupportedError('structured page');
     try {
-      return await pageRecord(storage, input.schemas, item, {
-        current,
-        parent,
-        expectedVersion: current?.version,
-        definitions: input.definitions,
-      });
+      return await pageRecord(
+        storage,
+        input.schemas,
+        { ...item, rewrite },
+        {
+          importer: true,
+          current,
+          parent,
+          expectedVersion: current?.version,
+          definitions: input.definitions,
+        },
+      );
     } catch (error) {
       if (
         !(
@@ -679,7 +689,10 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         )
       )
         throw error;
-      throw new KnowledgeImportRefusalError('invalid');
+      throw new KnowledgeImportRefusalError(
+        'invalid',
+        error instanceof PageRecordInvalidError ? error.field : undefined,
+      );
     }
   };
   const preserve = (current: KnowledgePage, parent?: KnowledgePage) => validateRecord({}, current, parent);
@@ -1350,7 +1363,13 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     // Where it goes: its parent's page, else its holding item's page, else the anchor. Placed
     // anywhere but under its parent, it waits for a settle slice to move it there.
     const original = existing ? (await owned(existing.pageId, item.sourceId)).page : undefined;
-    const validate = (current?: KnowledgePage, parent?: KnowledgePage) => validateRecord(item, current, parent);
+    const rewrite =
+      !!original?.schemaBinding &&
+      !!item.rewriteFrom?.some(
+        pair => pair.revision === (original.schemaBinding?.revision ?? null) && pair.type === (original.type ?? null),
+      );
+    const validate = (current?: KnowledgePage, parent?: KnowledgePage) =>
+      validateRecord(item, current, parent, rewrite);
     if (item.path) await validate(original);
     const parentRecord = await nodeOf(item.parent);
     const parentState = parentRecord ? await stateOf(parentRecord) : null;
@@ -1414,6 +1433,12 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
     const held = existing
       ? null
       : await storage.getPageByPath({ scopeId: scope.id, path: [...destination.keys, key], read: 'all' });
+    if (
+      item.rewriteFrom &&
+      (held ||
+        (original && (original.parentId !== destination.page.id || ((item.path || item.key) && original.key !== key))))
+    )
+      throw new KnowledgeImportRefusalError('occupied');
     let record = await validate(original ?? held ?? undefined, destination.page);
     if (held) {
       await storage.lockPages([held.id]);
@@ -1533,6 +1558,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         rendered = { links: existing.links, section: out.section, unresolved: out.unresolved };
       }
       const same =
+        (!rewrite || (record?.type === page.type && isDeepStrictEqual(record?.schemaBinding, page.schemaBinding))) &&
         (item.properties === undefined || isDeepStrictEqual(item.properties, page.properties)) &&
         fields.name === page.name &&
         (fields.description === undefined || fields.description === (page.description ?? '')) &&
@@ -1545,6 +1571,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
           id: page.id,
           expectedVersion: page.version,
           ...(record && { record }),
+          ...(rewrite && { rewrite: true }),
           ...fieldsChanging(fields, page),
           provenance,
         });
