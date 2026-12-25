@@ -3,17 +3,22 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import {
   createStorageErrorId,
+  matchesRunFence,
   pendingQueueThreadId,
   QUEUE_THREAD_PREFIX,
   queuedQueueThreadId,
+  RunFenceConflictError,
   takenQueueThreadId,
 } from '@mastra/core/storage';
 import type {
   PendingSignalEnqueueResult,
+  RunFence,
   StorageCloneThreadInput,
   StorageColumn,
   StorageCopyThreadOutput,
   StorageResourceType,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
 } from '@mastra/core/storage';
 import type { SqlCondition } from '../sql-builder';
 import { read } from './plan';
@@ -481,4 +486,127 @@ export class MemoryTransactions {
     return answer(typeof row?.signalRunId === 'string' ? row.signalRunId : null);
   }
 
+  /** Every check comes before the first write, in the order of the contract, so a refusal has nothing to undo. */
+  *admitSignalRun({
+    threadId,
+    resourceId,
+    fence,
+    predecessor,
+    resume,
+    inputIds,
+  }: TryAdmitSignalRunArgs): TransactionBody<TryAdmitSignalRunResult> {
+    const { threads, messages, fences } = this.tables;
+    if (predecessor?.fence.runId === fence.runId) {
+      throw new MastraError({
+        id: createStorageErrorId(this.store, 'TRY_ADMIT_SIGNAL_RUN', 'INVALID_PREDECESSOR'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'A run cannot be its own predecessor',
+        details: { threadId, runId: fence.runId },
+      });
+    }
+    const pendingId = pendingQueueThreadId(threadId);
+    const takenId = takenQueueThreadId(threadId);
+    const queuedId = queuedQueueThreadId(threadId);
+    const consumedIds = predecessor?.consumedIds ?? [];
+    const inputs = [...new Set(inputIds)];
+
+    const readFence = (runId: string): Statement => ({
+      sql: `SELECT generation, ownerId, retiredAt FROM ${fences} WHERE runId = ?`,
+      params: [runId],
+    });
+    // The input rows that will be pending or queued once the predecessor's rows are given back.
+    const available: Statement = {
+      sql: `SELECT COUNT(*) AS n FROM ${messages} WHERE id IN (SELECT value FROM json_each(?)) AND (
+          thread_id IN (?, ?) OR (? AND thread_id = ? AND id NOT IN (SELECT value FROM json_each(?)))
+        )`,
+      params: [JSON.stringify(inputs), pendingId, queuedId, predecessor ? 1 : 0, takenId, JSON.stringify(consumedIds)],
+    };
+    const [[own], [thread], [inputCount], [replaced] = []] = (yield* read(
+      readFence(fence.runId),
+      this.#readThread(threadId),
+      available,
+      ...(predecessor ? [readFence(predecessor.fence.runId)] : []),
+    )) as [Row[], Row[], Row[], Row[]?];
+
+    if (!own || own.retiredAt !== null || !matchesRunFence(toClaim(own), fence)) {
+      throw new RunFenceConflictError(fence, 'tryAdmitSignalRun');
+    }
+    const notFound = () =>
+      this.#threadNotFound('TRY_ADMIT_SIGNAL_RUN', `Thread ${threadId} not found for resource ${resourceId}`, {
+        threadId,
+        resourceId,
+      });
+    if (!thread) throw notFound();
+    const holder = (thread.signalRunId as string | null) ?? null;
+    // Before the resource check: a run may resume after its thread moved to another resource.
+    if (holder === fence.runId) return answer({ acquired: true });
+    if (thread.resourceId !== resourceId) throw notFound();
+    if (holder !== (predecessor?.fence.runId ?? null) || (predecessor && !canRaise(replaced, predecessor.fence))) {
+      return answer({ acquired: false, holder });
+    }
+    if (Number(inputCount!.n) < inputs.length) return answer({ acquired: false, holder, inputGone: true });
+
+    return {
+      guards: [
+        {
+          sql: `EXISTS (SELECT 1 FROM ${fences} WHERE runId = ? AND generation = ? AND ownerId = ? AND retiredAt IS NULL)`,
+          params: [fence.runId, fence.generation, fence.ownerId],
+        },
+        {
+          sql: `EXISTS (SELECT 1 FROM ${threads} WHERE id = ? AND resourceId = ? AND signalRunId IS ?)`,
+          params: [threadId, resourceId, holder],
+        },
+        { sql: `(${available.sql}) = ?`, params: [...available.params, inputs.length] },
+        ...(predecessor
+          ? [
+              {
+                sql: `(SELECT json_array(generation, ownerId) FROM ${fences} WHERE runId = ?) IS (
+                  CASE WHEN ? THEN json_array(CAST(? AS INTEGER), ?) END)`,
+                params: [
+                  predecessor.fence.runId,
+                  replaced ? 1 : 0,
+                  replaced ? Number(replaced.generation) : null,
+                  replaced ? String(replaced.ownerId) : null,
+                ],
+              },
+            ]
+          : []),
+      ],
+      statements: [
+        ...(predecessor
+          ? [
+              raiseFence(fences, predecessor.fence),
+              this.#deleteTaken(takenId, consumedIds),
+              this.#moveSignals(takenId, pendingId),
+            ]
+          : []),
+        this.#moveSignals(queuedId, pendingId),
+        { sql: `UPDATE ${threads} SET signalRunId = ? WHERE id = ?`, params: [fence.runId, threadId] },
+        ...(resume ? [this.#moveSignals(pendingId, queuedId)] : []),
+        {
+          sql: `UPDATE ${messages} SET thread_id = ? WHERE thread_id IN (?, ?) AND id IN (SELECT value FROM json_each(?))`,
+          params: [takenId, pendingId, queuedId, JSON.stringify(inputs)],
+        },
+      ],
+      result: () => ({ acquired: true }),
+    };
+  }
+}
+
+function toClaim(row: Row): { generation: number; ownerId: string } {
+  return { generation: Number(row.generation), ownerId: String(row.ownerId) };
+}
+
+/** Whether `raiseRunFence` would accept `fence` over the stored one. */
+function canRaise(stored: Row | undefined, fence: RunFence): boolean {
+  return !stored || Number(stored.generation) < fence.generation || matchesRunFence(toClaim(stored), fence);
+}
+
+function raiseFence(fences: string, fence: RunFence): Statement {
+  return {
+    sql: `INSERT INTO ${fences} (runId, generation, ownerId) VALUES (?, ?, ?)
+      ON CONFLICT(runId) DO UPDATE SET generation = excluded.generation, ownerId = excluded.ownerId, retiredAt = NULL`,
+    params: [fence.runId, fence.generation, fence.ownerId],
+  };
 }

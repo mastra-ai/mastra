@@ -1,5 +1,6 @@
-import { createTestSuite } from '@internal/storage-test-utils';
-import { afterAll, beforeEach, vi } from 'vitest';
+import { createSignalAdmissionTest, createTestSuite } from '@internal/storage-test-utils';
+import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '@mastra/core/storage';
+import { afterAll, beforeEach, describe, vi } from 'vitest';
 
 import { startDurableObject } from './workerd';
 
@@ -31,3 +32,28 @@ const storage = object.createStore('test_');
 const peerStorage = object.createStore('test_', 'peer');
 
 createTestSuite(storage, {}, { peerStorage });
+
+describe('signal admission', () => {
+  createSignalAdmissionTest({
+    storage,
+    peerStorage,
+    inspect: {
+      async signalRows(threadId) {
+        const rows = await object.query<{ id: string; thread_id: string }>(
+          'SELECT id, thread_id FROM test_mastra_messages WHERE thread_id IN (?, ?, ?)',
+          pendingQueueThreadId(threadId),
+          takenQueueThreadId(threadId),
+          queuedQueueThreadId(threadId),
+        );
+        return Object.fromEntries(rows.map(row => [row.id, row.thread_id.replace(threadId, 'T')]));
+      },
+      async fenceGeneration(runId) {
+        const [row] = await object.query<{ generation: number }>(
+          'SELECT generation FROM test_mastra_memory_run_fences WHERE runId = ?',
+          runId,
+        );
+        return row?.generation;
+      },
+    },
+  });
+});

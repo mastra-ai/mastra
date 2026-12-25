@@ -46,6 +46,8 @@ import type {
   PruneResult,
   RetentionTablesDescriptor,
   TableRetentionPolicy,
+  TryAdmitSignalRunArgs,
+  TryAdmitSignalRunResult,
 } from '@mastra/core/storage';
 import { D1DB, resolveD1Config } from '../../db';
 import type { D1DomainConfig } from '../../db';
@@ -126,6 +128,8 @@ export class MemoryStorageD1 extends MemoryStorage {
   /** These need writes that are all or nothing, which only the Workers binding provides. */
   override readonly supportsAtomicWorkingMemoryMerge: boolean;
   override readonly supportsPendingSignals: boolean;
+  /** Core looks for the method itself, so it is only set when it works. */
+  override tryAdmitSignalRun?: (args: TryAdmitSignalRunArgs) => Promise<TryAdmitSignalRunResult>;
   #db: D1DB;
   #transactions: MemoryTransactions;
 
@@ -140,6 +144,7 @@ export class MemoryStorageD1 extends MemoryStorage {
     });
     this.supportsAtomicWorkingMemoryMerge = this.#db.atomic;
     this.supportsPendingSignals = this.#db.atomic;
+    if (this.#db.atomic) this.tryAdmitSignalRun = args => this.#admitSignalRun(args);
   }
 
   async init(): Promise<void> {
@@ -1619,6 +1624,14 @@ export class MemoryStorageD1 extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     return this.#transact('SET_SIGNAL_RUN', undefined, { threadId, runId }, () =>
       write(this.#transactions.setSignalRun(threadId, runId)),
+    );
+  }
+
+  async #admitSignalRun(args: TryAdmitSignalRunArgs): Promise<TryAdmitSignalRunResult> {
+    const { threadId, fence } = args;
+    assertNotQueueThreadId(threadId, 'tryAdmitSignalRun');
+    return this.#transact('TRY_ADMIT_SIGNAL_RUN', undefined, { threadId, runId: fence.runId }, () =>
+      this.#transactions.admitSignalRun(args),
     );
   }
 
