@@ -45,13 +45,17 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
     bindings: { id: string; target: string }[] = [{ id: 'b1', target: 'docs:acme#notion' }],
     propertySchemas?: KnowledgeConfig['propertySchemas'],
   ) {
-    let ops: KnowledgeImporterPageOp[] = [];
+    type Pass =
+      | KnowledgeImporterPageOp[]
+      | ((ctx: KnowledgeImporterContext<Record<string, never>, never>) => Promise<void>);
+    let ops: Pass = [];
     class Notes extends KnowledgeImporter({
       id: 'notes',
       label: 'Notes',
       ...(propertySchemas ? { propertySchemas } : {}),
     }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        if (typeof ops === 'function') return ops(ctx);
         for (const op of ops) {
           if (op.op === 'upsert') await ctx.items.upsert(op.item);
           else if (op.op === 'declare') await ctx.items.declare(op.item);
@@ -64,7 +68,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       storage: fixture.storage,
       importers: bindings.map(b => new Notes(b)),
     });
-    const run = async (next: KnowledgeImporterPageOp[], bindingId = 'b1') => {
+    const run = async (next: Pass, bindingId = 'b1') => {
       ops = next;
       return knowledge.importers!.run(bindingId);
     };
@@ -2367,6 +2371,168 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         },
       };
       const issue = (count: unknown) => ({ schema: 'tickets', type: 'issue', properties: { count } });
+
+      describe('recreating an imported page across revisions', () => {
+        const previous = { sourceId: 'ticket', title: 'Ticket', body: 'original', fingerprint: 'same', ...issue(1) };
+        const next = { ...previous, body: 'new body', properties: { region: 'west' } };
+        const latest = {
+          tickets: {
+            revision: 'r3',
+            strict: true,
+            types: {
+              issue: {
+                propertiesSchema: {
+                  type: 'object' as const,
+                  properties: { region: { type: 'string' as const } },
+                  required: ['region'],
+                },
+              },
+            },
+          },
+        };
+        async function seed(child = false) {
+          const context = setup(undefined, { tickets: { ...tickets, revision: 'r1' } });
+          const ops = [upsert(previous)];
+          if (child) ops.push(upsert({ sourceId: 'child', parent: 'ticket' }));
+          expect(await context.run(ops)).toMatchObject({ counts: { refused: 0 } });
+          const old = (await context.page('notion/ticket'))!;
+          expect(old).toMatchObject({ schemaBinding: { revision: 'r1' }, properties: previous.properties });
+          return { old, storage: await context.knowledge.getStorage(), knowledge: context.knowledge };
+        }
+        const recreated = { schemaBinding: { revision: 'r3' }, properties: next.properties, body: next.body };
+        it('recreates a leaf after a checkpoint even with the same fingerprint', async () => {
+          const { old, storage, knowledge } = await seed();
+          await knowledge.addNote({ scope: 'docs:acme', path: 'notion/ticket', text: 'manual note' });
+          await knowledge.upsertPage({
+            scope: 'docs:acme',
+            path: 'notion/ticket',
+            name: 'Ticket',
+            body: 'manual edit',
+          });
+          expect(await storage.getPage({ id: old.id, read: 'all' })).toMatchObject({ body: 'manual edit' });
+          expect((await storage.listNotes({ pageId: old.id, read: 'all' })).notes).toHaveLength(1);
+          const { run, page } = setup(undefined, latest);
+          const upgrade = () =>
+            run(async ctx => {
+              await ctx.items.remove('ticket');
+              await ctx.state.set('phase', 'removed', { strict: true });
+              await ctx.items.upsert(next);
+            });
+          expect(await upgrade()).toMatchObject({
+            outcome: 'succeeded',
+            counts: { refused: 0, removed: 1, created: 1 },
+          });
+          const current = (await page('notion/ticket'))!;
+          expect(current).toMatchObject(recreated);
+          expect(current.id).not.toBe(old.id);
+          expect((await storage.listNotes({ pageId: current.id, read: 'all' })).notes).toEqual([]);
+        });
+        const remove = { op: 'remove', sourceId: 'ticket' } as const;
+        it('refuses an incompatible replacement in the same flush without removing the page', async () => {
+          const { old } = await seed();
+          const { run, page } = setup(undefined, latest);
+          expect(await run([remove, upsert(next)])).toMatchObject({
+            outcome: 'succeeded',
+            counts: { refused: 1, removed: 0 },
+          });
+          expect(await page('notion/ticket')).toMatchObject({
+            id: old.id,
+            body: previous.body,
+            properties: previous.properties,
+            schemaBinding: old.schemaBinding,
+          });
+        });
+        it.each(['imported child', 'manual child', 'adopted page', 'other binding'])(
+          'keeps the original revision when removal leaves the page in place: %s',
+          async reason => {
+            const bindings = [{ id: 'b1', target: 'docs:acme#notion' }];
+            if (reason === 'other binding') bindings.push({ id: 'b2', target: 'docs:acme#notion/ticket' });
+            const first = setup(bindings, { tickets: { ...tickets, revision: 'r1' } });
+            if (reason === 'adopted page') {
+              await first.run([upsert({ sourceId: 'other' })]);
+              await first.knowledge.upsertPage({
+                scope: 'docs:acme',
+                path: 'notion/ticket',
+                name: 'Original',
+                body: 'mine',
+                schema: 'notes/tickets',
+                type: 'issue',
+                properties: { count: 1 },
+              });
+            }
+            expect(await first.run([upsert(previous)])).toMatchObject({ counts: { refused: 0 } });
+            const old = (await first.page('notion/ticket'))!;
+            expect(old.schemaBinding?.revision).toBe('r1');
+            if (reason === 'manual child') {
+              await first.knowledge.upsertPage({
+                scope: 'docs:acme',
+                path: 'notion/ticket/child',
+                name: 'Child',
+                body: 'mine',
+              });
+            } else if (reason === 'imported child') {
+              await first.run([upsert({ sourceId: 'child', parent: 'ticket' })]);
+            } else if (reason === 'other binding') {
+              await first.run([upsert({ sourceId: 'temporary' })], 'b2');
+              await first.run([{ op: 'remove', sourceId: 'temporary' }], 'b2');
+              expect(await first.page('notion/ticket/temporary')).toBeNull();
+            }
+            const { run, page } = setup(bindings, latest);
+            expect(await run([remove])).toMatchObject({ counts: { stubbed: 1, removed: 0 } });
+            const stub = await page('notion/ticket');
+            expect(stub).toMatchObject({
+              id: old.id,
+              schemaBinding: { revision: 'r1' },
+              body: reason === 'adopted page' ? 'mine' : expect.stringContaining('Removed from the source'),
+            });
+            expect(await run([upsert(next)])).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+            expect(await page('notion/ticket')).toEqual(stub);
+            if (reason.endsWith('child')) expect((await page('notion/ticket/child'))?.parentId).toBe(old.id);
+          },
+        );
+        it('recreates a tree after removing the child before its parent', async () => {
+          const { old } = await seed(true);
+          const { run, page } = setup(undefined, latest);
+          expect(await run([{ op: 'remove', sourceId: 'child' }, remove])).toMatchObject({ counts: { removed: 2 } });
+          expect(await page('notion/ticket')).toBeNull();
+          expect(await run([upsert(next), upsert({ sourceId: 'child', parent: 'ticket' })])).toMatchObject({
+            counts: { created: 2 },
+          });
+          const current = (await page('notion/ticket'))!;
+          expect(current).toMatchObject(recreated);
+          expect(current.id).not.toBe(old.id);
+          expect((await page('notion/ticket/child'))?.parentId).toBe(current.id);
+        });
+        it.each([true, false])(
+          'resumes only when the source cursor has not passed the item (advanced: %s)',
+          async advanced => {
+            const { old } = await seed();
+            const { run, page } = setup(undefined, latest);
+            const upgrade = () =>
+              run(async ctx => {
+                if ((await ctx.state.get('cursor')) === 'after-ticket') return;
+                if (!(await ctx.state.get('pending'))) {
+                  await ctx.items.remove('ticket');
+                  await ctx.state.set(advanced ? 'cursor' : 'pending', advanced ? 'after-ticket' : 'ticket', {
+                    strict: true,
+                  });
+                  throw new Error('interrupted');
+                }
+                await ctx.items.upsert(next);
+                await ctx.state.set('cursor', 'after-ticket', { strict: true });
+              });
+            expect(await upgrade()).toMatchObject({ outcome: 'failed' });
+            expect(await page('notion/ticket')).toBeNull();
+            expect(await upgrade()).toMatchObject({ outcome: 'succeeded' });
+            if (advanced) {
+              expect(await page('notion/ticket')).toBeNull();
+            } else {
+              expect(await page('notion/ticket')).toMatchObject(recreated);
+              expect((await page('notion/ticket'))!.id).not.toBe(old.id);
+            }
+          },
+        );
+      });
 
       async function typedSetup() {
         const context = setup(
