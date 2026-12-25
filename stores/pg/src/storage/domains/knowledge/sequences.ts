@@ -282,7 +282,7 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
 }
 
 /** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
-const bindable = (value: string) => !value.includes('\u0000');
+export const bindable = (value: string) => !value.includes('\u0000');
 
 function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
   for (const [field, value] of Object.entries({

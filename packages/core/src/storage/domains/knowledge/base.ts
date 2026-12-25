@@ -67,6 +67,11 @@ export interface KnowledgeStorageCapabilities {
    * pin kinds don't report it, and core refuses listing pins on them rather than store a page pin.
    */
   supportsPinKinds?: boolean;
+  /**
+   * Text columns refuse a NUL character (PostgreSQL) or lose what follows it (SQLite), so importers
+   * refuse an item with one. JSON saved as text holds it.
+   */
+  cannotSaveNulText?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
   /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
