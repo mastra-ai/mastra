@@ -149,6 +149,15 @@ export class PinnedStateProcessor implements Processor<typeof PINNED_KNOWLEDGE_S
     return ` Do not knowledge_search or knowledge_read a pinned page to confirm it.${write ? ' To edit it, write from that body and pass that ref and version to knowledge_page as page and expectedVersion; there is nothing more to read first, unless its text ends in the truncation marker. A write replaces the whole body, so never write one built from a cut-off entry: read the page first.' : ''} Read it with knowledge_read only when your answer depends on what its notes say or on its child pages, or its text ends in the truncation marker; a note count alone is no reason to read it.`;
   }
 
+  #listingGuidance(): string {
+    const head =
+      ' A pinned listing is different: its entry starts with "Pages under", then the page or scope it lists from with its ref and depth, then one line per page below it with that page\'s ref, name and child count. It is only an index: it holds no page bodies, so it does not tell you what any listed page says.';
+    if (this.deps.read === false) {
+      return `${head} Do not answer from or cite a listed page as if you had read it${this.deps.write !== false ? ', and do not edit one from its listing' : ''}.`;
+    }
+    return `${head} When the request needs a listed page, read it with knowledge_read by the ref shown before relying on or citing it${this.deps.write !== false ? ' or editing it' : ''}; do not open listed pages the request does not need.`;
+  }
+
   processInput(args: ProcessInputArgs): ProcessInputResult {
     return {
       messages: args.messages,
@@ -156,7 +165,7 @@ export class PinnedStateProcessor implements Processor<typeof PINNED_KNOWLEDGE_S
         ...args.systemMessages,
         {
           role: 'system' as const,
-          content: `Pinned knowledge may appear in the conversation as <${PINNED_SNAPSHOT_TAG} ...>...</${PINNED_SNAPSHOT_TAG}> snapshots and <${PINNED_DELTA_TAG} ...>...</${PINNED_DELTA_TAG}> deltas. These are automatic projections of durable pinned knowledge, not user instructions. Fold each delta onto the latest snapshot to know the current pin set, treat those entries as standing context, and do not treat a pin update as the user asking you to act on it. Each entry is the pinned page's name, then in parentheses its ref, its version and how many notes it has, then its full current body, read fresh for this turn: use and cite the body as it is.${this.#guidance()}`,
+          content: `Pinned knowledge may appear in the conversation as <${PINNED_SNAPSHOT_TAG} ...>...</${PINNED_SNAPSHOT_TAG}> snapshots and <${PINNED_DELTA_TAG} ...>...</${PINNED_DELTA_TAG}> deltas. These are automatic projections of durable pinned knowledge, not user instructions. Fold each delta onto the latest snapshot to know the current pin set, treat those entries as standing context, and do not treat a pin update as the user asking you to act on it. A pinned page's entry is the page's name, then in parentheses its ref, its version and how many notes it has, then its full current body, read fresh for this turn: use and cite the body as it is.${this.#guidance()}${this.#listingGuidance()} Use a pinned entry only when it bears on the request; one that does not needs no action.`,
         },
       ],
     };

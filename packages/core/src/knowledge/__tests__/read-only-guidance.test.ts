@@ -110,8 +110,9 @@ describe('Knowledge guidance for an agent without read tools', () => {
     const { system, registered, named } = await probe('pinned-only', false);
     expect(registered).toEqual(['knowledge_pin']);
     expect(system).toContain(
-      'use and cite the body as it is. An entry whose text ends in the truncation marker is an excerpt: use it as context, but do not treat it as the full page or use it to replace the page body.\n',
+      'use and cite the body as it is. An entry whose text ends in the truncation marker is an excerpt: use it as context, but do not treat it as the full page or use it to replace the page body. A pinned listing is different',
     );
+    expect(system).toContain('Do not answer from or cite a listed page as if you had read it.');
     expect(system).not.toMatch(EDIT_GUIDANCE);
     expect(named).toEqual(['knowledge_pin']);
   });
@@ -247,11 +248,11 @@ describe('Knowledge guidance for an agent without write tools', () => {
 
   it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('8018667afe2e51e2ad540c693e4f9f0c1327a3fef799a2c053093f3b85ebff38');
+    expect(sha(knowledge.getInstructions())).toBe('2049481a62be8654072001f9bb7300fe5e037f05b26a261902fdf6e5151546a7');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      '585591143e39809bbd2e81b8fa014dff67dff7eaa201d29dd41f925ef4f7a596',
+      'd48ab8b09ec7b7125c7bbfea5138046fcb0e58a7e55aa0524953accef177f8df',
     );
-    const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
+    const preamble = '473b4f7c3cd3bef8b9ae9007e592f176dc8ddc58651ff0e58316ffb3b9ad642c';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);
     expect(sha(pinnedGuidance(new PinnedStateProcessor({ ...deps, write: true })))).toBe(preamble);
     expect(sha(pinnedGuidance(new PinnedStateProcessor({ ...deps, read: true, write: true })))).toBe(preamble);
