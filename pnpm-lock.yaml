@@ -154,7 +154,7 @@ overrides:
   adm-zip@<=0.6.0: 0.6.1
   cjs-module-lexer@<2.2.1: 2.2.1
   fast-copy@<4.1.1: 4.1.1
-  '@fastify/busboy@<3.2.2': 3.2.2
+  '@fastify/busboy@<3.2.7': 3.2.7
   tinypool@<2.1.2: 2.2.0
   ajv@>=8.0.0 <8.20.0: 8.20.0
   zod@>=4.0.0 <4.6.7: 4.6.7
@@ -6955,7 +6955,7 @@ importers:
   server-adapters/express:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
+        specifier: ^3.2.7
         version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
@@ -7043,7 +7043,7 @@ importers:
   server-adapters/fastify:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
+        specifier: ^3.2.7
         version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
@@ -7201,7 +7201,7 @@ importers:
   server-adapters/koa:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
+        specifier: ^3.2.7
         version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
@@ -7277,7 +7277,7 @@ importers:
   server-adapters/nestjs:
     dependencies:
       '@fastify/busboy':
-        specifier: ^3.2.4
+        specifier: ^3.2.7
         version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
@@ -8789,7 +8789,7 @@ importers:
         specifier: workspace:*
         version: link:../redis
       '@upstash/redis':
-        specifier: ^1.39.0
+        specifier: ^1.41.1
         version: 1.41.1
       '@upstash/vector':
         specifier: ^1.2.3
@@ -14762,9 +14762,6 @@ packages:
 
   '@fastify/ajv-compiler@4.0.7':
     resolution: {integrity: sha512-VP0yIfwlc1ohj733keYDqyHm1VWeP9VQxYomunhr90jkC4aNNibbkrRiaNgPgqj1ORxUenILR4qzA/ppYBNAtQ==}
-
-  '@fastify/busboy@3.2.2':
-    resolution: {integrity: sha512-yXSS27qPExaXeuLvMRMXOLtpipzfQYNjG3FkunDWKGfMYjKuhFXko9CVzqxm8jcF+lmtS9Fd89QNdh9XDjnbNg==}
 
   '@fastify/busboy@3.2.7':
     resolution: {integrity: sha512-IVR+ecpSAJX1VOn0VsDccT8dIqgekrpzxgDrZxdZoz+DCYh3OyYyaBS52zsz+qu6ruPeMrFo2fjZoMvp8SLYnQ==}
@@ -23359,7 +23356,7 @@ packages:
   babel-plugin-polyfill-regenerator@0.6.8:
     resolution: {integrity: sha512-M762rNHfSF1EV3SLtnCJXFoQbbIIz0OyRwnCmV0KPC7qosSfCO0QLTSuJX3ayAebubhE6oYBAYPrBA5ljowaZg==}
     peerDependencies:
-      '@babel/core': 8.1.4
+      '@babel/core': 8.0.7
 
   babel-preset-solid@1.9.16:
     resolution: {integrity: sha512-+0h40Qk2oBfkQ4OGDBHIDtvq/XQiOnCfzjNHmMxriAr8MmdsaIbyJgqYglDs4d70sF8O08sSpx61TKdpUt3oRw==}
@@ -27086,8 +27083,8 @@ packages:
   jpeg-js@0.4.4:
     resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
 
-  js-base64@3.9.6:
-    resolution: {integrity: sha512-LjkzbLtU6Lx6fjXMYGEACEB7rdtqZtxkBe9aS1ZpDNUyWgUivw3yBEIhQ37OVygJYRt+C+9e9fVT8PpFzH2Hww==}
+  js-base64@3.9.11:
+    resolution: {integrity: sha512-5reCJYPiIOJl+K3uUO/++s/Rylw+aoMSHur11GZ2vN85gJ0/gYyNxUU6Zi6oKABmrmvJTwpme3Z8pCGLcOVu9A==}
 
   js-cookie@3.0.8:
     resolution: {integrity: sha512-yeJd4aNAdYZQjaon2bpD/Gb0B/omw7HQOsynXXcOiWVCacbBcPlgn8S/d1X6blFSaHao7ozqtW7NZW19xpCtIw==}
@@ -38683,8 +38680,6 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.3
 
-  '@fastify/busboy@3.2.2': {}
-
   '@fastify/busboy@3.2.7': {}
 
   '@fastify/cors@11.4.3':
@@ -39872,7 +39867,7 @@ snapshots:
     dependencies:
       '@libsql/core': 0.18.0
       '@libsql/hrana-client': 0.10.0(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       libsql: 0.5.29
       promise-limit: 2.7.0
     transitivePeerDependencies:
@@ -39883,7 +39878,7 @@ snapshots:
     dependencies:
       '@libsql/core': 0.8.1
       '@libsql/hrana-client': 0.6.2(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       libsql: 0.3.19
       promise-limit: 2.7.0
     transitivePeerDependencies:
@@ -39892,11 +39887,11 @@ snapshots:
 
   '@libsql/core@0.18.0':
     dependencies:
-      js-base64: 3.9.6
+      js-base64: 3.9.11
 
   '@libsql/core@0.8.1':
     dependencies:
-      js-base64: 3.9.6
+      js-base64: 3.9.11
 
   '@libsql/darwin-arm64@0.3.19':
     optional: true
@@ -39913,7 +39908,7 @@ snapshots:
   '@libsql/hrana-client@0.10.0(bufferutil@4.1.0)':
     dependencies:
       '@libsql/isomorphic-ws': 0.1.5(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -39922,7 +39917,7 @@ snapshots:
     dependencies:
       '@libsql/isomorphic-fetch': 0.2.5
       '@libsql/isomorphic-ws': 0.1.5(bufferutil@4.1.0)
-      js-base64: 3.9.6
+      js-base64: 3.9.11
       node-fetch: 3.3.2
     transitivePeerDependencies:
       - bufferutil
@@ -50851,7 +50846,7 @@ snapshots:
 
   firebase-admin@14.7.0(supports-color@10.2.2):
     dependencies:
-      '@fastify/busboy': 3.2.2
+      '@fastify/busboy': 3.2.7
       '@firebase/database-compat': 2.1.7
       '@firebase/database-types': 1.0.22
       fast-deep-equal: 3.1.3
@@ -52211,7 +52206,7 @@ snapshots:
 
   jpeg-js@0.4.4: {}
 
-  js-base64@3.9.6: {}
+  js-base64@3.9.11: {}
 
   js-cookie@3.0.8: {}
 
