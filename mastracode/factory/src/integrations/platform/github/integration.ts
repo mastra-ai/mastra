@@ -60,6 +60,7 @@ import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/syn
 import { GithubAppIdentity } from '../../github/app-identity.js';
 import type { GithubEventRules } from '../../github/default-rules.js';
 import { defaultGithubRules } from '../../github/default-rules.js';
+import type { GithubIntake } from '../../github/intake.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -69,15 +70,9 @@ import type {
   RepoSummary,
 } from '../../github/integration.js';
 import { narrowRepos } from '../../github/integration.js';
-import { attachGithubIssueReconciler } from '../../github/issue-reconciler.js';
 import { reconcileInterval, reconciliationEnabled } from '../../github/reconciliation-config.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from '../../github/routes.js';
-import {
-  attachGithubPullRequestDiscovery,
-  attachGithubReconciler,
-  attachGithubRules,
-  openPullRequestLister,
-} from '../../github/rules.js';
+import { attachGithubRules } from '../../github/rules.js';
 import type { ReconcileIssueState, ReconcilePullRequestState, ReconcileRepository } from '../../github/rules.js';
 import type { GitIdentity } from '../../github/sandbox.js';
 import {
@@ -275,6 +270,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   readonly #pollingEnabled: boolean;
   readonly #pollingIntervalMs: number | undefined;
   #integrationStorage: GithubSubscriptionStorage | undefined;
+  eventIntake?: GithubIntake;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   #connectEvents: ((event: PlatformConnectEventDelivery) => Promise<void>) | undefined;
   readonly #linkedRepositories = new LinkedGithubRepositories(() => ({
@@ -774,7 +770,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   routes(ctx: IntegrationContext): ApiRoute[] {
     this.#factoryStorage = ctx.factoryStorage;
     const ingestFactoryEvent = attachGithubRules(this, ctx);
-    this.#ingestFactoryEvent = ingestFactoryEvent;
+    this.#ingestFactoryEvent = attachGithubRules(this, ctx, true);
     return [
       this.#statusRoute(ctx),
       this.#connectRoute(ctx),
@@ -806,11 +802,24 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
    * Import a newly linked repository's open issues and pull requests onto
    * the board. No-op until routes are mounted with rules configured.
    */
-  async ingestLinkedRepositoryBacklog(args: { orgId: string; projectRepositoryId: string }): Promise<void> {
+  async ingestLinkedRepositoryBacklog(args: {
+    orgId: string;
+    projectRepositoryId: string;
+    scope?: { check: () => Promise<void>; id: string };
+  }): Promise<void> {
     await ingestLinkedRepositoryBacklog({
       github: this as unknown as GithubIntegration,
       ...args,
-      ingestFactoryEvent: this.#ingestFactoryEvent,
+      ingestFactoryEvent: this.eventIntake
+        ? async event => {
+            await args.scope?.check();
+            return this.eventIntake?.accept(event, true, {
+              orgId: args.orgId,
+              linkId: args.projectRepositoryId,
+              importId: args.scope?.id,
+            });
+          }
+        : this.#ingestFactoryEvent,
     });
   }
 
@@ -1304,17 +1313,26 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     return { installations, hiddenPersonalInstallReason: result.hiddenPersonalInstallReason ?? undefined };
   }
 
-  /**
-   * Polls the legacy GitHub App's event log of each linked repository, and
-   * runs the reconcile sweeps. Switched orgs' `github` events arrive from the
-   * events service ({@link #connectEventWorker}).
-   */
+  get issueDiscoveryInterval() {
+    return this.#issueReconcileEnabled ? (this.#issueReconcileIntervalMs ?? 60 * 60_000) : undefined;
+  }
+
+  get discoveryIntervals() {
+    const intervals: Record<string, number> = {};
+    if (this.issueDiscoveryInterval) intervals.issues = this.issueDiscoveryInterval;
+    if (this.#pullRequestReconcileEnabled) {
+      intervals.merge_close = this.#pullRequestReconcileIntervalMs ?? 60 * 60_000;
+      intervals.open = this.#pullRequestDiscoveryIntervalMs ?? Math.min(intervals.merge_close, 5 * 60_000);
+    }
+    return intervals;
+  }
+
   workers(ctx: IntegrationContext): MastraWorker[] {
     return [...this.#legacyEventWorkers(ctx), ...(ctx.controller ? [this.#connectEventWorker(ctx)] : [])];
   }
 
   #legacyEventWorkers(ctx: IntegrationContext): MastraWorker[] {
-    if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
+    if (!this.#pollingEnabled && !this.#issueReconcileEnabled) return [];
     if (!ctx.controller) {
       throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
     }
@@ -1328,26 +1346,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         }),
         refreshRepositoryNames: targets => this.#refreshRepositoryNames(targets),
         storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
-        reconcileFactoryState: this.#pullRequestReconcileEnabled
-          ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
-          : undefined,
-        discoverPullRequests: this.#pullRequestReconcileEnabled
-          ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
-          : undefined,
         syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
-        reconcileIssuesFactoryState: this.#issueReconcileEnabled
-          ? attachGithubIssueReconciler(
-              this,
-              ctx,
-              input => this.fetchIssueState(input),
-              input => this.listOpenIssueStates(input),
-            )
-          : undefined,
         pollEventsEnabled: this.#pollingEnabled,
         intervalMs: this.#pollingIntervalMs,
-        pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
-        issueReconcileIntervalMs: this.#issueReconcileIntervalMs,
-        pullRequestDiscoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs,
         // Resolved lazily: workers are constructed before versionControl
         // storage is initialized, and the worker only reads these slices once
         // it is running.
@@ -1369,8 +1370,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   /**
    * Reads the project's Connect events and handles `github` webhooks, for
    * orgs that switched to the Connect GitHub App. Its cursor lives in memory,
-   * so it starts at the newest event: the reconcile sweeps, which run when the
-   * legacy worker starts and on their cadence after, repair what it skipped.
+   * so it starts at the newest event. Scheduled discovery repairs missed state changes.
    */
   #connectEventWorker(ctx: IntegrationContext): MastraWorker {
     return new ConnectEventWorker<Record<string, unknown>>(
@@ -1494,6 +1494,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         ...(result.assignees ? { assignees: result.assignees } : {}),
         ...(result.requestedReviewers ? { requestedReviewers: result.requestedReviewers } : {}),
         ...(result.labels ? { labels: result.labels } : {}),
+        headSha: result.head.sha,
+        updatedAt: result.updatedAt,
         headBranch: result.head.ref,
         baseBranch: result.base.ref,
         ...(result.user?.login ? { author: result.user.login } : {}),
@@ -1678,6 +1680,11 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     })();
     this.#collaboratorPermissionInFlight.set(cacheKey, lookup);
     return settleOrAbort(lookup, signal, undefined);
+  }
+
+  async intakeRepositoryName(installationId: number, repositoryId: number) {
+    const repos = await this.listInstallationRepos(installationId);
+    return repos.find(repo => repo.id === repositoryId)?.fullName;
   }
 
   async listInstallationRepos(installationId: number, options?: RepoListOptions): Promise<RepoSummary[]> {

@@ -112,7 +112,9 @@ describe('narrowRepos', () => {
 
 describe('GithubIntegration constructor', () => {
   it('rejects the removed rules option', () => {
-    expect(() => new GithubIntegration({ ...validConfig(), rules: {} } as never)).toThrow("GithubIntegration: 'rules' was removed.");
+    expect(() => new GithubIntegration({ ...validConfig(), rules: {} } as never)).toThrow(
+      "GithubIntegration: 'rules' was removed.",
+    );
   });
 
   it('runs the built-in rules', () => {
@@ -754,9 +756,7 @@ describe('GithubIntegration capability surface', () => {
         user: { login: 'separate-reviewer', avatar_url: null, html_url: 'https://github.com/separate-reviewer' },
       },
     }));
-    const getUserOctokit = vi
-      .spyOn(github, 'getUserOctokit')
-      .mockReturnValue({ pulls: { createReview } } as any);
+    const getUserOctokit = vi.spyOn(github, 'getUserOctokit').mockReturnValue({ pulls: { createReview } } as any);
     const getInstallationOctokit = vi.spyOn(github, 'getInstallationOctokit');
 
     await expect(
@@ -1246,6 +1246,8 @@ describe('GithubIntegration merge reconciler', () => {
       assignees: [],
       requestedReviewers: [],
       labels: [],
+      headSha: 'abc123',
+      updatedAt: '2026-07-02T00:00:00Z',
       headBranch: 'feat/intake',
       baseBranch: 'main',
       author: 'ada',
@@ -1450,22 +1452,6 @@ describe('GithubIntegration open pull request discovery', () => {
 describe('GithubIntegration workers', () => {
   const originalEnv = { ...process.env };
 
-  function context() {
-    return {
-      controller: {},
-      storage: {
-        generic: {},
-        sourceControl: {
-          projectRepositories: { listConfiguredExternalKeys: async () => [], listByExternalRepository: async () => [] },
-          repositories: { findByExternalId: async () => null },
-        },
-        projects: { listAll: async () => [] },
-        intake: {},
-      },
-      runtime: { configVersion: 'test-v1', workItems: {} },
-    } as any;
-  }
-
   afterEach(() => {
     for (const key of Object.keys(process.env)) {
       if (!(key in originalEnv)) delete process.env[key];
@@ -1473,9 +1459,10 @@ describe('GithubIntegration workers', () => {
     Object.assign(process.env, originalEnv);
   });
 
-  it('registers a single reconcile worker that folds PR and issue sweeps', () => {
+  it('provides a single discovery schedule for PRs and issues without a second timer', () => {
     const github = new GithubIntegration(validConfig());
-    expect(github.workers(context()).map(worker => worker.name)).toEqual(['github-pull-request-reconcile']);
+    expect(github.discoveryIntervals).toEqual({ issues: 3600000, merge_close: 3600000, open: 300000 });
+    expect('workers' in github).toBe(false);
   });
 
   it('allows issue reconciliation when legacy reconciliation is disabled', () => {
@@ -1483,7 +1470,7 @@ describe('GithubIntegration workers', () => {
     process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_ENABLED = 'true';
     const github = new GithubIntegration(validConfig());
 
-    expect(github.workers(context()).map(worker => worker.name)).toEqual(['github-pull-request-reconcile']);
+    expect(github.discoveryIntervals).toEqual({ issues: 3600000 });
   });
 
   it('does not register a worker when both child reconcilers are disabled', () => {
@@ -1491,6 +1478,14 @@ describe('GithubIntegration workers', () => {
     process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_ENABLED = 'false';
     const github = new GithubIntegration(validConfig());
 
-    expect(github.workers(context())).toEqual([]);
+    expect(github.discoveryIntervals).toEqual({});
+  });
+
+  it('caps default opening discovery at the PR cadence and respects overrides', () => {
+    process.env.MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS = '60000';
+    const github = new GithubIntegration(validConfig());
+    expect(github.discoveryIntervals.open).toBe(60000);
+    process.env.MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS = '30000';
+    expect(github.discoveryIntervals.open).toBe(30000);
   });
 });

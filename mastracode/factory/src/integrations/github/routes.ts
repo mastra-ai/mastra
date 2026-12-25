@@ -286,11 +286,8 @@ async function ingestPolledEvents(
 ): Promise<void> {
   if (!ingestFactoryEvent) return;
   const results = await Promise.allSettled(events.map(event => ingestFactoryEvent(event)));
-  const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-  // Best-effort: one failed row must not stop the rest of the backlog page from landing.
-  if (rejected) {
-    console.warn('[Mastra Factory] Failed to ingest polled GitHub events', { error: rejected.reason });
-  }
+  // Finish accepting healthy siblings, but never advance past a failed page.
+  if (results.some(result => result.status === 'rejected')) throw Error('GitHub backlog acceptance failed');
 }
 
 const LINKED_BACKLOG_MAX_PAGES = 5;

@@ -12,7 +12,7 @@ import { IntakeDeliveries } from '../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { defaultGithubRules } from './github/default-rules.js';
 import type { GithubEventRules } from './github/default-rules.js';
-import { GithubIssueIntake } from './github/intake.js';
+import { GithubIntake } from './github/intake.js';
 import { createGithubIssueReconciler } from './github/issue-reconciler.js';
 import { reconciledIssueRelabeledEvent } from './github/rules.js';
 import type { GithubIssueFetcher, GithubOpenIssueLister, ReconcileIssueState } from './github/rules.js';
@@ -126,7 +126,7 @@ async function githubSetup(
   };
   const fetchIssue = input.fetchIssue ?? vi.fn();
   const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
-  const adapter = new GithubIssueIntake(options, deliveries, fetchIssue);
+  const adapter = new GithubIntake(options, deliveries, fetchIssue);
   const scan = createGithubIssueReconciler(
     options,
     fetchIssue,

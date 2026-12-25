@@ -63,6 +63,7 @@ function buildApp(
   intakeIntegrations = integrations,
   onSourcesSelected?: IntakeRoutesDeps['onSourcesSelected'],
   auth = fakeRouteAuth(),
+  persistSelection?: IntakeRoutesDeps['persistSelection'],
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -74,6 +75,7 @@ function buildApp(
     new IntakeRoutes({
       auth,
       audit,
+      persistSelection,
       intake: seed.intake,
       projects: seed.projects,
       integrations: intakeIntegrations,
@@ -132,6 +134,25 @@ describe('intake configuration', () => {
         },
       },
     ]);
+  });
+
+  it('rolls back selection on discovery failure and accepts the identical retry', async () => {
+    const persist = vi.fn().mockRejectedValueOnce(new Error('unavailable'));
+    const notify = vi.fn();
+    const app = buildApp(orgUser, integrations, notify, undefined, persist);
+    const put = () =>
+      app.request('/web/intake/config', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ github: { enabled: true, sourceIds: ['acme/api'] } }),
+      });
+    const before = await seed.intake.getConfig({ orgId: 'org1' });
+    expect((await put()).status).toBe(500);
+    expect(await seed.intake.getConfig({ orgId: 'org1' })).toEqual(before);
+    expect(notify).not.toHaveBeenCalled();
+    expect((await put()).status).toBe(200);
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it('reports only the sources a save newly selects, so their existing items can be brought in', async () => {

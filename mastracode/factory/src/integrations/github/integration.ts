@@ -25,7 +25,6 @@
 
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
-import type { MastraWorker } from '@mastra/core/worker';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
@@ -53,18 +52,12 @@ import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '.
 import type { GithubEventRules } from './default-rules.js';
 import { defaultGithubRules } from './default-rules.js';
 import { githubIntakeLookup } from './intake-lookup.js';
-import type { GithubIssueIntake } from './intake.js';
-import { attachGithubIssueReconciler } from './issue-reconciler.js';
-import { GithubReconcileWorker } from './reconcile-worker.js';
+import type { GithubIntake } from './intake.js';
+import { DEFAULT_GITHUB_PR_DISCOVERY_INTERVAL_MS, DEFAULT_GITHUB_RECONCILE_INTERVAL_MS } from './reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from './reconciliation-config.js';
 import { resolveReviewThreadOfComment } from './review-threads.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from './routes.js';
-import {
-  attachGithubPullRequestDiscovery,
-  attachGithubReconciler,
-  attachGithubRules,
-  openPullRequestLister,
-} from './rules.js';
+import { attachGithubRules } from './rules.js';
 import type { ReconcileIssueState, ReconcilePullRequestState } from './rules.js';
 import type { GitIdentity } from './sandbox.js';
 import {
@@ -431,7 +424,7 @@ export class GithubIntegration implements FactoryIntegration {
   readonly #webhookSecret: string | undefined;
   readonly #authorizedBots: readonly string[];
   #storage: IntegrationContext['storage'] | undefined;
-  issueIntake?: GithubIssueIntake;
+  eventIntake?: GithubIntake;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   #sourceControlStorage: IntegrationContext['storage']['sourceControl'] | undefined;
   /** `installationId:owner/repo:login` → cached collaborator permission (TTL-bounded). */
@@ -1353,12 +1346,7 @@ export class GithubIntegration implements FactoryIntegration {
   routes(ctx: IntegrationContext): ApiRoute[] {
     this.#storage = ctx.storage;
     const ingestFactoryEvent = attachGithubRules(this, ctx);
-    this.#ingestFactoryEvent =
-      ingestFactoryEvent &&
-      (event =>
-        event.event === 'issues' && this.issueIntake
-          ? this.issueIntake.accept(event, true)
-          : ingestFactoryEvent(event));
+    this.#ingestFactoryEvent = attachGithubRules(this, ctx, true);
     return buildGithubRoutes({
       github: this,
       auth: ctx.auth,
@@ -1369,10 +1357,7 @@ export class GithubIntegration implements FactoryIntegration {
       controller: ctx.controller,
       emitAudit: ctx.hooks?.emitAudit,
       projects: ctx.storage.projects,
-      ingestFactoryEvent:
-        ingestFactoryEvent &&
-        (event =>
-          event.event === 'issues' && this.issueIntake ? this.issueIntake.accept(event) : ingestFactoryEvent(event)),
+      ingestFactoryEvent,
     });
   }
 
@@ -1380,58 +1365,64 @@ export class GithubIntegration implements FactoryIntegration {
    * Import a newly linked repository's open issues and pull requests onto
    * the board. No-op until routes are mounted with rules configured.
    */
-  async ingestLinkedRepositoryBacklog(args: { orgId: string; projectRepositoryId: string }): Promise<void> {
-    await ingestLinkedRepositoryBacklog({ github: this, ...args, ingestFactoryEvent: this.#ingestFactoryEvent });
+  async ingestLinkedRepositoryBacklog(args: {
+    orgId: string;
+    projectRepositoryId: string;
+    scope?: { check: () => Promise<void>; id: string };
+  }): Promise<void> {
+    await ingestLinkedRepositoryBacklog({
+      github: this,
+      ...args,
+      ingestFactoryEvent: this.eventIntake
+        ? async event => {
+            await args.scope?.check();
+            return this.eventIntake?.accept(event, true, {
+              orgId: args.orgId,
+              linkId: args.projectRepositoryId,
+              importId: args.scope?.id,
+            });
+          }
+        : this.#ingestFactoryEvent,
+    });
   }
 
   /**
    * Pull-request and issue sweeps share a worker and lease, but can be enabled
    * and paced independently. The legacy combined controls remain the fallback.
    */
-  workers(ctx: IntegrationContext): MastraWorker[] {
-    const pullRequestEnabled = reconciliationEnabled(
-      process.env.MASTRACODE_GITHUB_PR_RECONCILE_ENABLED,
-      process.env.MASTRACODE_GITHUB_RECONCILE_ENABLED,
+  get issueDiscoveryInterval() {
+    if (
+      !reconciliationEnabled(
+        process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_ENABLED,
+        process.env.MASTRACODE_GITHUB_RECONCILE_ENABLED,
+      )
+    )
+      return;
+    return (
+      reconcileInterval(process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_INTERVAL_MS) ??
+      reconcileInterval(process.env.MASTRACODE_GITHUB_RECONCILE_INTERVAL_MS) ??
+      DEFAULT_GITHUB_RECONCILE_INTERVAL_MS
     );
-    const issueEnabled = reconciliationEnabled(
-      process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_ENABLED,
-      process.env.MASTRACODE_GITHUB_RECONCILE_ENABLED,
-    );
-    if (!pullRequestEnabled && !issueEnabled) return [];
+  }
 
-    const reconcile = pullRequestEnabled
-      ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
-      : undefined;
-    const discover = pullRequestEnabled
-      ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
-      : undefined;
-    const issues = issueEnabled
-      ? attachGithubIssueReconciler(
-          this,
-          ctx,
-          input => this.fetchIssueState(input),
-          input => this.listOpenIssueStates(input),
-          this.issueIntake,
-        )
-      : undefined;
-    if (!reconcile && !issues && !discover) return [];
-
-    const legacyInterval = reconcileInterval(process.env.MASTRACODE_GITHUB_RECONCILE_INTERVAL_MS);
-    const intervalMs = reconcileInterval(process.env.MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS) ?? legacyInterval;
-    const issueIntervalMs =
-      reconcileInterval(process.env.MASTRACODE_GITHUB_ISSUE_RECONCILE_INTERVAL_MS) ?? legacyInterval;
-    const discoveryIntervalMs = reconcileInterval(process.env.MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS);
-    return [
-      new GithubReconcileWorker({
-        ...(reconcile ? { reconcile } : {}),
-        ...(issues ? { reconcileIssues: issues } : {}),
-        ...(discover ? { discover } : {}),
-        sourceControl: ctx.storage.sourceControl,
-        ...(intervalMs ? { intervalMs } : {}),
-        ...(issueIntervalMs ? { issueIntervalMs } : {}),
-        ...(discoveryIntervalMs ? { discoveryIntervalMs } : {}),
-      }),
-    ];
+  get discoveryIntervals() {
+    const intervals: Record<string, number> = {};
+    if (this.issueDiscoveryInterval) intervals.issues = this.issueDiscoveryInterval;
+    if (
+      reconciliationEnabled(
+        process.env.MASTRACODE_GITHUB_PR_RECONCILE_ENABLED,
+        process.env.MASTRACODE_GITHUB_RECONCILE_ENABLED,
+      )
+    ) {
+      intervals.merge_close =
+        reconcileInterval(process.env.MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS) ??
+        reconcileInterval(process.env.MASTRACODE_GITHUB_RECONCILE_INTERVAL_MS) ??
+        DEFAULT_GITHUB_RECONCILE_INTERVAL_MS;
+      intervals.open =
+        reconcileInterval(process.env.MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS) ??
+        Math.min(intervals.merge_close, DEFAULT_GITHUB_PR_DISCOVERY_INTERVAL_MS);
+    }
+    return intervals;
   }
 
   /**
@@ -1453,6 +1444,8 @@ export class GithubIntegration implements FactoryIntegration {
       return {
         title: pullRequest.title,
         url: pullRequest.url,
+        headSha: pullRequest.headSha,
+        updatedAt: pullRequest.updatedAt,
         state: pullRequest.state === 'closed' ? 'closed' : 'open',
         draft: pullRequest.draft,
         merged: pullRequest.merged,

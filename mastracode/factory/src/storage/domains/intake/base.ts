@@ -12,6 +12,7 @@ import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 
 import { ensureLegacyCollections } from '../../legacy-collections.js';
 import { deliveries } from './deliveries.js';
+import { discoveryClocks, discoveryRequests } from './discovery.js';
 
 export class FactoryProjectNotFoundError extends Error {
   constructor() {
@@ -350,6 +351,8 @@ export class IntakeStorage extends FactoryStorageDomain {
       INTAKE_SOURCE_SUBSCRIPTIONS_SCHEMA,
       INTAKE_DATA_MIGRATIONS_SCHEMA,
       deliveries,
+      discoveryClocks,
+      discoveryRequests,
     ]);
     this.#legacy = {
       userSettings: await ensureLegacyCollections(this.storage, [LEGACY_INTAKE_USER_SETTINGS_SCHEMA]),
@@ -417,6 +420,7 @@ export class IntakeStorage extends FactoryStorageDomain {
   }
 
   async dangerouslyClearAll(): Promise<void> {
+    for (const schema of [deliveries, discoveryRequests, discoveryClocks]) await this.ops.deleteMany(schema.name, {});
     await this.ops.deleteMany('intake_org_settings', {});
     if (this.#legacy.userSettings) await this.ops.deleteMany('intake_settings', {});
     if (this.#legacy.bindings) await this.ops.deleteMany('intake_source_bindings', {});
@@ -457,11 +461,16 @@ export class IntakeStorage extends FactoryStorageDomain {
   }
 
   /** Overlay `config` onto the stored selections; integrations it omits keep their stored value. */
-  async mergeConfig({ orgId, config }: { orgId: string; config: IntakeConfig }): Promise<IntakeConfig> {
+  async mergeConfig(
+    { orgId, config }: { orgId: string; config: IntakeConfig },
+    persist?: (ops: FactoryStorageOps, before: IntakeConfig, after: IntakeConfig) => Promise<void>,
+  ): Promise<IntakeConfig> {
     return this.storage.withTransaction(
       async ops => {
-        const merged: IntakeConfig = Object.assign(Object.create(null), await readConfig(ops, orgId), config);
+        const before = await readConfig(ops, orgId);
+        const merged: IntakeConfig = Object.assign(Object.create(null), before, config);
         await writeConfig(ops, orgId, merged);
+        await persist?.(ops, before, merged);
         return merged;
       },
       { isolationLevel: 'serializable' },
@@ -475,7 +484,11 @@ export class IntakeStorage extends FactoryStorageDomain {
   }
 
   /** Select `sourceIds` for `integrationId` on top of what the org already selected. */
-  async addSources(input: { orgId: string; integrationId: string; sourceIds: readonly string[] }): Promise<void> {
+  async addSources(
+    input: { orgId: string; integrationId: string; sourceIds: readonly string[] },
+    transaction?: FactoryStorageOps,
+  ): Promise<void> {
+    if (transaction) return addSourcesIn(transaction, input);
     await this.storage.withTransaction(ops => addSourcesIn(ops, input), { isolationLevel: 'serializable' });
   }
 

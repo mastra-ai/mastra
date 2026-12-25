@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { workItemPhaseSemantics } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { IntakeDeliveries } from '../../storage/domains/intake/deliveries.js';
 import type { ExternalRepositoryProjectTarget } from '../../storage/domains/source-control/base.js';
+import { closingIssueNumbers } from '../closing-references.js';
 import type { IntakeEvent } from '../intake-event.js';
 import type { IntakeOutcome } from '../intake-workflow.js';
 import {
@@ -10,33 +12,67 @@ import {
   githubItemSources,
   issueMetadata,
   reconcilableIssueNumber,
+  reconcilablePullRequestNumber,
+  repairPullRequest,
   sameStrings,
   sweepTrustLookup,
 } from './rules.js';
-import type { GithubIssueFetcher, GithubRulesOptions, ReconcileIssueState } from './rules.js';
+import type {
+  GithubIssueFetcher,
+  GithubPullRequestFetcher,
+  GithubRulesOptions,
+  ReconcileIssueState,
+  ReconcilePullRequestState,
+} from './rules.js';
 import type { ParsedGithubWebhook } from './webhook.js';
 
 const id = z.number().int().positive();
 const user = z.object({ login: z.string().min(1), type: z.string().optional() });
+const sourceItem = z.object({
+  number: id,
+  pull_request: z.never().optional(),
+  title: z.string().optional(),
+  html_url: z.string().optional(),
+  user: user.optional(),
+  state: z.enum(['open', 'closed']).optional(),
+  state_reason: z.string().nullish(),
+  created_at: z.string().optional(),
+  updated_at: z.string().optional(),
+  labels: z.array(z.union([z.string(), z.object({ name: z.string() })])).optional(),
+  assignees: z.array(user).optional(),
+});
+const pull = sourceItem.extend({
+  body: z.string().nullish(),
+  merged: z.boolean().default(false),
+  draft: z.boolean().default(false),
+  head: z
+    .object({ ref: z.string().optional(), sha: z.string().optional(), repo: z.object({ id }).nullish() })
+    .optional(),
+  base: z.object({ ref: z.string().optional() }).optional(),
+  requested_reviewers: z.array(user).optional(),
+});
 const payload = z.object({
-  action: z.enum(['opened', 'reopened', 'closed', 'edited', 'assigned', 'unassigned', 'labeled', 'unlabeled']),
+  action: z.enum([
+    'opened',
+    'reopened',
+    'closed',
+    'edited',
+    'assigned',
+    'unassigned',
+    'labeled',
+    'unlabeled',
+    'synchronize',
+    'review_requested',
+  ]),
   installation: z.object({ id }),
-  repository: z.object({ id }),
+  repository: z.object({ id, full_name: z.string().optional() }),
   sender: user,
   changes: z.object({ title: z.object({}).optional(), body: z.object({}).optional() }).optional(),
-  issue: z.object({
-    number: id,
-    pull_request: z.never().optional(),
-    title: z.string().optional(),
-    html_url: z.string().optional(),
-    user: user.optional(),
-    state: z.enum(['open', 'closed']).optional(),
-    state_reason: z.string().nullish(),
-    created_at: z.string().optional(),
-    updated_at: z.string().optional(),
-    labels: z.array(z.union([z.string(), z.object({ name: z.string() })])).optional(),
-    assignees: z.array(user).optional(),
-  }),
+  label: z.object({ name: z.string() }).nullish(),
+  assignee: user.nullish(),
+  requested_reviewer: user.nullish(),
+  issue: sourceItem.optional(),
+  pull_request: pull.optional(),
 });
 
 function target({ orgId, factoryProjectId, projectRepository }: ExternalRepositoryProjectTarget) {
@@ -48,17 +84,26 @@ function target({ orgId, factoryProjectId, projectRepository }: ExternalReposito
   };
 }
 
-export class GithubIssueIntake {
+export class GithubIntake {
   constructor(
     private readonly options: GithubRulesOptions,
     private readonly deliveries: IntakeDeliveries,
     private readonly fetchIssue: GithubIssueFetcher,
+    private readonly fetchPullRequest?: GithubPullRequestFetcher,
   ) {}
 
-  async accept(parsed: ParsedGithubWebhook, snapshot = false) {
+  async accept(
+    parsed: ParsedGithubWebhook,
+    snapshot = false,
+    scope?: { orgId: string; linkId: string; importId?: string } | { orgIds?: readonly string[] },
+    reconciliation?: IntakeEvent['reconciliation'],
+  ) {
     const result = payload.safeParse(parsed.payload);
     if (!result.success) return { status: 'ignored' as const };
-    const { installation, repository, issue, action, sender, changes } = result.data;
+    const { installation, repository, action, sender, changes } = result.data;
+    const pr = parsed.event === 'pull_request' ? result.data.pull_request : undefined;
+    const issue = parsed.event === 'issues' ? result.data.issue : pr;
+    if (!issue) return { status: 'ignored' as const };
     const installationId = String(installation.id),
       sourceId = String(repository.id);
     const projects = await this.options.sourceControl.projectRepositories.listByExternalRepository({
@@ -67,19 +112,43 @@ export class GithubIssueIntake {
     });
     if (!projects.length) return { status: 'ignored' as const };
     const byOrg = new Map<string, IntakeEvent['targets']>();
+    const link = scope && 'linkId' in scope ? scope : undefined;
+    const orgIds = scope && 'orgIds' in scope ? scope.orgIds : undefined;
     for (const project of projects) {
+      if (orgIds && !orgIds.includes(project.orgId)) continue;
+      if (link && (project.orgId !== link.orgId || project.projectRepository.id !== link.linkId)) continue;
       const links = byOrg.get(project.orgId) ?? [];
       links.push(target(project));
       byOrg.set(project.orgId, links);
     }
+    if (!byOrg.size) return { status: 'ignored' as const };
     for (const targets of byOrg.values())
       await this.deliveries.accept({
         integrationId: 'github',
-        kind: 'issue',
+        kind: pr ? 'pull-request' : 'issue',
+        pullRequest: pr
+          ? {
+              tracked: reconciliation === 'merge_close',
+              draft: pr.draft,
+              merged: pr.merged,
+              headBranch: pr.head?.ref ?? '',
+              headSha: pr.head?.sha,
+              baseBranch: pr.base?.ref ?? '',
+              headRepositoryId: pr.head?.repo === null ? null : pr.head?.repo?.id,
+              requestedReviewers: pr.requested_reviewers?.map(user => user.login) ?? [],
+              closingIssues: closingIssueNumbers(pr.body, {
+                provider: 'github',
+                repository: repository.full_name ?? '',
+              }),
+            }
+          : undefined,
         installationId,
         sourceId,
         externalId: String(issue.number),
-        deliveryId: parsed.deliveryId,
+        reconciliation,
+        deliveryId: link?.importId
+          ? `import:${link.importId}:${sourceId}:${pr ? 'pr' : 'issue'}:${issue.number}:${issue.updated_at ?? createHash('sha256').update(JSON.stringify(issue)).digest('hex')}`
+          : parsed.deliveryId,
         targets,
         revision: issue.updated_at,
         item: {
@@ -94,7 +163,15 @@ export class GithubIssueIntake {
         },
         change: snapshot
           ? undefined
-          : { action, actor: sender, titleChanged: !!changes?.title, bodyChanged: !!changes?.body },
+          : {
+              action,
+              actor: sender,
+              label: result.data.label?.name,
+              assignee: result.data.assignee?.login,
+              reviewer: result.data.requested_reviewer?.login,
+              titleChanged: !!changes?.title,
+              bodyChanged: !!changes?.body,
+            },
       });
     return { status: 'accepted' as const };
   }
@@ -111,8 +188,10 @@ export class GithubIssueIntake {
     let status: IntakeOutcome = 'ignored';
     const links = new Set(event.targets.map(t => JSON.stringify(targetKey(t))));
     let item = event.item;
+    let pr = event.pullRequest;
     let currentOpening: ReconcileIssueState | undefined;
     let fetched = false;
+    let livePull: ReconcilePullRequestState | undefined;
     for (const project of projects) {
       if (!links.has(JSON.stringify(targetKey(target(project))))) continue;
       const repo = await this.options.sourceControl.repositories.get({
@@ -121,10 +200,34 @@ export class GithubIssueIntake {
       });
       if (!repo || repo.externalId !== event.sourceId) continue;
 
+      const slug = this.options.github.intakeRepositoryName
+        ? await this.options.github.intakeRepositoryName(installationId, Number(event.sourceId))
+        : repo.slug;
+      if (!slug) continue;
       const { change } = event;
-      if (!fetched && (revision === null || revision === previous || previous === null)) {
+      if (pr && !fetched && (!change || revision === null || previous === null || previous === revision)) {
         fetched = true;
-        const live = await this.fetchIssue({ installationId, repository: repo.slug, number });
+        const live = await this.fetchPullRequest?.({ installationId, repository: slug, number });
+        if (!live) throw Error('Pull request unavailable');
+        const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
+        if (
+          (liveRevision !== null && previous !== null && liveRevision < previous) ||
+          (change &&
+            ((item.state && live.state !== item.state) ||
+              live.merged !== pr.merged ||
+              (pr.headSha && live.headSha && pr.headSha !== live.headSha && change.action === 'synchronize')))
+        )
+          return { status: 'stale' as const, revision: previous };
+        if (!change) {
+          item = live;
+          livePull = live;
+          pr = { ...pr, ...live, requestedReviewers: live.requestedReviewers ?? pr.requestedReviewers };
+          revision = liveRevision ?? previous;
+        }
+      }
+      if (!pr && !fetched && (revision === null || revision === previous || previous === null)) {
+        fetched = true;
+        const live = await this.fetchIssue({ installationId, repository: slug, number });
         if (live === null) return { status: 'ignored' as const, revision: previous };
         if (!live) throw Error('Issue unavailable');
         const liveRevision = live.updatedAt ? Date.parse(live.updatedAt) : null;
@@ -150,9 +253,9 @@ export class GithubIssueIntake {
             return { status: 'stale' as const, revision: previous };
         }
       }
-      const repository = { id: Number(event.sourceId), fullName: repo.slug, installationId };
+      const repository = { id: Number(event.sourceId), fullName: slug, installationId };
       let patch: (() => Promise<unknown>) | undefined;
-      if (!change) {
+      if (!pr && !change) {
         await rules.loadBoards(project);
         const sources = githubItemSources(repository.id, 'issue', number);
         const scope = { orgId: project.orgId, factoryProjectId: project.factoryProjectId };
@@ -192,17 +295,34 @@ export class GithubIssueIntake {
       }
       const action = change?.action ?? (item.state === 'closed' ? 'closed' : 'opened');
       const parsed: ParsedGithubWebhook = {
-        event: 'issues',
+        event: pr ? 'pull_request' : 'issues',
         deliveryId: event.deliveryId,
         payload: {
           action,
           installation: { id: installationId },
-          repository: { id: repo.externalId, full_name: repo.slug },
+          repository: { id: repo.externalId, full_name: slug },
           sender: change?.actor ?? {
             login: action === 'opened' && !patch ? (item.author ?? '__unknown__') : '__unknown__',
           },
           changes: { ...(change?.bodyChanged ? { body: {} } : {}), ...(change?.titleChanged ? { title: {} } : {}) },
-          issue: {
+          label: change?.label ? { name: change.label } : undefined,
+          assignee: change?.assignee ? { login: change.assignee } : undefined,
+          requested_reviewer: change?.reviewer ? { login: change.reviewer } : undefined,
+          [pr ? 'pull_request' : 'issue']: {
+            ...(pr && {
+              draft: pr.draft,
+              merged: pr.merged,
+              head: {
+                ref: pr.headBranch,
+                sha: pr.headSha,
+                ...(pr.headRepositoryId !== undefined && {
+                  repo: pr.headRepositoryId === null ? null : { id: pr.headRepositoryId },
+                }),
+              },
+              base: { ref: pr.baseBranch },
+              requested_reviewers: pr.requestedReviewers.map(login => ({ login })),
+              body: pr.closingIssues.map(n => `Closes #${n}`).join('\n'),
+            }),
             number,
             title: item.title,
             html_url: item.url,
@@ -216,15 +336,49 @@ export class GithubIssueIntake {
           },
         },
       };
-      const result = await rules.ingestIssue(
-        parsed,
-        project,
-        Number(event.sourceId),
-        repo.slug,
-        installationId,
-        !change,
-        currentOpening,
-      );
+      const ingest = () =>
+        rules.ingestObservation(
+          parsed,
+          project,
+          Number(event.sourceId),
+          slug,
+          installationId,
+          !change,
+          currentOpening,
+        );
+      if (pr?.tracked && livePull && !change) {
+        await rules.loadBoards(project);
+        const scope = { orgId: project.orgId, factoryProjectId: project.factoryProjectId };
+        const sources = githubItemSources(repository.id, 'pull-request', number);
+        await this.options.storage.copyLegacyCards({ ...scope, sources });
+        const candidates = await Promise.all(
+          sources.map(source => this.options.storage.getByProjectSource({ ...scope, source })),
+        );
+        const cards = candidates
+          .filter(c => c !== null && c !== undefined)
+          .filter(c => reconcilablePullRequestNumber(c, repository) === number);
+        let repaired: IntakeOutcome = 'ignored';
+        await repairPullRequest(
+          this.options,
+          repository,
+          number,
+          livePull,
+          cards,
+          sweepTrustLookup(this.options.github, repository),
+          () => {
+            throw Error('PR repair failed');
+          },
+          async () => {
+            const result = await ingest();
+            repaired = result.status;
+            return result;
+          },
+          project.orgId,
+        );
+        if (status !== 'committed') status = repaired;
+        continue;
+      }
+      const result = await ingest();
       await patch?.();
       if (status !== 'committed' && (status === 'ignored' || result.status === 'committed')) status = result.status;
     }

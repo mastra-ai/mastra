@@ -2,8 +2,6 @@ import type { LeaseProvider } from '@mastra/core/events';
 import type { WorkerDeps } from '@mastra/core/worker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { GithubIssueReconciler } from '../../github/issue-reconciler.js';
-import type { GithubPullRequestDiscovery, GithubPullRequestReconciler } from '../../github/rules.js';
 import type { dispatchGithubWebhook, GithubWebhookDispatchIntegration } from '../../github/webhook.js';
 import { createPlatformConnectClient } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
@@ -75,13 +73,6 @@ function createWorker(input: {
   now?: () => number;
   dispatch?: typeof dispatchGithubWebhook;
   ingestFactoryEvent?: (event: Parameters<typeof dispatchGithubWebhook>[0]) => Promise<unknown>;
-  reconcileFactoryState?: GithubPullRequestReconciler;
-  reconcileIssuesFactoryState?: GithubIssueReconciler;
-  discoverPullRequests?: GithubPullRequestDiscovery;
-  pullRequestDiscoveryIntervalMs?: number;
-  reconcileIntervalMs?: number;
-  pullRequestReconcileIntervalMs?: number;
-  issueReconcileIntervalMs?: number;
   pollEventsEnabled?: boolean;
   github?: GithubWebhookDispatchIntegration;
   /**
@@ -157,13 +148,6 @@ function createWorker(input: {
     },
     storage: input.storage,
     sourceControl: sourceControl as never,
-    reconcileFactoryState: input.reconcileFactoryState,
-    reconcileIssuesFactoryState: input.reconcileIssuesFactoryState,
-    discoverPullRequests: input.discoverPullRequests,
-    pullRequestDiscoveryIntervalMs: input.pullRequestDiscoveryIntervalMs,
-    reconcileIntervalMs: input.reconcileIntervalMs,
-    pullRequestReconcileIntervalMs: input.pullRequestReconcileIntervalMs,
-    issueReconcileIntervalMs: input.issueReconcileIntervalMs,
     pollEventsEnabled: input.pollEventsEnabled,
     intervalMs: input.intervalMs ?? 1_000,
     now: input.now,
@@ -180,6 +164,30 @@ afterEach(() => {
 });
 
 describe('PlatformGithubEventWorker', () => {
+  it('does not tail events or dispatch when Platform polling is disabled', async () => {
+    const requests: string[] = [];
+    const dispatch = vi.fn<typeof dispatchGithubWebhook>();
+    const worker = createWorker({
+      storage: createSettingsStorage().storage,
+      pollEventsEnabled: false,
+      dispatch,
+      fetchImpl: async input => {
+        const path = new URL(String(input)).pathname;
+        requests.push(path);
+        return json({ events: [], nextCursor: null });
+      },
+    });
+    await worker.init(createDeps());
+    await worker.start();
+    try {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(requests.filter(path => path.includes('/events'))).toEqual([]);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('polls immediately, isolates malformed events, persists the page cursor, and resumes from it', async () => {
     const settings = createSettingsStorage();
     const dispatch = vi.fn<typeof dispatchGithubWebhook>().mockResolvedValue({
@@ -927,328 +935,6 @@ describe('PlatformGithubEventWorker', () => {
     const callsAfterStop = fetchImpl.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchImpl).toHaveBeenCalledTimes(callsAfterStop);
-  });
-
-  it('runs the merge reconcile sweep on its own cadence and stays on cadence after a failing sweep', async () => {
-    const settings = createSettingsStorage();
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/installations')) {
-        return json({ installations: [{ installationId: 7, usable: true, suspendedAt: null }] });
-      }
-      if (url.pathname.endsWith('/installations/7/repositories')) {
-        return json({ repositories: [{ id: 101, fullName: 'acme/repo' }, { id: 102 }] });
-      }
-      if (url.pathname.includes('/repositories/')) {
-        return json({ events: [], nextCursor: null });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    let clock = 1_000_000;
-    const reconcileFactoryState = vi
-      .fn<GithubPullRequestReconciler>()
-      .mockResolvedValueOnce({ repositories: 1, checked: 1, merged: 1, closed: 0, failed: 0, errors: [] })
-      .mockRejectedValueOnce(new Error('sweep exploded'))
-      .mockResolvedValue({ repositories: 1, checked: 1, merged: 0, closed: 0, failed: 0, errors: [] });
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => clock,
-      reconcileFactoryState,
-      reconcileIntervalMs: 5_000,
-    });
-
-    await worker.init(createDeps());
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-
-    // First poll sweeps immediately; repositories without a fullName are skipped.
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(1);
-    expect(reconcileFactoryState).toHaveBeenCalledWith([{ id: 101, fullName: 'acme/repo', installationId: 7 }]);
-
-    // Next poll tick lands inside the reconcile interval: no sweep.
-    clock += 1_000;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(1);
-
-    // Past the interval the sweep runs again; this one fails.
-    clock += 5_000;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(2);
-
-    // The failure neither breaks polling nor tightens the cadence.
-    clock += 1_000;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(2);
-    clock += 5_000;
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(3);
-
-    await worker.stop();
-  });
-
-  it('runs issue reconciliation without a pull-request reconciler', async () => {
-    const settings = createSettingsStorage();
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/installations')) {
-        return json({ installations: [{ installationId: 7, usable: true, suspendedAt: null }] });
-      }
-      if (url.pathname.endsWith('/installations/7/repositories')) {
-        return json({ repositories: [{ id: 101, fullName: 'acme/repo' }] });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    const reconcileIssuesFactoryState = vi.fn<GithubIssueReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      updated: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => 1_000_000,
-      reconcileIssuesFactoryState,
-      pollEventsEnabled: false,
-    });
-
-    await worker.init(createDeps());
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-    await worker.stop();
-
-    expect(reconcileIssuesFactoryState).toHaveBeenCalledWith([{ id: 101, fullName: 'acme/repo', installationId: 7 }]);
-  });
-
-  it('runs pull-request and issue reconciliation on independent cadences', async () => {
-    const settings = createSettingsStorage();
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/installations')) {
-        return json({ installations: [{ installationId: 7, usable: true, suspendedAt: null }] });
-      }
-      if (url.pathname.endsWith('/installations/7/repositories')) {
-        return json({ repositories: [{ id: 101, fullName: 'acme/repo' }] });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    let clock = 1_000_000;
-    const reconcileFactoryState = vi.fn<GithubPullRequestReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      merged: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const reconcileIssuesFactoryState = vi.fn<GithubIssueReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      updated: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => clock,
-      reconcileFactoryState,
-      reconcileIssuesFactoryState,
-      pullRequestReconcileIntervalMs: 5_000,
-      issueReconcileIntervalMs: 2_000,
-      pollEventsEnabled: false,
-    });
-
-    await worker.init(createDeps());
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-    clock += 2_000;
-    await vi.advanceTimersByTimeAsync(2_000);
-    clock += 2_000;
-    await vi.advanceTimersByTimeAsync(2_000);
-    clock += 2_000;
-    await vi.advanceTimersByTimeAsync(2_000);
-    await worker.stop();
-
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(2);
-    expect(reconcileIssuesFactoryState).toHaveBeenCalledTimes(4);
-  });
-
-  it('sweeps once on the first tick and then hourly by default', async () => {
-    const settings = createSettingsStorage();
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/installations')) {
-        return json({ installations: [{ installationId: 7, usable: true, suspendedAt: null }] });
-      }
-      if (url.pathname.endsWith('/installations/7/repositories')) {
-        return json({ repositories: [{ id: 101, fullName: 'acme/repo' }] });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    let clock = 1_000_000;
-    const reconcileFactoryState = vi.fn<GithubPullRequestReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      merged: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const reconcileIssuesFactoryState = vi.fn<GithubIssueReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      updated: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => clock,
-      reconcileFactoryState,
-      reconcileIssuesFactoryState,
-      intervalMs: 5 * 60_000,
-      pollEventsEnabled: false,
-    });
-
-    await worker.init(createDeps());
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(1);
-    expect(reconcileIssuesFactoryState).toHaveBeenCalledTimes(1);
-
-    // Eleven more five-minute ticks stay inside the hour: no second sweep.
-    for (let tick = 0; tick < 11; tick += 1) {
-      clock += 5 * 60_000;
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-    }
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(1);
-    expect(reconcileIssuesFactoryState).toHaveBeenCalledTimes(1);
-
-    clock += 5 * 60_000;
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await worker.stop();
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(2);
-    expect(reconcileIssuesFactoryState).toHaveBeenCalledTimes(2);
-  });
-
-  it('discovers missed pull request opens every five minutes while the per-card sweep stays hourly', async () => {
-    const settings = createSettingsStorage();
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      throw new Error(`Unexpected request: ${String(input)}`);
-    });
-    let clock = 1_000_000;
-    const reconcileFactoryState = vi.fn<GithubPullRequestReconciler>(async () => ({
-      repositories: 1,
-      checked: 1,
-      merged: 0,
-      closed: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const discoverPullRequests = vi.fn<GithubPullRequestDiscovery>(async () => ({
-      repositories: 1,
-      listed: 1,
-      created: 1,
-      repaired: 0,
-      failed: 0,
-      errors: [],
-    }));
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => clock,
-      reconcileFactoryState,
-      discoverPullRequests,
-      pollEventsEnabled: false,
-    });
-
-    const deps = createDeps();
-    await worker.init(deps);
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-    for (let tick = 0; tick < 12; tick += 1) {
-      clock += 5 * 60_000;
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-    }
-    await worker.stop();
-
-    expect(reconcileFactoryState).toHaveBeenCalledTimes(2);
-    expect(discoverPullRequests).toHaveBeenCalledTimes(13);
-    // With the linked projects the poll already read, so discovery needn't read them again.
-    expect(discoverPullRequests).toHaveBeenCalledWith([
-      { id: 101, fullName: 'acme/repo', installationId: 7, projects: [{ orgId: 'org-1', factoryProjectId: 'proj-1' }] },
-    ]);
-    expect(deps.logger.info).toHaveBeenCalledWith(
-      'Platform GitHub pull request discovery replayed missed opens',
-      expect.objectContaining({ created: 1, candidateRepositories: 1 }),
-    );
-  });
-
-  it('reconciles without tailing events when event polling is disabled', async () => {
-    const settings = createSettingsStorage();
-    const dispatch = vi.fn<typeof dispatchGithubWebhook>();
-    const eventRequests: URL[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async input => {
-      const url = new URL(String(input));
-      if (url.pathname.endsWith('/installations')) {
-        return json({ installations: [{ installationId: 7, usable: true, suspendedAt: null }] });
-      }
-      if (url.pathname.endsWith('/installations/7/repositories')) {
-        return json({ repositories: [{ id: 101, fullName: 'acme/repo' }] });
-      }
-      if (url.pathname.includes('/events')) {
-        eventRequests.push(url);
-        return json({ events: [], nextCursor: null });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    const reconcileFactoryState = vi.fn<GithubPullRequestReconciler>(async () => ({
-      repositories: 1,
-      checked: 2,
-      merged: 0,
-      closed: 0,
-      failed: 1,
-      errors: [{ repository: 'acme/repo', pullRequestNumber: 17, error: 'Internal Server Error' }],
-    }));
-    const worker = createWorker({
-      fetchImpl,
-      storage: settings.storage,
-      now: () => 1_000_000,
-      dispatch,
-      reconcileFactoryState,
-      pollEventsEnabled: false,
-    });
-
-    const deps = createDeps();
-    await worker.init(deps);
-    await worker.start();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(reconcileFactoryState).toHaveBeenCalledWith([{ id: 101, fullName: 'acme/repo', installationId: 7 }]);
-    expect(eventRequests).toHaveLength(0);
-    expect(dispatch).not.toHaveBeenCalled();
-
-    // Partial failures surface as a warning with per-PR error context.
-    expect(deps.logger.warn).toHaveBeenCalledWith(
-      'Platform GitHub pull request reconcile sweep completed with failures',
-      expect.objectContaining({
-        checked: 2,
-        merged: 0,
-        failed: 1,
-        repositories: 1,
-        candidateRepositories: 1,
-        errors: [{ repository: 'acme/repo', pullRequestNumber: 17, error: 'Internal Server Error' }],
-      }),
-    );
-
-    await worker.stop();
   });
 
   describe('sender gate', () => {
