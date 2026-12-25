@@ -25,6 +25,12 @@ function escapeSql(str: string): string {
   return str.replace(/'/g, "''");
 }
 
+/**
+ * @deprecated Use the workflows domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
+ * can't apply concurrent updates to a run or reject writes from a server that lost the run. Evented workflows throw
+ * in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run
+ * doesn't store the canceled status.
+ */
 export class StoreWorkflowsLance extends WorkflowsStorage {
   client: Connection;
   #db: LanceDB;

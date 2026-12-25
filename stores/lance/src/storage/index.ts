@@ -57,6 +57,9 @@ export interface LanceStorageClientOptions extends LanceStorageOptions {
 /**
  * LanceDB storage adapter for Mastra.
  *
+ * The `memory` and `workflows` domains are deprecated, see {@link StoreMemoryLance} and
+ * {@link StoreWorkflowsLance}. The `scores` and `backgroundTasks` domains and `LanceVectorStore` are not.
+ *
  * Access domain-specific storage via `getStore()`:
  *
  * @example
