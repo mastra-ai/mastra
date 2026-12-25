@@ -178,6 +178,18 @@ export class MongoDBConnector {
     });
   }
 
+  /**
+   * {@link runTransaction} for reads of several documents that must agree. It ends by aborting, since
+   * even a commit without writes waits for a majority of the replica set.
+   */
+  async readSnapshot<T>(fn: (session: ClientSession) => Promise<T>): Promise<T> {
+    return this.runTransaction(async session => {
+      const result = await fn(session);
+      await session.abortTransaction();
+      return result;
+    });
+  }
+
   async #transact<T>(
     client: MongoClient,
     fn: (session: ClientSession) => Promise<T>,

@@ -36,6 +36,7 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB on a replica set'
     const storage = app.getStorage()!;
     try {
       expect((await storage.getStore('memory'))!.supportsPendingSignals).toBe(supported);
+      expect((await storage.getStore('workflows'))!.supportsRunJournal()).toBe(supported);
     } finally {
       await storage.close();
     }

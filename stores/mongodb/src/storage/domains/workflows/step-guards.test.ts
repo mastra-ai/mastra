@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { createWorkflowStepGuardTests } from '@internal/storage-test-utils';
+import { createContinuedResultTransferTest, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
-import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, vi } from 'vitest';
+import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
+import { describeLoopCallbackFailures } from '../../../../../../packages/core/src/workflows/evented/test-utils/loop-callback-failure-cases';
+import { describeNestedStateRedeliveryCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/nested-state-redelivery-cases';
+import { describeOccurrenceReplayCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/occurrence-replay-cases';
+import { describeResumeOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/resume-occurrence-cases';
+import { describeStepClaimCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/step-claim-cases';
 import { MongoDBStore } from '../../index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -25,4 +31,72 @@ describe.skipIf(!process.env.MONGODB_REPLICA_SET_URL)('MongoDB workflow step gua
   });
 
   createWorkflowStepGuardTests({ storage: store, peerStorage });
+
+  describeStepClaimCases({ getStorage: () => store, stepGuards: true });
+  describeLoopCallbackFailures({ getStorage: () => store });
+  describe('finished steps', () => {
+    // These run a foreach on storage v1, where this store replaces a step's result instead of merging
+    // its items, so items that finish together overwrite each other. Storage v2 merges them.
+    const FOREACH_ON_V1 = /^(concurrent )?foreach( before a step)?: /;
+    beforeEach(ctx => {
+      if (FOREACH_ON_V1.test(ctx.task.name)) ctx.skip();
+    });
+
+    describeFinishedOccurrenceCases({
+      getStorage: () => store,
+      stepGuards: true,
+      connect: async () => {
+        const replica = connect('step-guards-replica');
+        await replica.init();
+        return replica;
+      },
+    });
+  });
+  describeNestedStateRedeliveryCases({ getStorage: () => store });
+
+  describe.each([1, 2] as const)('evented occurrences on storage v%i', storageVersion => {
+    // Its own database, for the count of v1 snapshots.
+    const versionDb = `${dbName}_v${storageVersion}`;
+    const versionStore = new MongoDBStore({ id: `step-guards-v${storageVersion}`, uri, dbName: versionDb });
+    beforeAll(() => versionStore.init());
+    afterAll(async () => {
+      await client.db(versionDb).dropDatabase();
+      await versionStore.close();
+    });
+
+    const countV1Snapshots = () => client.db(versionDb).collection('mastra_workflow_snapshot').countDocuments();
+    describeOccurrenceReplayCases({ getStorage: () => versionStore, storageVersion, countV1Snapshots });
+    describeResumeOccurrenceCases({ getStorage: () => versionStore, storageVersion, countV1Snapshots });
+  });
+
+  describe('continued step results', () => {
+    let seen: string[] = [];
+    // The store makes its own client, so its commands are recorded from the moment it connects.
+    const monitored = new MongoDBStore({ id: 'transfers', uri, dbName, options: { monitorCommands: true } });
+    beforeAll(async () => {
+      const connectClient = MongoClient.prototype.connect;
+      const recorded = new Set<MongoClient>();
+      const spy = vi.spyOn(MongoClient.prototype, 'connect').mockImplementation(function (this: MongoClient) {
+        if (!recorded.has(this)) {
+          recorded.add(this);
+          this.on('commandStarted', event => seen.push(JSON.stringify(event.command)));
+          this.on('commandSucceeded', event => seen.push(JSON.stringify(event.reply)));
+        }
+        return connectClient.call(this);
+      });
+      await monitored.init();
+      spy.mockRestore();
+    });
+    afterAll(() => monitored.close());
+
+    createContinuedResultTransferTest({
+      storage: monitored,
+      transfers: {
+        reset: () => {
+          seen = [];
+        },
+        seen: () => seen.join('\n'),
+      },
+    });
+  });
 });

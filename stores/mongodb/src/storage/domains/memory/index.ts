@@ -2402,8 +2402,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     try {
       const threads = await this.getCollection(TABLE_THREADS);
       const messages = await this.getCollection(TABLE_MESSAGES);
-      // In a transaction for its snapshot: a plain query can miss a row that moves while it runs.
-      return await this.#signalTransaction('listPendingSignals', async session => {
+      // A plain query can miss a row that moves while it runs.
+      return await this.#connector.readSnapshot(async session => {
         const thread = await threads.findOne({ id: threadId }, { session });
         const waiting = [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)];
         const rows = await messages.find({ thread_id: { $in: waiting } }, { session }).toArray();
