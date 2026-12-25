@@ -151,14 +151,18 @@ Any other change under the same `revision` makes the run fail before it imports 
 
 ```typescript
 const propertySchemas = {
-  deploys: {
-    revision: '2026-02',
+  tickets: {
+    strict: true,
+    revision: 'review-2',
     types: {
-      deploy: {
+      incident: {
         propertiesSchema: {
           type: 'object' as const,
-          properties: { env: { type: 'string' as const }, region: { type: 'string' as const } },
-          required: ['env', 'region'],
+          properties: {
+            severity: { type: 'string' as const },
+            region: { type: 'string' as const },
+          },
+          required: ['severity', 'region'],
         },
       },
     },
