@@ -17,4 +17,11 @@ const workflow = createWorkflow({
 });
 ```
 
-Workflow step guards and working memory updates from several servers work on every deployment. A standalone MongoDB server has no transactions and keeps its current behavior for the rest. This version needs `@mastra/core` 1.90 or later. Replace every server when you upgrade, because an older one doesn't see pending signals or runs stored with version 2.
+Workflow step guards and working memory updates from several servers work on every deployment. A standalone MongoDB server has no transactions and keeps its current behavior for the rest.
+
+**When you upgrade**
+
+- Use `@mastra/core` 1.90 or later.
+- Replace every server, because an older one doesn't see pending signals or runs stored with version 2.
+- If you set `disableInit: true`, call `storage.init()` again. Evented agents start to use version 2, and `init()` creates its indexes.
+- Name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. A `MastraCompositeStore` with `disableInit: true` needs it to turn these features on.
