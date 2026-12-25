@@ -1,5 +1,24 @@
 # mastra
 
+## 1.45.0-alpha.19
+
+### Minor Changes
+
+- Added `mastra knowledge scopes apply`, which applies the Knowledge scopes and property schemas your app declares in code to a hosted Knowledge instance. It shows what would change and asks before applying anything, so access rules never change just because a server started. ([#34468](https://github.com/mastra-ai/mastra/pull/34468))
+
+  ```bash
+  mastra knowledge scopes apply --app support --instance <instanceId>
+  ```
+
+  It reads the `knowledge` export of `knowledge.scopes.ts`, made with `defineKnowledgeConfig()`. In CI, save the definitions with `--generate <file>` in the build, then apply that file with `--artifact <file> --yes` in a job that holds the organization API key. Add `--rollback` to apply only the changes that narrow access.
+
+### Patch Changes
+
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`aab409b`](https://github.com/mastra-ai/mastra/commit/aab409bf6e3be382ceca4ba35674834898423c31), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+  - @mastra/deployer@1.92.0-alpha.19
+  - @mastra/platform@0.6.0-alpha.19
+
 ## 1.45.0-alpha.18
 
 ### Patch Changes
