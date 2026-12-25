@@ -4,11 +4,17 @@ import {
   createStorageErrorId,
   isRunFenceConflictError,
   isWorkflowStepConflictError,
+  latestStepResults,
   matchesExpectedWorkflowStatus,
+  materializeState,
+  pickStateKeys,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
+  summarizeStepResult,
   WorkflowsStorage,
+  TABLE_WORKFLOW_RUN_ENTRIES,
   TABLE_WORKFLOW_RUN_OWNERS,
+  TABLE_WORKFLOW_RUNS,
   TABLE_WORKFLOW_SNAPSHOT,
   TABLE_SCHEMAS,
   normalizePerPage,
@@ -33,6 +39,15 @@ import type {
   PruneResult,
   RetentionTablesDescriptor,
   TableRetentionPolicy,
+  StatePatchOp,
+  StateRef,
+  StateVersion,
+  StepResultSummary,
+  StoredWorkflowRun,
+  StoredWorkflowRunHeader,
+  WorkflowRunAppendHeader,
+  WorkflowRunContinuingAppend,
+  WorkflowRunHeader,
   WorkflowStepCompletionGuard,
   WorkflowStepStartGuard,
 } from '@mastra/core/storage';
@@ -43,26 +58,39 @@ import type { MssqlDomainConfig } from '../../db';
 import { assertRunFence, DB_NOW_MS, inTransaction, retryWriteRace, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { getSchemaName, getTableName } from '../utils';
+import { MssqlRunJournal, toSnapshot, toStoredHeader } from './run-journal';
+import type { Appended, RunKey, StoredRun } from './run-journal';
 import { continuedResult, retiredPreviousStep } from './step-guards';
 
 const RUN_OWNER_COLUMNS = `[generation], [ownerId], [leaseExpiresAt], [updatedAt], ${DB_NOW_MS} AS [nowMs]`;
 /** Run ids per query in `getRunOwnerships`, well under SQL Server's 2,100 parameters per request. */
 const RUN_OWNERSHIP_BATCH_SIZE = 500;
 
+/** Storage v2 runs one listing transaction reads, so it doesn't hold off their writers for long. */
+const JOURNAL_READ_BATCH_SIZE = 50;
+
+const whereClause = (conditions: string[]) => (conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '');
+
+function bindParams(request: sql.Request, params: Record<string, unknown>): sql.Request {
+  for (const [name, value] of Object.entries(params)) request.input(name, value);
+  return request;
+}
+
 /**
- * The summary snapshot `listWorkflowRuns({ summary: true })` returns: `status` and `timestamp`
+ * The summary snapshot `listWorkflowRuns({ summary: true })` returns, from the JSON column `state`
+ * (a v1 snapshot or a storage v2 header): `status` and `timestamp`
  * when set, and `parentWorkflow` with only its `workflowId` and `runId` when both are non-empty.
  * Only these paths are read, so `context` is never sent. OPENJSON parses each snapshot once, and
  * FOR JSON PATH leaves out NULL values. A snapshot that isn't valid JSON lists as `{}`, since
  * OPENJSON would fail the whole listing on it. OPENJSON returns one row per element of a JSON
  * array, so `TOP (1)` keeps the summary to one object.
  */
-const SUMMARY_SNAPSHOT_SQL = `COALESCE(CASE WHEN ISJSON([snapshot]) = 1 THEN (
+const summarySnapshotSql = (state: string) => `COALESCE(CASE WHEN ISJSON(${state}) = 1 THEN (
     SELECT TOP (1) s.[status],
       TRY_CAST(s.[timestamp] AS BIGINT) AS [timestamp],
       CASE WHEN s.[workflowId] <> '' AND s.[runId] <> '' THEN s.[workflowId] END AS [parentWorkflow.workflowId],
       CASE WHEN s.[workflowId] <> '' AND s.[runId] <> '' THEN s.[runId] END AS [parentWorkflow.runId]
-    FROM OPENJSON([snapshot]) WITH (
+    FROM OPENJSON(${state}) WITH (
       [status] NVARCHAR(MAX) '$.status',
       [timestamp] NVARCHAR(64) '$.timestamp',
       [workflowId] NVARCHAR(MAX) '$.parentWorkflow.workflowId',
@@ -86,6 +114,7 @@ function toRunOwnershipRecord(runId: string, row: Record<string, unknown>): RunO
 export class WorkflowsMSSQL extends WorkflowsStorage {
   public pool: sql.ConnectionPool;
   private db: MssqlDB;
+  #journal: MssqlRunJournal;
   private schema?: string;
   private needsConnect: boolean;
   private skipDefaultIndexes?: boolean;
@@ -111,6 +140,7 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     this.pool = pool;
     this.schema = schemaName;
     this.db = new MssqlDB({ pool, schemaName, skipDefaultIndexes });
+    this.#journal = new MssqlRunJournal({ schema: schemaName });
     this.needsConnect = needsConnect;
     this.skipDefaultIndexes = skipDefaultIndexes;
     // Filter indexes to only those for tables managed by this domain
@@ -163,6 +193,7 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
       tableName: TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES,
       schema: RUN_FENCING_TABLE_SCHEMAS[TABLE_WORKFLOW_RUN_OWNERS],
     });
+    await this.#journal.createTables(this.pool);
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
@@ -204,6 +235,8 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async dangerouslyClearAll(): Promise<void> {
     await this.db.clearTable({ tableName: TABLE_WORKFLOW_SNAPSHOT });
     await this.db.clearTable({ tableName: TABLE_WORKFLOW_RUN_OWNERS as TABLE_NAMES });
+    await this.db.clearTable({ tableName: TABLE_WORKFLOW_RUNS as TABLE_NAMES });
+    await this.db.clearTable({ tableName: TABLE_WORKFLOW_RUN_ENTRIES as TABLE_NAMES });
   }
 
   get #runOwnersTable(): string {
@@ -401,7 +434,363 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       resourceId: row.resourceId,
+      ...(row.version === 2 && { storageVersion: 2 as const }),
     };
+  }
+
+  /**
+   * Selects v1 runs and storage v2 runs as one result, newest first. Each version has its own WHERE
+   * clause; `null` leaves it out. With `summary`, each snapshot holds only its summary fields.
+   */
+  async #selectRuns({
+    v1Where,
+    v2Where,
+    params,
+    paging = '',
+    summary,
+  }: {
+    v1Where: string | null;
+    v2Where: string | null;
+    params: Record<string, unknown>;
+    paging?: string;
+    summary?: boolean;
+  }): Promise<WorkflowRun[]> {
+    const branches: string[] = [];
+    // The id columns of the two tables have different collations, which a UNION does not combine.
+    const ids = `[workflow_name] COLLATE DATABASE_DEFAULT AS [workflow_name], [run_id] COLLATE DATABASE_DEFAULT AS [run_id]`;
+    if (v1Where !== null) {
+      // A table without resourceId lists without it.
+      const resourceId = (await this.#resourceIdColumnExists())
+        ? '[resourceId] COLLATE DATABASE_DEFAULT'
+        : 'CAST(NULL AS NVARCHAR(400))';
+      branches.push(
+        `SELECT 1 AS [version], ${ids}, ${resourceId} AS [resourceId],
+           ${summary ? summarySnapshotSql('[snapshot]') : '[snapshot]'} AS [snapshot], NULL AS [runToken], [createdAt], [updatedAt], [seq_id]
+         FROM ${this.#snapshotTable} ${v1Where}`,
+      );
+    }
+    if (v2Where !== null) {
+      branches.push(
+        `SELECT 2 AS [version], ${ids}, [resourceId] COLLATE DATABASE_DEFAULT AS [resourceId],
+           ${summary ? summarySnapshotSql('[header]') : 'NULL'} AS [snapshot], [runToken], [createdAt], [updatedAt], [seq_id]
+         FROM ${this.#journal.runsTable} ${v2Where}`,
+      );
+    }
+    const { recordset } = await retryWriteRace(() =>
+      bindParams(this.pool.request(), params).query(
+        `SELECT * FROM (${branches.join(' UNION ALL ')}) r ORDER BY [createdAt] DESC, [seq_id] DESC ${paging}`,
+      ),
+    );
+    if (summary) return recordset.map(row => this.parseWorkflowRun(row));
+
+    const snapshots = new Map<string, WorkflowRunState>();
+    const runTokens = recordset.flatMap(row => (row.runToken ? [row.runToken] : []));
+    for (let start = 0; start < runTokens.length; start += JOURNAL_READ_BATCH_SIZE) {
+      const batch = runTokens.slice(start, start + JOURNAL_READ_BATCH_SIZE);
+      const runs = await inTransaction(this.pool, tx => this.#journal.readRuns(tx, batch));
+      for (const run of runs) snapshots.set(run.row.runToken, toSnapshot(run));
+    }
+    return recordset.flatMap(row => {
+      if (row.version === 1) return [this.parseWorkflowRun(row)];
+      // A run deleted since the select above is left out.
+      const snapshot = snapshots.get(row.runToken);
+      return snapshot ? [this.parseWorkflowRun({ ...row, snapshot })] : [];
+    });
+  }
+
+  // Storage v2 runs
+
+  /** @experimental */
+  supportsRunJournal(): boolean {
+    return true;
+  }
+
+  supportsVersionedRunStatus(): boolean {
+    return true;
+  }
+
+  supportsAppendHeaderPatch(): boolean {
+    return true;
+  }
+
+  /** Runs one storage v2 operation in a transaction, behind the run's fence when it has one. */
+  async #inJournal<T>(
+    operation: string,
+    { workflowName, runId }: RunKey,
+    fn: (tx: sql.Transaction, run: RunKey) => Promise<T>,
+    fenced?: { method: string; fence?: RunFence },
+  ): Promise<T> {
+    const fence = fenced && resolveRunFence(this, fenced.fence, runId);
+    try {
+      return await inTransaction(this.pool, async tx => {
+        if (fence) await assertRunFence(tx, this.#runOwnersTable, fence, fenced.method);
+        return fn(tx, { workflowName, runId });
+      });
+    } catch (error) {
+      if (isRunFenceConflictError(error) || isWorkflowStepConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MSSQL', operation, 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { workflowName, runId },
+        },
+        error,
+      );
+    }
+  }
+
+  async #loadStoredRun(run: RunKey): Promise<StoredRun | undefined> {
+    const runToken = await this.#journal.findToken(this.pool, run);
+    if (runToken === undefined) return undefined;
+    const [stored] = await inTransaction(this.pool, tx => this.#journal.readRuns(tx, [runToken]));
+    return stored;
+  }
+
+  async loadWorkflowRunHeader(run: RunKey): Promise<StoredWorkflowRunHeader | null> {
+    return this.#inJournal('LOAD_WORKFLOW_RUN_HEADER', run, async (tx, key) => {
+      const row = await this.#journal.readHeader(tx, key);
+      return row ? { ...toStoredHeader(row), ...(row.resourceId !== null && { resourceId: row.resourceId }) } : null;
+    });
+  }
+
+  async loadWorkflowRun({
+    successfulSteps,
+    ...run
+  }: RunKey & { successfulSteps: 'full' | 'summary' }): Promise<StoredWorkflowRun | null> {
+    return this.#inJournal('LOAD_WORKFLOW_RUN', run, async (tx, key) => {
+      const runToken = await this.#journal.findToken(tx, key);
+      const [stored] = runToken === undefined ? [] : await this.#journal.readRuns(tx, [runToken]);
+      if (!stored) return null;
+      const steps = Object.fromEntries(latestStepResults(stored.entries)) as StoredWorkflowRun['steps'];
+      const summarizedStepIds =
+        successfulSteps === 'summary'
+          ? Object.keys(steps).filter(stepId => stepId !== 'input' && steps[stepId]?.status === 'success')
+          : [];
+      for (const stepId of summarizedStepIds) {
+        steps[stepId] = summarizeStepResult(steps[stepId] as StepResultSummary);
+      }
+      return {
+        ...toStoredHeader(stored.row),
+        state: materializeState(stored.entries, { base: stored.base }),
+        steps,
+        summarizedStepIds,
+      };
+    });
+  }
+
+  async loadWorkflowRunSteps({
+    stepIds,
+    upToSeq,
+    expectedLastSeq,
+    expectedRunToken,
+    ...run
+  }: RunKey & {
+    stepIds: string[];
+    upToSeq?: number;
+    expectedLastSeq?: number;
+    expectedRunToken?: string;
+  }): Promise<Record<string, StepResult<any, any, any, any>> | null> {
+    return this.#inJournal('LOAD_WORKFLOW_RUN_STEPS', run, async (tx, key) => {
+      const loaded = await this.#journal.loadSteps(tx, key, stepIds, upToSeq);
+      if (!loaded) return null;
+      if (expectedLastSeq !== undefined && loaded.row.lastSeq !== expectedLastSeq) return null;
+      if (expectedRunToken !== undefined && loaded.row.runToken !== expectedRunToken) return null;
+      return loaded.steps;
+    });
+  }
+
+  async loadWorkflowRunStep({
+    stepId,
+    ...run
+  }: RunKey & { stepId: string }): Promise<
+    (StoredWorkflowRunHeader & { steps: Record<string, StepResult<any, any, any, any>> }) | null
+  > {
+    return this.#inJournal('LOAD_WORKFLOW_RUN_STEP', run, async (tx, key) => {
+      const loaded = await this.#journal.loadSteps(tx, key, [stepId]);
+      if (!loaded) return null;
+      const { row, steps } = loaded;
+      return { ...toStoredHeader(row), ...(row.resourceId !== null && { resourceId: row.resourceId }), steps };
+    });
+  }
+
+  async loadWorkflowRunState({
+    seq,
+    keys,
+    ...run
+  }: RunKey & { seq?: number; keys?: string[] }): Promise<Record<string, any> | null> {
+    return this.#inJournal('LOAD_WORKFLOW_RUN_STATE', run, async (tx, key) => {
+      const state = await this.#journal.loadState(tx, key, seq);
+      return state && pickStateKeys(state, keys);
+    });
+  }
+
+  async updateWorkflowRunHeader({
+    opts,
+    fence,
+    ...run
+  }: RunKey & { opts: UpdateWorkflowStateOptions; fence?: RunFence }): Promise<StoredWorkflowRunHeader | undefined> {
+    return this.#inJournal('UPDATE_WORKFLOW_RUN_HEADER', run, (tx, key) => this.#journal.patchHeader(tx, key, opts), {
+      method: 'updateWorkflowRunHeader',
+      fence,
+    });
+  }
+
+  async writeWorkflowRunCheckpoint({
+    fence,
+    ...args
+  }: RunKey & {
+    resourceId?: string;
+    threadId?: string;
+    header: WorkflowRunHeader;
+    steps: Record<string, StepResult<any, any, any, any>>;
+    state?: Record<string, any>;
+    stateBase?: StateRef;
+    statePatch?: StatePatchOp[];
+    fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+    expectedRunToken?: string;
+  }): Promise<{ lastSeq: number; runToken: string } | null> {
+    return this.#inJournal(
+      'WRITE_WORKFLOW_RUN_CHECKPOINT',
+      args,
+      async (tx, key) => {
+        const row = await this.#journal.checkpoint(tx, key, args);
+        return row && { lastSeq: row.lastSeq, runToken: row.runToken };
+      },
+      { method: 'writeWorkflowRunCheckpoint', fence },
+    );
+  }
+
+  async appendWorkflowRunEntries({
+    fence,
+    ...args
+  }: RunKey & {
+    steps: Record<string, StepResult<any, any, any, any>>;
+    stepPatches?: Record<string, StatePatchOp[]>;
+    state?: Record<string, any>;
+    statePatch?: StatePatchOp[];
+    startStateSeq?: number;
+    fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    startGuard?: WorkflowStepStartGuard;
+    completionGuard?: WorkflowStepCompletionGuard;
+  } & WorkflowRunAppendHeader): Promise<{
+    lastSeq: number;
+    runToken: string;
+    headerApplied?: boolean;
+    header?: WorkflowRunHeader;
+  } | null> {
+    if (args.header) {
+      if (args.startGuard || args.completionGuard) throw new Error('Step guards apply to header-less appends');
+      if (args.headerPatch) throw new Error('A header patch applies to header-less appends');
+    }
+    const operation = 'APPEND_WORKFLOW_RUN_ENTRIES';
+    const fenced = { method: 'appendWorkflowRunEntries', fence };
+    if (args.header) {
+      const { header } = args;
+      return this.#inJournal(
+        operation,
+        args,
+        async (tx, key) => {
+          const row = await this.#journal.appendWithHeader(tx, key, { ...args, header });
+          return row && { lastSeq: row.lastSeq, runToken: row.runToken };
+        },
+        fenced,
+      );
+    }
+    return this.#afterAppend(
+      args,
+      await this.#inJournal(operation, args, (tx, key) => this.#journal.append(tx, key, args), fenced),
+    );
+  }
+
+  async #afterAppend({ workflowName, runId }: RunKey, appended: Appended | null) {
+    if (!appended) return null;
+    const { row, ...patched } = appended;
+    await this.checkpointStateIfDue({ workflowName, runId, columns: row });
+    return { lastSeq: row.lastSeq, runToken: row.runToken, ...patched };
+  }
+
+  /** The named step's stored result is copied inside the database, so it is never sent here. */
+  async appendWorkflowRunEntriesContinuing({ fence, ...args }: WorkflowRunContinuingAppend): Promise<{
+    lastSeq: number;
+    runToken: string;
+    headerApplied?: boolean;
+    header?: WorkflowRunHeader;
+  } | null> {
+    return this.#afterAppend(
+      args,
+      await this.#inJournal('APPEND_WORKFLOW_RUN_ENTRIES', args, (tx, key) => this.#journal.append(tx, key, args), {
+        method: 'appendWorkflowRunEntriesContinuing',
+        fence,
+      }),
+    );
+  }
+
+  async mergeWorkflowRunStepResult({
+    fence,
+    ...args
+  }: RunKey & {
+    stepId: string;
+    result: StepResult<any, any, any, any>;
+    requestContext?: Record<string, any>;
+    statePatch?: StatePatchOp[];
+    fence?: RunFence;
+  }): Promise<{ lastSeq: number; result: StepResult<any, any, any, any> } | null> {
+    const merged = await this.#inJournal(
+      'MERGE_WORKFLOW_RUN_STEP_RESULT',
+      args,
+      (tx, key) => this.#journal.mergeStep(tx, key, args),
+      { method: 'mergeWorkflowRunStepResult', fence },
+    );
+    if (!merged) return null;
+    await this.checkpointStateIfDue({ workflowName: args.workflowName, runId: args.runId, columns: merged.row });
+    return { lastSeq: merged.row.lastSeq, result: merged.result };
+  }
+
+  async appendWorkflowRunStateDraft(
+    args: RunKey & ({ on: StateVersion; ops: StatePatchOp[] } | { state: Record<string, any> }),
+  ): Promise<{ seq: number }> {
+    const { workflowName, runId, ...draft } = args;
+    const seq = await this.#inJournal(
+      'APPEND_WORKFLOW_RUN_STATE_DRAFT',
+      args,
+      (tx, key) => this.#journal.appendDraft(tx, key, draft),
+      { method: 'appendWorkflowRunStateDraft' },
+    );
+    if (seq === undefined) throw new Error(`Storage v2 run ${workflowName}/${runId} is not stored`);
+    return { seq };
+  }
+
+  /**
+   * Unfenced: it writes the run's state as of `stateSeq`, which a stale owner rebuilds the same, and
+   * only while that is still the run's latest state write.
+   */
+  protected async writeStateCheckpoint({
+    stateSeq,
+    state,
+    ...run
+  }: RunKey & { stateSeq: number; state: Record<string, any> }): Promise<void> {
+    await inTransaction(this.pool, tx => this.#journal.writeFullState(tx, run, { stateSeq, state }));
+  }
+
+  async dropUnusedStateEntries({
+    workflowName,
+    runId,
+    ...args
+  }: RunKey & {
+    expectedLastSeq: number;
+    expectedRunToken?: string;
+    protectDraftSeqs?: readonly number[];
+  }): Promise<void> {
+    try {
+      await inTransaction(this.pool, tx => this.#journal.dropUnusedStateEntries(tx, { workflowName, runId }, args));
+    } catch (error) {
+      this.logger.warn('Failed to drop unused storage v2 state entries', { workflowName, runId, error });
+    }
   }
 
   get #snapshotTable(): string {
@@ -471,6 +860,9 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
         if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowResults');
 
         const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
+        if (!snapshot && (await this.#journal.findToken(transaction, { workflowName, runId }))) {
+          throw new Error(`updateWorkflowResults does not support storage v2 runs (run ${runId})`);
+        }
         assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
         // A late write must not bring a deleted run back.
         if (!snapshot) return {};
@@ -513,17 +905,30 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     runId,
     opts,
     fence: explicitFence,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
     opts: UpdateWorkflowStateOptions;
     fence?: RunFence;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunState | undefined> {
     const fence = resolveRunFence(this, explicitFence, runId);
 
     try {
       return await inTransaction(this.pool, async transaction => {
         if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'updateWorkflowState');
+
+        if (storageVersion !== 1) {
+          const run = { workflowName, runId };
+          const runToken = await this.#journal.findToken(transaction, run);
+          if (runToken !== undefined) {
+            if (!(await this.#journal.patchHeader(transaction, run, opts))) return undefined;
+            const [stored] = await this.#journal.readRuns(transaction, [runToken]);
+            return stored && toSnapshot(stored);
+          }
+          if (storageVersion === 2) return undefined;
+        }
 
         const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
         if (!snapshot) return undefined;
@@ -665,16 +1070,21 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
     try {
       const request = this.pool.request();
       request.input('workflow_name', workflowName);
       request.input('run_id', runId);
+      const where = 'WHERE workflow_name = @workflow_name AND run_id = @run_id';
+      const v1 = `(SELECT TOP 1 JSON_VALUE([snapshot], '$.status') COLLATE DATABASE_DEFAULT FROM ${this.#snapshotTable} ${where})`;
+      const v2 = `(SELECT [status] COLLATE DATABASE_DEFAULT FROM ${this.#journal.runsTable} ${where})`;
       const result = await request.query(
-        `SELECT TOP 1 JSON_VALUE([snapshot], '$.status') AS status FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) })} WHERE workflow_name = @workflow_name AND run_id = @run_id`,
+        `SELECT ${storageVersion === 1 ? v1 : storageVersion === 2 ? v2 : `COALESCE(${v2}, ${v1})`} AS status`,
       );
       const status: unknown = result.recordset?.[0]?.status;
       return (status ?? null) as WorkflowRunStatus | null;
@@ -694,11 +1104,18 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async loadWorkflowSnapshot({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunState | null> {
     try {
+      if (storageVersion !== 1) {
+        const run = await this.#loadStoredRun({ workflowName, runId });
+        if (run) return toSnapshot(run);
+        if (storageVersion === 2) return null;
+      }
       const result = await this.db.load({
         tableName: TABLE_WORKFLOW_SNAPSHOT,
         keys: {
@@ -729,36 +1146,33 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async getWorkflowRunById({
     runId,
     workflowName,
+    storageVersion,
   }: {
     runId: string;
     workflowName?: string;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRun | null> {
     try {
       const conditions: string[] = [];
-      const paramMap: Record<string, any> = {};
+      const params: Record<string, unknown> = {};
 
       if (runId) {
         conditions.push(`[run_id] = @runId`);
-        paramMap['runId'] = runId;
+        params.runId = runId;
       }
 
       if (workflowName) {
         conditions.push(`[workflow_name] = @workflowName`);
-        paramMap['workflowName'] = workflowName;
+        params.workflowName = workflowName;
       }
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
-      const query = `SELECT * FROM ${tableName} ${whereClause}`;
-      const request = this.pool.request();
-      Object.entries(paramMap).forEach(([key, value]) => request.input(key, value));
-      const result = await request.query(query);
-
-      if (!result.recordset || result.recordset.length === 0) {
-        return null;
-      }
-
-      return this.parseWorkflowRun(result.recordset[0]);
+      const [run] = await this.#selectRuns({
+        v1Where: storageVersion === 2 ? null : whereClause(conditions),
+        v2Where: storageVersion === 1 ? null : whereClause(conditions),
+        params,
+        paging: 'OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY',
+      });
+      return run ?? null;
     } catch (error) {
       throw new MastraError(
         {
@@ -778,12 +1192,14 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
   async deleteWorkflowRunById({
     runId,
     workflowName,
+    storageVersion,
     fence: explicitFence,
     expectedStatus,
     expectedGuardedOnlySnapshotId,
   }: {
     runId: string;
     workflowName: string;
+    storageVersion?: 1 | 2;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     expectedGuardedOnlySnapshotId?: string;
@@ -796,9 +1212,17 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     try {
       await inTransaction(this.pool, async transaction => {
         if (fence) await assertRunFence(transaction, this.#runOwnersTable, fence, 'deleteWorkflowRunById');
-        if (guarded) {
+        if (guarded && storageVersion !== 2) {
           const snapshot = await this.#lockSnapshot(transaction, workflowName, runId);
           if (snapshot && !matches(snapshot)) return;
+        }
+        if (storageVersion !== 1) {
+          const deleted = await this.#journal.delete(
+            transaction,
+            { workflowName, runId },
+            guarded ? matches : undefined,
+          );
+          if (!deleted || storageVersion === 2) return;
         }
         await transaction
           .request()
@@ -834,78 +1258,76 @@ export class WorkflowsMSSQL extends WorkflowsStorage {
     page,
     perPage,
     resourceId,
+    threadId,
     status,
     summary,
   }: StorageListWorkflowRunsInput = {}): Promise<WorkflowRuns> {
     try {
+      // v1 runs filter on their snapshot JSON, storage v2 runs on their header columns.
       const conditions: string[] = [];
-      const paramMap: Record<string, any> = {};
+      const v1Conditions: string[] = [];
+      const v2Conditions: string[] = [];
+      const params: Record<string, unknown> = {};
 
       if (workflowName) {
         conditions.push(`[workflow_name] = @workflowName`);
-        paramMap['workflowName'] = workflowName;
+        params.workflowName = workflowName;
       }
 
       if (status) {
-        conditions.push(`JSON_VALUE([snapshot], '$.status') = @status`);
-        paramMap['status'] = status;
+        v1Conditions.push(`JSON_VALUE([snapshot], '$.status') = @status`);
+        v2Conditions.push(`[status] = @status`);
+        params.status = status;
       }
 
       if (resourceId) {
         if (await this.#resourceIdColumnExists()) {
-          conditions.push(`[resourceId] = @resourceId`);
-          paramMap['resourceId'] = resourceId;
+          v1Conditions.push(`[resourceId] = @resourceId`);
         } else {
           this.logger?.warn?.(`[${TABLE_WORKFLOW_SNAPSHOT}] resourceId column not found. Skipping resourceId filter.`);
         }
+        v2Conditions.push(`[resourceId] = @resourceId`);
+        params.resourceId = resourceId;
+      }
+
+      if (threadId) {
+        // Only storage v2 stores the thread id outside the snapshot. The filter may return more
+        // runs than asked for, so v1 runs are not filtered by it.
+        v2Conditions.push(`[threadId] = @threadId`);
+        params.threadId = threadId;
       }
 
       if (fromDate instanceof Date && !isNaN(fromDate.getTime())) {
         conditions.push(`[createdAt] >= @fromDate`);
-        paramMap[`fromDate`] = fromDate.toISOString();
+        params.fromDate = fromDate.toISOString();
       }
 
       if (toDate instanceof Date && !isNaN(toDate.getTime())) {
         conditions.push(`[createdAt] <= @toDate`);
-        paramMap[`toDate`] = toDate.toISOString();
+        params.toDate = toDate.toISOString();
       }
 
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const v1Where = whereClause([...conditions, ...v1Conditions]);
+      const v2Where = whereClause([...conditions, ...v2Conditions]);
       let total = 0;
-      const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.schema) });
-      const request = this.pool.request();
-      Object.entries(paramMap).forEach(([key, value]) => {
-        if (value instanceof Date) {
-          request.input(key, sql.DateTime, value);
-        } else {
-          request.input(key, value);
-        }
-      });
+      let paging = '';
 
       const usePagination = typeof perPage === 'number' && typeof page === 'number';
       if (usePagination) {
-        const countQuery = `SELECT COUNT(*) as count FROM ${tableName} ${whereClause}`;
-        const countResult = await request.query(countQuery);
+        const countResult = await retryWriteRace(() =>
+          bindParams(this.pool.request(), params).query(
+            `SELECT (SELECT COUNT(*) FROM ${this.#snapshotTable} ${v1Where})
+               + (SELECT COUNT(*) FROM ${this.#journal.runsTable} ${v2Where}) AS count`,
+          ),
+        );
         total = Number(countResult.recordset[0]?.count || 0);
-      }
-
-      let columns = '*';
-      if (summary) {
-        // A table without resourceId lists without it, as `SELECT *` lists it.
-        const resourceIdColumn = (await this.#resourceIdColumnExists()) ? '[resourceId], ' : '';
-        columns = `[workflow_name], [run_id], ${resourceIdColumn}${SUMMARY_SNAPSHOT_SQL} AS [snapshot], [createdAt], [updatedAt]`;
-      }
-
-      let query = `SELECT ${columns} FROM ${tableName} ${whereClause} ORDER BY [createdAt] DESC, [seq_id] DESC`;
-      if (usePagination) {
         const normalizedPerPage = normalizePerPage(perPage, Number.MAX_SAFE_INTEGER);
-        const offset = page! * normalizedPerPage;
-        query += ` OFFSET @offset ROWS FETCH NEXT @perPage ROWS ONLY`;
-        request.input('perPage', normalizedPerPage);
-        request.input('offset', offset);
+        params.perPage = normalizedPerPage;
+        params.offset = page * normalizedPerPage;
+        paging = 'OFFSET @offset ROWS FETCH NEXT @perPage ROWS ONLY';
       }
-      const result = await request.query(query);
-      const runs = (result.recordset || []).map(row => this.parseWorkflowRun(row));
+
+      const runs = await this.#selectRuns({ v1Where, v2Where, params, paging, summary });
       return { runs, total: total || runs.length };
     } catch (error) {
       throw new MastraError(
