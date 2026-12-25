@@ -156,8 +156,8 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
       expect(edited.receipt).toMatchObject({ updated: n, refused: [], pending: false });
       taken.push(created.statements, edited.statements);
     }
-    // Read the stored property schemas once, end waits for first text and keep the definition
-    // used (one insert inside a savepoint).
+    // Read stored schemas once and keep the definition used (one insert inside a savepoint).
+    // Only existing pages can have a wait to end.
     expect(Math.max(...taken), `statements: ${taken.join(', ')}`).toBeLessThanOrEqual(63);
   });
 

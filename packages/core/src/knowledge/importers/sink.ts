@@ -1647,7 +1647,7 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
       unsettled: misplaced || (rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? [])).length > 0,
     });
 
-    if (hasBody || held) waits.drop.push(page.id);
+    if (change !== 'created' && (hasBody || held)) waits.drop.push(page.id);
     if (awaits && (change === 'created' || revived || held)) {
       waits.declared.push({ pageId: page.id, sourceId: item.sourceId });
     }
@@ -1860,6 +1860,11 @@ async function applyPageOps(input: PageOpsInput, speculative: boolean): Promise<
         continue;
       }
       const item = { sourceId: '', title: '', body: fill.body, links: fill.links, fingerprint: fill.fingerprint };
+      const lost = unstorable(item);
+      if (lost) {
+        result.refused.push({ sourceId, reason: 'invalid', field: lost });
+        continue;
+      }
       const problem = knowledgeImportItemProblem(item, 1);
       if (problem) {
         const field = problemField(problem);
