@@ -15,7 +15,7 @@ function setup() {
 const page = { scope: 'docs:acme', path: 'refund', name: 'Refund', body: 'refund' };
 
 describe('embedding cleanup', () => {
-  it.each(['verified', 'partial', 'crash', 'serial', 'unverified'])(
+  it.each(['verified', 'partial', 'crash', 'race', 'serial', 'unverified'])(
     'retires only verified group replacements: %s',
     async mode => {
       const { knowledge, vector, model } = setup();
@@ -36,6 +36,11 @@ describe('embedding cleanup', () => {
       expect(old).toHaveLength(3);
       const remove = vector.deleteVectors.bind(vector);
       const deletes = vi.spyOn(vector, 'deleteVectors').mockImplementation(async input => {
+        if (mode === 'race' && input.ids!.length > 1) {
+          // Another publisher's reconciliation consumes one record before we retire the group.
+          const [first] = await manifest.list('debt:', 1);
+          await manifest.clean(first!);
+        }
         if (mode === 'serial' && input.ids!.length > 1) throw new Error('one at a time');
         if (mode === 'partial' && input.ids!.includes(old[0]!)) return;
         await remove(input);
