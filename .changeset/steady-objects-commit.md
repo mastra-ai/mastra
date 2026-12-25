@@ -25,7 +25,7 @@ The store then writes related rows in one transaction, which adds:
 **Upgrade notes**
 
 - Requires `@mastra/core` 1.90.0 or later.
-- When you switch to `ctx.storage`, upgrade every Worker version that serves these objects together, without a gradual deployment. An older version doesn't see pending signals or runs stored with version 2.
+- A gradual deployment works, because each object runs one version at a time. After a rollback, the older version doesn't see pending signals or runs stored with version 2. To keep new agent runs readable then, set `durable.storageVersion: 1` until you no longer need to roll back.
 - With `ctx.storage`, evented agents now run on the evented engine, and their new runs use storage version 2.
 - If you use `disableInit: true`, run `init()` in each object before it serves requests.
 - `saveThread()` now throws when the thread ID belongs to another resource. Use `updateThreadResourceId()` to move a thread with its messages.

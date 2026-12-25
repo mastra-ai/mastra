@@ -298,7 +298,18 @@ With the Workers binding, `D1Store` writes related rows in one D1 batch, which D
 - [Signals](/docs/signals/overview) sent to a running agent are stored with the thread, and only one run at a time takes them.
 - Concurrent writes to working memory and thread metadata are merged.
 
-Upgrade every Worker that shares the database together, and don't use a gradual deployment for this upgrade. A Worker on an older version doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
+Upgrade every Worker that shares the database together. A Worker on an older version of `@mastra/cloudflare-d1` doesn't see pending signals or runs stored with version 2. After the upgrade, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. Runs that were suspended before the upgrade can still be resumed.
+
+To upgrade without downtime, for example with a gradual deployment, first set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` so that older Workers can read the new runs:
+
+```typescript
+export const mastra = new Mastra({
+  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+  durable: { storageVersion: 1 },
+})
+```
+
+Remove the setting once every Worker is upgraded. Until then, keep `storageVersion: 2` off in your workflows, and don't rely on signals between Workers, because older ones still don't see them.
 
 D1 has no transaction that stays open while your code decides what to write. When another write changes the same run or thread first, `D1Store` reads again and retries. The number of queries grows faster than the number of parallel writers: in a local test, 10 parallel results on one run took about 70 queries and 50 took about 740. A write that conflicts 50 times throws an error, and its result isn't saved.
 

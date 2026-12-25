@@ -264,7 +264,7 @@ With `storage: ctx.storage`, the store writes related rows in one transaction. I
 
 Each Durable Object has its own private database, so an object can't see the threads or runs of another one. To always reach the same object for a thread, derive the object's name from the thread ID.
 
-Don't use a gradual deployment when you switch to `storage: ctx.storage`, because an older Worker version that serves the same objects misses pending signals and runs stored with version 2. After the switch, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2.
+After you switch to `storage: ctx.storage`, evented agents run on the evented engine instead of in the process that started them, and their new runs use storage version 2. You can roll the switch out with a gradual deployment, because Cloudflare runs [only one version of each object](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/with-durable-objects/) at a time. After a rollback, the older version doesn't see pending signals or runs stored with version 2. To keep new agent runs readable after a rollback, set [`durable.storageVersion`](/reference/agents/durable-agent) to `1` until you no longer need to roll back.
 
 A Durable Object stores at most 8 MB in one row. A message, or a workflow run with storage version 1, fails to save above that. With storage version 2, the limit applies to each step result, the workflow state, and the request context separately.
 
