@@ -22,6 +22,8 @@ export async function useStoreDatabase(prefix: string) {
       password: process.env.MYSQL_ROOT_PASSWORD || 'root',
       allowPublicKeyRetrieval: true,
       database,
+      // Test files run in parallel and share the server's connection limit.
+      max: 5,
     });
     stores.push(store);
     return store;

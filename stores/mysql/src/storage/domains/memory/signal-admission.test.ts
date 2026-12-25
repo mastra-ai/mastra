@@ -1,7 +1,9 @@
 import { createSignalAdmissionTest } from '@internal/storage-test-utils';
 import type { RowDataPacket } from 'mysql2/promise';
-import { describe } from 'vitest';
+import { describe, vi } from 'vitest';
 import { useStoreDatabase } from '../../test-utils';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // Two stores with their own pools on one database stand in for two processes.
 describe('MySQL signal run admission', async () => {

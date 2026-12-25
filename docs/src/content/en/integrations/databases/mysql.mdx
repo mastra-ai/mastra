@@ -285,7 +285,7 @@ const memoryStore = await storage.getStore('memory')
 
 ## Several processes on one database
 
-Several processes can share one MySQL database. Each write that depends on what is stored, such as saving a step result or taking over a run, locks the rows it reads until it commits.
+Several processes can share one MySQL database. Each write that depends on stored data, such as saving a step result or taking over a run, locks the rows it reads until it commits.
 
 ### Pending signals
 
@@ -329,7 +329,7 @@ await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'us
 - One step result, or the full state of a run, must fit in the server's [`max_allowed_packet`](https://dev.mysql.com/doc/refman/8.4/en/packet-too-large.html), which is 64 MB by default. A larger value fails with an error. Raise the setting if your steps return more.
 - Thread and message IDs ignore upper and lower case, so `Thread-1` and `thread-1` are the same thread.
 - Transactions run at `READ COMMITTED`. A server that sets `binlog_format` to `STATEMENT` rejects these writes. The default, `ROW`, works.
-- On the evented engine, items of a `foreach` that run at the same time can overwrite each other's results in version 1 runs. Use `storageVersion: 2` for evented workflows that run `foreach` with a `concurrency` above 1.
+- On the evented engine, items of a `foreach` that run concurrently can overwrite each other's results in version 1 runs. Use `storageVersion: 2` for evented workflows that run `foreach` with a `concurrency` above 1.
 
 ## Production
 

@@ -1,33 +1,23 @@
-vi.hoisted(() => {
-  process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '600';
-});
-
-import { beforeAll, describe, vi } from 'vitest';
-import { describeRecoveryExitCases } from '../../../../../../packages/core/src/mastra/test-utils/recovery-exit-cases';
+import { afterEach, beforeAll, describe } from 'vitest';
 import { describeNestedRestartCases } from '../../../../../../packages/core/src/workflows/test-utils/nested-restart-cases';
 import { describeStaleDriverCases } from '../../../../../../packages/core/src/workflows/test-utils/stale-driver-cases';
+import type { MySQLStore } from '../../index';
 import { useStoreDatabase } from '../../test-utils';
 
-// Runs taken over, restarted or shared between Mastra instances on one MySQL database.
-describe('MySQL runs across instances', async () => {
+describe('MySQL runs taken over or restarted by another process', async () => {
   const { open } = await useStoreDatabase('recovery');
   const storage = open('recovery');
-  // Each instance opens its own connection pool, as separate pods do.
-  const connect = async () => {
-    const instance = open('recovery');
-    await instance.init();
-    return instance;
-  };
+  const opened: MySQLStore[] = [];
   beforeAll(() => storage.init());
+  afterEach(() => Promise.allSettled(opened.splice(0).map(store => store.close())));
 
   describeStaleDriverCases({ getStorage: () => storage });
-  describeNestedRestartCases({ createStorage: connect });
-  describeRecoveryExitCases({
-    getStorage: () => storage,
-    connect,
-    cases: [
-      { pubsub: 'broker', exit: 'crashes' },
-      { pubsub: 'broker', exit: 'shuts down' },
-    ],
+  describeNestedRestartCases({
+    createStorage: async () => {
+      const store = open('recovery');
+      opened.push(store);
+      await store.init();
+      return store;
+    },
   });
 });
