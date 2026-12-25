@@ -17,10 +17,10 @@
     "qwen4-35b-a3b-uncensored"
   ],
   "reasoning": {
-    "qwen4-35b-a3b-uncensored": [
+    "deepseek-v4.1-flash-1214-uncensored": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "glm-5.3-flash-uncensored": [
@@ -41,16 +41,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1214-uncensored": [
+    "deepseek-v4.1-flash-uncensored": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-uncensored": [
+    "qwen4-35b-a3b-uncensored": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "medium", "high"]
       }
     ]
   }

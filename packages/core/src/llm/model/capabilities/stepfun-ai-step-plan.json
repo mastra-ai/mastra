@@ -9,10 +9,10 @@
         "values": ["low", "high"]
       }
     ],
-    "step-3.7-flash": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "step-3.5-flash": [
@@ -21,10 +21,10 @@
         "values": ["low", "high"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "step-3.7-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "step-5": [

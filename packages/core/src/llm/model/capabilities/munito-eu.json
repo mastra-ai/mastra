@@ -37,16 +37,9 @@
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "munito/deepseek-v4.1-flash-1017-abliterated": [
+    "google/gemma-4-12b": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "thinkingmachines/inkling-2-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
     "zai-org/glm-5.3-flash": [
@@ -55,21 +48,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-12b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "aleph-alpha/kolibri-1": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "deepseek-ai/deepseek-v4.1-flash-1214": [
+    "thinkingmachines/inkling-2-mini": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "deepseek-ai/deepseek-v4.1-flash-1017": [
@@ -79,6 +67,18 @@
       }
     ],
     "deepseek-ai/deepseek-v4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/deepseek-v4.1-flash-1214": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "munito/deepseek-v4.1-flash-1017-abliterated": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

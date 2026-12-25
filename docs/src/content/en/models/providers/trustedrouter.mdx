@@ -7,7 +7,7 @@ description: "Browse TrustedRouter model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/trustedrouter.svg" alt="TrustedRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />TrustedRouter
 
-Access 242 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
+Access 243 TrustedRouter models through Mastra's model router. Authentication is handled automatically using the `TRUSTEDROUTER_API_KEY` environment variable.
 
 Learn more in the [TrustedRouter documentation](https://trustedrouter.com/docs).
 
@@ -473,7 +473,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 393216,
+    "maxOutput": 262144,
     "inputCost": 1.3926,
     "outputCost": 4.1778
   },
@@ -2334,8 +2334,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.03798,
-    "outputCost": 0.2321
+    "inputCost": 0.03165,
+    "outputCost": 0.1899
   },
   {
     "model": "trustedrouter/qwen/qwen4-max",
@@ -2516,6 +2516,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 471859,
     "inputCost": 0.0422,
     "outputCost": 0.1688
+  },
+  {
+    "model": "trustedrouter/tencent/hy4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.07385,
+    "outputCost": 0.296455
   },
   {
     "model": "trustedrouter/thedrummer/unslopnemo-12b",
