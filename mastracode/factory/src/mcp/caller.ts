@@ -22,11 +22,14 @@ type UserManagement = Pick<WorkOS['userManagement'], 'getUser' | 'listOrganizati
 export function createWorkosMcpCallerResolver(
   userManagement: UserManagement,
   options: {
+    /** The org the deployment is pinned to, if any. Tokens for any other org are refused. */
+    pinnedOrganizationId?: string;
     /** `roles` with any the sign-in adds, such as ownership of the user's personal org, as signed-in requests get them. */
     withOwnership?: (userId: string, orgId: string, roles: string[]) => Promise<string[]>;
   } = {},
 ): McpCallerResolver {
   return async ({ userId, orgId }) => {
+    if (options.pinnedOrganizationId && orgId !== options.pinnedOrganizationId) return null;
     // Settle both so an outage in either is reported, whichever answers first.
     const [userResult, membershipsResult] = await Promise.allSettled([
       userManagement.getUser(userId),

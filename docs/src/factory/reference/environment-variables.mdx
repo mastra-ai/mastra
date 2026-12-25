@@ -51,7 +51,7 @@ For unreadable credentials, see [Troubleshooting](/troubleshooting#stored-creden
 | Variable | Purpose |
 | - | - |
 | `MASTRA_SHARED_API_URL` | Platform API root. When set, the generated server prioritizes Platform authentication over self-managed providers. |
-| `MASTRA_ORGANIZATION_ID` | Optional organization restriction on the Platform authentication path. |
+| `MASTRA_ORGANIZATION_ID` | Optional organization restriction on the Platform authentication path. For self-managed WorkOS, set `WORKOS_ORGANIZATION_ID`. |
 | `MASTRA_COOKIE_DOMAIN` | Optional cookie-domain override for Platform authentication. Leave unset unless your deployment layout requires it. |
 | `MASTRA_PLATFORM_ACCESS_TOKEN` | Platform integration and sandbox credential, checked before the scaffolding secret. |
 | `MASTRA_PLATFORM_SECRET_KEY` | Platform integration and sandbox credential written by scaffolding. Used when the access token is absent. |

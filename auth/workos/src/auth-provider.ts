@@ -110,11 +110,14 @@ export class MastraAuthWorkos
   protected ssoConfig: MastraAuthWorkosOptions['sso'];
   protected authService: AuthService<Request, Response>;
   protected config: AuthKitConfig;
+  /** The organization this deployment is pinned to: only its active members can sign in. */
+  readonly pinnedOrganizationId?: string;
   protected fetchMemberships: boolean;
   protected trustJwtClaims: boolean;
   protected jwtClaimOptions?: MastraAuthWorkosOptions['jwtClaims'];
   protected mapJwtPayloadToUser?: MastraAuthWorkosOptions['mapJwtPayloadToUser'];
   protected membershipCache: LRUCache<string, OrganizationMembership[]>;
+  private outsidePinnedOrganization = new WeakSet<Request>();
 
   constructor(options?: MastraAuthWorkosOptions) {
     super({ name: options?.name ?? 'workos' });
@@ -145,6 +148,7 @@ export class MastraAuthWorkos
     this.clientId = clientId;
     this.redirectUri = redirectUri;
     this.ssoConfig = options?.sso;
+    this.pinnedOrganizationId = options?.organizationId || process.env.WORKOS_ORGANIZATION_ID || undefined;
     this.fetchMemberships = options?.fetchMemberships ?? false;
     this.trustJwtClaims = options?.trustJwtClaims ?? false;
     this.jwtClaimOptions = options?.jwtClaims;
@@ -218,12 +222,14 @@ export class MastraAuthWorkos
           }
         }
 
-        return {
+        const user = await this.pinToOrganization({
           ...mapWorkOSUserToEEUser(auth.user),
           workosId: auth.user.id,
           organizationId,
           memberships,
-        };
+        });
+        if (!user && webRequest) this.outsidePinnedOrganization.add(webRequest);
+        return user;
       }
 
       // Fall back to JWT verification for bearer tokens
@@ -233,7 +239,7 @@ export class MastraAuthWorkos
         const jwtUser = this.resolveJwtPayloadUser(payload);
 
         if (this.trustJwtClaims && jwtUser?.id && jwtUser?.workosId) {
-          return await this.attachMembershipsIfNeeded(jwtUser);
+          return await this.resolveTrustedJwtUser(jwtUser);
         }
 
         if (payload?.sub) {
@@ -250,26 +256,29 @@ export class MastraAuthWorkos
               }
             }
 
-            return this.mergeJwtPayloadUser(
-              {
-                ...mapWorkOSUserToEEUser(user),
-                workosId: user.id,
-                organizationId: this.getSingleMembershipOrganizationId(memberships),
-                memberships,
-              },
-              jwtUser,
-              { trustOrganizationClaims: this.trustJwtClaims },
+            return await this.pinToOrganization(
+              this.mergeJwtPayloadUser(
+                {
+                  ...mapWorkOSUserToEEUser(user),
+                  workosId: user.id,
+                  organizationId: this.getSingleMembershipOrganizationId(memberships),
+                  memberships,
+                },
+                jwtUser,
+                { trustOrganizationClaims: this.trustJwtClaims },
+              ),
+              jwtUser?.organizationId,
             );
           } catch {
             if (this.trustJwtClaims && jwtUser?.id && jwtUser?.workosId) {
-              return await this.attachMembershipsIfNeeded(jwtUser);
+              return await this.resolveTrustedJwtUser(jwtUser);
             }
             return null;
           }
         }
 
         if (this.trustJwtClaims && jwtUser?.id && jwtUser?.workosId) {
-          return await this.attachMembershipsIfNeeded(jwtUser);
+          return await this.resolveTrustedJwtUser(jwtUser);
         }
       }
 
@@ -280,10 +289,19 @@ export class MastraAuthWorkos
   }
 
   /**
+   * Whether `authenticateToken()` turned this request down because its session
+   * belongs to someone who isn't an active member of the pinned organization.
+   */
+  isOutsidePinnedOrganization(request: Request): boolean {
+    return this.outsidePinnedOrganization.has(request);
+  }
+
+  /**
    * Authorize a user for access.
    */
   async authorizeUser(user: WorkOSUser): Promise<boolean> {
-    return !!user?.id && !!user?.workosId;
+    if (!user?.id || !user.workosId) return false;
+    return !this.pinnedOrganizationId || user.organizationId === this.pinnedOrganizationId;
   }
 
   // ============================================================================
@@ -328,7 +346,7 @@ export class MastraAuthWorkos
         (user as any)._refreshedSessionData = refreshedSessionData;
       }
 
-      return user;
+      return await this.pinToOrganization(user);
     } catch {
       return null;
     }
@@ -380,6 +398,53 @@ export class MastraAuthWorkos
       this.membershipCache.delete(userId);
       throw error;
     }
+  }
+
+  /**
+   * Scope a user to the pinned organization, or return `null` when they are not
+   * an active member of it. Throws when memberships cannot be read, which callers
+   * treat as unauthenticated.
+   *
+   * A token's role and permissions count only in the organization it was issued
+   * for, so they are dropped when that isn't the pinned one: the membership decides.
+   */
+  private async pinToOrganization(user: WorkOSUser, tokenOrganizationId?: string): Promise<WorkOSUser | null> {
+    if (!this.pinnedOrganizationId) return user;
+
+    const memberships = await this.getMemberships(user.workosId);
+    const membership = memberships.find(m => m.organizationId === this.pinnedOrganizationId && m.status === 'active');
+    if (!membership) return null;
+
+    const pinned: WorkOSUser & { role?: unknown; roles?: unknown; permissions?: unknown } = { ...user };
+    if (tokenOrganizationId !== this.pinnedOrganizationId) {
+      delete pinned.role;
+      delete pinned.roles;
+      delete pinned.permissions;
+    }
+
+    return {
+      ...pinned,
+      organizationId: this.pinnedOrganizationId,
+      organizationMembershipId: membership.id,
+      memberships: [membership],
+    };
+  }
+
+  /**
+   * People (`user_` IDs) must be active members of the pinned organization, whatever
+   * their token claims. Service accounts have no memberships to look up, so their
+   * trusted organization claim decides. They list no memberships, rather than leaving
+   * them out, so callers don't look up other organizations.
+   */
+  private async resolveTrustedJwtUser(jwtUser: WorkOSUser): Promise<WorkOSUser | null> {
+    if (this.pinnedOrganizationId) {
+      if (jwtUser.organizationId && jwtUser.organizationId !== this.pinnedOrganizationId) return null;
+      if (!jwtUser.organizationId || jwtUser.workosId.startsWith('user_')) {
+        return this.pinToOrganization(jwtUser, jwtUser.organizationId);
+      }
+      return { ...jwtUser, memberships: [] };
+    }
+    return this.attachMembershipsIfNeeded(jwtUser);
   }
 
   private async attachMembershipsIfNeeded(user: WorkOSUser): Promise<WorkOSUser> {
@@ -819,6 +884,9 @@ export class MastraAuthWorkos
    *   we never auto-create when a membership exists).
    * - 0 memberships → create a personal org + membership and return its id.
    *
+   * With a pinned `organizationId`, returns it for active members and
+   * `undefined` for everyone else. No personal org is created.
+   *
    * Idempotency: the create call carries `externalId = userId` and a stable
    * `idempotencyKey`, so concurrent/retried first logins never create duplicate
    * personal orgs. If a prior run created the org but never attached the
@@ -835,6 +903,12 @@ export class MastraAuthWorkos
       const memberships = await this.workos.userManagement
         .listOrganizationMemberships({ userId })
         .then(page => page.autoPagination());
+
+      if (this.pinnedOrganizationId) {
+        return memberships.some(m => m.organizationId === this.pinnedOrganizationId && m.status === 'active')
+          ? this.pinnedOrganizationId
+          : undefined;
+      }
 
       const firstExisting = memberships.find(m => m.organizationId)?.organizationId;
       if (firstExisting) return firstExisting;
