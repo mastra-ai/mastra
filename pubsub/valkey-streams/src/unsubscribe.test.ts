@@ -272,6 +272,38 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
   });
 
+  // The failed setup settles before its group is destroyed, so close() has to
+  // wait for that second step too.
+  it('close() waits for the group cleanup of a cancelled setup whose reader connect failed (#33468)', async () => {
+    const hold = holdCall('reader', 'connect');
+    const trackClient = hooks.wrap!;
+    let writer: ValkeyClientType | undefined;
+    hooks.wrap = (client: ValkeyClientType) => {
+      if (!writer) {
+        writer = client;
+        const destroy = client.xGroupDestroy.bind(client);
+        client.xGroupDestroy = async (key, group) => {
+          await sleep(200);
+          return destroy(key, group);
+        };
+      }
+      return trackClient(client);
+    };
+    const { ps, keyPrefix } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    void ps.subscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    const closing = ps.close();
+    await sleep(50);
+    hold.fail(new Error('connect refused'));
+    await closing;
+
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+  });
+
   // unsubscribe used to wait for the setup, so a clearTopic after it always ran
   // last. Deleting the stream first lets a late XGROUP CREATE bring it back.
   it('clearTopic() waits for a cancelled setup so the stream stays deleted (#33468)', async () => {
