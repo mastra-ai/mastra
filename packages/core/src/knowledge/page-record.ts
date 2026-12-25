@@ -1,6 +1,6 @@
 import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import { isJsonValue } from '../storage/domains/knowledge/json';
+import { isJsonValue, withoutUndefinedProperties } from '../storage/domains/knowledge/json';
 import type { KnowledgePage, KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import {
@@ -131,7 +131,8 @@ export async function pageRecord(
   const type = input.type ?? current?.type;
   if (type !== undefined && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type))
     throw new PageRecordInvalidError('type', 'Invalid page type.');
-  const properties = input.properties === undefined ? current?.properties : input.properties;
+  const properties =
+    input.properties === undefined ? current?.properties : withoutUndefinedProperties(input.properties);
   if (
     properties !== undefined &&
     (!properties || typeof properties !== 'object' || Array.isArray(properties) || isJsonValue(properties) !== true)

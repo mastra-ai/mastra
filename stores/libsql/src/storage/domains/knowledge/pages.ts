@@ -68,6 +68,7 @@ import type {
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+import { KNOWLEDGE_PAGE_FILLS_DDL } from './importers';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
@@ -234,6 +235,7 @@ function checkActivityPosition(after: { incarnation: string; seq: number }, feed
 
 /** DDL for the schema-4 page tables, in creation order. Every statement is idempotent. */
 export const KNOWLEDGE_PAGE_DDL: string[] = [
+  ...KNOWLEDGE_PAGE_FILLS_DDL,
   `CREATE TABLE IF NOT EXISTS "mastra_knowledge_access_state" (
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL

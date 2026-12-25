@@ -333,6 +333,10 @@ When someone merges an imported page into another page, the importer leaves it a
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 
+## Page fill storage
+
+PostgreSQL and LibSQL create `mastra_knowledge_importer_page_fills` and its indexes during Knowledge setup. If you use `disableInit: true`, apply the SQL from `getImportersExportDDL()` before upgrading, even if you don't use importers. Knowledge setup needs a role that can create tables. If yours can't, run that SQL as the owner and set `disableInit: true`. On PostgreSQL, `getExportDDL()` also includes this table.
+
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).

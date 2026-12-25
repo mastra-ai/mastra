@@ -294,6 +294,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_importer_page_fills',
           'mastra_knowledge_schema_definitions',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
@@ -372,7 +373,7 @@ createKnowledgeImportersStorageTests(async () => {
               "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name LIKE 'mastra\\_knowledge\\_importer\\_%' ESCAPE '\\'",
             )
           ).rows[0]!.n,
-        ) === 9,
+        ) === 10,
     },
     // One client's write transactions are serialized, which is what the lock tests observe.
     concurrentTransactions: true,
