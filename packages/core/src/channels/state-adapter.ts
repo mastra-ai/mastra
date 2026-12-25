@@ -13,6 +13,8 @@ const SHARED_VALUE_PREFIXES = [
   'channel-state:',
   'chat:callback:',
   'chat:callback-receipt:',
+  // Mastra's: a tool call's running card, retired by whichever worker renders the call's outcome.
+  'tool-card:',
 ];
 
 /**
@@ -20,6 +22,8 @@ const SHARED_VALUE_PREFIXES = [
  * callback once, so its lock and delete must reach every worker.
  */
 const CALLBACK_TOKEN_PREFIX = 'chat:callback:';
+
+const EVICTION_INTERVAL_MS = 60_000;
 
 interface CachedValue<T = unknown> {
   value: T;
@@ -64,6 +68,7 @@ export class MastraStateAdapter implements StateAdapter {
   private readonly locks = new Map<string, Lock>();
   private readonly lists = new Map<string, { values: unknown[]; expiresAt: number | null }>();
   private readonly queues = new Map<string, QueueEntry[]>();
+  private lastEviction = 0;
 
   constructor(
     memoryStore: MemoryStorage,
@@ -157,6 +162,7 @@ export class MastraStateAdapter implements StateAdapter {
   }
 
   async set<T = unknown>(key: string, value: T, ttlMs?: number): Promise<void> {
+    this.evictExpired();
     const stored = await this.withSharedCache(key, async cache => {
       await cache.set(this.cacheKey(key), value, ttlMs);
       return true;
@@ -318,6 +324,19 @@ export class MastraStateAdapter implements StateAdapter {
     const now = Date.now();
     for (const [id, lock] of this.locks) {
       if (lock.expiresAt <= now) this.locks.delete(id);
+    }
+  }
+
+  /**
+   * Drops expired copies now and then. A copy can outlive its use when another worker consumes the
+   * shared value, so this worker never reads the key again.
+   */
+  private evictExpired(): void {
+    const now = Date.now();
+    if (now - this.lastEviction < EVICTION_INTERVAL_MS) return;
+    this.lastEviction = now;
+    for (const [key, entry] of this.cache) {
+      if (entry.expiresAt !== null && entry.expiresAt <= now) this.cache.delete(key);
     }
   }
 

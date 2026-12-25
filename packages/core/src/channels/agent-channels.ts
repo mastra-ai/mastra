@@ -135,6 +135,8 @@ const APPROVAL_LOOKUP_MISSING_TTL_MS = 60_000;
 const APPROVAL_LOOKUP_TTL_MS = 10 * 60_000;
 /** Longest a tool's outcome waits for the Approve click's own card edit to land. */
 const APPROVAL_EDIT_WAIT_MS = 5_000;
+/** How long a tool call's running card stays findable by another process; covers a slow approval. */
+const RUNNING_TOOL_CARD_TTL_MS = 24 * 60 * 60_000;
 
 /**
  * Resume errors meaning the card's approval can no longer be applied: the run
@@ -1213,7 +1215,11 @@ export class AgentChannels {
                 const { requestContext } = handlerContext;
                 requestContext.set('channel', channelContext);
 
-                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
+                // Names the answered card so the renderer never retires it as a leftover running card.
+                const renderContext = this._buildRenderContext(chatThread, platform, {
+                  approvalContext: { toolCallId, messageId, byUser },
+                  requesterId: resumedFor,
+                });
                 setChannelRenderContext(requestContext, renderContext);
 
                 try {
@@ -1227,9 +1233,10 @@ export class AgentChannels {
                     },
                   });
                 } finally {
-                  // Stash entry is no longer needed; the resumed decline stream
-                  // won't emit a tool-result for this call.
-                  this.pendingApprovalCards.delete(toolCallId);
+                  // The resumed decline stream won't emit a tool-result for this call. An entry the
+                  // renderer marked answered is left for its `tool-output-denied`, which takes it.
+                  if (!this.pendingApprovalCards.get(toolCallId)?.approval)
+                    this.pendingApprovalCards.delete(toolCallId);
                 }
                 // Edited once core takes the answer, so a refused click leaves the card as it was.
                 try {
@@ -2673,6 +2680,9 @@ export class AgentChannels {
 
     const typingGate = { active: false };
 
+    const runningCardKey = (runId: string, toolCallId: string) =>
+      `tool-card:${platform}:${chatThread.id}:${runId}:${toolCallId}`;
+
     const onApprovalPosted = (toolCallId: string, record: PendingApprovalRecord) => {
       this.pendingApprovalCards.set(toolCallId, { ...record, requesterId: record.requesterId ?? requesterId });
     };
@@ -2705,6 +2715,26 @@ export class AgentChannels {
           new Promise<void>(resolve => (timer = setTimeout(resolve, APPROVAL_EDIT_WAIT_MS))),
         ]);
         clearTimeout(timer);
+      },
+      runningToolCards: {
+        remember: async (runId, toolCallId, card) => {
+          try {
+            await this.stateAdapter?.set(runningCardKey(runId, toolCallId), card, RUNNING_TOOL_CARD_TTL_MS);
+          } catch (error) {
+            this.log('debug', 'Could not share a running tool card', { toolCallId, error });
+          }
+        },
+        take: async (runId, toolCallId) => {
+          try {
+            const key = runningCardKey(runId, toolCallId);
+            const card = await this.stateAdapter?.get<{ messageId: string; private: boolean }>(key);
+            if (card) await this.stateAdapter.delete(key);
+            return card ?? undefined;
+          } catch (error) {
+            this.log('debug', 'Could not read a shared running tool card', { toolCallId, error });
+            return undefined;
+          }
+        },
       },
       wrapStream: stream => this.withTypingStatus(stream, chatThread, platform, adapterConfig, typingGate),
       typingGate,

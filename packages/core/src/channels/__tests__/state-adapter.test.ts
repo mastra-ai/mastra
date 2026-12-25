@@ -490,6 +490,26 @@ describe('MastraStateAdapter', () => {
       expect(await a.get('modal-context:slack:ctx')).toBeNull();
     });
 
+    it('drops its copy of a value another worker consumed once it expires, without reading it again', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const [a, b] = workers();
+        await a.set('tool-card:slack:C1:1:run-1:call-1', { messageId: 'm1' }, 60_000);
+        await a.set('thread-state:slack:C1:1', { step: 1 }, 10 * 60_000);
+        await b.delete('tool-card:slack:C1:1:run-1:call-1');
+        const copies = (a as any).cache as Map<string, unknown>;
+
+        vi.advanceTimersByTime(2 * 60_000);
+        await a.set('modal-context:slack:other', {}, 60_000);
+
+        expect(copies.has('tool-card:slack:C1:1:run-1:call-1')).toBe(false);
+        // Still live, so it still answers this worker's reads if the cache fails.
+        expect(copies.has('thread-state:slack:C1:1')).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('keeps turn tracking per process, since it is polled while a run streams', async () => {
       const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
       const get = vi.spyOn(cache, 'get');
