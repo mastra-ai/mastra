@@ -638,7 +638,12 @@ export function knowledgeSearchRegex(word: string): string {
   return pattern;
 }
 
-/** `column`, lowercased for a {@link knowledgeSearchRegex} test. */
+// Only literal patterns without LIKE metacharacters can bypass the Unicode regex alternatives.
+function searchPattern(word: string, params: Params): string {
+  const regex = knowledgeSearchRegex(word);
+  return /^[a-z0-9]+$/.test(regex) ? `LIKE ${params.add(`%${regex}%`)}` : `~ ${params.add(regex)}`;
+}
+
 function foldedColumn(column: string): string {
   return `lower(COALESCE(${column}, '') COLLATE "C")`;
 }
@@ -3121,13 +3126,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
-      const patterns = words.map(word => params.add(knowledgeSearchRegex(word)));
+      const patterns = words.map(word => searchPattern(word, params));
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
       if (input.properties) where.push(pageMatches('p', params, input.properties));
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = patterns.map(
         pattern =>
-          `(${foldedColumn('p."name"')} ~ ${pattern} OR ${foldedColumn('p."description"')} ~ ${pattern} OR ${foldedColumn('p."body"')} ~ ${pattern})`,
+          `(${foldedColumn('p."name"')} ${pattern} OR ${foldedColumn('p."description"')} ${pattern} OR ${foldedColumn('p."body"')} ${pattern})`,
       );
       return {
         params,
@@ -3142,7 +3147,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
       if (input.properties) extra.push(pageMatches('np', params, input.properties));
       if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const has = words.map(word => `${foldedColumn('n."text"')} ~ ${params.add(knowledgeSearchRegex(word))}`);
+      const has = words.map(word => `${foldedColumn('n."text"')} ${searchPattern(word, params)}`);
       return { params, has, from: `${this.#visibleNotes(filter)} AND ${extra.join(' AND ')}` };
     };
 
@@ -3179,17 +3184,21 @@ export class PgKnowledgePages implements KnowledgePageStore {
       );
     }
     const sum = (has: string[], value: (i: number) => string | number) =>
-      has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
+      words.length === 1 ? '1' : has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
 
     const ranked: (KnowledgeSearchRank & { hit: KnowledgePageSearchHit })[] = [];
     {
       const { params, patterns, has, from } = pageSource();
       const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
+      // With one word the filter already proved a hit. Missing both higher fields implies a body hit.
       const points = patterns
-        .map(
-          pattern =>
-            `(CASE WHEN ${foldedColumn('p."name"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${foldedColumn('p."description"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${foldedColumn('p."body"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-        )
+        .map(pattern => {
+          const body =
+            words.length === 1
+              ? `ELSE ${KNOWLEDGE_SEARCH_WEIGHTS.body}`
+              : `WHEN ${foldedColumn('p."body"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0`;
+          return `(CASE WHEN ${foldedColumn('p."name"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${foldedColumn('p."description"')} ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} ${body} END)`;
+        })
         .join(' + ');
       const rows = await this.#rows(
         this.#client,
