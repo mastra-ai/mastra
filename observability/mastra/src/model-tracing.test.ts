@@ -2540,6 +2540,37 @@ describe('ModelSpanTracker', () => {
         });
       });
 
+      it('uses the cost a custom provider reports under its own name', () => {
+        const span = endGeneration({
+          attributes: { model: 'glm-5.3-flash', provider: 'opper' },
+          usage: { inputTokens: 100, outputTokens: 50 },
+          stepProviderMetadata: [{ opper: { cost: 0.003 } }, { opper: { cost: 0.005 } }],
+        });
+
+        expect(span.attributes.costContext).toEqual({
+          estimatedCost: 0.008,
+          costUnit: 'USD',
+          costMetadata: {
+            source: 'provider_reported',
+            sdkProvider: 'opper',
+            sdkCostField: 'opper.cost',
+            scope: 'query_total',
+            reportedStepCount: 2,
+          },
+        });
+      });
+
+      it('keeps the Gateway cost when another provider also reports a cost', () => {
+        const span = endGeneration({
+          attributes: { model: 'anthropic/claude-haiku-4.5', provider: 'gateway' },
+          usage: { inputTokens: 100, outputTokens: 50 },
+          stepProviderMetadata: [{ gateway: { cost: '0.01' }, other: { cost: 0.02 } }],
+        });
+
+        expect(span.attributes.costContext?.estimatedCost).toBe(0.01);
+        expect(span.attributes.costContext?.costMetadata?.sdkCostField).toBe('gateway.cost');
+      });
+
       it('preserves an explicit zero cost reported by the Gateway', () => {
         const span = endGeneration({
           attributes: { model: 'anthropic/claude-haiku-4.5', provider: 'gateway' },
