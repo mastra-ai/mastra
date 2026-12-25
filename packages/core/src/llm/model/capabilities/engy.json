@@ -40,13 +40,27 @@
     "qwen4-35b-a3b"
   ],
   "reasoning": {
-    "glm-5.3": [
+    "deepseek-v4.1-flash-1214": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
     "ergo-1.0": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3.6-35b-a3b": [
       {
         "type": "toggle"
       }
@@ -62,25 +76,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "qwen4-35b-a3b": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "high", "xhigh"]
       }
     ],
-    "glm-5.4": [
+    "deepseek-v4.1-flash-1017": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash-0731": [
-      {
-        "type": "toggle"
-      },
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -95,12 +109,12 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3.6-35b-a3b": [
+    "kimi-k3": [
       {
         "type": "toggle"
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "deepseek-v4-flash-0731": [
       {
         "type": "toggle"
       },
@@ -109,18 +123,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen4-35b-a3b": [
+    "glm-5.2": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "xhigh"]
+        "values": ["high", "max"]
       }
     ],
     "qwen3.8-27b": [
@@ -130,15 +139,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "deepseek-v4.1-flash-1214": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
