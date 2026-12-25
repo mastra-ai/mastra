@@ -21,6 +21,7 @@ export function useSankeyChartMeasurements({
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const [measuredHeight, setMeasuredHeight] = useState(typeof height === 'number' ? height : 320);
   const [measuredWidth, setMeasuredWidth] = useState(800);
+  const hasLinks = graph.links.length > 0;
 
   useEffect(() => {
     const element = chartContainerRef.current;
@@ -37,7 +38,8 @@ export function useSankeyChartMeasurements({
     const observer = new ResizeObserver(updateDimensions);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [height]);
+    // The container only renders while there are links: measure again once it appears.
+  }, [height, hasLinks]);
 
   const fixedGeometry = useMemo(
     () =>

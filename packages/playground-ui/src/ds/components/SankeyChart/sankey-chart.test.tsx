@@ -502,6 +502,70 @@ describe('SankeyChart', () => {
     });
   });
 
+  describe('when the flow comes as counted links', () => {
+    const flowColumns = [
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B' },
+      { id: 'c', label: 'C' },
+    ];
+    const nodeX = (container: HTMLElement, label: string) => {
+      const node = [...container.querySelectorAll('svg g[tabindex="0"]')].find(element =>
+        element.getAttribute('aria-label')?.startsWith(`${label}:`),
+      );
+      return Number(node?.querySelector('rect')?.getAttribute('x'));
+    };
+
+    it('keeps a node that ends mid-flow in its own column', async () => {
+      const { container } = render(
+        <Sankey
+          columns={flowColumns}
+          nodes={[
+            { id: 'a1', columnId: 'a' },
+            { id: 'b1', columnId: 'b' },
+            { id: 'b2', columnId: 'b' },
+            { id: 'c1', columnId: 'c' },
+          ]}
+          links={[
+            { source: 'a1', target: 'b1', value: 1 },
+            { source: 'b1', target: 'c1', value: 1 },
+            { source: 'a1', target: 'b2', value: 1 },
+          ]}
+        >
+          <SankeyChart />
+        </Sankey>,
+      );
+
+      await screen.findByText('b2', { selector: 'text' });
+      expect(nodeX(container, 'b2')).toBe(nodeX(container, 'b1'));
+      expect(nodeX(container, 'b2')).toBeLessThan(nodeX(container, 'c1'));
+    });
+
+    it('keeps a node that starts mid-flow in its own column', async () => {
+      const { container } = render(
+        <Sankey
+          columns={flowColumns}
+          nodes={[
+            { id: 'a1', columnId: 'a' },
+            { id: 'b1', columnId: 'b' },
+            { id: 'b2', columnId: 'b' },
+            { id: 'c1', columnId: 'c' },
+          ]}
+          links={[
+            { source: 'a1', target: 'b1', value: 1 },
+            { source: 'b1', target: 'c1', value: 1 },
+            { source: 'b2', target: 'c1', value: 1 },
+          ]}
+        >
+          <SankeyChart />
+        </Sankey>,
+      );
+
+      await screen.findByText('b2', { selector: 'text' });
+      expect(nodeX(container, 'b2')).toBe(nodeX(container, 'b1'));
+      expect(nodeX(container, 'b2')).toBeGreaterThan(nodeX(container, 'a1'));
+    });
+  });
+
   it('labels each chart column above its nodes', async () => {
     const { container } = render(<Example />);
 
