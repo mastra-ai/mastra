@@ -140,7 +140,7 @@ On stores that support importer schemas, the host registers definitions before t
 
 ### Change a declared schema
 
-You can change labels and descriptions, add types, and add optional properties to an existing type. The next run saves the change, with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
+You can change a schema description or a type's label or description. You can also add types and optional properties. Editing an existing property's description requires a new `revision`. The next run saves the change, with or without a `revision`. Knowledge doesn't check saved records first. It checks each one when it's next written.
 
 - **Saved records don't gain the property on their own.** They get it when the importer sends them again.
 - **A flexible schema can hold a conflicting value.** If a saved record already has an undeclared value under the new name and the value doesn't fit, Knowledge refuses a write that keeps the value. The rest of the run continues. A strict schema never has this conflict, because it rejects undeclared properties.
@@ -172,12 +172,32 @@ const propertySchemas = {
 
 Knowledge keeps the earlier definition and saves the new one. New pages use the new revision. Existing pages stay on theirs:
 
-- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues. To give changed items the new shape, use a new schema name and new source IDs instead.
+- **They still follow the earlier definition.** You can edit and move them, but Knowledge refuses an item for an existing page when its values fit only the new definition. The rest of the run continues. Use `rewriteFrom` to move selected pages to the new revision.
 - **A revision keeps its meaning.** An earlier version of the importer can run again and go back to its revision. A different definition under a revision used before makes the run fail, so choose a new one.
 - **Sensitive types stay sensitive.** This also applies to a sensitive type that the new revision leaves out.
 - **Timeline and list items have no revision.** Knowledge checks each one against the current definition when it's next written.
 
 The built-in Knowledge stores add [storage for schema definitions](/reference/knowledge/knowledge-class) automatically. To support revision changes, a custom store must implement `saveSchemaDefinition()` and `listSchemaDefinitions()`. Its `sequences.saveImporterSchemas()` must read the history for each name in `historyFor` under the write lock and pass it to `plan`. Without this support, a revision change fails before the import starts.
+
+### Rewrite a page in place
+
+Send the same `sourceId` with the complete target `properties`. List the earlier revision and type pairs that this deployment can replace. Knowledge keeps the page ID, notes, children, links and pins. You can skip intermediate revisions.
+
+```ts
+await ctx.items.upsert({
+  sourceId: 'incident-42',
+  title: 'Payment outage',
+  body: 'Payments are back online.',
+  schema: 'tickets',
+  type: 'incident',
+  rewriteFrom: [{ revision: 'review-1', type: 'incident' }],
+  properties: { severity: 'high', region: 'west' },
+})
+```
+
+Use `null` for a missing predecessor revision or type. For a type change, list the old type and send the new one. Omitted optional properties disappear. Send a move separately. A new source ID creates a page normally, but a rewrite can't take over another page.
+
+List only predecessors, never later revisions. A page outside the list follows its pinned definition. Invalid values refuse that item, so use `ctx.state.set()` with `strict: true` to stop the cursor on refusal. If another deployment changes the registered revision or strictness, the entire rewrite flush fails. Start a new run to retry.
 
 ## Place items in a tree
 
