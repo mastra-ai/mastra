@@ -10,6 +10,7 @@ import {
   INDEX_MANIFEST,
   createKnowledgePagesCoreLoader,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
@@ -24,7 +25,11 @@ const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () =
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeMongoDB extends KnowledgeStorage {
-  static readonly MANAGED_COLLECTIONS = [...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS), INDEX_MANIFEST];
+  static readonly MANAGED_COLLECTIONS = [
+    ...Object.values(MONGO_KNOWLEDGE_PAGES_COLLECTIONS),
+    INDEX_MANIFEST,
+    TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
+  ];
 
   readonly #connector: MongoDBConnector;
   readonly #pages: MongoKnowledgePages;
@@ -137,6 +142,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
   async dangerouslyClearAll(): Promise<void> {
     await this.#pages.clearAll();
     if (this.#supportsExpectedParent) await (await this.#manifest()).deleteMany({});
+  }
+
+  override saveSchemaDefinition(input: Parameters<NonNullable<KnowledgeStorage['saveSchemaDefinition']>>[0]) {
+    return this.#pages.saveSchemaDefinition(input);
+  }
+
+  override getSchemaDefinition(input: { name: string; fingerprint: string }) {
+    return this.#pages.getSchemaDefinition(input);
+  }
+
+  override listSchemaDefinitions(input: { name: string }) {
+    return this.#pages.listSchemaDefinitions(input);
   }
 
   override materializeScope(

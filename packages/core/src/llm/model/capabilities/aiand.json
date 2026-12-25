@@ -7,7 +7,8 @@
     "moonshotai/kimi-k3",
     "moonshotai/kimi-k3.1-pro",
     "qwen/qwen3.8-27b",
-    "zai-org/glm-5.3-flash"
+    "zai-org/glm-5.3-flash",
+    "zai-org/glm-5.4"
   ],
   "temperature": [
     "amazon-fmr/ergo",
@@ -21,7 +22,8 @@
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
     "zai-org/glm-5.3",
-    "zai-org/glm-5.3-flash"
+    "zai-org/glm-5.3-flash",
+    "zai-org/glm-5.4"
   ],
   "structuredOutput": [
     "amazon-fmr/ergo",
@@ -35,7 +37,8 @@
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
     "zai-org/glm-5.3",
-    "zai-org/glm-5.3-flash"
+    "zai-org/glm-5.3-flash",
+    "zai-org/glm-5.4"
   ],
   "reasoning": {
     "deepseek-ai/deepseek-v4-pro-0813": [
@@ -54,36 +57,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "amazon-fmr/ergo": [
@@ -108,6 +81,42 @@
       {
         "type": "effort",
         "values": ["none", "high"]
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "zai-org/glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

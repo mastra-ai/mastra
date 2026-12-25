@@ -1,5 +1,76 @@
 # @mastra/mysql
 
+## 0.20.0-alpha.11
+
+### Minor Changes
+
+- You can now give a Knowledge property schema a new `revision` without blocking the pages saved with the earlier one. New pages use the new definition. Existing pages stay editable while their values fit a definition stored for their own revision. ([#34444](https://github.com/mastra-ai/mastra/pull/34444))
+
+  ```ts
+  import { Knowledge } from '@mastra/core/knowledge';
+  import { LibSQLStore } from '@mastra/libsql';
+
+  const knowledge = new Knowledge({
+    storage: new LibSQLStore({ id: 'tickets', url: 'file:./knowledge.db' }),
+    scopes: { 'team:$id': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: {
+      tickets: {
+        revision: 'v2', // was 'v1'
+        strict: true,
+        types: { issue: { propertiesSchema: { type: 'object', properties: { count: { type: 'number' } } } } },
+      },
+    },
+  });
+  ```
+
+  Importers can declare a new `revision` too. Before this, the run failed. After an upgrade, for schemas in your Knowledge config, save at least one page with each current definition before you change its revision.
+
+  For configured schemas, Knowledge warns about risky changes under the same `revision` by comparing the current definition with the stored definition the page started with, if available. Importers must use a new revision for changes such as a new required property. Stores have a new experimental `listSchemaDefinitions({ name })` method.
+
+### Patch Changes
+
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+
+## 0.20.0-alpha.10
+
+### Minor Changes
+
+- Knowledge now stores each property schema definition that pages are saved with, so earlier definitions are still available after you change the schema. A page refers to the definition it was first saved with. Later edits under the same revision are checked against the current definition. ([#34428](https://github.com/mastra-ai/mastra/pull/34428))
+
+  Knowledge adds `mastra_knowledge_schema_definitions` automatically when it opens a new or existing database. It stores earlier definitions only if you save a page with them before you change the schema.
+
+  If you use `disableInit: true`, run the SQL from `getSchemaDefinitionsExportDDL()` on your Knowledge store class before upgrading. On MongoDB, create the collection with `db.mastra_knowledge_schema_definitions.createIndex({ name: 1, fingerprint: 1 }, { unique: true })` instead.
+
+  Read a stored definition with the new experimental `getSchemaDefinition({ name, fingerprint })` storage method.
+
+### Patch Changes
+
+- `listPageActivity` can now read one folder of a busy scope oldest first, so a reader no longer has to fetch and drop every unrelated change itself. `folderId` returns only events of that page and the pages under it, by where they are now. The store skips the rest. When no more events match, `scannedTo` says the last position it checked. A reader can continue after it instead of checking the skipped events again. ([#34525](https://github.com/mastra-ai/mastra/pull/34525))
+
+  ```ts
+  const { events, nextCursor, scannedTo } = await storage.listPageActivity({
+    read,
+    order: 'asc',
+    folderId: folder.id,
+    after: savedPosition,
+  });
+  savedPosition = nextCursor ?? scannedTo ?? events.at(-1)?.position ?? savedPosition;
+  ```
+
+  `folderId` works only with `order: 'asc'`. It stops at child scopes. Check `storage.getCapabilities().supportsActivityFolder` before using it: older stores can ignore the filter. PlatformKnowledge rejects it with `KnowledgeUnsupportedCapabilityError`. In-memory, LibSQL and PostgreSQL support it. MySQL and MongoDB refuse it with a `RangeError`, as they refuse oldest-first reads.
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada)]:
+  - @mastra/core@1.92.0-alpha.18
+
+## 0.20.0-alpha.9
+
+### Patch Changes
+
+- Fixed Knowledge property search failing when a page's properties hold a NUL character (PostgreSQL) or half of a surrogate pair (PostgreSQL and MySQL). One such page made filtered searches and listings that reached it fail. On PostgreSQL, saving pages under it in a batch failed too. ([#34459](https://github.com/mastra-ai/mastra/pull/34459))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+
 ## 0.20.0-alpha.8
 
 ### Patch Changes

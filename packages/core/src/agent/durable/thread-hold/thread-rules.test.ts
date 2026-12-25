@@ -351,6 +351,7 @@ class ThreadScenario {
       mastra: this.mastra,
       agentId: 'support',
       recoversCrashedHolders: this.engine.recoversCrashedHolders(),
+      waitsForNextMessage: async () => false,
       waitForHolder: async (runId, live) => {
         this.waits.push({ runId, live });
         return waitForHolder(runId, live);
@@ -598,6 +599,22 @@ describe('a run that wants its thread', () => {
     await expect(scenario.takeThread(run, { storedInput })).rejects.toBeInstanceOf(AgentThreadLeaseConflictError);
     expect(storedInput.gone).toBe(true);
     expect(await scenario.holderRunId()).toBeNull();
+  });
+
+  // A queued message is no answer to an approval, but it is what a run parked until the next message waits for.
+  it('a run started for a stored message takes over a parked run only when that one waits for a message', async () => {
+    const scenario = await ThreadScenario.create();
+    const parked = await scenario.startStoppedHolder('suspended', { signals: 1 });
+    const run = await scenario.startRun();
+    const storedInput: StoredStartInput = { signal: { id: parked.signalIds[0]! } };
+
+    await expect(scenario.takeThread(run, { storedInput })).rejects.toBeInstanceOf(AgentThreadLeaseConflictError);
+    expect(storedInput).toMatchObject({ deferred: true });
+    expect(storedInput.gone).toBeUndefined();
+    expect(await scenario.holderRunId()).toBe(parked.run.runId);
+
+    await scenario.takeThread(run, { storedInput, waitsForNextMessage: async () => true });
+    expect(await scenario.holderRunId()).toBe(run.runId);
   });
 
   // The holder waits for its tool, and the tool would wait for the holder.

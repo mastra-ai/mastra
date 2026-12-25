@@ -49,6 +49,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityAction,
   KnowledgePageActivityInput,
+  KnowledgePageActivityPage,
   KnowledgePageActivityEvent,
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
@@ -69,6 +70,7 @@ import type {
   UpdateKnowledgePageInput,
 } from '@mastra/core/storage';
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
+import { KNOWLEDGE_PAGE_FILLS_DDL } from './importers';
 
 const KnowledgeToolInputError = createKnowledgeInputErrorClass(MastraError);
 
@@ -243,6 +245,7 @@ function checkActivityPosition(after: { incarnation: string; seq: number }, feed
 
 /** DDL for the schema-4 page tables, in creation order. Every statement is idempotent. */
 export const KNOWLEDGE_PAGE_DDL: string[] = [
+  ...KNOWLEDGE_PAGE_FILLS_DDL,
   `CREATE TABLE IF NOT EXISTS "mastra_knowledge_access_state" (
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL
@@ -483,6 +486,8 @@ function nonAsciiCapitalsByLower(): Map<string, string> {
 const DOTTED_CAPITAL_I = '\u0130';
 const COMBINING_DOT = '\u0307';
 const MAX_DOTTED_I_VARIANTS = 8;
+/** How far down a folder read walks: deeper than any store lets pages nest. */
+const MAX_FOLDER_DEPTH = 100;
 
 function needsDottedIFold(word: string): boolean {
   return (word.match(/i\u0307/g)?.length ?? 0) > 3;
@@ -655,6 +660,14 @@ function jsonList(values: string[]): string {
   return JSON.stringify(values);
 }
 
+/** Told about page writes that end a page's wait for its imported text, inside their transaction. */
+export interface PageFillHooks {
+  /** The pages' text was written, even if it reads the same. */
+  textSaved(tx: PageExecutor, pageIds: string[]): Promise<void>;
+  /** The pages were deleted. */
+  pagesDeleted(tx: PageExecutor, pageIds: string[]): Promise<void>;
+}
+
 export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #pageDepth: number;
   readonly #read: PageExecutor;
@@ -662,6 +675,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PagePlaced;
   readonly #pagesPlaced?: PagesPlaced;
+  readonly #fills?: PageFillHooks;
   /** The sequence item tables, when sequences are on: item body links count as body links from their sequence page. */
   readonly #itemLinks?: { links: string; items: string; sequences: string };
 
@@ -671,6 +685,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     transaction: PageTransaction;
     placed?: PagePlaced;
     pagesPlaced?: PagesPlaced;
+    fills?: PageFillHooks;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#pageDepth = config.pageDepth ?? 10;
@@ -678,6 +693,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
     this.#placed = config.placed;
     this.#pagesPlaced = config.pagesPlaced;
+    this.#fills = config.fills;
     this.#itemLinks = config.itemLinks;
   }
 
@@ -1432,6 +1448,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.id,
         ],
       });
+      if (input.body !== undefined) await this.#fills?.textSaved(tx, [input.id]);
       if (input.name !== undefined || input.occurredAt !== undefined)
         await this.#placed?.(tx, input.id, String(row.parentId));
       await this.#logActivity(
@@ -1587,6 +1604,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         });
       }
       await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.sourceId]);
       await tx.execute({
         sql: `UPDATE "${T.notes}" SET pageId = ? WHERE pageId = ?`,
         args: [input.targetId, input.sourceId],
@@ -1665,6 +1683,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (retire)
         await tx.execute({ sql: `UPDATE "${T.pages}" SET address = NULL, body = NULL WHERE id = ?`, args: [input.id] });
       await this.#placed?.(tx, input.id, String(row.parentId));
+      await this.#fills?.pagesDeleted(tx, [input.id]);
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
         args: [input.id],
@@ -1893,6 +1912,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           sql: `DELETE FROM "${T.pins}" WHERE pageId IN (SELECT value FROM json_each(?))`,
           args: [ids],
         });
+        await this.#fills?.pagesDeleted(
+          tx,
+          deletes.map(w => w.id),
+        );
       }
       const removes = of('remove-note');
       if (removes.length) {
@@ -2054,6 +2077,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           round.map(w => w.id),
         );
       }
+      const texts = of('update').filter(w => w.body !== undefined);
+      if (texts.length) await this.#fills?.textSaved(tx, [...new Set(texts.map(w => w.id))]);
 
       // A page both moved and updated ends with the writer it would end with one by one.
       const lastWriters = knowledgePageWriteLastWriters(writes, runOrder);
@@ -2714,45 +2739,59 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       ]);
       return rows.map(row => ({ type: 'page', page: toPage(row) }));
     }
-    // How many searchable documents (pages and notes) there are, and how many contain each word.
-    const count = (has: (i: number) => string) =>
-      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has(i)} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
-    const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
-      ...triple,
-      ...readable.args,
-      ...scopeArgs,
-    ]);
-    const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
-      ...globs.flat(),
-      ...scopeArgs,
-      ...noteVisible.args,
-    ]);
-    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
-    const weights = knowledgeSearchTermWeights(
-      words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
-      stat(pageStats, 'total') + stat(noteStats, 'total'),
-    );
-
+    const single = words.length === 1;
+    let weights = [1];
+    if (!single) {
+      // How many searchable documents (pages and notes) there are, and how many contain each word.
+      const count = (has: (i: number) => string) =>
+        ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has(i)} THEN 1 ELSE 0 END) AS df${i}`)].join(
+          ', ',
+        );
+      const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
+        ...triple,
+        ...readable.args,
+        ...scopeArgs,
+      ]);
+      const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
+        ...globs.flat(),
+        ...scopeArgs,
+        ...noteVisible.args,
+      ]);
+      const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+      weights = knowledgeSearchTermWeights(
+        words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
+        stat(pageStats, 'total') + stat(noteStats, 'total'),
+      );
+    }
     const sum = (term: (i: number) => string) => words.map((_, i) => term(i)).join(' + ');
-    const pageScore = sum(i => `(CASE WHEN ${pageHas(i)} THEN ? ELSE 0 END)`);
-    const pageScoreArgs = globs.flatMap((patterns, i) => [...patterns, ...patterns, ...patterns, weights[i]!]);
-    const pageMatched = sum(i => `(CASE WHEN ${pageHas(i)} THEN 1 ELSE 0 END)`);
-    const pagePoints = sum(
-      i =>
-        `(CASE WHEN ${field('p.name', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-    );
+    const pageScore = single ? '1' : sum(i => `(CASE WHEN ${pageHas(i)} THEN ? ELSE 0 END)`);
+    const pageScoreArgs = single
+      ? []
+      : globs.flatMap((patterns, i) => [...patterns, ...patterns, ...patterns, weights[i]!]);
+    const pageMatched = single ? '1' : sum(i => `(CASE WHEN ${pageHas(i)} THEN 1 ELSE 0 END)`);
+    // A single match is already required by the filter. If neither higher field matches, it is in the body.
+    const pagePoints = single
+      ? `(CASE WHEN ${field('p.name', 0)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description', 0)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} ELSE ${KNOWLEDGE_SEARCH_WEIGHTS.body} END)`
+      : sum(
+          i =>
+            `(CASE WHEN ${field('p.name', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+        );
     const pageRows = await this.#query(
       this.#read,
-      `SELECT * FROM (SELECT p.*, CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}) WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
-      [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
+      `SELECT * FROM (SELECT p.*, CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}${single ? ` AND ${pageHas(0)}` : ''}) WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
+      single
+        ? [phrase, ...globs[0]!, ...globs[0]!, ...readable.args, ...scopeArgs, ...triple, limit]
+        : [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
     );
-    const noteScore = sum(i => `(CASE WHEN ${noteHas(i)} THEN ? ELSE 0 END)`);
-    const noteScoreArgs = globs.flatMap((patterns, i) => [...patterns, weights[i]!]);
-    const noteMatched = sum(i => `(CASE WHEN ${noteHas(i)} THEN 1 ELSE 0 END)`);
+    const noteScore = single ? '1' : sum(i => `(CASE WHEN ${noteHas(i)} THEN ? ELSE 0 END)`);
+    const noteScoreArgs = single ? [] : globs.flatMap((patterns, i) => [...patterns, weights[i]!]);
+    const noteMatched = single ? '1' : sum(i => `(CASE WHEN ${noteHas(i)} THEN 1 ELSE 0 END)`);
     const noteRows = await this.#query(
       this.#read,
-      `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}) WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
-      [...noteScoreArgs, ...globs.flat(), ...scopeArgs, ...noteVisible.args, limit],
+      `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}${single ? ` AND ${noteHas(0)}` : ''}) WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
+      single
+        ? [...scopeArgs, ...noteVisible.args, ...globs[0]!, limit]
+        : [...noteScoreArgs, ...globs.flat(), ...scopeArgs, ...noteVisible.args, limit],
     );
 
     const ranked: (KnowledgeSearchRank & { hit: () => Promise<KnowledgePageSearchHit | null> })[] = pageRows.map(
@@ -2802,9 +2841,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return hits;
   }
 
-  async listPageActivity(
-    input: KnowledgePageActivityInput,
-  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(input: KnowledgePageActivityInput): Promise<KnowledgePageActivityPage> {
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     // Dated mode orders by (createdAt, id) and uses a two-part cursor; the undated id order and
@@ -2823,6 +2860,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.before !== undefined && input.order === 'asc') {
       throw new RangeError('Knowledge activity takes a before position only newest first; use after with order asc');
     }
+    if (input.folderId !== undefined && input.order !== 'asc') {
+      throw new RangeError('Knowledge activity takes a folderId only with order asc');
+    }
     const after = ascending ? (input.after ?? input.cursor) : undefined;
     const seqAfter = after === undefined ? undefined : parseActivityPosition(after);
     const cursor = ascending ? undefined : decodeCursor(input.cursor, dated ? 2 : 1);
@@ -2837,6 +2877,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.pageId !== undefined) {
       filters += ` AND e.pageId = ?`;
       args.push(input.pageId);
+    }
+    if (input.folderId !== undefined) {
+      // The folder and every page under it, deleted ones included, worked out once per read.
+      filters += ` AND e.pageId IN (WITH RECURSIVE d(id, n) AS (SELECT ?, 0 UNION ALL SELECT c.id, d.n + 1 FROM "${T.pages}" c JOIN d ON c.parentId = d.id WHERE c.isScope = 0 AND d.n < ${MAX_FOLDER_DEPTH}) SELECT id FROM d)`;
+      args.push(input.folderId);
     }
     if (input.since !== undefined) {
       filters += ` AND e.createdAt >= ?`;
@@ -2879,7 +2924,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const feedPosition = (row: Row) => `${String(row.feedIncarnation)}:${String(row.seq)}`;
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    // Oldest first with no more matches, every event up to the feed's end was checked.
+    const feed = all[0];
+    const scannedTo =
+      ascending &&
+      !(rows.length > limit) &&
+      input.until === undefined &&
+      feed &&
+      Number(feed.maxSeq) > (seqAfter?.seq ?? 0)
+        ? `${String(feed.feedIncarnation)}:${String(feed.maxSeq)}`
+        : undefined;
     return {
+      ...(scannedTo ? { scannedTo } : {}),
       events: page.map(row => ({
         id: String(row.id),
         action: String(row.action) as KnowledgePageActivityAction,

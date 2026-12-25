@@ -1,5 +1,41 @@
 # @mastra/factory
 
+## 0.36.0-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`5ce9361`](https://github.com/mastra-ai/mastra/commit/5ce9361421bab8e02a1d5e0f2d8a36163c817b2d), [`8c754d7`](https://github.com/mastra-ai/mastra/commit/8c754d7cd9ed4b31f2c1296dbca25f646a0b667c), [`46e4636`](https://github.com/mastra-ai/mastra/commit/46e463687425c0102b31fcaae830976377f169eb), [`69aade6`](https://github.com/mastra-ai/mastra/commit/69aade62b117e112b4d46647d471a210f66d4d2d), [`b00e841`](https://github.com/mastra-ai/mastra/commit/b00e8410a3ead9e930f11482af1e2ce8889b1300)]:
+  - @mastra/core@1.92.0-alpha.19
+  - @mastra/code-sdk@1.25.0-alpha.19
+  - @mastra/mcp@2.13.3-alpha.7
+  - @mastra/auth-workos@1.9.0-alpha.1
+  - @mastra/server@1.92.0-alpha.19
+
+## 0.36.0-alpha.18
+
+### Patch Changes
+
+- Updated dependencies [[`2694ecd`](https://github.com/mastra-ai/mastra/commit/2694ecd8459c3bf7200f5fa714caf764487bb1ed), [`78711a8`](https://github.com/mastra-ai/mastra/commit/78711a81de8e1aea55204bd45db6c07ac18e9dab), [`0ace12d`](https://github.com/mastra-ai/mastra/commit/0ace12df745b42fcb2fc52faaddabc0b20cd6e25), [`a330509`](https://github.com/mastra-ai/mastra/commit/a33050937f9f8e35cd01aa242732892c45c6c7bd), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`585588e`](https://github.com/mastra-ai/mastra/commit/585588e59d918c0881cda068ff5c13571bf1b40a), [`43c20b2`](https://github.com/mastra-ai/mastra/commit/43c20b252e55a751aa7455165b1f4c8040434c54), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0), [`8c7d8b8`](https://github.com/mastra-ai/mastra/commit/8c7d8b8b179705941594f93b0c170f3006aaeada), [`a87cc35`](https://github.com/mastra-ai/mastra/commit/a87cc350f1548f8fef81547dd9ddbd9b0381f8c0)]:
+  - @mastra/core@1.92.0-alpha.18
+  - @mastra/server@1.92.0-alpha.18
+  - @mastra/auth-workos@1.9.0-alpha.1
+  - @mastra/code-sdk@1.25.0-alpha.18
+  - @mastra/mcp@2.13.3-alpha.7
+
+## 0.36.0-alpha.17
+
+### Patch Changes
+
+- Fixed Factory retrying runs that only a person can unblock. A run that fails because a model provider sign-in is missing, or that a processor such as a guardrail or spending limit stops, now waits for a manual retry after the first attempt. Runs that memory stops on a storage failure are still retried. ([#34432](https://github.com/mastra-ai/mastra/pull/34432))
+
+- Fixed Factory review runs posting the same review over and over. When a review phase ended by publishing its review, Factory kept telling the agent to start a new review pass on the same head, so a single run could approve a pull request many times. The agent is now told its pass is complete once the review it published has ended the phase. ([#34499](https://github.com/mastra-ai/mastra/pull/34499))
+- Updated dependencies [[`10e1e41`](https://github.com/mastra-ai/mastra/commit/10e1e410bc5e7326ad87fd296be364930e368d43), [`883887f`](https://github.com/mastra-ai/mastra/commit/883887fbcb4b561326103429698e0ad5809559f3), [`5072e89`](https://github.com/mastra-ai/mastra/commit/5072e898c6d59435d62439447b148003b5139922)]:
+  - @mastra/core@1.92.0-alpha.17
+  - @mastra/code-sdk@1.25.0-alpha.17
+  - @mastra/mcp@2.13.3-alpha.7
+  - @mastra/server@1.92.0-alpha.17
+  - @mastra/auth-workos@1.9.0-alpha.0
+
 ## 0.36.0-alpha.16
 
 ### Patch Changes

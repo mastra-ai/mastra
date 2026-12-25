@@ -542,7 +542,8 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
 async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<KnowledgePage[]> {
   const page = addresses.find(address => address.includes('#'));
   if (page) {
-    throw new Error(
+    throw new KnowledgeToolInputError(
+      'KNOWLEDGE_SEARCH_SCOPE_IS_PAGE',
       `"${page}" is a page ref, not a scope. scope takes scope addresses such as "${page.slice(0, page.indexOf('#'))}"; to see what is under the page, use knowledge_list with from: "${page}".`,
     );
   }
@@ -960,8 +961,15 @@ function searchTool(host: KnowledgePageToolHost) {
       }
       const itemsOnly = paged || !!(inRef || since || until || types || untyped);
       if (pageProperties !== undefined && itemsOnly)
-        throw new Error('knowledge_search: pageProperties cannot be combined with item filters.');
-      if (!query && pageProperties === undefined) throw new Error('knowledge_search: provide query or pageProperties.');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEARCH_INCOMPATIBLE_FILTERS',
+          'knowledge_search: pageProperties cannot be combined with item filters.',
+        );
+      if (!query && pageProperties === undefined)
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_SEARCH_QUERY_REQUIRED',
+          'knowledge_search: provide query or pageProperties.',
+        );
       let sequenceIds: string[] | undefined;
       if (inRef) {
         const page = await run.pageOrCloseMatches(inRef);
@@ -2941,7 +2949,10 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
         depth,
       } = input as { op: 'pin' | 'unpin'; page: string; audience: string[]; kind?: KnowledgePinKind; depth?: number };
       if (depth !== undefined && (kind !== 'list' || op !== 'pin')) {
-        throw new Error('depth only goes with op "pin" and kind "list".');
+        throw new KnowledgeToolInputError(
+          'KNOWLEDGE_PIN_INVALID_DEPTH_OPTION',
+          'depth only goes with op "pin" and kind "list".',
+        );
       }
       if (op === 'pin' && kind === 'list' && !(await host.getStorage()).getCapabilities().supportsPinKinds) {
         throw new Error(

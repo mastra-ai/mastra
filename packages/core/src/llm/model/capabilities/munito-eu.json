@@ -67,12 +67,6 @@
         "values": ["none", "low", "medium", "high"]
       }
     ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "qwen/qwen4-35b-a3b": [
       {
         "type": "effort",
@@ -85,15 +79,21 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "google/gemma-4-12b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "thinkingmachines/inkling-2-mini": [
       {
         "type": "effort",
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "google/gemma-4-12b": [
+    "zai-org/glm-5.3-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

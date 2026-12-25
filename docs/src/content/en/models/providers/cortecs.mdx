@@ -7,7 +7,7 @@ description: "Browse Cortecs model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/cortecs.svg" alt="Cortecs logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Cortecs
 
-Access 114 Cortecs models through Mastra's model router. Authentication is handled automatically using the `CORTECS_API_KEY` environment variable.
+Access 115 Cortecs models through Mastra's model router. Authentication is handled automatically using the `CORTECS_API_KEY` environment variable.
 
 Learn more in the [Cortecs documentation](https://cortecs.ai).
 
@@ -221,9 +221,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 131072,
     "inputCost": 0.256,
-    "outputCost": 0.306
+    "outputCost": 0.307
   },
   {
     "model": "cortecs/deepseek-v4-pro",
@@ -258,8 +258,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.306,
-    "outputCost": 0.459
+    "inputCost": 0.307,
+    "outputCost": 0.46
   },
   {
     "model": "cortecs/deepseek-v4.1-flash-1214",
@@ -271,7 +271,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 64000,
     "inputCost": 0.123,
-    "outputCost": 0.511
+    "outputCost": 0.512
   },
   {
     "model": "cortecs/devstral-2512",
@@ -462,8 +462,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262000,
     "maxOutput": 262000,
-    "inputCost": 0.214,
-    "outputCost": 0.375
+    "inputCost": 0.225,
+    "outputCost": 0.396
   },
   {
     "model": "cortecs/glm-4.7-flash",
@@ -486,8 +486,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.511,
-    "outputCost": 2.042
+    "inputCost": 0.512,
+    "outputCost": 2.044
   },
   {
     "model": "cortecs/glm-5.3-flash",
@@ -498,7 +498,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.102,
+    "inputCost": 0.103,
     "outputCost": 0.358
   },
   {
@@ -510,8 +510,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 128000,
-    "inputCost": 1.373,
-    "outputCost": 4.316
+    "inputCost": 1.428,
+    "outputCost": 4.488
   },
   {
     "model": "cortecs/gpt-4.1",
@@ -785,7 +785,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 131000,
-    "maxOutput": 131000,
+    "maxOutput": 128000,
     "inputCost": 0.043,
     "outputCost": 0.161
   },
@@ -814,16 +814,28 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.642
   },
   {
+    "model": "cortecs/hy4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.321,
+    "outputCost": 0.642
+  },
+  {
     "model": "cortecs/inkling-2-small",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048000,
+    "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.294,
-    "outputCost": 0.983
+    "inputCost": 0.306,
+    "outputCost": 1.02
   },
   {
     "model": "cortecs/kimi-k2.6",
@@ -835,7 +847,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 262144,
     "maxOutput": 256000,
     "inputCost": 0.582,
-    "outputCost": 3.483
+    "outputCost": 3.486
   },
   {
     "model": "cortecs/kimi-k2.7-code",
@@ -846,8 +858,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 256000,
-    "inputCost": 0.643,
-    "outputCost": 3.575
+    "inputCost": 0.644,
+    "outputCost": 3.578
   },
   {
     "model": "cortecs/kimi-k3",
@@ -858,8 +870,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1024000,
-    "inputCost": 2.883,
-    "outputCost": 14.412
+    "inputCost": 3.06,
+    "outputCost": 15.3
   },
   {
     "model": "cortecs/kimi-k3.1-pro",
@@ -1098,8 +1110,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.059,
-    "outputCost": 0.235
+    "inputCost": 0.061,
+    "outputCost": 0.245
   },
   {
     "model": "cortecs/nemotron-3.5-super-vl",
@@ -1206,8 +1218,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.147,
-    "outputCost": 1.532
+    "inputCost": 0.148,
+    "outputCost": 1.534
   },
   {
     "model": "cortecs/pixtral-large-2502",
@@ -1252,10 +1264,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262000,
+    "contextWindow": 262144,
     "maxOutput": 262000,
-    "inputCost": 0.095,
-    "outputCost": 0.287
+    "inputCost": 0.102,
+    "outputCost": 0.306
   },
   {
     "model": "cortecs/qwen3-32b",
@@ -1362,7 +1374,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1000000,
-    "inputCost": 0.102,
+    "inputCost": 0.103,
     "outputCost": 0.409
   },
   {

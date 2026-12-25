@@ -16,6 +16,7 @@ import { InMemoryStore } from '../../../storage/mock';
 import { MastraLanguageModelV2Mock, simulateReadableStream } from '../../../test-utils/llm-mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { clearRunLeaseFence, setRunLeaseFence, verifyRunLease } from '../../run-lease-fence';
 import { agentThreadStreamKey, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import type { ToolsInput } from '../../types';
 import { DurableStepIds } from '../constants';
@@ -1390,6 +1391,106 @@ describe.each(ENGINES)('thread admission on one InMemoryStore (%s engine)', engi
       'support asked: tool result',
     ]);
   }, 30_000);
+
+  // Shutdown refuses more tool calls to a run whose tool ignores its abort. Without 'auto', the default engine saves
+  // nothing to recover from.
+  describe.skipIf(engine === 'default').each(['recovered', 'sent again under its run id'])(
+    'a run stopped by a shutdown, %s in the same process',
+    how => {
+      async function restartDuringLookup(whileRegistering?: (runId: string) => Promise<void>) {
+        const storage = new InMemoryStore();
+        const calls: string[] = [];
+        let returnOldLookup!: () => void;
+        const oldLookup = new Promise<void>(resolve => (returnOldLookup = resolve));
+        const startApp = (app: string, lookupDone?: Promise<void>, pubsub?: PubSub) => {
+          const tool = (id: string, done?: Promise<void>) =>
+            createTool({
+              id,
+              description: id,
+              inputSchema: z.object({}),
+              execute: async () => {
+                calls.push(`${app} ${id}`);
+                await done;
+                return 'ok';
+              },
+            });
+          const agent = new Agent({
+            id: 'support',
+            name: 'support',
+            instructions: 'Help the customer.',
+            model: modelReplying(async ({ prompt }) => {
+              const toolName = ['lookup', 'refund'][prompt.filter(message => message.role === 'tool').length];
+              return toolName ? { toolCallId: `call-${toolName}`, toolName, input: {} } : 'refunded';
+            }),
+            tools: { lookup: tool('lookup', lookupDone), refund: tool('refund') },
+            memory: new MockMemory({ storage, options: { lastMessages: 20 } }),
+            durable: { executionEngine: executionEngineOf(engine) },
+          });
+          const mastra = new Mastra({
+            logger: false,
+            agents: { support: agent },
+            storage,
+            ...(pubsub ? { pubsub } : {}),
+            ...recoveryOf(engine),
+          });
+          instances.push(mastra);
+          return { mastra, agent: mastra.getAgent('support') };
+        };
+
+        const memory = { thread: 'thread-1', resource: 'user-1' };
+        const first = startApp('first', oldLookup);
+        const stopped = await first.agent.stream('Refund me', { memory });
+        const { runId } = stopped;
+        void stopped.consumeStream().catch(() => {});
+        await vi.waitFor(() => expect(calls).toEqual(['first lookup']));
+        await first.mastra.shutdown({ drainTimeout: 0 });
+
+        const bus = new EventEmitterPubSub();
+        const publish = bus.publish.bind(bus);
+        bus.publish = async (topic, event, options) => {
+          if (event.data?.type === 'run-registered') await whileRegistering?.(runId);
+          return publish(topic, event, options);
+        };
+        const second = startApp('second', undefined, bus);
+        const output =
+          how === 'recovered'
+            ? (await second.agent.recover(runId)).output
+            : await second.agent.stream('Refund me', { memory, runId });
+        return { calls, runId, output, returnOldLookup };
+      }
+
+      it('can call its tools once it is registered', async () => {
+        let refusedBefore = false;
+        const { calls, output, returnOldLookup } = await restartDuringLookup(async runId => {
+          await expect(verifyRunLease(runId)).rejects.toThrow('lost its lease');
+          refusedBefore = true;
+        });
+        expect(await output.text).toBe('refunded');
+        expect(refusedBefore).toBe(true);
+        expect(calls).toEqual(['first lookup', 'second lookup', 'second refund']);
+
+        // The stopped execution still calls nothing once its tool returns.
+        returnOldLookup();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect(calls).toHaveLength(3);
+      });
+
+      it('calls no tool when another shutdown stops it while it registers', async () => {
+        // What a shutdown sets for a run whose tool doesn't stop.
+        const refuse = async () => {
+          throw new Error('stopped again');
+        };
+        const { calls, runId, output, returnOldLookup } = await restartDuringLookup(async id =>
+          setRunLeaseFence(id, refuse),
+        );
+        await output.consumeStream();
+        expect(calls).toEqual(['first lookup']);
+
+        clearRunLeaseFence(runId, refuse);
+        returnOldLookup();
+      });
+    },
+  );
 
   it('stopping the thread stops the running reply and not the turn waiting behind it', async () => {
     const aborted: Record<string, boolean | undefined> = {};

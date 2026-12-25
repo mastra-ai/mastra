@@ -76,6 +76,9 @@ export const TABLE_KNOWLEDGE_PAGE_ACTIVITY = 'mastra_knowledge_activity';
 /** Holds `{ id: 'knowledge', schemaVersion: 4 }`, written when the schema-4 tables are created. */
 export const TABLE_KNOWLEDGE_PAGES_STATE = 'mastra_knowledge_access_state';
 
+/** Each property schema definition pages were saved with, by name and fingerprint. Older databases lack it. */
+export const TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS = 'mastra_knowledge_schema_definitions';
+
 export const KNOWLEDGE_PAGES_TABLE_NAMES = [
   TABLE_KNOWLEDGE_PAGES,
   TABLE_KNOWLEDGE_NOTES,
@@ -90,6 +93,7 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
   ...new Set<string>([
     INDEX_MANIFEST,
+    TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
     ...KNOWLEDGE_PAGES_TABLE_NAMES,
     ...KNOWLEDGE_TABLE_NAMES,
     ...RETIRED_KNOWLEDGE_TABLE_NAMES,

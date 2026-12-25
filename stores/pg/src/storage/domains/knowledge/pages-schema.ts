@@ -1,4 +1,5 @@
 import {
+  TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS,
   inspectKnowledgePagesSchema,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
@@ -9,6 +10,7 @@ import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-co
 
 import type { DbClient, TxClient } from '../../client';
 import { PG_KNOWLEDGE_PAGES_TABLES, pgKnowledgePagesDDL } from './pages';
+import { pgKnowledgeSchemaDefinitionsDDL } from './schema-definitions';
 import { missingStatements, runKnowledgeSetup, schemaLockKey } from './setup';
 
 type Queryable = Pick<DbClient, 'query'> | Pick<TxClient, 'query'>;
@@ -71,6 +73,9 @@ async function setupPages(
     if (inspection.status === 'incompatible-reset-required') throw new PgKnowledgeResetRequiredError(inspection);
     const existing = await pgKnowledgeSnapshot(tx, schemaName);
     const statements = pgKnowledgePagesDDL(schemaName, !existing.tableNames.includes(PG_KNOWLEDGE_PAGES_TABLES.links));
+    if (!existing.tableNames.includes(TABLE_KNOWLEDGE_SCHEMA_DEFINITIONS)) {
+      statements.push(pgKnowledgeSchemaDefinitionsDDL(schemaName));
+    }
     for (const statement of await missingStatements(tx, schemaName, statements)) await ddl(statement);
     await ddl(pgKnowledgeStateInsert(schemaName));
   });

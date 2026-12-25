@@ -1526,10 +1526,12 @@ export class MemoryMSSQL extends MemoryStorage {
 
         // Update thread timestamps sequentially to avoid transaction conflicts
         if (threadIds.length > 0) {
+          const updatedAt = new Date();
           for (const threadId of threadIds) {
             const updateRequest = transaction.request();
             updateRequest.input('p1', threadId);
-            await updateRequest.query(`UPDATE ${threadTableName} SET [updatedAt] = GETDATE() WHERE [id] = @p1`);
+            updateRequest.input('updatedAt', sql.DateTime2, updatedAt);
+            await updateRequest.query(`UPDATE ${threadTableName} SET [updatedAt] = @updatedAt WHERE [id] = @p1`);
           }
         }
 
