@@ -192,7 +192,7 @@ export class Knowledge extends MastraBase {
       }
     }
     this.#importers = config.importers;
-    this.#actions = new KnowledgeActions(config.importers);
+    this.#actions = new KnowledgeActions(config.importers, config.ownerTransport);
     if (Boolean(config.vector) !== Boolean(config.embedder)) {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
@@ -1093,6 +1093,9 @@ export type {
   KnowledgeUpsertPageResult,
 } from './host-writes';
 export type { BindKnowledgeAction, KnowledgeAction } from './bindings';
+export { KnowledgeOwnerRecovery } from './owner-recovery';
+export { KnowledgeOwnerTransport, knowledgeOwnerEndpoint } from './owner-transport';
+export type { KnowledgeOwnerCapability, KnowledgeOwnerTicket } from './owner-transport';
 export type { KnowledgeActionContext, KnowledgeCallInput } from './dispatch';
 export * from './importers';
 
