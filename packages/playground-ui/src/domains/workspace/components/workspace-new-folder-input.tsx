@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { joinPath } from '../path';
+import { joinPath, trimEdgeSlashes } from '../path';
 import type { WorkspaceTreeCreateDirectoryHandler } from './use-workspace-context';
 import { TreeIcon } from '@/ds/components/Tree/tree-icon';
 import { FolderIcon } from '@/ds/icons/FolderIcon';
@@ -19,7 +19,7 @@ export function WorkspaceNewFolderInput({ parent, onCreateDirectory, onDone }: W
   const submitted = useRef(false);
 
   const submit = async (value: string) => {
-    const name = value.trim().replace(/^\/+|\/+$/g, '');
+    const name = trimEdgeSlashes(value.trim());
     if (submitted.current) return;
     if (!name) return onDone();
     submitted.current = true;

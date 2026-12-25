@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ROOT_PATH } from '../path';
+import { ROOT_PATH, trimDotSlashPath } from '../path';
 import { useWorkspaceContext } from './use-workspace-context';
 import type { WorkspaceCreateDirectoryHandler } from './use-workspace-context';
 import { Button } from '@/ds/components/Button';
@@ -31,7 +31,7 @@ export function WorkspaceCreateDirectory({ onCreateDirectory, labeled = false }:
 
   if (isReadOnly(ROOT_PATH)) return null;
 
-  const trimmed = path.trim().replace(/^\.?\/+|\/+$/g, '');
+  const trimmed = trimDotSlashPath(path.trim());
 
   const submit = async () => {
     if (!trimmed) return;

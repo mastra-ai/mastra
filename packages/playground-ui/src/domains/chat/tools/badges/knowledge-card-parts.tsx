@@ -5,6 +5,7 @@ import { KnowledgePageLink } from '../../knowledge/knowledge-links';
 import { isRecord } from '../../messages/signal-data';
 import type { ListEntry, NoteSummary, PageSummary, RefIds } from './knowledge-card-data';
 import { str } from './knowledge-card-data';
+import { findKnowledgeMentions } from './knowledge-mentions';
 import { KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
@@ -88,14 +89,12 @@ export function Body({ markdown, refIds = new Map() }: { markdown: string; refId
   );
 }
 
-const MENTION = /\[\[([^\]]+)\]\]/g;
-
 /** A note's text with each resolved `[[Page Name]]` linking to its page; unresolved names stay plain. */
 export function NoteText({ note }: { note: NoteSummary }) {
   const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of note.text.matchAll(MENTION)) {
-    const ref = (match[1] ?? '').trim();
+  for (const match of findKnowledgeMentions(note.text)) {
+    const ref = match.ref.trim();
     // Own string values only: `[[constructor]]` must not read Object.prototype.
     const mentioned = note.mentions && Object.hasOwn(note.mentions, ref) ? note.mentions[ref] : undefined;
     const pageId = typeof mentioned === 'string' ? mentioned : undefined;
@@ -111,7 +110,7 @@ export function NoteText({ note }: { note: NoteSummary }) {
         </span>
       ),
     );
-    last = match.index + match[0].length;
+    last = match.index + match.length;
   }
   parts.push(note.text.slice(last));
   return <>{parts}</>;
