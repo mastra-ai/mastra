@@ -208,7 +208,7 @@ if ((await ctx.state.get('cursor')) !== 'after-42') {
 }
 ```
 
-Use two flushes. In one flush, Knowledge refuses an incompatible replacement and keeps the old page. After a separate removal, even an unchanged source fingerprint works. Readers can't see the page between flushes. If the run stops there, the next run must fetch and send the item again. A cursor that skips the item leaves the page missing.
+Use two flushes. In one flush, the removal has no effect and the page keeps its ID and old revision. Knowledge updates it if the new values fit that revision, and refuses the item if they don't. After a separate removal, even an unchanged source fingerprint works. Readers can't see the page between flushes. If the run stops there, the next run must fetch and send the item again. A cursor that skips the item leaves the page missing.
 
 This method only works if removal deletes the page. Knowledge keeps a page the importer took over, another binding's folder, or a parent with any remaining child, including one added by hand. These pages keep their old revision and refuse values that don't fit it.
 

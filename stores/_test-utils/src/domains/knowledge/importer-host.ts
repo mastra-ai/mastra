@@ -2442,6 +2442,20 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
             schemaBinding: old.schemaBinding,
           });
         });
+        it('updates a compatible replacement in the same flush without changing the revision', async () => {
+          const { old } = await seed();
+          const { run, page } = setup(undefined, { tickets: { ...tickets, revision: 'r2' } });
+          const replacement = { ...previous, fingerprint: 'changed', ...issue(2) };
+          expect(await run([remove, upsert(replacement)])).toMatchObject({
+            outcome: 'succeeded',
+            counts: { refused: 0, removed: 0, updated: 1 },
+          });
+          expect(await page('notion/ticket')).toMatchObject({
+            id: old.id,
+            properties: replacement.properties,
+            schemaBinding: { revision: 'r1' },
+          });
+        });
         it.each(['imported child', 'manual child', 'adopted page', 'other binding'])(
           'keeps the original revision when removal leaves the page in place: %s',
           async reason => {
