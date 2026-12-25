@@ -2,9 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../../../boards/index.js';
 import { createTestBoard } from '../../../boards/test-utils.js';
+import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
+import { IntakeDeliveries } from '../../../storage/domains/intake/deliveries.js';
 import { createFactoryStorageForTests } from '../../../storage/test-utils.js';
 import type { IntegrationContext } from '../../base.js';
+import { createIntakeWorkflow } from '../../intake-workflow.js';
 import type { IssueReconcileSummary } from '../../issue-reconciler.js';
+import { vantaIntake } from '../../vanta/event-intake.js';
 import { VANTA_VULNERABILITIES_SOURCE_ID } from '../../vanta/sync.js';
 import { problem, startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
@@ -225,7 +229,7 @@ describe('Vanta sync through the Factory project connections', () => {
     } as unknown as IntegrationContext;
     const commits = vi.spyOn(seeded.workItems, 'commitRuleEvaluation');
     const vanta = new SyncOnce({ connect: platform.connect() });
-    return { vanta, ctx, commits, filed };
+    return { vanta, ctx, commits, filed, seeded };
   }
 
   function vulnerabilityPages(pages: Array<{ id: string } | 'fail'>) {
@@ -245,6 +249,110 @@ describe('Vanta sync through the Factory project connections', () => {
       };
     };
   }
+
+  it('reads one snapshot per scan and files unchanged active vulnerabilities only once across batches', async () => {
+    const platform = await startFakePlatform();
+    platform.orgConnections = [{ id: 'conn-vanta', integrationId: 'vanta', status: 'active' }];
+    platform.linked.add('conn-vanta');
+    const pages = [{ id: 'vuln-filed' }, ...Array.from({ length: 10 }, (_, i) => ({ id: `new-${i}` }))];
+    platform.proxy = vulnerabilityPages(pages);
+    const { vanta, ctx, commits, seeded } = await setup(platform);
+    await vanta.binding.ensureBootLinked();
+    const reads = vi.spyOn(vanta, 'listVulnerabilities');
+    const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = vantaIntake(vanta, ctx, deliveries)!;
+    const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+    const [target] = await adapter.source.targets();
+    const scan = (runId: string) => adapter.source.scan('issues', target!, async () => {}, runId);
+    await scan('first');
+    for (let ids = await deliveries.claim(8); ids.length; ids = await deliveries.claim(8))
+      for (const id of ids) {
+        const run = await workflow.createRun({ runId: id });
+        expect((await run.start({ inputData: { id } })).status).toBe('success');
+      }
+    expect(commits).toHaveBeenCalledTimes(pages.length);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await scan('second');
+    expect(await deliveries.claim(8)).toEqual([]);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['connection', 'selection'])('rediscovers active vulnerabilities after restoring %s', async mode => {
+    const platform = await startFakePlatform();
+    const connection = { id: 'conn-vanta', integrationId: 'vanta', status: 'active' as const };
+    platform.orgConnections = [connection];
+    platform.linked.add(connection.id);
+    platform.proxy = vulnerabilityPages([{ id: 'vuln-new' }, { id: 'vuln-filed' }]);
+    const { vanta, ctx, commits, seeded } = await setup(platform);
+    await vanta.binding.ensureBootLinked();
+    const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+    const adapter = vantaIntake(vanta, ctx, deliveries)!;
+    const workflow = createIntakeWorkflow(deliveries, adapter.evaluate);
+    const [target] = await adapter.source.targets();
+    async function scan(runId: string) {
+      await adapter.source.scan('issues', target!, async () => {}, runId);
+      const ids = await deliveries.claim(5);
+      expect(ids).toHaveLength(2);
+      return ids;
+    }
+    const first = await scan('first');
+    if (mode === 'connection') {
+      platform.linked.add('conn-2');
+      platform.orgConnections = [connection, { ...connection, id: 'conn-2' }];
+    } else await seeded.intake.saveConfig({ orgId: 'org-1', config: { vanta: { enabled: false, sourceIds: [] } } });
+    for (const id of first) {
+      const run = await workflow.createRun({ runId: id });
+      expect(await run.start({ inputData: { id } })).toMatchObject({ result: 'missing' });
+    }
+    expect(commits).not.toHaveBeenCalled();
+    platform.orgConnections = [connection];
+    platform.linked.delete('conn-2');
+    await seeded.intake.saveConfig({
+      orgId: 'org-1',
+      config: { vanta: { enabled: true, sourceIds: [VANTA_VULNERABILITIES_SOURCE_ID] } },
+    });
+    for (const id of await scan('restored')) {
+      const run = await workflow.createRun({ runId: id });
+      expect((await run.start({ inputData: { id } })).status).toBe('success');
+    }
+    expect(commits.mock.calls.map(([input]) => input.ingress.identity)).toContain('vanta:vuln-new:open');
+  });
+
+  it.each(['active', 'resolved', 'detached', 'partial'])(
+    'checks the complete current snapshot before processing a delayed vulnerability: %s',
+    async mode => {
+      const platform = await startFakePlatform();
+      platform.orgConnections = [{ id: 'conn-vanta', integrationId: 'vanta', status: 'active' }];
+      platform.linked.add('conn-vanta');
+      platform.proxy = vulnerabilityPages([{ id: 'vuln-new' }]);
+      const { vanta, ctx, commits, seeded } = await setup(platform);
+      const deliveries = new IntakeDeliveries(seeded.storage, createPlaintextFactorySecretEncryption());
+      const adapter = vantaIntake(vanta, ctx, deliveries)!;
+      vanta.requestDiscovery = async () => {};
+      expect(vanta.workers(ctx)).toEqual([]);
+      await vanta.binding.ensureBootLinked();
+      const [target] = await adapter.source.targets();
+      await adapter.source.scan('issues', target!, async () => {}, 'scan');
+      expect(commits).not.toHaveBeenCalled();
+      const ids = await deliveries.claim(5);
+      expect(ids).toHaveLength(2);
+      const pending = await Promise.all(ids.map(id => deliveries.resolve(id)));
+      const event = pending.find(p => p?.event.externalId === 'vuln-filed')!.event;
+      if (mode === 'active') platform.proxy = vulnerabilityPages([{ id: 'vuln-filed' }]);
+      if (mode === 'detached') platform.orgConnections = [];
+      if (mode === 'partial') platform.proxy = vulnerabilityPages([{ id: 'vuln-new' }, 'fail']);
+      const result = adapter.evaluate(event, null);
+      if (mode === 'partial') await expect(result).rejects.toThrow();
+      else await result;
+      if (mode === 'partial' || mode === 'detached') expect(commits).not.toHaveBeenCalled();
+      else {
+        expect(commits).toHaveBeenCalledTimes(1);
+        expect(commits.mock.calls[0]?.[0].ingress.identity).toBe(
+          mode === 'active' ? 'vanta:vuln-filed:open' : 'vanta:vuln-filed:resolved',
+        );
+      }
+    },
+  );
 
   it("links the org's Vanta connection to the Factory project at boot, then syncs from it", async () => {
     const platform = await startFakePlatform();

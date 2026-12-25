@@ -13,8 +13,24 @@ export const intakeTarget = z.object({
 
 export const intakeEvent = z
   .object({
-    integrationId: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio']),
+    integrationId: z.enum(['github', 'gitlab', 'linear', 'jira', 'incidentio', 'vanta']),
     trackedCardId: identity.optional(),
+    vanta: z
+      .object({
+        id: identity,
+        name: z.string(),
+        title: z.string(),
+        description: z.string().nullable(),
+        url: z.string().nullable(),
+        state: z.literal('open'),
+        severity: z.string().nullable(),
+        packageIdentifier: z.string().nullable(),
+        fixable: z.boolean().nullable(),
+        remediateBy: z.string().nullable(),
+        labels: z.array(z.string()),
+        createdAt: z.string(),
+      })
+      .optional(),
     jira: z
       .object({
         id: identity,
@@ -88,7 +104,7 @@ export const intakeEvent = z
     reconciliation: z.enum(['issues', 'open', 'merge_close']).optional(),
     installationId: identity,
     sourceId: identity,
-    kind: z.enum(['issue', 'pull-request']),
+    kind: z.enum(['issue', 'pull-request', 'vulnerability']),
     pullRequest: z
       .object({
         headBranch: z.string(),
@@ -151,6 +167,8 @@ export const intakeEvent = z
         event.targets.length === 1
       : (event.integrationId === 'gitlab') === Boolean(event.gitlab),
   )
+  .refine(event => !event.vanta || (event.integrationId === 'vanta' && event.vanta.id === event.externalId))
+  .refine(event => (event.integrationId === 'vanta') === (event.kind === 'vulnerability'))
   .refine(event => (event.integrationId === 'incidentio' && !event.trackedCardId) === Boolean(event.incidentio))
   .refine(event => (event.integrationId === 'jira' && !event.trackedCardId) === Boolean(event.jira))
   .refine(event => (event.integrationId === 'linear' && !event.trackedCardId) === Boolean(event.linear))
