@@ -417,7 +417,8 @@ export class KnowledgeSemanticIndex {
         ]);
         if (state?.state.generation !== this.inspectedGeneration) return;
         const ids = new Set(live);
-        batch = batch.filter(e => ids.has(e.doc.revision.source.id));
+        for (const { doc } of batch) if (!ids.has(doc.revision.source.id)) doc.failed = true;
+        batch = batch.filter(({ doc }) => !doc.failed);
       }
       if (!batch.length) return;
       let vectors: number[][];
