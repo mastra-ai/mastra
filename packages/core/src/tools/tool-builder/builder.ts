@@ -302,6 +302,13 @@ function isErrorToolResult(value: unknown): boolean {
   return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
 }
 
+const processedInputSchemaCache = new WeakMap<
+  object,
+  Map<string, { schemaToUse: StandardSchemaWithJSON; json: ReturnType<typeof standardSchemaToJSONSchema> }>
+>();
+const processedOutputSchemaCache = new WeakMap<object, ReturnType<typeof standardSchemaToJSONSchema>>();
+const compatValidationSchemaCache = new WeakMap<object, Map<string, StandardSchemaWithJSON | undefined>>();
+
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
   private options: ToolOptions;
@@ -1224,6 +1231,7 @@ export class CoreToolBuilder extends MastraBase {
     const toolStrict = 'strict' in this.originalTool ? this.originalTool.strict : undefined;
     const optsOutOfStrictSchemas = toolStrict === false;
     let sendsNonStrictToOpenAI = false;
+    let compatKey = 'none';
 
     if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
@@ -1248,6 +1256,7 @@ export class CoreToolBuilder extends MastraBase {
         (new OpenAISchemaCompatLayer(modelInfo).shouldApply() ||
           new OpenAIReasoningSchemaCompatLayer(modelInfo).shouldApply());
       const openAIOptions = { strict: !sendsNonStrictToOpenAI };
+      compatKey = JSON.stringify([modelInfo, openAIOptions.strict]);
 
       schemaCompatLayers.push(
         new OpenAIReasoningSchemaCompatLayer(modelInfo, openAIOptions),
@@ -1282,53 +1291,83 @@ export class CoreToolBuilder extends MastraBase {
             ),
           ]
         : schemaCompatLayers;
-    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+    // Validation layers differ from schemaCompatLayers only for a strict: false tool on a model.
+    const validationKey =
+      validationLayers === schemaCompatLayers
+        ? compatKey
+        : JSON.stringify(['non-strict', model?.provider, model?.modelId]);
+    // Key caches on the tool's own schema object: `originalSchema` is a fresh wrapper for JSON Schema inputs.
+    const schemaCacheKey: object | undefined =
+      parameters && (typeof parameters === 'object' || typeof parameters === 'function') ? parameters : undefined;
+    let inputValidationSchema: StandardSchemaWithJSON | undefined;
+    if (schemaCacheKey) {
+      let cacheForSchema = compatValidationSchemaCache.get(schemaCacheKey);
+      if (!cacheForSchema) {
+        cacheForSchema = new Map();
+        compatValidationSchemaCache.set(schemaCacheKey, cacheForSchema);
+      }
+      if (cacheForSchema.has(validationKey)) {
+        inputValidationSchema = cacheForSchema.get(validationKey);
+      } else {
+        inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+        cacheForSchema.set(validationKey, inputValidationSchema);
+      }
+    } else {
+      inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
+    }
     let processedInputSchema: Schema | undefined;
 
     if (originalSchema) {
       if (isStandardSchemaWithJSON(originalSchema)) {
-        // Find the first applicable compatibility layer
-        const applicableLayer = schemaCompatLayers.find(layer => layer.shouldApply());
-
-        let schemaToUse: StandardSchemaWithJSON;
-        if (applicableLayer) {
-          schemaToUse = applicableLayer.processToCompatSchema(originalSchema as any);
-        } else {
-          schemaToUse = toStandardSchema(originalSchema);
+        // Converting a schema to model-facing JSON Schema is expensive and the result only depends on the
+        // schema and the compat inputs, so reuse it across builds. Each build gets its own copy of the JSON.
+        let cacheForSchema = schemaCacheKey ? processedInputSchemaCache.get(schemaCacheKey) : undefined;
+        if (!cacheForSchema) {
+          cacheForSchema = new Map();
+          if (schemaCacheKey) processedInputSchemaCache.set(schemaCacheKey, cacheForSchema);
         }
+        let cached = cacheForSchema.get(compatKey);
+        if (!cached) {
+          // Find the first applicable compatibility layer
+          const applicableLayer = schemaCompatLayers.find(layer => layer.shouldApply());
+          const compatSchema: StandardSchemaWithJSON = applicableLayer
+            ? applicableLayer.processToCompatSchema(originalSchema as any)
+            : toStandardSchema(originalSchema);
+          cached = {
+            schemaToUse: compatSchema,
+            json: standardSchemaToJSONSchema(compatSchema, { io: 'input' }),
+          };
+          cacheForSchema.set(compatKey, cached);
+        }
+        const schemaToUse = cached.schemaToUse;
 
-        processedInputSchema = jsonSchema(
-          standardSchemaToJSONSchema(schemaToUse, {
-            io: 'input',
-          }),
-          {
-            // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
-            validate: ((value: unknown) => {
-              const result = schemaToUse['~standard'].validate(value);
-              // standard-schema validate may return a Promise
-              if (result instanceof Promise) {
-                return result.then(r => {
-                  if ('issues' in r && r.issues) {
-                    return {
-                      success: false as const,
-                      error: createStandardSchemaIssuesError(r.issues),
-                    };
-                  }
-                  return { success: true as const, value: (r as { value: unknown }).value };
-                });
-              }
-              // standard-schema returns { value } on success or { issues } on failure,
-              // but AI SDK expects { success: boolean, value/error }
-              if ('issues' in result && result.issues) {
-                return {
-                  success: false as const,
-                  error: createStandardSchemaIssuesError(result.issues),
-                };
-              }
-              return { success: true as const, value: (result as { value: unknown }).value };
-            }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
-          },
-        );
+        processedInputSchema = jsonSchema(structuredClone(cached.json), {
+          // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
+          validate: ((value: unknown) => {
+            const result = schemaToUse['~standard'].validate(value);
+            // standard-schema validate may return a Promise
+            if (result instanceof Promise) {
+              return result.then(r => {
+                if ('issues' in r && r.issues) {
+                  return {
+                    success: false as const,
+                    error: createStandardSchemaIssuesError(r.issues),
+                  };
+                }
+                return { success: true as const, value: (r as { value: unknown }).value };
+              });
+            }
+            // standard-schema returns { value } on success or { issues } on failure,
+            // but AI SDK expects { success: boolean, value/error }
+            if ('issues' in result && result.issues) {
+              return {
+                success: false as const,
+                error: createStandardSchemaIssuesError(result.issues),
+              };
+            }
+            return { success: true as const, value: (result as { value: unknown }).value };
+          }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
+        });
       } else {
         const compatSchema = applyCompatLayer({
           schema: originalSchema,
@@ -1346,7 +1385,12 @@ export class CoreToolBuilder extends MastraBase {
 
     if (outputSchema) {
       if (isStandardSchemaWithJSON(outputSchema)) {
-        processedOutputSchema = standardSchemaToJSONSchema(outputSchema, { io: 'output' });
+        let outputJson = processedOutputSchemaCache.get(outputSchema);
+        if (!outputJson) {
+          outputJson = standardSchemaToJSONSchema(outputSchema, { io: 'output' });
+          processedOutputSchemaCache.set(outputSchema, outputJson);
+        }
+        processedOutputSchema = structuredClone(outputJson);
       } else {
         processedOutputSchema = applyCompatLayer({
           schema: outputSchema,
