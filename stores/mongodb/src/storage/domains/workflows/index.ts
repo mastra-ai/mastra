@@ -1,7 +1,9 @@
 import { ErrorDomain, ErrorCategory, MastraError } from '@mastra/core/error';
 import {
+  assertWorkflowStepGuard,
   createStorageErrorId,
   isRunFenceConflictError,
+  isWorkflowStepConflictError,
   resolveRunFence,
   WorkflowsStorage,
   TABLE_WORKFLOW_RUN_OWNERS,
@@ -24,6 +26,8 @@ import type {
   WorkflowRuns,
   StorageListWorkflowRunsInput,
   UpdateWorkflowStateOptions,
+  WorkflowStepCompletionGuard,
+  WorkflowStepStartGuard,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
 import type { ClientSession, Document, Filter } from 'mongodb';
@@ -127,6 +131,65 @@ function snapshotGuards({
   };
 }
 
+/**
+ * A copy of `value` with its errors as their `toJSON()`, as the SQL stores save them. BSON ignores
+ * `toJSON` and an error's message isn't enumerable, so an error would be stored as `{}`.
+ */
+function withSerializedErrors<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Error) {
+    return 'toJSON' in value && typeof value.toJSON === 'function' ? value.toJSON() : value;
+  }
+  if (Array.isArray(value)) return value.map(withSerializedErrors) as T;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withSerializedErrors(item)])) as T;
+}
+
+/**
+ * Expression: the snapshot's step `stepId` has the `status` and `metadata` of `stored`, which are all a
+ * step guard reads. Neither field exists while the step isn't stored.
+ */
+function storedStepIs(stepId: string, stored: StepResult<any, any, any, any> | undefined): Document {
+  const step = { $getField: { field: { $literal: stepId }, input: '$snapshot.context' } };
+  const same = (['status', 'metadata'] as const).map(field => ({
+    $eq: [{ $ifNull: [{ $getField: { field, input: step } }, null] }, { $literal: stored?.[field] ?? null }],
+  }));
+  return { $and: same };
+}
+
+/**
+ * A step result written by a guarded continuation: the given result, keeping the stored
+ * metadata it doesn't override, and marked so the continuation doesn't start again.
+ */
+function continuedResult(
+  stored: { metadata?: Record<string, any> } | undefined,
+  given: StepResult<any, any, any, any>,
+): StepResult<any, any, any, any> {
+  return { ...given, metadata: { ...stored?.metadata, ...given.metadata, __continuationStarted: true } };
+}
+
+/** Whether `stored` is still the successful result of the occurrence `previous.eventId` started. */
+function isRetiredBy(
+  stored: { status?: unknown; metadata?: Record<string, any> | null } | null | undefined,
+  stepId: string,
+  previous: { stepId: string; eventId: string },
+): boolean {
+  return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
+}
+
+/** The predecessor a start guard retires along with the step it starts, keyed by its step id. */
+function retiredPreviousStep(
+  context: WorkflowRunState['context'],
+  stepId: string,
+  startGuard: WorkflowStepStartGuard | undefined,
+): Record<string, StepResult<any, any, any, any>> {
+  const previous = startGuard?.previousStep;
+  if (!previous) return {};
+  const stored = context[previous.stepId] as StepResult<any, any, any, any> | undefined;
+  return isRetiredBy(stored, stepId, previous) ? { [previous.stepId]: continuedResult(stored, previous.result) } : {};
+}
+
 export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
@@ -167,6 +230,10 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   }
 
   supportsConcurrentUpdates(): boolean {
+    return true;
+  }
+
+  supportsWorkflowStepGuards(): boolean {
     return true;
   }
 
@@ -418,6 +485,8 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     requestContext,
     state,
     fence,
+    startGuard,
+    completionGuard,
   }: {
     workflowName: string;
     runId: string;
@@ -426,22 +495,25 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
     requestContext: Record<string, any>;
     state?: Record<string, any>;
     fence?: RunFence;
+    startGuard?: WorkflowStepStartGuard;
+    completionGuard?: WorkflowStepCompletionGuard;
   }): Promise<Record<string, StepResult<any, any, any, any>>> {
     const check = this.#runFenceCheck(fence, runId, 'updateWorkflowResults');
     try {
       const collection = await this.getCollection(TABLE_WORKFLOW_SNAPSHOT);
-      const now = new Date();
-      const contextUpdate: Record<string, unknown> = { [stepId]: result };
-      if (state !== undefined) {
-        contextUpdate.__state = state;
-      }
+      const run = { workflow_name: workflowName, run_id: runId };
 
       // Use findOneAndUpdate with aggregation pipeline for atomic read-modify-write
       // This ensures concurrent updates don't overwrite each other. The values are literals: a
       // pipeline reads a string starting with `$` as a field path.
-      const updatedDoc = await withRunFence(this.#connector, check, session =>
+      const update = (
+        filter: Filter<Document>,
+        contextUpdate: Record<string, unknown>,
+        requestContextUpdate: Record<string, any>,
+        session?: ClientSession,
+      ) =>
         collection.findOneAndUpdate(
-          { workflow_name: workflowName, run_id: runId },
+          filter,
           [
             {
               $set: {
@@ -449,24 +521,54 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
                   $mergeObjects: [
                     '$snapshot',
                     {
-                      context: { $mergeObjects: ['$snapshot.context', { $literal: contextUpdate }] },
-                      requestContext: { $mergeObjects: ['$snapshot.requestContext', { $literal: requestContext }] },
+                      context: {
+                        $mergeObjects: ['$snapshot.context', { $literal: withSerializedErrors(contextUpdate) }],
+                      },
+                      requestContext: {
+                        $mergeObjects: ['$snapshot.requestContext', { $literal: requestContextUpdate }],
+                      },
                     },
                   ],
                 },
-                updatedAt: now,
+                updatedAt: new Date(),
               },
             },
           ],
-          { returnDocument: 'after', session },
-        ),
-      );
+          { returnDocument: 'after', ignoreUndefined: true, session },
+        );
+      const stateUpdate = state === undefined ? {} : { __state: state };
 
-      const snapshot =
-        typeof updatedDoc?.snapshot === 'string' ? JSON.parse(updatedDoc.snapshot) : updatedDoc?.snapshot;
-      return snapshot?.context || {};
+      if (!startGuard && !completionGuard) {
+        const updated = await withRunFence(this.#connector, check, session =>
+          update(run, { [stepId]: result, ...stateUpdate }, requestContext, session),
+        );
+        return updated?.snapshot?.context ?? {};
+      }
+
+      const previousStepId = startGuard?.previousStep?.stepId;
+      const guardedStepIds = [stepId, ...(previousStepId === undefined ? [] : [previousStepId])];
+      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const updated = await withRunFence(this.#connector, check, async session => {
+          const stored = await collection.findOne(run, { readPreference: 'primary', session });
+          const snapshot: WorkflowRunState | null = stored?.snapshot ?? null;
+          assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
+          // Without a prototype: a step can be named like an `Object.prototype` member.
+          const context: WorkflowRunState['context'] = Object.assign(Object.create(null), snapshot!.context);
+          // The write lands only while the steps the guard looked at are as it saw them.
+          const unchanged = { $and: guardedStepIds.map(id => storedStepIs(id, context[id])) };
+          const filter = { ...run, $expr: unchanged };
+          // A prune only marks the step: state and request context stay as stored.
+          if (completionGuard?.pruneOnly) {
+            return update(filter, { [stepId]: continuedResult(context[stepId], result) }, {}, session);
+          }
+          const retired = retiredPreviousStep(context, stepId, startGuard);
+          return update(filter, { ...retired, [stepId]: result, ...stateUpdate }, requestContext, session);
+        });
+        if (updated) return updated.snapshot.context;
+      }
+      throw new Error(`updateWorkflowResults kept conflicting with concurrent writes (run ${runId})`);
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (isRunFenceConflictError(error) || isWorkflowStepConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MONGODB', 'UPDATE_WORKFLOW_RESULTS', 'FAILED'),
@@ -515,7 +617,7 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
             {
               $set: {
                 snapshot: {
-                  $mergeObjects: ['$snapshot', { $literal: state }],
+                  $mergeObjects: ['$snapshot', { $literal: withSerializedErrors(state) }],
                 },
                 updatedAt: new Date(),
               },
@@ -589,7 +691,12 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
       const run = { workflow_name: workflowName, run_id: runId };
       const guards = snapshotGuards({ expectedStatus, expectedLastTriggerEventId });
       const guarded = requireStoredRun || Object.keys(guards).length > 0;
-      const row = { ...run, ...(resourceId !== undefined && { resourceId }), snapshot, updatedAt: updatedAt ?? now };
+      const row = {
+        ...run,
+        ...(resourceId !== undefined && { resourceId }),
+        snapshot: withSerializedErrors(snapshot),
+        updatedAt: updatedAt ?? now,
+      };
       const created = { createdAt: createdAt ?? now };
 
       const write = async (session?: ClientSession) => {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getErrorFromUnknown } from '@mastra/core/error';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import { MongoClient } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -61,6 +62,24 @@ describe('MongoDB workflow snapshot writes', () => {
     await workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'success', result } as any });
 
     expect(await load(runId)).toMatchObject({ status: 'success', result });
+  });
+
+  it('keeps why a step and its run failed', async () => {
+    const error = getErrorFromUnknown(new Error('card declined'));
+    const failed = { status: 'failed' as const, error, payload: {}, startedAt: 1, endedAt: 2 };
+    const { runId } = await seed({ context: { validate: failed } as any });
+
+    await workflows.updateWorkflowResults({
+      workflowName,
+      runId,
+      stepId: 'charge',
+      result: failed,
+      requestContext: {},
+    });
+    await workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'failed', error } });
+
+    const message = { error: { message: 'card declined' } };
+    expect(await load(runId)).toMatchObject({ ...message, context: { validate: message, charge: message } });
   });
 
   it('keeps the resource of a run saved again without one', async () => {
