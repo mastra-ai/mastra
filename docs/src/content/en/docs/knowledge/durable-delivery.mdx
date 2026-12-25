@@ -1,0 +1,82 @@
+---
+title: "Durable delivery"
+description: "Notify a recipient after a coordinated Knowledge change and recover missed deliveries after a disconnect."
+packages:
+  - "@mastra/core"
+---
+
+# Durable delivery
+
+Use an inbox when closing a live view must not lose work. A coordinated command can record an event and its addressed deliveries in the same transaction as the change. A signal only tells an agent to check its inbox. It doesn't acknowledge work or grant access.
+
+This opt-in API requires a transaction ledger with `coordinationV1`. Test your storage configuration before enabling it. The local LibSQL configuration supports this flow. Don't assume a hosted service supports it. Ordinary page writes don't emit these deliveries.
+
+Delivery uses the target's placement after the command runs. If the command deletes the target or merges it into another page, the command still records its event and receipt, but sends no notification. Existing deliveries for the missing page stay hidden. To notify readers of a removal, coordinate the change against a surviving page they can read.
+
+Enqueue checks subscription lists for the target and its ancestors, including the scope. Unrelated lists aren't scanned. Removed entries remain in their original list and are skipped.
+
+## Address a recipient
+
+Bind a `KnowledgeAudience` to an authenticated principal and a destination on the server. Never let a client choose another user's inbox. Supply a `KnowledgeDeliveryPolicy` that checks current access to the target and its ancestors using the supplied transaction. Use the same policy for the writer's outbox and the recipient's inbox. A subscription never grants read access.
+
+```typescript
+import { knowledgeInbox, KnowledgeSignalProvider } from '@mastra/core/knowledge'
+
+const bridge = new KnowledgeSignalProvider({
+  resourceId: userId,
+  threadId: reviewThreadId,
+  scopes: [`resource:${userId}`],
+  ifActive: 'deliver',
+  ifIdle: 'persist',
+})
+const audience = { principal: userId, destination: bridge.destination }
+const authorize = (tx, recipient, id) => canRead(tx, recipient.principal, id)
+const inbox = knowledgeInbox(await knowledge.getStorage(), audience, authorize)
+await inbox.subscribe('reviews', { target: folder.id, depth: 'subtree', operations: ['edit'] })
+```
+
+A `KnowledgeSubscription` combines the audience with a stable target ID, depth (`page`, `subtree` including the target, or `scope` for a scope root) and operations. An empty list matches all operations. Reusing the name requires the same filter. `unsubscribe('reviews')` suppresses outstanding subscription deliveries. Use a fresh name to subscribe again.
+
+Add `outbox` to the handlers in the [coordinated write example](/docs/knowledge/overview). The command's `authorize` checks the writer. The outbox's `authorize` checks recipients. Omit `recipients` for subscriptions only. To address someone without a subscription, pass their audience directly:
+
+```typescript
+import { coordinateKnowledge, type KnowledgeOutbox } from '@mastra/core/knowledge'
+
+const outbox: KnowledgeOutbox = { authorize, recipients: [audience] }
+await coordinateKnowledge(store, command, { ...handlers, outbox })
+```
+
+Repeated direct addresses produce one entry per event. A matching subscription produces a separate entry. If the write outcome is ambiguous, retry with the original command key and routing options so the stored receipt prevents a second fan-out.
+
+## Wake an agent
+
+Register the bridge in the agent's `signals: [bridge]` option. A `KnowledgeWakeTarget` requires `resourceId`, `threadId`, `scopes`, `ifActive` (`deliver` or `persist`) and `ifIdle` (`wake` or `persist`). Choose scopes appropriate for the receiving run. Persistence requires configured agent memory. Use a dedicated bridge for the chosen thread.
+
+```typescript
+const entry = await inbox.next()
+if (entry) await bridge.wake(inbox, entry.id)
+```
+
+The bridge checks the destination and current eligibility, then sends a generic hint with an opaque ID. Storage and external send aren't atomic. A rejected send may throw. A blocked, discarded or suppressed hint returns `false`. Neither outcome removes the entry. The bridge uses `reserveWake` internally. Each entry permits three attempts total, including interrupted attempts. The host schedules retries.
+
+For feedback suppression, pass the triggering event ID as `cause` and propagate the original `correlation` on subsequent commands. Both default to the new event ID. Only the first entry for a destination, principal, correlation, operation and target can wake the agent. This limits repeated hints, not writes. Don't reuse correlations for unrelated work.
+
+## Handle and recover deliveries
+
+`next()` returns the oldest eligible entry and changes its state from queued to delivered. It returns that same entry until you durably handle it and call `acknowledge(id)` to mark it seen. Call `resolve(id)` separately after completion. `read(id)` rechecks visibility. If `next()` encounters a withdrawn subscription, changed ancestry or denied access, it suppresses that entry permanently. Closing a thread subscription doesn't advance this cursor.
+
+For a separate view, `replay(after)` returns pending references after a stream position, not page bodies. A host can call `expireReplay()` to expire replay through the current position without deleting unacknowledged entries. This is logical expiry, not compaction. On a gap, capture a high-water mark before reading pending entries. Repeat if retention overtakes it:
+
+```typescript
+let batch = await inbox.replay(savedPosition)
+while (batch.status === 'gap') {
+  const snapshot = await inbox.reconcile(await inbox.watermark())
+  if (snapshot.status === 'gap') continue
+  await savePending(snapshot.rows)
+  batch = await inbox.replay(snapshot.high)
+}
+await savePending(batch.rows)
+await savePosition(batch.high)
+```
+
+Implement `savePending` as an idempotent write keyed by entry ID. Keep distinct obligations for the same page and never replace a newer page revision with an older one. Fetch current content through an authorized read. Saving a view position for one audience neither acknowledges delivery nor updates any other audience's cursor.
