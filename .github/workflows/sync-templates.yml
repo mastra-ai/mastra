@@ -55,7 +55,7 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
 
       - name: Install dependencies
-        run: pnpm --config.trust-policy=no-check add -w --no-lockfile @octokit/rest fs-extra dotenv
+        run: PNPM_CONFIG_TRUST_POLICY=no-check pnpm add -w --no-lockfile @octokit/rest fs-extra dotenv
 
       - name: Run Template Sync Script
         env:

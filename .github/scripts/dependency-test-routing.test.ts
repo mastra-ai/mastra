@@ -81,6 +81,34 @@ const testSources: Record<string, string> = {
 };
 const readTest = (file: string) => testSources[file] ?? "import { it } from 'vitest';";
 
+// pnpm 12 puts the package manager's own lockfile document first; it has importers too.
+const PACKAGE_MANAGER_DOC = `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.25.1
+        version: 12.25.1
+
+packages:
+
+  pnpm@12.25.1:
+    resolution: {integrity: sha512-test}
+
+snapshots:
+
+  pnpm@12.25.1: {}
+`;
+
+function twoDocumentLockfile(options?: Parameters<typeof lockfile>[0]) {
+  return `${PACKAGE_MANAGER_DOC}---
+${lockfile(options)}`;
+}
+
 describe('dependency test routing', () => {
   // #28581 bumped OpenTelemetry in the lockfile only; otel-bridge tests broke main.
   test('runs a package whose resolved dependencies changed, and the packages linking to it', () => {
@@ -88,6 +116,20 @@ describe('dependency test routing', () => {
       changedFiles: ['pnpm-lock.yaml'],
       baseLockfile: lockfile(),
       headLockfile: lockfile({ otelVersion: '2.2.0' }),
+      testFiles,
+      readTest,
+    });
+
+    expect(result.runFull).toBe(false);
+    expect(result.packages).toEqual([{ dir: 'observability/otel-bridge', reason: 'resolved dependencies changed' }]);
+    expect(result.tests).toEqual(['observability/otel-bridge/src/bridge.test.ts']);
+  });
+
+  test('reads the workspace document of a two-document pnpm 12 lockfile', () => {
+    const result = dependencyAffectedTests({
+      changedFiles: ['pnpm-lock.yaml'],
+      baseLockfile: twoDocumentLockfile(),
+      headLockfile: twoDocumentLockfile({ otelVersion: '2.2.0' }),
       testFiles,
       readTest,
     });
