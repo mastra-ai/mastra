@@ -97,6 +97,7 @@ function buildMssqlMessageMetadataFilter(metadataFilter: StorageMetadataFilter |
 
 export class MemoryMSSQL extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
+  override readonly supportsAtomicWorkingMemoryMerge = true;
   override readonly supportsObservationalMemory = true;
   override readonly supportsObservationalMemoryHistorySearch = true;
   private pool: sql.ConnectionPool;
@@ -582,17 +583,19 @@ export class MemoryMSSQL extends MemoryStorage {
       const mergeSql = `MERGE INTO ${table} WITH (HOLDLOCK) AS target
         USING (SELECT @id AS id) AS source
         ON (target.id = source.id)
-        WHEN MATCHED THEN
+        WHEN MATCHED AND target.[resourceId] = @resourceId THEN
           UPDATE SET
-            [resourceId] = @resourceId,
             title = @title,
             metadata = @metadata,
             [updatedAt] = @updatedAt
         WHEN NOT MATCHED THEN
           INSERT (id, [resourceId], title, metadata, [createdAt], [updatedAt])
-          VALUES (@id, @resourceId, @title, @metadata, @createdAt, @updatedAt);`;
+          VALUES (@id, @resourceId, @title, @metadata, @createdAt, @updatedAt)
+        OUTPUT INSERTED.[createdAt];`;
       const metadata = thread.metadata ? JSON.stringify(thread.metadata) : null;
-      await this.#fenced(fence, 'saveThread', q => {
+      // A re-save keeps the stored owner and createdAt. No row comes back when the id belongs to
+      // another resource: refusing the save keeps the thread and its messages under one owner.
+      const result = await this.#fenced(fence, 'saveThread', q => {
         const req = q.request();
         req.input('id', thread.id);
         req.input('resourceId', thread.resourceId);
@@ -606,10 +609,19 @@ export class MemoryMSSQL extends MemoryStorage {
         req.input('updatedAt', sql.DateTime2, thread.updatedAt);
         return req.query(mergeSql);
       });
-      // Return the exact same thread object to preserve timestamp precision
-      return thread;
+      const saved = result.recordset[0];
+      if (!saved) {
+        throw new MastraError({
+          id: createStorageErrorId('MSSQL', 'SAVE_THREAD', 'RESOURCE_ID_MISMATCH'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: `Thread ${thread.id} already exists and belongs to a different resource. Use updateThreadResourceId to move a thread and its messages to another resource.`,
+          details: { threadId: thread.id, resourceId: thread.resourceId },
+        });
+      }
+      return { ...thread, createdAt: saved.createdAt };
     } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
+      if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
         {
           id: createStorageErrorId('MSSQL', 'SAVE_THREAD', 'FAILED'),
@@ -1604,6 +1616,70 @@ export class MemoryMSSQL extends MemoryStorage {
     });
 
     return resource;
+  }
+
+  override async mergeResourceWorkingMemory({
+    resourceId,
+    merge,
+  }: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    const tableName = getTableName({ indexName: TABLE_RESOURCES, schemaName: getSchemaName(this.schema) });
+    const callbackError: { error?: unknown } = {};
+    try {
+      return await inTransaction(this.pool, async tx => {
+        await this.#assertFence(tx, undefined, 'mergeResourceWorkingMemory');
+        // HOLDLOCK also locks the place of a missing row, so racing first merges run one after the other.
+        const { recordset } = await tx
+          .request()
+          .input('id', resourceId)
+          .query(`SELECT * FROM ${tableName} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id`);
+        const now = new Date();
+        const row = recordset[0];
+        const existing: StorageResourceType = row
+          ? {
+              id: row.id,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+              workingMemory: row.workingMemory,
+              metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
+            }
+          : { id: resourceId, metadata: {}, createdAt: now, updatedAt: now };
+
+        let workingMemory: string;
+        try {
+          workingMemory = merge(existing.workingMemory ?? undefined);
+        } catch (error) {
+          callbackError.error = error;
+          throw error;
+        }
+
+        const merged = { ...existing, workingMemory, updatedAt: now };
+        if (!row) {
+          await this.db.insert({ tableName: TABLE_RESOURCES, record: merged, transaction: tx });
+          return merged;
+        }
+        await tx
+          .request()
+          .input('id', resourceId)
+          .input('workingMemory', workingMemory)
+          .input('updatedAt', sql.DateTime2, now)
+          .query(`UPDATE ${tableName} SET workingMemory = @workingMemory, [updatedAt] = @updatedAt WHERE id = @id`);
+        return merged;
+      });
+    } catch (error) {
+      if (error === callbackError.error || error instanceof MastraError || isRunFenceConflictError(error)) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('MSSQL', 'MERGE_RESOURCE_WORKING_MEMORY', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { resourceId },
+        },
+        error,
+      );
+    }
   }
 
   async updateResource({
