@@ -1,0 +1,63 @@
+---
+title: "Reference: Support tiers | Storage"
+description: "Which storage and PubSub adapters get every Mastra memory and workflow feature, which get fixes only, and which are deprecated."
+packages:
+  - "@mastra/core"
+---
+
+# Support tiers
+
+The support tier of a storage or [PubSub](/docs/server/pubsub) adapter tells you which memory and workflow features you can expect from it. Choose a tier 1 adapter for a new project, or when you run [durable agents](/docs/harness/durable-agents) or evented workflows on several servers.
+
+| Tier | Support |
+| - | - |
+| Tier 1 | Every memory and workflow feature, except the ones listed under [missing features](#missing-features) |
+| Tier 2 | Fixes. New features aren't promised |
+| Deprecated | Don't use it for memory or workflows in new projects |
+
+## Storage
+
+| Adapter | Package | Tier |
+| - | - | - |
+| [PostgreSQL](/integrations/databases/postgresql) | `@mastra/pg` | 1 |
+| [libSQL](/integrations/databases/libsql) | `@mastra/libsql` | 1 |
+| [MongoDB](/integrations/databases/mongodb) | `@mastra/mongodb` | 1 |
+| [MySQL](/integrations/databases/mysql) | `@mastra/mysql` | 1 |
+| [SQL Server](/integrations/databases/mssql) | `@mastra/mssql` | 1 |
+| [Cloudflare D1](/integrations/databases/cloudflare-d1) | `@mastra/cloudflare-d1` | 1 |
+| [Cloudflare Durable Objects](/integrations/databases/cloudflare-kv#cloudflare-durable-objects-storage) | `@mastra/cloudflare` | 1 |
+| Aurora DSQL | `@mastra/dsql` | 2 |
+| Convex | `@mastra/convex` | 2 |
+| DynamoDB | `@mastra/dynamodb` | 2 |
+| Oracle Database | `@mastra/oracledb` | 2 |
+| Redis | `@mastra/redis` | 2 |
+| Spanner | `@mastra/spanner` | 2 |
+| Turso | `@mastra/turso` | 2 |
+| Upstash | `@mastra/upstash` | 2 |
+| Valkey | `@mastra/valkey` | 2 |
+| ClickHouse | `@mastra/clickhouse` | Deprecated |
+| Cloudflare KV | `@mastra/cloudflare` | Deprecated |
+| Elasticsearch | `@mastra/elasticsearch` | Deprecated |
+| LanceDB | `@mastra/lance` | Deprecated |
+
+The tiers cover the `memory` and `workflows` domains only. For example, ClickHouse is a good choice for [observability](/docs/observability/overview#storage). To use different adapters for different domains, see [composite storage](/reference/storage/composite).
+
+Some features depend on how you deploy the database, such as a replica set for MongoDB. See [storage for several processes](/docs/server/pubsub#storage-for-several-processes).
+
+## PubSub
+
+| Adapter | Package | Tier |
+| - | - | - |
+| [Redis Streams](/reference/pubsub/redis-streams) | `@mastra/redis-streams` | 1 |
+| [Valkey Streams](/reference/pubsub/valkey-streams) | `@mastra/valkey-streams` | 1 |
+| [Google Cloud Pub/Sub](/reference/pubsub/google-cloud-pubsub) | `@mastra/google-cloud-pubsub` | 2 |
+
+## Missing features
+
+These tier 1 adapters lack a feature:
+
+| Adapter | Missing feature |
+| - | - |
+| libSQL | [Atomic working memory merges](/docs/memory/working-memory#concurrent-updates) across processes |
+| Cloudflare D1 and Durable Objects | [Observational Memory](/docs/memory/observational-memory) |
+| Valkey Streams | Cluster mode, passing your own client, `streamKey()`, and `createMonitorClient()` |

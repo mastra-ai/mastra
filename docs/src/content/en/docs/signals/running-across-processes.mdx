@@ -94,8 +94,11 @@ Mastra coordinates a thread through storage when all of these are true:
 
 | Store | When it applies |
 | - | - |
-| `PostgresStore` | Always |
+| `PostgresStore`, `MySQLStore`, `MSSQLStore` | Always |
 | `LibSQLStore` | With a database file or a remote database, but not with an in-memory database, an embedded replica (`syncUrl`), or a local database passed in as `client` |
+| `MongoDBStore` | On a replica set or sharded cluster, with `uri` |
+| `D1Store` | With the Workers binding |
+| `CloudflareDOStorage` | With `storage: ctx.storage`, for the threads of one Durable Object |
 | `InMemoryStore` | When Mastra uses the same store and every PubSub backend stays in the process |
 
 :::warning

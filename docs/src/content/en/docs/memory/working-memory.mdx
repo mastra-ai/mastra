@@ -299,7 +299,7 @@ Schema-based working memory uses **merge semantics**, meaning the agent only nee
 
 ### Concurrent updates
 
-With `scope: 'resource'` and a storage adapter that supports atomic merges (currently `@mastra/pg`), each merge runs inside a row-locked database transaction. Concurrent updates to different fields from separate processes are all kept. Other adapters merge in the application, which only serializes writers inside a single process.
+With `scope: 'resource'` and a storage adapter that supports atomic merges, concurrent updates to different fields from separate processes are all kept. These adapters support them: `@mastra/pg`, `@mastra/mysql`, `@mastra/mssql`, `@mastra/mongodb`, `@mastra/cloudflare-d1` with the Workers binding, and `CloudflareDOStorage` with `storage: ctx.storage`. Other adapters merge in the application, which only serializes writers inside a single process.
 
 To merge a partial update from your own code, call `memory.mergeWorkingMemory()`:
 
