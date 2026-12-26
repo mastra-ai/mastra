@@ -69,6 +69,7 @@ export type PageFactsInput = Pick<KnowledgePageFacts, 'schema' | 'type' | 'prope
 
 export function hasPageFacts(input: PageFactsInput): boolean {
   return (
+    ('actionBindings' in input && input.actionBindings !== undefined) ||
     input.schema !== undefined ||
     input.type !== undefined ||
     input.properties !== undefined ||
@@ -149,6 +150,7 @@ export async function pageRecord(
     );
   }
   const facts: KnowledgePageFacts = {};
+  if (current?.actionBindings) facts.actionBindings = structuredClone(current.actionBindings);
   if (properties !== undefined) facts.properties = structuredClone(properties);
   if (type !== undefined) facts.type = type;
   const requirement = input.requireStrictPages ?? current?.requireStrictPages;

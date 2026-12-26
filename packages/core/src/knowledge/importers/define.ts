@@ -4,6 +4,7 @@ import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '..
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
+import type { KnowledgeAction } from '../bindings';
 import type {
   KnowledgeImporterActivityView,
   KnowledgeImporterItemView,
@@ -185,6 +186,7 @@ export type KnowledgeImporterBindingInput<TInput = unknown, TSlot extends string
  * @experimental
  */
 export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends string = any, TInput = TSettings> {
+  declare readonly actions?: Readonly<Record<string, KnowledgeAction>>;
   /** What the instance was constructed with, as the host sees a binding. */
   readonly binding: Readonly<KnowledgeImporterRunBinding>;
 
