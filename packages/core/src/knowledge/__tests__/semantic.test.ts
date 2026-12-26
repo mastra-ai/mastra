@@ -1,5 +1,6 @@
 import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KnowledgeConflictError } from '../../storage/domains/knowledge';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import type { MastraEmbeddingModel } from '../../vector';
@@ -768,6 +769,32 @@ describe('Knowledge semantic search', () => {
     expect(vector.indexes.get(indexName)?.rows.size).toBe(0);
   });
 
+  it.each(['tool', 'explorer'])(
+    'does not serve stale keyword hits after interrupted %s authorization',
+    async surface => {
+      await acme()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Refund policy',
+        body: 'Refunds within 30 days.',
+      });
+      const read = await knowledge.readScopeFor(['org:acme', 'resource:u-acme']);
+      const query = vector.query.bind(vector);
+      const conflict = new KnowledgeConflictError('page placement');
+      vi.spyOn(vector, 'query').mockImplementationOnce(async input => {
+        const results = await query(input);
+        vi.spyOn(store, 'getPage').mockRejectedValueOnce(conflict);
+        return results;
+      });
+      const lookup =
+        surface === 'tool'
+          ? acme()('knowledge_search', { query: 'Refund' })
+          : knowledge.searchPages({ query: 'Refund', read });
+      await expect(lookup).rejects.toBe(conflict);
+      expect(warnings.some(w => w.includes('returning keyword results only'))).toBe(false);
+    },
+  );
+
   it('finds a page by meaning that keyword search misses', async () => {
     await acme()('knowledge_page', {
       op: 'write',
@@ -1235,10 +1262,17 @@ describe('KnowledgeSemanticIndex bounds', () => {
     for (let i = 1; i < 3_000; i++) rows.set(`note:n${i}`, [1, 0.01, 0.01, 0.01 + i / 1e6]);
 
     let looked = 0;
-    const found = await index.search('refund', 10, async () => {
-      looked++;
-      return null;
-    });
+    const warn = vi.fn();
+    const found = await index.search(
+      'refund',
+      10,
+      async () => {
+        looked++;
+        return null;
+      },
+      warn,
+    );
+    expect(warn).not.toHaveBeenCalled();
     expect(found).toEqual([]);
     expect(looked).toBe(0); // No reverse record means no source read.
     expect(vector.topKs.reduce((sum, n) => sum + n, 0)).toBe(1000);

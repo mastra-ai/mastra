@@ -107,7 +107,7 @@ export class Knowledge extends BaseResource {
     return `/knowledge/${encodeURIComponent(this.knowledgeKey)}`;
   }
 
-  /** One level of the page tree: the root scopes, or `parentId`'s child scopes then its child pages (paged). */
+  /** Pass cursors back unchanged. The server rechecks access on every request. One level of the page tree: the root scopes, or `parentId`'s child scopes then its child pages (paged). */
   tree(params: { parentId?: string; cursor?: string; limit?: number } = {}): Promise<KnowledgeTreeResponse> {
     return this.request(`${this.base}/tree${query(params)}`);
   }

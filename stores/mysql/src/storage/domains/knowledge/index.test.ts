@@ -4,6 +4,7 @@ import {
   checkKnowledgeManifestUpgrade,
   createKnowledgePageStoreTests,
   createKnowledgeSchemaDefinitionTests,
+  createKnowledgePageAccessTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
@@ -11,6 +12,7 @@ import { KnowledgeConflictError } from '@mastra/core/storage';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
+import { pageRecordProbe } from './pages';
 import { useDisposableDatabase } from './test-database';
 import { KnowledgeMySQL } from './index';
 
@@ -39,6 +41,15 @@ function afterSnapshot(count: number, resume: () => Promise<unknown>) {
     });
   }
 }
+
+createKnowledgePageAccessTests(
+  async () => {
+    const store = createStore();
+    await store.dangerouslyReset();
+    return store;
+  },
+  async () => JSON.stringify((await pool.query(`EXPLAIN ANALYZE ${pageRecordProbe}`))[0]),
+);
 
 it('keeps pages if clearing definitions fails', async () => {
   const store = createStore();
@@ -144,6 +155,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_index_manifest',
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_page_routes',
           'mastra_knowledge_schema_definitions',
         ]),
       );

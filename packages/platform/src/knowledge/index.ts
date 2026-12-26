@@ -122,7 +122,8 @@ const operations = [
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
 // Remote stores use ascending pagination until the service exposes the optional boundary lookup.
-type LeftToBase = 'renameScopeDeclaration' | 'getPageActivityBoundary' | ItemLinkOperation;
+// Routes are a separate optional domain; hosted clients refuse them until the service supports them.
+type LeftToBase = 'routes' | 'renameScopeDeclaration' | 'getPageActivityBoundary' | ItemLinkOperation;
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
@@ -388,6 +389,17 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 
 type PageWrite = 'createPage' | 'updatePage' | 'movePage';
 
+/** Whether a read carries the page-level filter core adds for page-type rules or discovery routes. */
+function filtersPages(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || !('read' in input)) return false;
+  const { read } = input;
+  return (
+    !!read &&
+    typeof read === 'object' &&
+    ('visiblePageIds' in read || 'projectionEdges' in read || 'scopeDiscovery' in read)
+  );
+}
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   override pinnedMaxTokens: number | undefined = undefined;
   /** Whether the instance makes agents name the page version they edit. Unset until it says, or on an older service. */
@@ -398,6 +410,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   // missing operation leaves the others usable; a service without getSequence has no sequences at all.
   #missingSequenceOps = new Set<string>();
 
+  // Whether the service said on its last answer that it applies page-level read filters.
+  #pageProjectionsV1 = false;
   #noActivityRange = false;
   #noItemSearchOptions = false;
   #noExpectedParent = false;
@@ -478,6 +492,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
+        'x-mastra-knowledge-page-projections': '1',
       },
       body: encode({ input: this.runScopes ? { scopes: this.runScopes, input } : input }),
       signal: AbortSignal.timeout(30_000),
@@ -592,6 +607,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw new HostedKnowledgeInputError(body.code as Uppercase<string>, message, response.status);
       }
       throw Object.assign(new Error(message), { status: response.status });
+    }
+    this.#pageProjectionsV1 = response.headers.get('x-mastra-knowledge-page-projections') === '1';
+    // A service without page filters ignores them and answers with every page in the scope.
+    if (!this.#pageProjectionsV1 && filtersPages(input)) {
+      throw new KnowledgeUnsupportedCapabilityError('page projections');
     }
     if (pageResults.has(operation)) return decodePages(text);
     const { result, pinnedMaxTokens, requireExpectedVersion } = decode<{
@@ -848,6 +868,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
       pageRecordsV1: true,
+      pageProjectionsV1: this.#pageProjectionsV1,
       // The service runs sequence page creation and item writes in its own transactions.
       supportsSequenceWrites: this.#writesSequences(),
     } as const;

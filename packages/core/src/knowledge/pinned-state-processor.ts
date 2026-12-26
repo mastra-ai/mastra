@@ -119,7 +119,7 @@ function renderDelta(ops: PinDeltaOp[]): string {
 }
 
 export interface PinnedStateProcessorDeps {
-  /** A key identifying the run's principals, for the per-turn memo; `undefined` when the run has no Knowledge view, so it gets no pins. */
+  /** A key identifying the run's principals, `undefined` when the run has no Knowledge view, so it gets no pins. */
   principalsKey(context: KnowledgeRunContext): Promise<string | undefined> | string | undefined;
   /** The pins the run receives. */
   readPins(context: KnowledgeRunContext): Promise<PinEntry[]>;
@@ -128,10 +128,6 @@ export interface PinnedStateProcessorDeps {
   /** Whether the agent has `knowledge_page`; when `false` the guidance leaves out how to edit a pin. Defaults to `true`. */
   write?: boolean;
 }
-
-/** Request-context key memoizing a turn's pin read; pin writes clear it so the next step reads fresh. */
-export const PINNED_READ_MEMO_KEY = '__knowledgePinnedRead';
-const MEMO_KEY = PINNED_READ_MEMO_KEY;
 
 export class PinnedStateProcessor implements Processor<typeof PINNED_KNOWLEDGE_STATE_ID> {
   readonly id = PINNED_KNOWLEDGE_STATE_ID;
@@ -162,29 +158,18 @@ export class PinnedStateProcessor implements Processor<typeof PINNED_KNOWLEDGE_S
     };
   }
 
-  // One pin read per turn, memoized on the request context so multiple steps in the same turn share
-  // it. The request context can outlive the turn and be shared across threads, so the memo is only
-  // trusted for later steps of the same turn AND the same principals; step 0 always reads fresh.
-  private async readPins(args: ComputeStateSignalArgs): Promise<PinEntry[] | undefined> {
-    const stepNumber = typeof args.stepNumber === 'number' ? args.stepNumber : 0;
-    const memo = args.requestContext?.get?.(MEMO_KEY) as
-      | { atStep: number; key: string; entries: PinEntry[] }
-      | undefined;
+  // The same principals can lose access between steps through an external change.
+  private async readPins(args: ComputeStateSignalArgs): Promise<PinEntry[]> {
     const context: KnowledgeRunContext = {
       requestContext: args.requestContext,
       agent: { resourceId: args.resourceId, threadId: args.threadId },
     };
     const key = await this.deps.principalsKey(context);
-    if (key === undefined) return undefined;
-    if (memo && memo.key === key && stepNumber > memo.atStep) return memo.entries;
-    const entries = await this.deps.readPins(context);
-    args.requestContext?.set?.(MEMO_KEY, { atStep: stepNumber, key, entries });
-    return entries;
+    return key === undefined ? [] : this.deps.readPins(context);
   }
 
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
     const currentPins = await this.readPins(args);
-    if (!currentPins) return;
 
     const priorPins = effectivePriorPins(args);
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;

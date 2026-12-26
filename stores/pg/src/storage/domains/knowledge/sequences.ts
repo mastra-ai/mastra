@@ -367,7 +367,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #provisioned = { itemLinks: false, sequences: false };
   #committed?: { itemLinks: boolean; sequences: boolean };
 
-  constructor(config: { client: DbClient; schemaName?: string; setupLockTimeoutMs?: number }) {
+  readonly #checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
+  constructor(config: {
+    checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
+    client: DbClient;
+    schemaName?: string;
+    setupLockTimeoutMs?: number;
+  }) {
+    this.#checkedProjection = config.checkedProjection;
     this.#setupLockTimeoutMs = config.setupLockTimeoutMs;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
@@ -755,7 +762,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceSummaries({
+  listSequenceSummaries(input: Parameters<KnowledgeSequencesStorage['listSequenceSummaries']>[0]) {
+    return this.#checkedProjection(input.read, this.#listSequenceSummaries(input));
+  }
+
+  async #listSequenceSummaries({
     pageIds,
     read,
   }: {
@@ -770,9 +781,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
     const typeHidden = filter.typeHidden('i', 's');
     // Hidden unstamped items are in the stored count; take them back out through the type index.
-    const unstamped = typeHidden
-      ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
-      : `t."unstampedItemCount"`;
+    const unstamped =
+      read !== 'all' && read.visiblePageIds
+        ? `(SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."stampScopeIds" IS NULL AND ${filter.item('i')}${typeHidden ? ` AND NOT ${typeHidden}` : ''})`
+        : typeHidden
+          ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
+          : `t."unstampedItemCount"`;
     const rows = await withoutSequenceTables(
       () =>
         this.#client.any(
@@ -1038,7 +1052,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   /** The sequence mark, only when its page is live and readable: checked in the same query as the read. */
   #readableSequence(alias: string, read: KnowledgeReadScope, params: Params): string {
     const filter = new ReadFilter(read, params, this.#t.pages);
-    return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
+    return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.page('s', 'p')}`;
   }
 
   /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
@@ -1054,7 +1068,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
-    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
+    return `${filter.item(alias)} AND (${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
   async lockEmbeddingItem(sequenceId: string, id: string) {
@@ -1063,7 +1077,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       id,
     ]);
   }
-  async getItem(input: {
+  getItem(input: Parameters<KnowledgeSequencesStorage['getItem']>[0]) {
+    return this.#checkedProjection(input.read, this.#getItem(input));
+  }
+
+  async #getItem(input: {
     sequenceId: string;
     id: string;
     read: KnowledgeReadScope;
@@ -1078,7 +1096,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toItem(row) : null;
   }
 
-  async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
+  listItems(input: Parameters<KnowledgeSequencesStorage['listItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#listItems(input));
+  }
+
+  async #listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
     const {
       checkKnowledgeSequenceReadLimit,
       decodeKnowledgeSequenceCursor,
@@ -1122,7 +1144,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return { items, nextCursor: rows.length > input.limit && last ? encodeKnowledgeSequenceCursor(last) : null };
   }
 
-  async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
+  searchItems(input: Parameters<KnowledgeSequencesStorage['searchItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#searchItems(input));
+  }
+
+  async #searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     if (input.properties !== undefined) (await loadCore()).checkKnowledgeSearchProperties(input.properties);
@@ -1138,7 +1164,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const where = [
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
-      filter.readable('s'),
+      filter.page('s', 'p'),
       this.#itemReadable('e', 's', filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];
