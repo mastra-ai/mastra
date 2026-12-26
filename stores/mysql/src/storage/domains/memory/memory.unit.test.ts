@@ -21,7 +21,7 @@ const OM_TABLE = 'mastra_observational_memory';
 function convergedCatalog({ withOmIndex }: { withOmIndex: boolean }) {
   const omSchema = OBSERVATIONAL_MEMORY_TABLE_SCHEMA?.[OM_TABLE] ?? {};
   const tables: Record<string, string[]> = {
-    mastra_threads: Object.keys(TABLE_SCHEMAS.mastra_threads ?? {}),
+    mastra_threads: [...Object.keys(TABLE_SCHEMAS.mastra_threads ?? {}), 'signalRunId'],
     mastra_messages: Object.keys(TABLE_SCHEMAS.mastra_messages ?? {}),
     mastra_resources: Object.keys(TABLE_SCHEMAS.mastra_resources ?? {}),
     [OM_TABLE]: Object.keys(omSchema),
