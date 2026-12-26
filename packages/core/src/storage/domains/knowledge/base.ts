@@ -458,8 +458,10 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return value;
   }
 
-  /** @experimental The service must recheck policyVersion and placement on every projected read. */
-  resolvePagePolicy?(input: KnowledgePagePolicyInput): Promise<KnowledgePagePolicy & { policyVersion: string }>;
+  /** @experimental Recheck policyVersion on every read and placement on projected reads. Only explicit restricted: false permits scope-only access. */
+  resolvePagePolicy?(
+    input: KnowledgePagePolicyInput,
+  ): Promise<KnowledgePagePolicy & { policyVersion: string; restricted?: boolean }>;
 
   /** @internal Install the live plain-tree fast path when no typed page exists. */
   usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean | Promise<boolean>;

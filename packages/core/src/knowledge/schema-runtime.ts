@@ -65,6 +65,28 @@ export class KnowledgeSchemaRuntime {
     return new KnowledgeSchemaRuntime(this.#config, async () => storage, this.warn, this.#warned);
   }
 
+  /** Only a repeatable-read snapshot can reuse registrations and history across records. */
+  inPolicySnapshot(snapshot: KnowledgeSchemaSource) {
+    const registrations = snapshot.getSchemas();
+    const history = new Map<string, ReturnType<NonNullable<KnowledgeSchemaSource['listSchemaDefinitions']>>>();
+    const source: KnowledgeSchemaSource = { getSchemas: () => registrations };
+    const list = snapshot.listSchemaDefinitions?.bind(snapshot);
+    if (list) {
+      source.listSchemaDefinitions = ({ name }) => {
+        let entries = history.get(name);
+        if (!entries) {
+          entries = list({ name });
+          history.set(name, entries);
+        }
+        return entries;
+      };
+      source.getSchemaDefinition = async ({ name, fingerprint }) =>
+        (await source.listSchemaDefinitions!({ name })).find(entry => entry.fingerprint === fingerprint)?.definition ??
+        null;
+    }
+    return this.inTransaction(source);
+  }
+
   fingerprints() {
     return Object.fromEntries(
       Object.entries(this.#config).map(([name, schema]) => [name, knowledgeSchemaFingerprint(schema)]),
@@ -73,15 +95,21 @@ export class KnowledgeSchemaRuntime {
 
   /** Keep both sources' sensitivity even if their definitions disagree. */
   async policySchemas(fingerprints: Record<string, string> = {}) {
-    const stored = await (await this.getStorage()).getSchemas();
+    const source = await this.getStorage();
+    const stored = await source.getSchemas();
     const unresolved = new Set<string>();
     const sensitive = new Set<string>();
     for (const name of new Set([...Object.keys(this.#config), ...Object.keys(stored), ...Object.keys(fingerprints)])) {
-      for (const schema of [this.#config[name], stored[name]]) {
+      const saved = await source.listSchemaDefinitions?.({ name });
+      for (const schema of [this.#config[name], stored[name], ...(saved ?? []).map(entry => entry.definition)]) {
         if (!schema || typeof schema !== 'object' || !('types' in schema) || !schema.types) continue;
         for (const [type, info] of Object.entries(schema.types)) if (info?.sensitive) sensitive.add(type);
       }
       try {
+        for (const entry of saved ?? []) {
+          const definition = checkKnowledgeSchema(entry.definition, `propertySchemas.${name}`);
+          if (knowledgeSchemaFingerprint(definition) !== entry.fingerprint) unresolved.add(name);
+        }
         const schema = this.#current(name, stored);
         if (Object.hasOwn(fingerprints, name) && fingerprints[name] !== knowledgeSchemaFingerprint(schema))
           unresolved.add(name);

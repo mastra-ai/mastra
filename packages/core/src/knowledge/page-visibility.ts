@@ -177,11 +177,12 @@ async function batchParents(run: KnowledgeRun, pages: KnowledgePage[]) {
 async function resolveRemotePolicy(run: KnowledgeRun) {
   const { storage, runtime, read } = run;
   if (!storage.resolvePagePolicy) throw new KnowledgeUnsupportedCapabilityError('remote page policy');
-  const { visiblePageIds, projectionEdges, typedPageRoles, policyVersion } = await storage.resolvePagePolicy({
-    principals: run.principals,
-    read,
-    schemaFingerprints: runtime.schemaFingerprints(),
-  });
+  const { visiblePageIds, projectionEdges, typedPageRoles, policyVersion, restricted } =
+    await storage.resolvePagePolicy({
+      principals: run.principals,
+      read,
+      schemaFingerprints: runtime.schemaFingerprints(),
+    });
   const invalid = () => new KnowledgeUnsupportedCapabilityError('invalid remote page policy');
   if (
     typeof policyVersion !== 'string' ||
@@ -195,6 +196,11 @@ async function resolveRemotePolicy(run: KnowledgeRun) {
     Array.isArray(typedPageRoles)
   )
     throw invalid();
+  // Even a scope-only answer must become stale if the service adds a restriction.
+  if (restricted === false) {
+    read.policyVersion = policyVersion;
+    return;
+  }
   const visible = new Set(visiblePageIds);
   if (Object.keys(projectionEdges).length !== visible.size) throw invalid();
   for (const id of visible) {

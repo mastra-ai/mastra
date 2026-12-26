@@ -123,6 +123,7 @@ export class KnowledgeRun {
       projectionEdges: read.projectionEdges!,
       typedPageRoles,
       unresolvedSchemaNames: [...unresolved],
+      restricted: unresolved.size > 0 || !storage.listSchemaDefinitions || (await runtime.hasPageRestrictions()),
     };
   }
 
@@ -149,18 +150,21 @@ export class KnowledgeRun {
     // Held scopes are host-vouched, so a writing run materializes (and late-links) them. Reads create
     // nothing: a scope with no pages yet reads the same as one that doesn't exist. A held scope that
     // `defersOnWrite` and doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
-    const remote = storage.getCapabilities().remotePagePolicy;
-    if (options.write && !remote)
-      await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
-    const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
-    const run = new KnowledgeRun(runtime, storage, principals, { ...read }, provenance, !!options.write);
-    await projectKnowledgePages(run);
-    if (remote && options.write) {
+    const project = async () => {
+      const read = await runtime.readScopeFor(principals);
+      const run = new KnowledgeRun(runtime, storage, principals, { ...read }, provenance, !!options.write);
+      await projectKnowledgePages(run);
       // A projected subtree cannot prove that a merge or delete has no hidden typed children.
-      if (run.read.policyVersion) throw new KnowledgeUnsupportedCapabilityError('remote page policy writes');
+      if (options.write && run.read.policyVersion && run.read.visiblePageIds)
+        throw new KnowledgeUnsupportedCapabilityError('remote page policy writes');
+      return run;
+    };
+    if (options.write) {
+      // Check before materializing, then resolve again with the newly created parent IDs.
+      if (storage.getCapabilities().remotePagePolicy) await project();
       await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     }
-    return run;
+    return project();
   }
 
   /** The strongest role on a scope page, or null. */
@@ -178,6 +182,7 @@ export class KnowledgeRun {
 
   async pageRole(scope: KnowledgePage, page: KnowledgePageFacts, unresolved?: Set<string>) {
     if (!this.read.policyVersion) return this.runtime.pageRoleOn(this.principals, scope, page, unresolved);
+    if (!this.read.visiblePageIds) return this.roleOn(scope);
     if (!('id' in page) || typeof page.id !== 'string' || this.read.projectionEdges?.[page.id]?.scopeId !== scope.id)
       return null;
     return this.typedPageRoles.get(page.id) ?? null;
