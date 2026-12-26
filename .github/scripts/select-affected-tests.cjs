@@ -222,11 +222,28 @@ function routeTests({
       changed(
         file =>
           file.startsWith('packages/core/src/agent/') ||
+          file.startsWith('packages/core/src/events/') ||
           file.startsWith('packages/core/src/mastra/') ||
           file.startsWith('packages/core/src/workflows/evented/') ||
           file.startsWith('pubsub/redis-streams/') ||
           file.startsWith('stores/pg/') ||
           file.startsWith('packages/memory/') ||
+          file === '.github/workflows/test-durable-streams.yml' ||
+          file === '.github/workflows/test-suite.yml',
+      ),
+    // The Valkey Streams suite runs the broker and Mastra's evented workflow workers, but no agents,
+    // memory or Postgres, so unlike the Redis one it skips those changes. Its Valkey client is pinned
+    // in package.json, so lockfile changes don't start it either.
+    valkey_streams_changed:
+      fullSuite ||
+      routingChanged ||
+      changed(
+        file =>
+          file.startsWith('packages/core/src/events/') ||
+          file.startsWith('packages/core/src/mastra/') ||
+          file.startsWith('packages/core/src/worker/') ||
+          file.startsWith('packages/core/src/workflows/evented/') ||
+          file.startsWith('pubsub/valkey-streams/') ||
           file === '.github/workflows/test-durable-streams.yml' ||
           file === '.github/workflows/test-suite.yml',
       ),
