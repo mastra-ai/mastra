@@ -8,9 +8,7 @@ packages:
 
 # ValkeyStreamsPubSub
 
-`ValkeyStreamsPubSub` is a [`PubSub`](/reference/pubsub/base) and [`LeaseProvider`](/reference/pubsub/lease-provider) implementation backed by Valkey Streams through [Valkey GLIDE](https://github.com/valkey-io/valkey-glide). It provides persistent cross-process delivery, consumer groups, redelivery, topic cleanup, and distributed leasing.
-
-Use it for Valkey deployments. Use [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) for Redis deployments that use the official `redis` client. Both integrations implement the same Mastra behavior, with independent tests running against Valkey and Redis.
+`ValkeyStreamsPubSub` is a [`PubSub`](/reference/pubsub/base) and [`LeaseProvider`](/reference/pubsub/lease-provider) that delivers events between processes over Valkey Streams, using [Valkey GLIDE](https://github.com/valkey-io/valkey-glide). Events are stored and redelivered when a process stops before it handles them. For Redis with the `redis` client, use [`RedisStreamsPubSub`](/reference/pubsub/redis-streams).
 
 ## Installation
 
@@ -18,11 +16,11 @@ Use it for Valkey deployments. Use [`RedisStreamsPubSub`](/reference/pubsub/redi
 npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide@2.5.2
 ```
 
-`@mastra/valkey` and `@valkey/valkey-glide` provide the shared server cache in the usage example. The GLIDE version must match the one `@mastra/valkey` uses, or the client types don't match.
+`@mastra/valkey` and `@valkey/valkey-glide` are for the shared server cache in the usage example. The GLIDE version must match the one `@mastra/valkey` uses, or the client types don't match.
 
 ## Usage example
 
-Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run from an offset work through any process. Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Valkey needs its own on both the pubsub and the cache.
+Set a server cache together with the pubsub. Agent runs keep their numbered stream events and ownership record in the cache, so a client can observe or resume a run through any process:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -47,7 +45,7 @@ export const mastra = new Mastra({
 })
 ```
 
-Add `credentials` or `useTLS` to that configuration when the server needs them.
+Add `credentials` or `useTLS` to the configuration when the server needs them. Replicas of one deployment use the same `keyPrefix` values. Another deployment on the same Valkey needs its own.
 
 ## Constructor parameters
 
@@ -65,7 +63,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'valkeyOptions',
       type: 'ValkeyClientOptions',
       description:
-        "GLIDE connection options, including native client configuration. Unless you set `requestTimeout`, `publish` waits for Valkey's reply until `publishRetryBudgetMs` runs out, or for 120000 ms when that budget is `0`, instead of GLIDE's default 250 ms. A publish that times out is not sent again, because Valkey may still run it. Every other command uses the client's `requestTimeout`.",
+        "GLIDE connection options. `requestTimeout` applies to every command. If you don't set it, `publish` waits for a reply as long as `publishRetryBudgetMs`, or 120000 ms when that is `0`, and other commands use GLIDE's default of 250 ms.",
       isOptional: true,
     },
     {
@@ -78,7 +76,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
     {
       name: 'blockMs',
       type: 'number',
-      description: 'How long each read blocks while waiting for events.',
+      description: 'How long each read waits for events, in milliseconds.',
       isOptional: true,
       defaultValue: '1000',
     },
@@ -86,7 +84,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'maxStreamLength',
       type: 'number',
       description:
-        "Approximate maximum entries retained per stream. Set to 0 to disable trimming. On the topics in `deleteAcknowledgedTopics`, trimming never removes an entry that an existing named consumer group (one passed as `group`) still holds or hasn't read yet, so those streams can grow past this value and a warning is logged. See [acknowledged entries](#acknowledged-entries).",
+        'Approximate number of entries kept per stream. `0` disables trimming. Topics in `deleteAcknowledgedTopics` can grow past it, see [acknowledged entries](#acknowledged-entries).',
       isOptional: true,
       defaultValue: '10000',
     },
@@ -94,7 +92,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'deleteAcknowledgedTopics',
       type: 'readonly string[]',
       description:
-        'Topics whose entries are deleted once every consumer group on the stream has acknowledged them. Other topics keep acknowledged entries, up to `maxStreamLength`. Pass `[]` to keep acknowledged entries on every topic. See [acknowledged entries](#acknowledged-entries).',
+        'Topics whose entries are deleted once every consumer group has acknowledged them. `[]` keeps acknowledged entries on every topic. See [acknowledged entries](#acknowledged-entries).',
       isOptional: true,
       defaultValue: "['workflows', 'workflows-finish']",
     },
@@ -102,7 +100,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'streamIdleTtlMs',
       type: 'number',
       description:
-        'Sliding idle expiry in milliseconds, refreshed on every write to a stream. A stream left idle for the full duration is deleted with its entries and consumer groups. Keep it above the longest time a grouped worker may be offline while still expecting to replay its backlog. Topics carrying a single agent run or thread (`agent.stream.*`, `agent.control.*`, `agent.thread-stream.*`) use shorter transport defaults instead: a day for run topics, matching the run record that authorizes reading them, and an hour for thread streams. Ungrouped subscribers starting at `earliest` can read retained entries on these topics; after the stream expires, those entries are unavailable. `streamIdleTtlMs` still caps their transport TTLs, so lowering it lowers them too. Changing `CachingPubSub`’s `runLogTtlMs` or `threadStreamLogTtlMs` changes the cache retention request, not these transport defaults. Set to 0 to disable expiry for every topic; streams that never reach `clearTopic` then stay in Valkey forever.',
+        'How long a stream is kept after its last write, in milliseconds. It is then deleted with its entries and consumer groups, so set this above the longest time a worker may be offline. Streams of one agent run expire after a day and thread streams after an hour, or after `streamIdleTtlMs` when that is shorter. `0` disables expiry for every topic.',
       isOptional: true,
       defaultValue: '604800000 (7 days)',
     },
@@ -110,7 +108,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'reclaimIntervalMs',
       type: 'number',
       description:
-        "Interval for reclaiming unacknowledged events. Set to 0 to disable. While it's enabled, workflow recovery leaves evented runs to this reclaim instead of restarting them. With 0, the pubsub no longer redelivers a stopped worker's events, so workflow recovery restarts evented runs when an instance boots, as it does without a broker.",
+        "How often to look for events that another consumer read but never acknowledged, in milliseconds. `0` disables it: a stopped worker's events aren't redelivered, and evented workflow runs restart when an instance boots instead.",
       isOptional: true,
       defaultValue: '30000',
     },
@@ -118,7 +116,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'reclaimIdleMs',
       type: 'number',
       description:
-        "Minimum idle time before an event can be reclaimed. Keep this well above typical processing time to avoid double delivery. The orchestration worker's heartbeat resets an event's idle time every `leaseRenewIntervalMs` (10 seconds by default). Keep `reclaimIdleMs` above that interval, or an evented workflow step that's still running can be delivered again.",
+        'How long an event must be idle before another consumer can take it, in milliseconds. Keep it above your usual processing time and above `leaseRenewIntervalMs` of the orchestration worker (10 seconds by default), or a step that is still running can be delivered again.',
       isOptional: true,
       defaultValue: '60000',
     },
@@ -126,7 +124,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'maxDeliveryAttempts',
       type: 'number',
       description:
-        'Maximum times an event is delivered through `nack` redeliveries before it is dropped. Every delivery counts, including a takeover by the reclaim loop after a consumer died without settling. The cap is only checked on a `nack`. Pass `Infinity` to disable the cap. Evented workflows read this cap and fail a run on its last delivery; with `Infinity` they fall back to failing it after 3 deliveries.',
+        'How many times an event is delivered before a `nack` drops it. Deliveries after a reclaim count too. Evented workflows fail a run on its last delivery. `Infinity` disables the cap, and evented workflows then fail a run after 3 deliveries.',
       isOptional: true,
       defaultValue: '5',
     },
@@ -134,7 +132,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'redeliveryDelayMs',
       type: 'number',
       description:
-        "Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn't use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.",
+        'Delay before an event is redelivered after a `nack`, in milliseconds. It doubles with each attempt, up to 30 seconds. Events in `uncappedEventTypes` start at 50 ms and go up to 1 second instead. `0` redelivers at once.',
       isOptional: true,
       defaultValue: '1000',
     },
@@ -142,7 +140,7 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'inFlightTimeoutMs',
       type: 'number',
       description:
-        "Deprecated: leave it at `0`. A value above `0` logs a warning when the pubsub is created. How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. The nack happens while the handler may still be running, so a slow handler and the event's redelivery run at the same time. Instead, renew long-running handlers with `extend`; reclaim redelivers the events of a consumer that stopped renewing them. The reclaim loop checks the timeout on each pass, and the orchestration worker's heartbeat resets it every `leaseRenewIntervalMs` (10 seconds by default). `0` disables it.",
+        'Deprecated: leave it at `0` and call `extend` in long handlers. A higher value redelivers an event after that many milliseconds, also while its handler still runs, and logs a warning at startup.',
       isOptional: true,
       defaultValue: '0',
     },
@@ -150,14 +148,14 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
       name: 'publishRetryBudgetMs',
       type: 'number',
       description:
-        'How long, in milliseconds, `publish` keeps retrying a write that failed with a dropped connection or with Valkey answering `LOADING` after a restart. It also retries the failover replies `MOVED`, `ASK`, `READONLY`, `TRYAGAIN`, `CLUSTERDOWN`, `MASTERDOWN`, and `ERR server closed connection` from a proxy. When the budget runs out, `publish` rejects with `PublishRetryBudgetExhaustedError` (exported from `@mastra/valkey-streams`) or the last error it retried. A write still waiting for its reply at that point can land afterwards. If the connection drops after Valkey wrote the event but before the reply arrived, the retry appends it again, so subscribers can receive the same event id twice. A write that Valkey is slow to answer is not sent again. `0` makes one attempt and never retries. The largest value is `2147483647`.',
+        'How long `publish` retries when the connection drops, or while Valkey restarts or fails over, in milliseconds. `0` makes one attempt. The maximum is `2147483647`. See [publish retries](#publish-retries).',
       isOptional: true,
       defaultValue: '120000',
     },
     {
       name: 'logger',
       type: '{ debug?: Function; warn?: Function }',
-      description: 'Optional diagnostic logger.',
+      description: 'Receives diagnostic messages.',
       isOptional: true,
     },
   ]}
@@ -165,42 +163,54 @@ Add `credentials` or `useTLS` to that configuration when the server needs them.
 
 ## Delivery behavior
 
-`ValkeyStreamsPubSub` supports pull delivery and doesn't support numeric replay offsets. Grouped subscribers compete for events through a shared consumer group. Subscribers without a group receive fan-out delivery through private consumer groups.
+`ValkeyStreamsPubSub` uses pull delivery. Subscribers with the same `group` share its events, and a subscriber without a `group` receives every event. Numeric replay offsets aren't supported. With `startFrom: 'latest'`, a new group skips the entries already in the stream. The default is `'earliest'`.
 
-Use `startFrom: "latest"` to skip retained entries when a group is first created. The default, `"earliest"`, reads retained entries first.
+An event is delivered again in these cases:
 
-When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. The republish waits for a backoff that starts at `redeliveryDelayMs` and doubles with each attempt. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
+- The handler calls `nack`. The event returns after `redeliveryDelayMs` with a higher `deliveryAttempt`. A `nack` at `maxDeliveryAttempts` drops it.
+- The consumer stops, or its handler hangs. After `reclaimIdleMs`, another consumer in the group takes the event. In a group with one consumer, the event waits until another one joins or the process restarts.
 
-A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event. A group with a single consumer has nothing to reclaim the event from a hung handler: the event is delivered again only once another consumer joins the group or the process restarts.
+Call `extend` in a handler that runs longer than `reclaimIdleMs` to keep its event. Once another consumer has taken an event, a late `ack` or `nack` from the first one does nothing.
 
-Only the consumer that holds an event can acknowledge it. Once another consumer has reclaimed the event, a late `ack` or `nack` from the consumer that lost it does nothing: the event isn't acknowledged, republished, or deleted, and stays with the consumer that holds it. If that consumer stops too, the event is reclaimed again. The check and the acknowledgement run in one Lua script.
+`maxDeliveryAttempts` is checked only on a `nack`. If an event can crash its consumer, check `deliveryAttempt` in the handler, as the evented workflow engine does.
 
-A takeover by the reclaim loop counts as a delivery toward `maxDeliveryAttempts`. The cap is only checked on a `nack`, so an event that stops every consumer it reaches is bounded only by a handler that checks `deliveryAttempt` itself, as the evented workflow engine does.
+## Publish retries
+
+Until `publishRetryBudgetMs` runs out, `publish` retries after a dropped connection and these replies:
+
+- `LOADING`, while Valkey restarts
+- `MOVED`, `ASK`, `READONLY`, `TRYAGAIN`, `CLUSTERDOWN`, and `MASTERDOWN`, during a failover
+- `ERR server closed connection`, from a proxy
+
+It then rejects with the last error it retried, or with `PublishRetryBudgetExhaustedError` from `@mastra/valkey-streams`. Valkey can still store a write that's waiting for its reply at that point.
+
+A publish that times out isn't sent again, because Valkey may still run it. When the connection drops after Valkey stored the event but before it replied, the retry stores it twice, so subscribers can receive the same event ID twice.
 
 ## Acknowledged entries
 
-On the topics in `deleteAcknowledgedTopics`, an entry is deleted as soon as it's acknowledged, unless another consumer group hasn't read it yet or still holds it unacknowledged. In that case the entry stays until the last of those groups acknowledges it, or until a subscriber without a `group` unsubscribes and leaves its entries to the groups that remain. The check and the delete run in one Lua script.
+On the topics in `deleteAcknowledgedTopics`, an entry is deleted once every consumer group on the stream has acknowledged it. The default topics carry the large events of the evented workflow engine, which are read once. A deleted entry can't be replayed, so add your own topic only when nothing needs its handled events. Other topics keep acknowledged entries for late subscribers, up to `maxStreamLength`.
 
-The default list holds `workflows` and `workflows-finish`. The evented workflow engine publishes large events to these topics, and each event is read once. Without deletion, a busy deployment keeps up to `maxStreamLength` events it has already handled.
+On the listed topics, `maxStreamLength` never removes an entry that a `group` still holds or hasn't read. Such a stream can grow past the limit, and the pubsub then logs a warning at most once a minute. This protection has two limits:
 
-A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. Only add your own topic to the list when nothing needs to replay its handled events.
+- It starts when the first `group` subscribes. Before that, a long backlog can lose its oldest entries.
+- Subscribers without a `group` don't protect entries.
 
-`maxStreamLength` trims the listed topics too, but never removes an entry that a consumer group passed as `group` still holds or hasn't read yet. A step that runs for a long time under heavy traffic, or a backlog published while every worker is down, stays in the stream until it's handled. Such a stream can grow past `maxStreamLength`, and the pubsub logs a warning with its length at most once a minute per topic. Subscribers without a `group` don't keep entries from being trimmed, because a process that crashes leaves its group behind and nothing would ever read the entries it kept. Other topics trim to `maxStreamLength` regardless of consumer groups.
-
-This protection starts when the first `group` subscribes to the topic. Until a worker has subscribed once, the stream has no such group and trims to `maxStreamLength`, so a backlog published before the first worker ever starts can lose its oldest entries.
-
-A `group` that nothing reads anymore, for example one left by a deployment that used another group name, keeps every later entry on a listed topic. Remove it with `XGROUP DESTROY` when you see the warning and your workers are up.
+A `group` that nothing reads anymore, such as one left by an old deployment, keeps every later entry. If the warning continues while your workers are up, remove that group with `XGROUP DESTROY`.
 
 ## Server configuration
 
-Set `maxmemory-policy` to `noeviction`. Consumer groups, unacknowledged entries, and lease keys are live state, and any evicting policy deletes them when the server reaches `maxmemory`, dropping events and leases. When `maxmemory` is set and the policy isn't `noeviction`, `ValkeyStreamsPubSub` logs a warning once after it first connects. To reclaim streams created without a TTL, follow the [Redis Streams runbook](/reference/pubsub/redis-streams#reclaim-streams-created-without-a-ttl) with `valkey-cli`.
+Set `maxmemory-policy` to `noeviction`. Any other policy deletes events and leases when the server reaches `maxmemory`, and the pubsub logs a warning when it connects to such a server.
+
+To reclaim streams created without an expiry, follow the [Redis Streams runbook](/reference/pubsub/redis-streams#reclaim-streams-created-without-a-ttl) with `valkey-cli`.
 
 ## Cleanup and shutdown
 
-`clearTopic(topic)` deletes a topic stream and its consumer groups; Mastra's run lifecycles call it when a run ends, and a stream that never reaches the call is reclaimed by its sliding idle TTL instead. `flush()` waits for in-flight publishes, and `close()` stops subscriptions and closes GLIDE connections.
+- `clearTopic(topic)` deletes a topic's stream and consumer groups. Mastra calls it when a run ends.
+- `unsubscribe(topic, callback)` stops a subscription. It also cancels a `subscribe()` that's still connecting, without waiting for Valkey.
+- `flush()` waits for publishes in progress.
+- `close()` stops all subscriptions and closes the connections.
 
 ```typescript
-await pubsub.clearTopic('workflow.events.run-123')
 await pubsub.flush()
 await pubsub.close()
 ```
