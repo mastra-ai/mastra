@@ -152,7 +152,7 @@ async function batchParents(run: KnowledgeRun, pages: KnowledgePage[]) {
 /** Resolve candidates before installing the ceiling: resolving a parent must not depend on output order. */
 export async function projectKnowledgePages(run: KnowledgeRun) {
   const { storage, read, runtime } = run;
-  if (!runtime.enforcesPageVisibility(storage)) return;
+  if (!(await runtime.enforcesPageVisibility(storage))) return;
   if (!runtime.hasRoutes() && (await storage.usePlainPageFilter?.(read))) return;
   if (!storage.getCapabilities().pageProjectionsV1) throw new KnowledgeUnsupportedCapabilityError('page projections');
   const entries = await publishedEntries(run);
@@ -253,7 +253,7 @@ export async function placementGuard(
     checked.set(row.id, row);
   }
   const rows = [...checked.values()];
-  const enforced = runtime.enforcesPageVisibility(storage);
+  const enforced = await runtime.enforcesPageVisibility(storage);
   const protectedTree = enforced && (routed || rows.some(row => row.type || row.requireStrictPages));
   if (destination && !allowVisibilityChange) {
     const losesCeiling = enforced && before.some(row => row.type && !after.some(next => next.id === row.id));

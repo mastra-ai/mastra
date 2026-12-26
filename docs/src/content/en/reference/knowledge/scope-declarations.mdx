@@ -389,7 +389,7 @@ const scopes = {
 
 Here an editor can read a support ticket but can't edit it. The rule leaves `sales/records:ticket` unchanged. A type inherits scope rules by default and replaces rules for the principals it names. Set `inheritAccess: false` to start with an empty list. The scope role always caps the resulting role. Declare `none` on the scope. Exclusive scope checks still apply.
 
-Only scope owners can read or write an unlisted `sensitive` type. If Knowledge can't resolve the stored type and its pinned schema, scoped tools refuse access.
+Only scope owners can read or write an unlisted `sensitive` type. If Knowledge can't resolve the stored type and its pinned schema, scoped tools refuse access. A store without `pageProjectionsV1` can't check page types, so scoped reads there fail when any property schema marks a type `sensitive`. With no sensitive types, page type rules or routes, typed pages on that store follow scope access.
 
 ## Item type access with `itemTypeAccess`
 

@@ -89,7 +89,7 @@ export class KnowledgeScopeRuntime {
     declarations: KnowledgeScopeDeclarations,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
-    /** Item types some property schema marks `sensitive`. */
+    /** Item and page types some property schema marks `sensitive`. */
     readonly sensitiveTypes: () => Promise<string[]> = async () => [],
     private readonly schemas?: KnowledgeSchemaRuntime,
   ) {
@@ -312,12 +312,14 @@ export class KnowledgeScopeRuntime {
 
   /**
    * Whether page-level visibility applies on this store. A store that can't filter pages keeps plain
-   * scope checks, unless the config declares page-type access or routes. Reads then refuse instead.
+   * scope checks, unless the config declares page-type access or routes, or a property schema marks a
+   * type `sensitive`. Reads then refuse instead.
    */
-  enforcesPageVisibility(storage: KnowledgeStorage) {
+  async enforcesPageVisibility(storage: KnowledgeStorage): Promise<boolean> {
     if (storage.getCapabilities().pageProjectionsV1 || this.hasRoutes()) return true;
     const { declarations, concrete } = this.compiled;
-    return [...declarations.values(), ...concrete.values()].some(entry => entry.declaration.pageTypeAccess);
+    if ([...declarations.values(), ...concrete.values()].some(entry => entry.declaration.pageTypeAccess)) return true;
+    return (await this.sensitiveTypes()).length > 0;
   }
 
   requiresRoute(address: string) {
@@ -382,7 +384,7 @@ export class KnowledgeScopeRuntime {
     const ceiling = await this.roleOn(principals, scope);
     if (!ceiling || !scope.address || !page.type) return ceiling;
     const storage = await this.getStorage();
-    if (!this.enforcesPageVisibility(storage)) return ceiling;
+    if (!(await this.enforcesPageVisibility(storage))) return ceiling;
     const rules = await knowledgePageRules(this.compiled, scope.address, page, this.schemas);
     if (rules === null) return null;
     if (!rules) return ceiling;

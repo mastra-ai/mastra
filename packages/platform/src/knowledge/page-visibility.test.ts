@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import type { KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
+import type { KnowledgePropertySchema, KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import type { KnowledgeStorage } from '@mastra/core/storage';
 import { InMemoryStore, KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
@@ -9,6 +9,9 @@ import { PlatformKnowledge } from './index';
 
 const scope = 'org:acme';
 const propertySchemas = { records: { types: { ticket: { label: 'Ticket' }, sealed: { label: 'Sealed' } } } };
+const sensitiveSchemas = {
+  records: { types: { ticket: { label: 'Ticket' }, sealed: { label: 'Sealed', sensitive: true } } },
+} as const satisfies Record<string, KnowledgePropertySchema>;
 const open = { access: [{ principal: 'self', role: 'editor' }] } as const;
 
 const dates = (_key: string, value: unknown) =>
@@ -23,11 +26,16 @@ function encode(value: unknown): string {
 }
 
 /** A hosted service holding an ordinary page, a ticket and a sealed record, optionally filtering pages. */
-async function hosted(org: KnowledgeScopeDeclarations[string], filters: boolean) {
+async function hosted(
+  org: KnowledgeScopeDeclarations[string],
+  filters: boolean,
+  schemas: Record<string, KnowledgePropertySchema> = propertySchemas,
+  clientSchemas: Record<string, KnowledgePropertySchema> = schemas,
+) {
   const storage = new InMemoryStore();
   const store = (await storage.getStore('knowledge')) as KnowledgeStorage;
   const scopes = { ...knowledgeMemoryScopes(), 'org:$orgId': org };
-  const host = new Knowledge({ storage, scopes: { ...scopes, 'org:$orgId': open }, propertySchemas });
+  const host = new Knowledge({ storage, scopes: { ...scopes, 'org:$orgId': open }, propertySchemas: schemas });
   const { page: plain } = await host.upsertPage({ scope, path: 'plain', name: 'Plain', body: 'needle' });
   const typed = { scope, schema: 'records', body: 'needle' };
   const { page: ticket } = await host.upsertPage({ ...typed, path: 'ticket', name: 'Ticket', type: 'ticket' });
@@ -44,7 +52,12 @@ async function hosted(org: KnowledgeScopeDeclarations[string], filters: boolean)
       ? [store.sequences!, operation.slice('sequences.'.length)]
       : [store, operation];
     const call = (target as unknown as Record<string, (input: unknown) => Promise<unknown>>)[method]!;
-    const result = operation === 'getScopeDeclarations' ? scopes : await call.call(target, input);
+    const result =
+      operation === 'getScopeDeclarations'
+        ? scopes
+        : operation === 'getSchemas'
+          ? schemas
+          : await call.call(target, input);
     if (filters) res.setHeader('x-mastra-knowledge-page-projections', '1');
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(encode({ result }));
@@ -57,7 +70,7 @@ async function hosted(org: KnowledgeScopeDeclarations[string], filters: boolean)
     apiUrl: `http://127.0.0.1:${address.port}`,
     instanceId: 'instance',
     accessToken: 'token',
-    propertySchemas,
+    propertySchemas: clientSchemas,
   }).createTools({ principals: [scope] });
   const call = async (name: string, input: unknown) =>
     JSON.stringify(await tools[name]!.execute!(input as never, {} as never));
@@ -74,10 +87,17 @@ it('serves scoped reads when the service cannot filter pages and no rules are de
 });
 
 it.each([
-  ['page-type rules', { ...open, pageTypeAccess: { 'records:sealed': { inheritAccess: false, access: [] } } }],
-  ['discovery routes', { ...open, discovery: 'routes' }],
-] as const)('refuses every read before asking for pages when %s are declared', async (_name, org) => {
-  const { call, operations, plain } = await hosted(org, false);
+  [
+    'page-type rules are declared',
+    { ...open, pageTypeAccess: { 'records:sealed': { inheritAccess: false, access: [] } } },
+    propertySchemas,
+    propertySchemas,
+  ],
+  ['discovery routes are declared', { ...open, discovery: 'routes' }, propertySchemas, propertySchemas],
+  ['the config marks a type sensitive', open, sensitiveSchemas, sensitiveSchemas],
+  ['only the service marks a type sensitive', open, sensitiveSchemas, {}],
+] as const)('refuses every read before asking for pages when %s', async (_name, org, schemas, clientSchemas) => {
+  const { call, operations, plain } = await hosted(org, false, schemas, clientSchemas);
   for (const [name, input] of [
     ['knowledge_search', { query: 'needle' }],
     ['knowledge_list', { from: scope }],
@@ -100,4 +120,12 @@ it('applies page-type rules through a service that filters pages', async () => {
   const listed = await call('knowledge_list', { from: scope });
   expect(listed).toContain('org:acme#ticket');
   expect(listed).not.toContain('sealed');
+});
+
+it('keeps sensitive pages from non-owners through a service that filters pages', async () => {
+  const { call, plain, sealed } = await hosted(open, true, sensitiveSchemas);
+  const found = await call('knowledge_search', { query: 'needle' });
+  expect(found).toContain(plain.id);
+  expect(found).not.toContain(sealed.id);
+  await expect(call('knowledge_read', { page: sealed.id })).rejects.toThrow();
 });
