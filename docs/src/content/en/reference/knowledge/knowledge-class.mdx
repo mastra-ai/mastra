@@ -412,6 +412,12 @@ upsertPage(input: {
   properties?: Record<string, unknown>
   requireStrictPages?: boolean
   expected?: { id: string; version: number }
+  function?: {
+    importer: string
+    name: string
+    config?: Record<string, unknown>
+    minimumRole?: 'viewer' | 'contributor' | 'editor' | 'owner'
+  }
   scope: string
   path: string
   name: string
@@ -422,6 +428,26 @@ upsertPage(input: {
 ```
 
 Creates or updates the page at `path` (keys joined by `/`, such as `guides/install`) in `scope`, creating the scope and any missing pages along the path. Writing the same path again updates that page. `description` and `body` keep their stored values when left out. An `unchanged` result means nothing was written. The page keeps its version, emits no change event and isn't re-embedded. `author` is recorded as the writer and defaults to `host`. A path with no keys throws `Knowledge page path "<path>" needs at least one key.` See [Load your content](/docs/knowledge/load-your-content).
+
+Pass `function` to make the page a function page: an instance of an action an importer declares, which agents run with [`knowledge_call`](/reference/knowledge/knowledge-tools#knowledge_call).
+
+- `importer`: The `id` of the importer instance that declares the action.
+- `name`: The action's name in that importer's `actions`.
+- `config`: This page's settings, passed to the action as `context.config`. Defaults to `{}`. Page readers never see them.
+- `minimumRole`: The role a caller needs on the page to run it. Defaults to `editor`.
+
+```typescript
+await knowledge.upsertPage({
+  scope: 'org:acme',
+  path: 'web/run-tests',
+  name: 'Run tests',
+  function: { importer: 'local-shell', name: 'run', config: { folder: 'apps/web' } },
+})
+```
+
+Writing the page again with `function` replaces the whole reference: a `config` or `minimumRole` you leave out returns to its default. The result is `unchanged` when the page, the reference and the action's `revision` are all the same. After you change an action's `revision`, write its pages again so they can run. Leave `function` out to update the page and keep its function as it is. Passing `function` for an existing ordinary page turns it into a function page.
+
+A sequence page or a page with named actions can't become a function page. The call throws and leaves the page's name, description, body and version as they were. An action the importer doesn't declare is also refused before anything is written. Function pages require a store with `pageRecordsV1` support.
 
 Use `schema` to name a property schema and `type` to select a local type within it. For example, a child of a sequence can use `schema: 'help-desk/tickets'` and `type: 'incident'` independently of the sequence's `itemSchema`. The sequence entry references the page by ID. Without a schema, `properties` can contain any JSON object.
 

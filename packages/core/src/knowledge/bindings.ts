@@ -226,6 +226,14 @@ export class KnowledgeActions {
     };
   }
 
+  /** Refuses a page that is already something else, so it can't become a function page. */
+  async checkPage(storage: KnowledgeStorage, page: KnowledgePage) {
+    if (page.actionBindings?.some(b => b.action !== null))
+      throw new Error('This page has named actions, so it cannot be a function page.');
+    if (await storage.sequences?.getSequence({ pageId: page.id }))
+      throw new Error('This page is a sequence, so it cannot be a function page.');
+  }
+
   /** Makes `page` an instance of `reference`; the same page back when it already is. */
   async bindPage(
     storage: KnowledgeStorage,
@@ -233,10 +241,7 @@ export class KnowledgeActions {
     page: KnowledgePage,
     reference: ReturnType<KnowledgeActions['reference']>,
   ) {
-    if (page.actionBindings?.some(b => b.action !== null))
-      throw new Error('This page has named actions, so it cannot be a function page.');
-    if (await storage.sequences?.getSequence({ pageId: page.id }))
-      throw new Error('This page is a sequence, so it cannot be a function page.');
+    await this.checkPage(storage, page);
     const current = page.actionBindings?.[0];
     if (current && !current.owner && isDeepStrictEqual({ ...current, ...reference }, current)) return page;
     return this.bind(storage, schemas, {

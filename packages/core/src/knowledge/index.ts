@@ -530,7 +530,9 @@ export class Knowledge extends MastraBase {
     if (!storage.getCapabilities().pageRecordsV1) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
     // Check the reference first, so a bad one never leaves an ordinary page behind.
     const reference = this.#actions.reference(fn);
-    const result = await upsertKnowledgePage(this.#hostWriter(), page);
+    const result = await upsertKnowledgePage(this.#hostWriter(), page, existing =>
+      this.#actions.checkPage(storage, existing),
+    );
     const bound = await this.#actions.bindPage(storage, this.#schemas, result.page, reference);
     if (bound === result.page) return result;
     return { page: bound, status: result.status === 'created' ? 'created' : 'updated' };

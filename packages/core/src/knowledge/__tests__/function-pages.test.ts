@@ -109,15 +109,46 @@ describe('function pages', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('refuses an undeclared function before writing, and pages that are already something else', async () => {
-    const { kb, place } = setup();
+  it('refuses an undeclared function before writing', async () => {
+    const { kb } = setup();
     const store = await kb.getStorage();
     await expect(
       kb.upsertPage({ scope, path: 'x', name: 'X', function: { importer: 'local', name: 'nope' } }),
     ).rejects.toThrow('declares no action "nope"');
     expect(await store.getScopesByAddress([scope])).toEqual([]);
-    const { page } = await kb.upsertPage({ scope, path: 'log/run', name: 'Log' });
-    await store.sequences!.markSequence({ pageId: page.id });
-    await expect(place('log')).rejects.toThrow('sequence');
+  });
+
+  it.each(['sequence', 'named actions'])('leaves a page with %s as it was when refusing it', async kind => {
+    const { kb } = setup();
+    const store = await kb.getStorage();
+    const { page } = await kb.upsertPage({ scope, path: 'log', name: 'Log', description: 'Kept', body: 'Original' });
+    if (kind === 'sequence') await store.sequences!.markSequence({ pageId: page.id });
+    else
+      await kb.bindAction({
+        pageId: page.id,
+        expectedVersion: page.version,
+        instanceId: 'local',
+        definition: 'shell/run',
+        revision: 'v1',
+        action: 'preview',
+        minimumRole: 'editor',
+      });
+    const before = (await store.getPage({ id: page.id, read: 'all' }))!;
+    for (const expected of [undefined, { id: before.id, version: before.version }]) {
+      await expect(
+        kb.upsertPage({
+          scope,
+          path: 'log',
+          name: 'Rewritten',
+          description: 'Lost',
+          body: 'Lost',
+          ...(expected && { expected }),
+          function: { importer: 'local', name: 'run' },
+        }),
+      ).rejects.toThrow(kind);
+      const after = await store.getPage({ id: page.id, read: 'all' });
+      expect(after).toMatchObject({ name: 'Log', description: 'Kept', body: 'Original', version: before.version });
+      expect(after).toEqual(before);
+    }
   });
 });
