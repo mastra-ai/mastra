@@ -2,12 +2,12 @@
 '@mastra/mongodb': patch
 ---
 
-Fixed `saveThread()` changing the owner of an existing thread. Saving a thread that belongs to another resource now throws, as on PostgreSQL, and a second save keeps the original creation date. Use `updateThreadResourceId()` to move a thread and its messages:
+Fixed `saveThread()` changing the owner of a thread. It now throws when the thread belongs to another resource, and keeps the stored `createdAt`. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```ts
 // Before
-await memory.saveThread({ thread: { ...thread, resourceId: 'user-2' } });
+await memoryStore.saveThread({ thread: { ...thread, resourceId: 'user-2' } });
 
 // After
-await memory.updateThreadResourceId({ threadId: thread.id, resourceId: 'user-2' });
+await memoryStore.updateThreadResourceId({ threadId: thread.id, resourceId: 'user-2' });
 ```

@@ -1,14 +1,13 @@
 ---
 title: "MongoDB | Database"
-description: "Store Mastra application data and vectors in MongoDB, configure connections and collections, initialize schemas, and add persistent agent memory."
+description: "Store Mastra application data in MongoDB, choose a deployment for durable agents and workflows, and configure collections and indexes."
 packages:
-  - "@mastra/memory"
   - "@mastra/mongodb"
 ---
 
 # MongoDB
 
-The MongoDB storage implementation provides a high-capacity storage solution using MongoDB databases with support for both document storage and vector operations.
+`MongoDBStore` keeps Mastra data, such as threads, messages, workflow runs, traces, and scores, in a MongoDB database. For embeddings and semantic recall, use [MongoDB Vector](/integrations/vectors/mongodb) from the same package.
 
 ## Installation
 
@@ -18,16 +17,16 @@ npm install @mastra/mongodb@latest
 
 ## Usage
 
-Ensure you have a [MongoDB Atlas Local (via Docker)](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) or [MongoDB Atlas Cloud](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-getting-started/) instance. MongoDB 7.0+ is recommended. Storage doesn't need MongoDB Search. Semantic recall with [MongoDB Vector](/integrations/vectors/mongodb) does.
+Use [MongoDB Atlas](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-getting-started/), or run [Atlas Local in Docker](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/). MongoDB 7.0 or later is recommended.
 
-Add the connection string and database name to `.env`:
+Add the connection string and database name to `.env`. The user needs permission to create collections in the database:
 
 ```bash title=".env"
 MONGODB_URI=mongodb+srv://user:password@cluster.mongodb.net
 MONGODB_DB_NAME=mastra
 ```
 
-`MongoDBStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+Register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview), workflows, and Studio use it by default:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -42,102 +41,7 @@ export const mastra = new Mastra({
 })
 ```
 
-### Deployment requirements
-
-Some features write several documents together, which needs MongoDB transactions. Transactions need a replica set or a sharded cluster, and a store created with `uri`. A replica set with one member is enough, and MongoDB Atlas always runs one. A standalone server, or a store created with `connectorHandler`, has no transactions.
-
-| Feature | Replica set or sharded cluster | Standalone server or `connectorHandler` |
-| - | - | - |
-| Memory, workflow snapshots and working memory updates from several servers | Yes | Yes |
-| Workflow step guards for [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) | Yes | Yes |
-| [Run ownership](/docs/harness/durable-agents#run-ownership) | Yes | No |
-| [Pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) shared by every server | Yes | No, each server keeps its own in memory |
-| Storage version 2 of [workflow runs](/reference/workflows/workflow) and [durable agents](/reference/agents/durable-agent) | Yes | No |
-
-The store asks the server which features it supports when it connects. In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Without it, a workflow that sets `storageVersion: 2` fails there with an error that the storage doesn't support it. The `mongodb+srv` strings of MongoDB Atlas need no change.
-
-If you run migrations yourself with `disableInit: true`, call `storage.init()` again when you upgrade `@mastra/mongodb`. Evented agents start to use version 2 after the upgrade, and `init()` creates its indexes. Without them, each read and write of a run scans the whole collection.
-
-These limits apply:
-
-- MongoDB stores at most 16 MiB in one document. With storage version 1, that's the limit of a whole workflow run. With version 2, it's the limit of one step result, and of the workflow's state.
-- With storage version 1, the stored run of an evented workflow can miss the results of finished `foreach` items while the `foreach` runs, at any `concurrency`. When items run in parallel, the run may never finish. Use version 2 for these workflows.
-- When a server dies in the middle of a write, MongoDB keeps that write's locks until the transaction expires. Other servers wait for it before they continue the same run or thread. The server parameter `transactionLifetimeLimitSeconds` sets this time, 60 seconds by default.
-- Pending signals need the unique index on `id` of the `mastra_messages` collection. If you set `skipDefaultIndexes`, create it yourself.
-- Don't shard the `mastra_messages`, `mastra_workflow_runs` or `mastra_workflow_run_entries` collections.
-- Upgrade all servers that share the database together, and stop the old servers before the new ones take traffic. Evented agents store new runs with version 2, which an older version of `@mastra/mongodb` can't read. If you can't stop the old servers first, set [`durable.storageVersion: 1`](/reference/agents/durable-agent) on `Mastra`, and remove it once every server is upgraded. This option covers runs only. Until every server is upgraded, an older one doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
-
-`saveThread()` keeps the resource and creation date of a thread that exists, and throws when you save it for another resource. Move a thread and its messages with `updateThreadResourceId()`.
-
-### Knowledge scope placement
-
-Placing a Knowledge scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Run MongoDB as a replica set or another transaction-capable deployment, with a client-backed connection. The `connectorHandler` configuration can't provide transactions, even on a replica set. Without transaction support, Core refuses these placements with `KnowledgeUnsupportedCapabilityError` before creating the scope or its candidate parent. Other scope placements keep their existing deployment requirements. See [scope declarations](/reference/knowledge/scope-declarations#deny-a-principal-with-none).
-
-### Adding memory to an agent
-
-To add MongoDB memory to an agent use the `Memory` class and create a new `storage` key using `MongoDBStore`. The configuration supports both local and remote MongoDB instances.
-
-```typescript title="src/mastra/agents/example-mongodb-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { MongoDBStore } from '@mastra/mongodb'
-
-export const mongodbAgent = new Agent({
-  id: 'mongodb-agent',
-  name: 'mongodb-agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__ROUTER_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new MongoDBStore({
-      id: 'mongodb-storage',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    options: {
-      generateTitle: true,
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [MongoDB](/integrations/vectors/mongodb) to add them.
-
-```typescript title="src/test-mongodb-agent.ts"
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('mongodbAgent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-    options: {
-      messageHistory: { maxTokens: 8000 },
-    },
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
+`MongoDBStore` reads only the options you pass.
 
 ## Verify the setup
 
@@ -174,7 +78,75 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check `MONGODB_URI` and that the user can create collections in `MONGODB_DB_NAME`.
 
+## Durable agents and workflows
+
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can run on several servers that share one database:
+
+- A thread has one active run at a time. After a crash, another server can take the thread over.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database and reaches the run on any server.
+- An evented step that's delivered twice doesn't save its result twice.
+- Working memory and thread metadata updates from several servers are merged.
+
+The servers also need to share a PubSub backend and a server cache. See [running across processes](/docs/signals/running-across-processes#configuration) for the configuration.
+
+### Deployment requirements
+
+Some features need MongoDB transactions, which need a replica set or a sharded cluster and a store created with `uri`. MongoDB Atlas always runs a replica set, and a replica set with one member is enough.
+
+| Feature | Replica set or sharded cluster | Standalone server or `connectorHandler` |
+| - | - | - |
+| Memory and workflow runs | Yes | Yes |
+| Guards against steps delivered twice | Yes | Yes |
+| Merged working memory and thread metadata | Yes | Yes |
+| [Run ownership](/docs/harness/durable-agents#run-ownership) and one active run per thread | Yes | No |
+| Signals stored in the database | Yes | No |
+| Storage version 2 | Yes | No |
+| Knowledge scopes with a [parent-bound `none` rule](/reference/knowledge/scope-declarations#deny-a-principal-with-none) | Yes | No |
+
+In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Otherwise workflows that set `storageVersion: 2` fail. A `mongodb+srv` string needs no change.
+
+### Storage version 2
+
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+
+```typescript title="src/mastra/workflows/report.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const reportWorkflow = createWorkflow({
+  id: 'report',
+  inputSchema: z.object({ region: z.string() }),
+  outputSchema: z.object({ url: z.string() }),
+  options: { storageVersion: 2 },
+})
+```
+
+Set it on evented workflows that use `foreach`. In version 1, the stored run can miss the results of finished items, and a run with parallel items may never finish.
+
+## Initialization
+
+`Mastra` calls `init()` before it first uses the store, which creates the collections and indexes. Without `Mastra`, call it yourself:
+
+```typescript
+import { MongoDBStore } from '@mastra/mongodb'
+
+const storage = new MongoDBStore({
+  id: 'mongodb-storage',
+  uri: process.env.MONGODB_URI!,
+  dbName: process.env.MONGODB_DB_NAME!,
+})
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+```
+
+To create the collections from a deployment step instead, set `disableInit: true` on the store your servers use, and call `init()` in that step. Run the step again when you upgrade `@mastra/mongodb`, before the servers start.
+
+Call `storage.close()` to close the connection when your application shuts down.
+
 ## Constructor parameters
+
+Pass either `uri` and `dbName`, or `connectorHandler`.
 
 <PropertiesTable
   content={[
@@ -187,190 +159,90 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
     {
       name: 'uri',
       type: 'string',
-      description:
-        'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net). Required unless you pass `url` or `connectorHandler`.',
+      description: 'MongoDB connection string, for example `mongodb+srv://user:password@cluster.mongodb.net`.',
       isOptional: true,
     },
     {
       name: 'url',
       type: 'string',
-      description: 'Deprecated. Use `uri` instead. MongoDB connection string (supported for backward compatibility).',
+      description: 'Deprecated: use `uri`.',
       isOptional: true,
     },
     {
       name: 'dbName',
       type: 'string',
-      description: 'The name of the database you want the storage to use. Required unless you pass `connectorHandler`.',
+      description: 'Name of the database. Required with `uri`.',
       isOptional: true,
     },
     {
       name: 'options',
       type: 'MongoClientOptions',
       description:
-        'MongoDB client options for advanced configuration (SSL, connection pooling, etc.). See [Connection Options](https://www.mongodb.com/docs/drivers/node/current/fundamentals/connection/connection-options/)',
-      isOptional: true,
-    },
-    {
-      name: 'disableInit',
-      type: 'boolean',
-      description:
-        'When true, automatic initialization (collection creation) is disabled. Useful for CI/CD pipelines where you want to run migrations explicitly. You must call storage.init() manually when this is true.',
-      isOptional: true,
-    },
-    {
-      name: 'skipDefaultIndexes',
-      type: 'boolean',
-      description:
-        "When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes. With default indexes disabled, notifications sent with the same `idempotencyKey` are collapsed only when the sends don't race. A unique index on `{ threadId: 1, id: 1 }` in the notifications collection restores the guarantee for concurrent sends.",
-      isOptional: true,
-    },
-    {
-      name: 'indexes',
-      type: 'MongoDBIndexConfig[]',
-      description:
-        'Custom indexes to create during initialization. Each index must specify a collection, keys, and optional index options. See [Indexes](https://www.mongodb.com/docs/manual/indexes/)',
+        'Options of the MongoDB client, such as `maxPoolSize`. See [connection options](https://www.mongodb.com/docs/drivers/node/current/fundamentals/connection/connection-options/).',
       isOptional: true,
     },
     {
       name: 'connectorHandler',
       type: 'ConnectorHandler',
       description:
-        'Custom connection handler for advanced connection management. Alternative to providing uri/dbName directly.',
+        "Gives the store collections from a connection your application manages. The store then can't use transactions, see [deployment requirements](#deployment-requirements).",
+      isOptional: true,
+    },
+    {
+      name: 'disableInit',
+      type: 'boolean',
+      description: 'Turns off automatic [initialization](#initialization).',
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'skipDefaultIndexes',
+      type: 'boolean',
+      description:
+        "Doesn't create the default indexes. Create the ones you need yourself. Stored signals and observational memory need a unique index on `id` in `mastra_messages` and `mastra_observational_memory`. Storage version 2 needs one on `{ workflow_name: 1, run_id: 1, seq: 1 }` in `mastra_workflow_run_entries` to avoid scans. Without a unique index on `{ threadId: 1, id: 1 }` in `mastra_notifications`, concurrent notifications with the same `idempotencyKey` can be stored twice.",
+      isOptional: true,
+      defaultValue: 'false',
+    },
+    {
+      name: 'indexes',
+      type: 'MongoDBIndexConfig[]',
+      description:
+        "Custom indexes to create during initialization, for example `{ collection: 'mastra_threads', keys: { 'metadata.type': 1 } }`. `options` takes MongoDB [index options](https://www.mongodb.com/docs/manual/indexes/).",
+      isOptional: true,
+    },
+    {
+      name: 'retention',
+      type: 'RetentionConfig',
+      description:
+        'How long to keep documents before `prune()` deletes them. See [retention](/reference/storage/retention).',
       isOptional: true,
     },
   ]}
 />
 
-:::note[Deprecation Notice]
-The `url` parameter is deprecated but still supported for backward compatibility. Please use `uri` instead in all new code.
-:::
+## Managed collections
 
-## Constructor examples
+`init()` creates these collections, and others for the remaining [storage domains](/reference/storage/overview):
 
-You can instantiate `MongoDBStore` in the following ways:
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs with storage version 2
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The server that owns each run
+- `mastra_ai_spans`: Traces
+- `mastra_scorers`: Scores
+- `mastra_notifications`: Notifications
 
-```ts
-import { MongoDBStore } from '@mastra/mongodb'
+## Move a thread to another resource
 
-// Basic connection without custom options
-const store1 = new MongoDBStore({
-  id: 'mongodb-storage-01',
-  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
-  dbName: 'mastra_storage',
-})
-
-// Using connection string with options
-const store2 = new MongoDBStore({
-  id: 'mongodb-storage-02',
-  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
-  dbName: 'mastra_storage',
-  options: {
-    retryWrites: true,
-    maxPoolSize: 10,
-    serverSelectionTimeoutMS: 5000,
-    socketTimeoutMS: 45000,
-  },
-})
-
-// With custom indexes
-const store3 = new MongoDBStore({
-  id: 'mongodb-storage-03',
-  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
-  dbName: 'mastra_storage',
-  indexes: [
-    { collection: 'mastra_threads', keys: { 'metadata.type': 1 } },
-    { collection: 'mastra_messages', keys: { 'metadata.status': 1 }, options: { sparse: true } },
-  ],
-})
-
-// For CI/CD with explicit initialization
-const store4 = new MongoDBStore({
-  id: 'mongodb-storage-04',
-  uri: 'mongodb+srv://user:password@cluster.mongodb.net',
-  dbName: 'mastra_storage',
-  disableInit: true, // Disable auto-init
-})
-await store4.init() // Call init explicitly
-```
-
-## Additional notes
-
-### Collection management
-
-The storage implementation handles collection creation and management automatically. It creates the following collections:
-
-- `mastra_workflow_snapshot`: Stores workflow state and execution data
-- `mastra_evals`: Stores evaluation results and metadata
-- `mastra_threads`: Stores conversation threads
-- `mastra_messages`: Stores individual messages
-- `mastra_ai_spans`: Stores observability spans (tracing data)
-- `mastra_scorers`: Stores scoring and evaluation data
-- `mastra_resources`: Stores resource working memory data
-- `mastra_notifications`: Stores notification inbox records and delivery metadata
-
-`MongoDBStore` exposes notification storage through `getStore('notifications')`.
-
-### Initialization
-
-When you pass storage to the Mastra class, `init()` is called automatically before any storage operation:
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```typescript
-import { Mastra } from '@mastra/core'
-import { MongoDBStore } from '@mastra/mongodb'
-
-const storage = new MongoDBStore({
-  id: 'mongodb-storage',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
-})
-
-const mastra = new Mastra({
-  storage, // init() is called automatically
-})
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
 ```
 
-If you're using storage directly without Mastra, you must call `init()` explicitly to create the collections:
+## Limits
 
-```typescript
-import { MongoDBStore } from '@mastra/mongodb'
-
-const storage = new MongoDBStore({
-  id: 'mongodb-storage',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
-})
-
-// Required when using storage directly
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
-```
-
-:::warning
-If `init()` isn't called, collections won't be created and storage operations will fail silently or throw errors.
-:::
-
-### Connection management
-
-The `close()` method closes the MongoDB client connection. Call this when shutting down your application:
-
-```typescript
-import { MongoDBStore } from '@mastra/mongodb'
-
-const storage = new MongoDBStore({
-  id: 'mongodb-storage',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
-})
-
-// Use storage...
-
-// Clean up on shutdown
-await storage.close()
-```
-
-## Vector search capabilities
-
-MongoDB storage includes built-in vector search capabilities for AI applications. For detailed vector operations including index creation, upserting embeddings, similarity search, and metadata filtering, see the [MongoDB vector reference](/integrations/vectors/mongodb).
+- One message, step result, or workflow state can have up to 16 MiB, MongoDB's limit for a document. With storage version 1, the whole workflow run must fit.
+- Thread IDs that start with `mastra-queue:` are reserved.
+- When a server stops in the middle of a write, other servers wait for that transaction to expire before they continue the same run or thread. MongoDB's `transactionLifetimeLimitSeconds` sets the time, 60 seconds by default.
+- Don't shard `mastra_messages`, `mastra_workflow_runs`, or `mastra_workflow_run_entries`.

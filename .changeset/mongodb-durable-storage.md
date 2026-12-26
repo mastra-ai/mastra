@@ -2,11 +2,11 @@
 '@mastra/mongodb': minor
 ---
 
-Added support for durable agents and workflows that run on several servers. `MongoDBStore` on a replica set or sharded cluster now supports:
+Added durable agents and workflows across several servers that share one MongoDB database. On a replica set or sharded cluster:
 
-- **Pending signals**: a message sent to a running agent reaches it on any server.
-- **One run per thread**: durable agents hold their thread in MongoDB, so a new server can take over after a crash.
-- **Storage version 2**: a workflow run saves only what changed at each step, and no longer has to fit in one 16 MiB document.
+- A thread has one active run at a time, and another server can take it over after a crash.
+- A signal sent to a running evented agent reaches it on any server.
+- Workflows can set `storageVersion: 2`, which saves only what changed at each step. Evented agents use it by default.
 
 ```ts
 const workflow = createWorkflow({
@@ -17,11 +17,11 @@ const workflow = createWorkflow({
 });
 ```
 
-Workflow step guards and working memory updates from several servers work on every deployment. A standalone MongoDB server has no transactions and keeps its current behavior for the rest.
+On every deployment, an evented step that's delivered twice no longer saves its result twice, and working memory updates from several servers are merged.
 
-**When you upgrade**
+**Upgrading**
 
-- Use `@mastra/core` 1.90 or later.
-- Upgrade all servers that share the database together, and stop the old servers before the new ones take traffic. Evented agents now store new runs with version 2, which an older version can't read. If you can't stop the old servers first, set `durable.storageVersion: 1` on `Mastra`, and remove it once every server is upgraded. That option covers runs only: until then, an older server doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
-- If you set `disableInit: true`, call `storage.init()` again. Evented agents start to use version 2, and `init()` creates its indexes.
-- In a `MastraCompositeStore` with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Workflows that set `storageVersion: 2` need it there.
+- Upgrade all servers that share the database together: stop the old servers before the new ones take traffic. An older version can't read the runs that evented agents now store, doesn't see stored signals, and can run a turn on the same thread as a new server. `durable.storageVersion: 1` only keeps new runs readable by old servers. It doesn't make it safe to run both versions together.
+- Requires `@mastra/core` 1.90.0 or later.
+- If you set `disableInit: true`, run `init()` before the new servers start. It creates the indexes for storage version 2.
+- In a `MastraCompositeStore` with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Workflows with `storageVersion: 2` need it.
