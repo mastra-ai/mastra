@@ -24,4 +24,4 @@ Workflow step guards and working memory updates from several servers work on eve
 - Use `@mastra/core` 1.90 or later.
 - Upgrade all servers that share the database together, and stop the old servers before the new ones take traffic. Evented agents now store new runs with version 2, which an older version can't read. If you can't stop the old servers first, set `durable.storageVersion: 1` on `Mastra`, and remove it once every server is upgraded. That option covers runs only: until then, an older server doesn't see pending signals, and an old and a new server can both run a turn on the same thread.
 - If you set `disableInit: true`, call `storage.init()` again. Evented agents start to use version 2, and `init()` creates its indexes.
-- Name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. A `MastraCompositeStore` with `disableInit: true` needs it to turn these features on.
+- In a `MastraCompositeStore` with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Workflows that set `storageVersion: 2` need it there.

@@ -54,9 +54,7 @@ Some features write several documents together, which needs MongoDB transactions
 | [Pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) shared by every server | Yes | No, each server keeps its own in memory |
 | Storage version 2 of [workflow runs](/reference/workflows/workflow) and [durable agents](/reference/agents/durable-agent) | Yes | No |
 
-Name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. The `mongodb+srv` strings of MongoDB Atlas already do. The store then turns these features on from the start. With a string that has one host and no `replicaSet`, it first has to ask the server, in `init()` or on the first `getStore()` call. Until then, these features are off, and a durable agent that sets `storageVersion: 2` can log a warning that the storage doesn't support it.
-
-A [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true` never asks the server. This applies when you pass a `MongoDBStore` as `default` and when you pass single domains. Without a `replicaSet` in the connection string, all the features in the table that need a replica set, except run ownership, stay off there. Use the same connection string on every server, so that all of them keep signals and threads in the same place.
+The store asks the server which features it supports when it connects. In a [`MastraCompositeStore`](/reference/storage/composite) with `disableInit: true`, name the replica set in the connection string, for example `mongodb://host/?replicaSet=rs0`. Without it, a workflow that sets `storageVersion: 2` fails there with an error that the storage doesn't support it. The `mongodb+srv` strings of MongoDB Atlas need no change.
 
 If you run migrations yourself with `disableInit: true`, call `storage.init()` again when you upgrade `@mastra/mongodb`. Evented agents start to use version 2 after the upgrade, and `init()` creates its indexes. Without them, each read and write of a run scans the whole collection.
 
