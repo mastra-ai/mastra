@@ -20,8 +20,10 @@ npm install @mastra/mysql@latest
 Add the connection string to `.env`. The user needs permission to create tables in the database:
 
 ```bash title=".env"
-MYSQL_URL=mysql://user:password@localhost:3306/mastra
+MYSQL_URL=mysql://user:password@localhost:3306/mastra?allowPublicKeyRetrieval=true
 ```
+
+`allowPublicKeyRetrieval` is for a local database. For a remote one, remove it and set [`ssl`](#connect-without-ssl).
 
 Register the store as `storage` on the Mastra instance. Agents with [memory](/docs/memory/overview), workflows, and Studio use it by default:
 
@@ -70,6 +72,7 @@ await memoryStore.saveThread({
 const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
 console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
 await memoryStore.deleteThread({ threadId: 'verify-storage' })
+await storage.close()
 ```
 
 ```bash
