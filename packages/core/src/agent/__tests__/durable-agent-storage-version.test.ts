@@ -230,6 +230,26 @@ describe.each(['durable', 'evented', 'native-default', 'native-evented', 'inheri
   },
 );
 
+// MongoDB, for example, learns from its connection whether the deployment has the transactions version 2 needs.
+it.each(['durable', 'evented', 'native-default', 'native-evented'] as const)(
+  '%s agent stores a version 2 run without a warning when the store learns on init that it supports it',
+  async kind => {
+    const storage = new InMemoryStore();
+    let connected = false;
+    const init = storage.init.bind(storage);
+    vi.spyOn(storage, 'init').mockImplementation(async () => {
+      await init();
+      connected = true;
+    });
+    vi.spyOn(storage.stores!.workflows!, 'supportsRunJournal').mockImplementation(() => connected);
+
+    const { storedVersion, warnings } = await storeOneRun(kind, { storage, storageVersion: 2 });
+
+    expect(storedVersion).toBe(2);
+    expect(warnings.filter(w => w.includes('storageVersion'))).toEqual([]);
+  },
+);
+
 // Mastra's `durable.storageVersion` applies to every agent that doesn't set its own, wrappers included, ahead of the
 // engine's default.
 describe.each(['durable', 'evented', 'native-default', 'native-evented', 'inherited-evented'] as const)(
