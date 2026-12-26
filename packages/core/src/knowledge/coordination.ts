@@ -3,6 +3,9 @@ import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../
 import type { KnowledgeStorage } from '../storage/domains/knowledge';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 
+import { enqueueKnowledgeEvent } from './subscriptions';
+import type { KnowledgeOutbox } from './subscriptions';
+
 export interface KnowledgeCommand {
   key: string;
   caller: string;
@@ -37,6 +40,7 @@ export async function coordinateKnowledge(
   handlers: {
     policyRevision: string;
     authorize: (tx: KnowledgeStorage, command: KnowledgeCommand) => Promise<boolean>;
+    outbox?: KnowledgeOutbox;
     apply: (tx: KnowledgeStorage, command: KnowledgeCommand) => Promise<unknown>;
   },
 ): Promise<KnowledgeReceipt> {
@@ -73,6 +77,12 @@ export async function coordinateKnowledge(
       ))
     )
       throw new CoordinationConflict('receipt');
+    if (handlers.outbox)
+      await enqueueKnowledgeEvent(
+        tx,
+        { id, actor: input.caller, target: input.target, operation: input.operation },
+        handlers.outbox,
+      );
     return receipt;
   });
 }
