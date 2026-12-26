@@ -143,6 +143,7 @@ describe('Prebuild test routing', () => {
     }
     for (const file of [
       'packages/core/src/events/pubsub.ts',
+      'packages/core/src/mastra/index.ts',
       'packages/core/src/workflows/evented/index.ts',
       '.github/workflows/test-durable-streams.yml',
     ]) {
