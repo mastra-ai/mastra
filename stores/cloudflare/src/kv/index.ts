@@ -36,6 +36,12 @@ import type { CloudflareStoreConfig, CloudflareWorkersConfig, CloudflareRestConf
  * const workflows = await storage.getStore('workflows');
  * await workflows?.persistWorkflowSnapshot({ workflowName, runId, snapshot });
  * ```
+ *
+ * @deprecated Use `CloudflareDOStorage` from `@mastra/cloudflare/do`, `D1Store` from `@mastra/cloudflare-d1`,
+ * `PostgresStore` from `@mastra/pg` or `LibSQLStore` from `@mastra/libsql` instead. This class still works, but KV is
+ * eventually consistent and has no conditional writes. Evented workflows throw in `createRun()`, evented agents fall
+ * back to the in-process engine, and durable agents on several servers can't hold a thread in storage or reject
+ * writes from a server that lost a run.
  */
 export class CloudflareKVStorage extends MastraCompositeStore {
   stores: StorageDomains;
@@ -137,6 +143,6 @@ export class CloudflareKVStorage extends MastraCompositeStore {
 }
 
 /**
- * @deprecated Use CloudflareKVStorage instead
+ * @deprecated Alias of {@link CloudflareKVStorage}, which is deprecated too. See its notice for what to use instead.
  */
 export const CloudflareStore = CloudflareKVStorage;

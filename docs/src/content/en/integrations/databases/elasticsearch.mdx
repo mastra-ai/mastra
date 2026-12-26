@@ -1,205 +1,133 @@
 ---
 title: "Elasticsearch | Database"
-description: "Store Mastra agent memory, workflow snapshots, and scores in Elasticsearch with URL, authentication, or shared client connection configuration."
+description: "Store Mastra scores in Elasticsearch next to a database for memory and workflows, with URL, authentication, or shared client configuration."
 packages:
-  - "@mastra/memory"
   - "@mastra/elasticsearch"
 ---
 
 # Elasticsearch
 
-The Elasticsearch storage implementation provides agent memory, workflow snapshot, and score storage on top of an Elasticsearch cluster using the official [`@elastic/elasticsearch`](https://github.com/elastic/elasticsearch-js) client. It shares the same connection configuration as `ElasticSearchVector`, so a single cluster (and even a single client instance) can serve both agent memory and semantic recall.
+`@mastra/elasticsearch` stores Mastra scores in an Elasticsearch cluster. For embeddings and semantic recall, use [Elasticsearch Vector](/integrations/vectors/elasticsearch) from the same package.
 
-`ElasticSearchStore` currently implements the `memory`, `workflows`, and `scores` storage domains.
+:::warning[Deprecated: memory and workflows]
+
+Storing `memory` and `workflows` in Elasticsearch is deprecated. Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for them.
+
+Elasticsearch can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, and evented agents fall back to the in-process engine. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
+
+:::
 
 ## Installation
 
+The example keeps all other data in PostgreSQL, so install `@mastra/pg` too:
+
 ```bash npm2yarn
-npm install @mastra/elasticsearch@latest
+npm install @mastra/elasticsearch@latest @elastic/elasticsearch@8 @mastra/pg@latest
 ```
 
 ## Usage
 
-Add the cluster URL to `.env`, and an API key if the cluster has security enabled:
+Add the connection details of both databases to `.env`:
 
 ```bash title=".env"
 ELASTICSEARCH_URL=https://my-cluster.example.com:9200
 ELASTICSEARCH_API_KEY=your-api-key
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
 ```
 
-`ElasticSearchStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+Use [composite storage](/reference/storage/composite) to send scores to Elasticsearch and everything else to PostgreSQL:
 
 ```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-export const mastra = new Mastra({
-  storage: new ElasticSearchStore({
-    id: 'elasticsearch-storage',
-    url: process.env.ELASTICSEARCH_URL!,
-    auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
-  }),
-})
-```
-
-For an unsecured local cluster such as `http://localhost:9200`, omit `auth`. `auth` also accepts `{ username, password }` or `{ bearer }`.
-
-### Using a pre-configured client
-
-For advanced configurations (cloud IDs, TLS options, custom transport), pass a pre-configured client. The same client can be shared with `ElasticSearchVector`:
-
-```typescript
 import { Client } from '@elastic/elasticsearch'
-import { ElasticSearchStore, ElasticSearchVector } from '@mastra/elasticsearch'
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { ScoresElasticSearch } from '@mastra/elasticsearch'
+import { PostgresStore } from '@mastra/pg'
 
 const client = new Client({
-  node: 'https://my-cluster.example.com:9200',
+  node: process.env.ELASTICSEARCH_URL!,
   auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
 })
 
-const storage = new ElasticSearchStore({ id: 'elasticsearch-storage', client })
-const vector = new ElasticSearchVector({ id: 'elasticsearch-vector', client })
-```
-
-When you provide your own client, `storage.close()` doesn't close it, and you remain responsible for its lifecycle.
-
-### Adding memory to an agent
-
-```typescript title="src/mastra/agents/elasticsearch-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-export const elasticsearchAgent = new Agent({
-  id: 'elasticsearch-agent',
-  name: 'Elasticsearch Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__ROUTER_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new ElasticSearchStore({
-      id: 'elasticsearch-agent-storage',
-      url: process.env.ELASTICSEARCH_URL!,
-      auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new PostgresStore({
+      id: 'pg-storage',
+      connectionString: process.env.DATABASE_URL!,
     }),
-    options: {
-      messageHistory: { maxTokens: 8000 },
+    domains: {
+      scores: new ScoresElasticSearch({ client }),
     },
   }),
 })
 ```
 
-### Initialization
-
-`Mastra` initializes a store registered as `storage`, so you don't call `init()` yourself. If you use the store directly without Mastra, call `init()` first:
-
-```typescript
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-const storage = new ElasticSearchStore({
-  id: 'elasticsearch-storage',
-  url: 'http://localhost:9200',
-})
-
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
-```
+Omit `auth` for a local cluster without security. You can pass the same `client` to [`ElasticSearchVector`](/integrations/vectors/elasticsearch).
 
 ## Verify the setup
 
-Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+Run a short script that reads scores through the registered store:
 
 ```typescript title="src/verify-storage.ts"
 import { mastra } from './mastra'
 
-const storage = mastra.getStorage()
-if (!storage) throw new Error('No storage is registered on the Mastra instance')
+const scores = await mastra.getStorage()?.getStore('scores')
+if (!scores) throw new Error('No scores storage is registered on the Mastra instance')
 
-await storage.init()
-const memoryStore = await storage.getStore('memory')
-if (!memoryStore) throw new Error('This store has no memory domain')
-
-const now = new Date()
-await memoryStore.saveThread({
-  thread: {
-    id: 'verify-storage',
-    resourceId: 'verify-storage',
-    title: 'Storage check',
-    createdAt: now,
-    updatedAt: now,
-  },
+await scores.listScoresByScorerId({
+  scorerId: 'verify-storage',
+  pagination: { page: 0, perPage: 1 },
 })
-const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
-console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
-await memoryStore.deleteThread({ threadId: 'verify-storage' })
+console.log('Storage works')
 ```
 
 ```bash
 npx tsx --env-file=.env src/verify-storage.ts
 ```
 
-The script prints `Storage works`. If it throws, check `ELASTICSEARCH_URL` and the API key.
+The script prints `Storage works`. If it throws, check `ELASTICSEARCH_URL`, the API key, and `DATABASE_URL`.
 
-## Constructor parameters
+## `ElasticSearchStore` parameters
+
+`ElasticSearchStore` puts `scores` and the deprecated `memory` and `workflows` domains in one store. Pass either `url` or `client`.
 
 <PropertiesTable
   content={[
     {
       name: 'id',
       type: 'string',
-      description: 'Unique identifier for the storage instance',
+      description: 'Unique identifier for this storage instance.',
       isOptional: false,
     },
     {
       name: 'url',
       type: 'string',
-      description: 'Elasticsearch node URL (e.g., `http://localhost:9200`)',
+      description: 'URL of the Elasticsearch node, for example `http://localhost:9200`.',
       isOptional: true,
     },
     {
       name: 'auth',
       type: 'ElasticSearchAuth',
-      description: 'Authentication options: `{ apiKey }`, `{ username, password }`, or `{ bearer }`',
+      description: '`{ apiKey }`, `{ username, password }`, or `{ bearer }`. Used with `url`.',
       isOptional: true,
     },
     {
       name: 'client',
       type: 'Client',
-      description: 'Pre-configured Elasticsearch client (from `@elastic/elasticsearch`) for advanced setups',
+      description: 'A client from `@elastic/elasticsearch`. `storage.close()` leaves it open.',
       isOptional: true,
     },
     {
       name: 'disableInit',
       type: 'boolean',
-      description: 'Disable automatic initialization; call `storage.init()` explicitly before use',
+      description: 'Turns off automatic initialization. Call `storage.init()` before you use the store.',
       isOptional: true,
+      defaultValue: 'false',
     },
   ]}
 />
 
-:::note
-You must provide either `url` or `client`. These options are mutually exclusive.
-:::
+## Managed indexes
 
-## Additional notes
-
-### Index structure
-
-Each Mastra storage table maps to one Elasticsearch index of the same name (for example `mastra_threads`, `mastra_messages`, `mastra_workflow_snapshot`, `mastra_scorers`). Records are stored as opaque JSON documents with a keyword `key` field, so no index mappings need to be managed manually. Indexes are created on first use.
-
-### Consistency
-
-Elasticsearch search is near-real-time. All writes are performed with an immediate refresh so subsequent reads and searches observe them, and point reads use real-time get-by-ID lookups.
-
-### Closing Connections
-
-When shutting down your application, close the connection:
-
-```typescript
-await storage.close()
-```
-
-This only closes clients created by `ElasticSearchStore` from a `url`. User-provided clients are left open.
+Each Mastra table is one index of the same name, such as `mastra_scorers`, created on first use. Records are stored as JSON documents, so you don't manage index mappings. Reads return the latest write, because every write refreshes the index.

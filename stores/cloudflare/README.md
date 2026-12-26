@@ -2,6 +2,8 @@
 
 Cloudflare KV store for Mastra, providing scalable and serverless storage for threads, messages, workflow snapshots, and evaluations. Supports both Cloudflare Workers KV Bindings and the REST API for flexible deployment in serverless and Node.js environments.
 
+> **Deprecated:** Workers KV storage (`CloudflareKVStorage`). Use `CloudflareDOStorage`, `@mastra/cloudflare-d1`, `@mastra/pg`, or `@mastra/libsql`. The [integration guide](https://mastra.ai/integrations/databases/cloudflare-kv) lists the limits.
+
 ## Installation
 
 ```bash

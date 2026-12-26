@@ -1,199 +1,122 @@
 ---
 title: "LanceDB | Database"
-description: "Use LanceDB for Mastra application storage and vector operations, configure tables and initialization, and account for its observability limitations."
+description: "Store Mastra scores and background tasks in LanceDB next to a database for memory and workflows, on a local path, S3, or LanceDB Cloud."
 packages:
   - "@mastra/lance"
 ---
 
 # LanceDB
 
-The LanceDB storage implementation provides a high-performance storage solution using the LanceDB database system, which excels at handling both traditional data storage and vector operations.
+`@mastra/lance` stores Mastra scores and background tasks in [LanceDB](https://lancedb.com/), an embedded database. For embeddings and semantic recall, use [Lance Vector](/integrations/vectors/lance) from the same package.
 
-:::warning[Observability Not Supported]
+:::warning[Deprecated: memory and workflows]
 
-LanceDB storage **doesn't support the observability domain**. Traces from the `MastraStorageExporter` can't be persisted to LanceDB, and [Studio's](/docs/studio/overview) observability features won't work with LanceDB as your only storage provider. To enable observability, use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to route observability data to a supported provider like ClickHouse.
+Storing `memory` and `workflows` in LanceDB is deprecated. Use [PostgreSQL](/integrations/databases/postgresql) or [libSQL](/integrations/databases/libsql) for them.
+
+LanceDB can't update a run atomically or hold it for one server. Evented workflows throw in `createRun()`, evented agents fall back to the in-process engine, and canceling a suspended workflow run doesn't store the canceled status. When [durable agents](/docs/harness/durable-agents#run-ownership) run on several servers, writes from a server that lost a run aren't rejected.
+
+:::
+
+:::warning[Observability isn't supported]
+
+LanceDB can't store traces. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
 
 :::
 
 ## Installation
 
+The example keeps all other data in libSQL, so install `@mastra/libsql` too:
+
 ```bash npm2yarn
-npm install @mastra/lance@latest
+npm install @mastra/lance@latest @lancedb/lancedb@0.41 @mastra/libsql@latest
 ```
 
 ## Usage
 
-`LanceStorage.create()` is async. Await it in `src/mastra/index.ts` and register the result as `storage` on the Mastra instance. A local path needs no credentials:
+Use [composite storage](/reference/storage/composite) to send scores and background tasks to LanceDB and everything else to libSQL. Local paths need no credentials:
 
 ```typescript title="src/mastra/index.ts"
+import { connect } from '@lancedb/lancedb'
 import { Mastra } from '@mastra/core'
-import { LanceStorage } from '@mastra/lance'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { StoreBackgroundTasksLance, StoreScoresLance } from '@mastra/lance'
+import { LibSQLStore } from '@mastra/libsql'
+
+const client = await connect('./lance-db')
 
 export const mastra = new Mastra({
-  storage: await LanceStorage.create('lance-storage', 'lance-storage', './lance-db'),
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new LibSQLStore({ id: 'libsql-storage', url: 'file:./storage.db' }),
+    domains: {
+      scores: new StoreScoresLance({ client }),
+      backgroundTasks: new StoreBackgroundTasksLance({ client }),
+    },
+  }),
 })
 ```
 
-### Connection options
-
-```typescript
-import { LanceStorage } from '@mastra/lance'
-
-// Connect to a local database
-const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
-
-// Connect to a LanceDB cloud database
-const storage = await LanceStorage.create('my-storage-id', 'my-storage', 'db://host:port')
-
-// Connect to a cloud database with custom options
-const storage = await LanceStorage.create('my-storage-id', 'my-storage', 's3://bucket/db', {
-  storageOptions: { timeout: '60s' },
-})
-```
+`connect()` also takes an S3 path, such as `s3://bucket/db`, or a LanceDB Cloud URL, such as `db://my-database`. See the [LanceDB documentation](https://docs.lancedb.com/) for their connection options.
 
 ## Verify the setup
 
-Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+Run a short script that reads scores through the registered store:
 
 ```typescript title="src/verify-storage.ts"
 import { mastra } from './mastra'
 
-const storage = mastra.getStorage()
-if (!storage) throw new Error('No storage is registered on the Mastra instance')
+const scores = await mastra.getStorage()?.getStore('scores')
+if (!scores) throw new Error('No scores storage is registered on the Mastra instance')
 
-await storage.init()
-const memoryStore = await storage.getStore('memory')
-if (!memoryStore) throw new Error('This store has no memory domain')
-
-const now = new Date()
-await memoryStore.saveThread({
-  thread: {
-    id: 'verify-storage',
-    resourceId: 'verify-storage',
-    title: 'Storage check',
-    createdAt: now,
-    updatedAt: now,
-  },
+await scores.listScoresByScorerId({
+  scorerId: 'verify-storage',
+  pagination: { page: 0, perPage: 1 },
 })
-const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
-console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
-await memoryStore.deleteThread({ threadId: 'verify-storage' })
+console.log('Storage works')
 ```
 
 ```bash
-npx tsx --env-file=.env src/verify-storage.ts
+npx tsx src/verify-storage.ts
 ```
 
-The script prints `Storage works`. If it throws, check that the process can write to the database path or, for cloud URIs, the connection options.
+The script prints `Storage works`. If it throws, check that the process can write to the database path.
 
-## Constructor parameters
+## `LanceStorage.create()` parameters
 
-### `LanceStorage.create()`
+`LanceStorage` puts `scores`, `backgroundTasks`, and the deprecated `memory` and `workflows` domains in one store. `create()` takes these arguments in order and returns a promise.
 
 <PropertiesTable
   content={[
     {
       name: 'id',
       type: 'string',
-      description: 'Unique identifier for the storage instance',
+      description: 'Unique identifier for this storage instance.',
       isOptional: false,
     },
     {
       name: 'name',
       type: 'string',
-      description: 'Name for the storage instance',
+      description: 'Name for this storage instance.',
       isOptional: false,
     },
     {
       name: 'uri',
       type: 'string',
-      description: 'URI to connect to the LanceDB database. Can be a local path, cloud DB URL, or S3 bucket URL',
+      description: 'Local path, S3 path, or LanceDB Cloud URL.',
       isOptional: false,
     },
     {
-      name: 'options',
+      name: 'connectionOptions',
       type: 'ConnectionOptions',
-      description: 'Connection options for LanceDB, such as timeout settings, authentication, etc.',
+      description: 'Connection options of `@lancedb/lancedb`.',
       isOptional: true,
     },
     {
       name: 'storageOptions',
       type: '{ disableInit?: boolean }',
-      description: 'Mastra storage options. Set `disableInit: true` to skip automatic table creation at runtime.',
+      description:
+        '`disableInit: true` turns off automatic table creation. Call `storage.init()` before you use the store.',
       isOptional: true,
     },
   ]}
 />
-
-## Additional notes
-
-### Schema management
-
-The LanceStorage implementation automatically handles schema creation and updates. It maps Mastra's schema types to Apache Arrow data types, which are used by LanceDB internally:
-
-- `text`, `uuid` → Utf8
-- `int`, `integer` → Int32
-- `float` → Float32
-- `jsonb`, `json` → Utf8 (serialized)
-- `binary` → Binary
-
-### Initialization
-
-When you pass storage to the Mastra class, `init()` is called automatically before any storage operation:
-
-```typescript
-import { Mastra } from '@mastra/core'
-import { LanceStorage } from '@mastra/lance'
-
-const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
-
-const mastra = new Mastra({
-  storage, // init() is called automatically
-})
-```
-
-If you're using storage directly without Mastra, you must call `init()` explicitly to create the tables:
-
-```typescript
-import { LanceStorage } from '@mastra/lance'
-
-const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
-
-// Required when using storage directly
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
-```
-
-:::warning
-If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
-:::
-
-### Deployment options
-
-LanceDB storage can be configured for different deployment scenarios:
-
-- **Local Development**: Use a local file path for development and testing
-  ```text
-  /path/to/db
-  ```
-- **Cloud Deployment**: Connect to a hosted LanceDB instance
-  ```text
-  db://host:port
-  ```
-- **S3 Storage**: Use Amazon S3 for high-capacity cloud storage
-  ```text
-  s3://bucket/db
-  ```
-
-### Table management
-
-LanceStorage provides methods for managing tables:
-
-- Create tables with custom schemas
-- Drop tables
-- Clear tables (delete all records)
-- Load records by key
-- Insert single and batch records

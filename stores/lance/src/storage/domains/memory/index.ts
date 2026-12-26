@@ -26,6 +26,11 @@ import { LanceDB, resolveLanceConfig } from '../../db';
 import type { LanceDomainConfig } from '../../db';
 import { getTableSchema, processResultWithTypeConversion } from '../../db/utils';
 
+/**
+ * @deprecated Use the memory domain of `@mastra/pg` or `@mastra/libsql` instead. This class still works, but it
+ * can't hold a thread for one run at a time or reject writes from a server that lost a run. Durable agents need
+ * both to run on several servers.
+ */
 export class StoreMemoryLance extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   private client: Connection;
@@ -243,11 +248,11 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       // Delete the thread
       const table = await this.client.openTable(TABLE_THREADS);
-      await table.delete(`id = '${threadId}'`);
+      await table.delete(`id = '${this.escapeSql(threadId)}'`);
 
       // Delete all messages with the matching thread_id
       const messagesTable = await this.client.openTable(TABLE_MESSAGES);
-      await messagesTable.delete(`thread_id = '${threadId}'`);
+      await messagesTable.delete(`thread_id = '${this.escapeSql(threadId)}'`);
     } catch (error: any) {
       throw new MastraError(
         {
@@ -283,7 +288,7 @@ export class StoreMemoryLance extends MemoryStorage {
     try {
       const table = await this.client.openTable(TABLE_MESSAGES);
 
-      const quotedIds = messageIds.map(id => `'${id}'`).join(', ');
+      const quotedIds = messageIds.map(id => `'${this.escapeSql(id)}'`).join(', ');
       const allRecords = await table.query().where(`id IN (${quotedIds})`).toArray();
 
       const messages = processResultWithTypeConversion(

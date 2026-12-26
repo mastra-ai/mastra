@@ -1,6 +1,8 @@
 # @mastra/elasticsearch
 
-ElasticSearch vector store implementation for Mastra, providing vector similarity search and index management using ElasticSearch 8.x+.
+Elasticsearch vector search and score storage for Mastra. Requires Elasticsearch 8 or later.
+
+> **Deprecated:** Storing memory and workflows in Elasticsearch. Use `@mastra/pg` or `@mastra/libsql` for them. The [integration guide](https://mastra.ai/integrations/databases/elasticsearch) lists the limits.
 
 ## Installation
 
