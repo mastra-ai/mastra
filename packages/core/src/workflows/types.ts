@@ -786,7 +786,7 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * each write sends only what changed.
    *
    * Version 2 requires the default or evented execution engine and a storage
-   * adapter that supports it (in-memory, `@mastra/pg`, `@mastra/libsql`).
+   * adapter whose workflows domain returns true from `supportsRunJournal()`.
    * Steps read earlier results with `getStepResultAsync`; sync `getStepResult`
    * throws. Runs keep the version they were created with: a run resumed after
    * this option changes continues in its stored version. A nested workflow's
