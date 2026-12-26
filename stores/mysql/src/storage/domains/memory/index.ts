@@ -1352,22 +1352,15 @@ export class MemoryMySQL extends MemoryStorage {
       }
     }
 
-    const affectedThreads = new Map<string, Date>();
-    const records = messages.map(message => {
-      const threadId = message.threadId!;
-      const createdAt = message.createdAt ? new Date(message.createdAt) : new Date();
-      const currentMax = affectedThreads.get(threadId);
-      if (!currentMax || currentMax.getTime() < createdAt.getTime()) affectedThreads.set(threadId, createdAt);
-      return {
-        id: message.id ?? globalThis.crypto.randomUUID(),
-        thread_id: threadId,
-        content: JSON.stringify(message.content ?? message),
-        role: message.role,
-        type: message.type ?? 'v2',
-        createdAt: transformToSqlValue(createdAt),
-        resourceId: message.resourceId ?? null,
-      };
-    });
+    const records = messages.map(message => ({
+      id: message.id ?? globalThis.crypto.randomUUID(),
+      thread_id: message.threadId!,
+      content: JSON.stringify(message.content ?? message),
+      role: message.role,
+      type: message.type ?? 'v2',
+      createdAt: transformToSqlValue(message.createdAt ? new Date(message.createdAt) : new Date()),
+      resourceId: message.resourceId ?? null,
+    }));
     const insertedIds = records.map(record => record.id);
 
     try {
@@ -1411,11 +1404,9 @@ export class MemoryMySQL extends MemoryStorage {
           );
         }
 
-        for (const [threadId, updatedAt] of affectedThreads) {
-          await q.execute(`UPDATE ${THREADS} SET updatedAt = ? WHERE id = ?`, [
-            transformToSqlValue(updatedAt),
-            threadId,
-          ]);
+        const updatedAt = transformToSqlValue(new Date());
+        for (const threadId of threadIds) {
+          await q.execute(`UPDATE ${THREADS} SET updatedAt = ? WHERE id = ?`, [updatedAt, threadId]);
         }
       });
     } catch (error) {

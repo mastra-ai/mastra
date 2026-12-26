@@ -30,4 +30,6 @@ const report = createWorkflow({
 await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' });
 ```
 
+Fixed saving older messages moving a thread down in lists sorted by `updatedAt`. The thread's `updatedAt` is now the time of the save.
+
 Fixed `updateSchedule()` ignoring a new `target`, so an edited schedule no longer keeps running with its old input.
