@@ -307,8 +307,7 @@ describe('PostgreSQL bulk sequence item writes', () => {
         ],
       })
       .catch(e => e);
-    expect(batch).toBeInstanceOf(Error);
-    expect(batch.name).not.toBe('KnowledgeSequenceItemInvalidError');
+    expect(batch).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'body' });
     expect(batch.message).toBe(single.message);
     // Ordinary batches don't pay for it: the invalid item alone still refuses as invalid.
     const invalid = await store
