@@ -274,9 +274,13 @@ export function makeOutageProxy(target: { host: string; port: number }) {
  * restarted server replaying its RDB/AOF. GLIDE ends its connection handshake
  * with a PING, which a loading server refuses, so after a restart GLIDE does
  * not get a connection up (and sees no LOADING reply) until the window closes.
- * `refused` lists the name of every command answered LOADING.
+ * `refused` lists the name of every command answered LOADING. `errorReply` swaps
+ * the LOADING reply for another, such as a failover `READONLY`.
  */
-export function makeLoadingProxy(target: { host: string; port: number }) {
+export function makeLoadingProxy(
+  target: { host: string; port: number },
+  errorReply = 'LOADING Valkey is loading the dataset in memory',
+) {
   const sockets = new Set<Socket>();
   const refused: string[] = [];
   let loadingUntil = 0;
@@ -308,7 +312,7 @@ export function makeLoadingProxy(target: { host: string; port: number }) {
           upstream.write(replyWith(`redis.error_reply('EXECABORT Transaction discarded because of previous errors.')`));
         } else {
           refused.push(name);
-          upstream.write(replyWith(`redis.error_reply('LOADING Valkey is loading the dataset in memory')`));
+          upstream.write(replyWith(`redis.error_reply('${errorReply}')`));
         }
       }
     });

@@ -39,37 +39,52 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 /**
  * Track the reader clients a pubsub creates (every client after its writer) and
- * hold each reader's connect until `release` or `fail`, which keeps a
- * subscribe round trip in flight.
+ * hold the first `method` call of the writer or of a reader until `release` or
+ * `fail`, which keeps a subscribe in flight at that step. `hold: 'reply'` lets
+ * the server run the command and holds only its reply.
  */
-function holdReaderConnect() {
+function holdCall(
+  role: 'writer' | 'reader',
+  method: 'connect' | 'xGroupCreate' | 'xInfoGroups' | 'xRange',
+  hold: 'call' | 'reply' = 'call',
+) {
   const gate = deferred();
-  const connecting = deferred();
-  const readers: Array<{ quits: number }> = [];
+  const reached = deferred();
+  const readers: Array<{ quits: number; reads: number }> = [];
   let writerSeen = false;
-  hooks.wrap = (client: ValkeyClientType) => {
-    if (!writerSeen) {
-      writerSeen = true;
-      return client;
+  let held = false;
+  hooks.wrap = (client: any) => {
+    const isWriter = !writerSeen;
+    writerSeen = true;
+    if (isWriter === (role === 'writer')) {
+      const original = client[method].bind(client);
+      client[method] = async (...args: unknown[]) => {
+        if (held) return original(...args);
+        held = true;
+        const reply = hold === 'reply' ? await original(...args) : undefined;
+        reached.resolve();
+        await gate.promise;
+        return hold === 'reply' ? reply : original(...args);
+      };
     }
-    const reader = { quits: 0 };
+    if (isWriter) return client;
+    const reader = { quits: 0, reads: 0 };
     readers.push(reader);
-    const connect = client.connect.bind(client);
-    client.connect = async () => {
-      connecting.resolve();
-      await gate.promise;
-      return connect();
-    };
     const quit = client.quit.bind(client);
     client.quit = async () => {
       reader.quits++;
       return quit();
     };
+    const xReadGroup = client.xReadGroup.bind(client);
+    client.xReadGroup = async (...args: unknown[]) => {
+      reader.reads++;
+      return xReadGroup(...args);
+    };
     return client;
   };
   return {
     readers,
-    connecting: connecting.promise,
+    reached: reached.promise,
     release: () => gate.resolve(),
     fail: (err: Error) => gate.reject(err),
   };
@@ -149,8 +164,8 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
   it.each([
     { grouped: true, label: 'grouped' },
     { grouped: false, label: 'fan-out' },
-  ])('tears down a $label subscription whose subscribe was in flight when unsubscribe ran', async ({ grouped }) => {
-    const hold = holdReaderConnect();
+  ])('tears down a $label subscription whose reader was already opening when unsubscribe ran', async ({ grouped }) => {
+    const hold = holdCall('reader', 'connect');
     const { ps, name, keyPrefix } = createPubSub();
     const topic = `t-${randomUUID()}`;
     const key = `${keyPrefix}:${topic}`;
@@ -162,16 +177,15 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     };
 
     const subscribing = ps.subscribe(topic, cb, group ? { group } : undefined);
-    await hold.connecting;
-    const stopping = ps.unsubscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb); // returns without waiting on the connect (#33468)
     hold.release();
-    await Promise.all([subscribing, stopping]);
+    await subscribing;
 
     await ps.publish(topic, makeEvent({ type: 'after-unsubscribe' }));
     await sleep(600);
     expect(received).toEqual([]);
-    expect(hold.readers).toHaveLength(1);
-    expect(hold.readers[0]!.quits).toBe(1);
+    expect(hold.readers).toEqual([{ quits: 1, reads: 0 }]);
     // Only the writer is left connected.
     expect(await settledConnections(name, 1)).toBe(1);
     if (group) {
@@ -183,10 +197,242 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     }
   });
 
+  it.each([
+    { grouped: true, label: 'grouped' },
+    { grouped: false, label: 'fan-out' },
+  ])(
+    'unsubscribe returns at once and cancels a $label subscribe still waiting on Valkey (#33468)',
+    async ({ grouped }) => {
+      const hold = holdCall('writer', 'connect');
+      const { ps, keyPrefix } = createPubSub();
+      const topic = `t-${randomUUID()}`;
+      const cb = vi.fn();
+
+      const subscribing = ps.subscribe(topic, cb, grouped ? { group: 'workers' } : undefined);
+      await hold.reached;
+      await ps.unsubscribe(topic, cb);
+      hold.release();
+      await subscribing;
+
+      expect(hold.readers).toEqual([]);
+      expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+    },
+  );
+
+  it('lets a fresh subscribe set up after an earlier one was cancelled (#33468)', async () => {
+    const hold = holdCall('writer', 'connect');
+    const { ps } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    const first = ps.subscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    const second = ps.subscribe(topic, cb);
+    hold.release();
+    await Promise.all([first, second]);
+
+    expect(hold.readers).toHaveLength(1);
+    await ps.publish(topic, makeEvent());
+    await expect.poll(() => cb.mock.calls.length).toBe(1);
+  });
+
+  it('opens no reader and destroys the private group when cancelled during group creation (#33468)', async () => {
+    const hold = holdCall('writer', 'xGroupCreate', 'reply');
+    // Without a TTL the group is created by a lone XGROUP CREATE, not in MULTI.
+    const { ps, keyPrefix } = createPubSub({ streamIdleTtlMs: 0 });
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    const subscribing = ps.subscribe(topic, cb);
+    await hold.reached;
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toHaveLength(1);
+    await ps.unsubscribe(topic, cb);
+    hold.release();
+    await expect(subscribing).resolves.toBeUndefined();
+
+    expect(hold.readers).toEqual([]);
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+  });
+
+  it('close() waits for a cancelled setup to destroy its group before quitting the writer (#33468)', async () => {
+    const hold = holdCall('writer', 'xGroupCreate', 'reply');
+    const { ps, keyPrefix } = createPubSub({ streamIdleTtlMs: 0 });
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    void ps.subscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    const closing = ps.close();
+    await sleep(100);
+    hold.release();
+    await closing;
+
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+  });
+
+  // The failed setup settles before its group is destroyed, so close() has to
+  // wait for that second step too.
+  it('close() waits for the group cleanup of a cancelled setup whose reader connect failed (#33468)', async () => {
+    const hold = holdCall('reader', 'connect');
+    const trackClient = hooks.wrap!;
+    let writer: ValkeyClientType | undefined;
+    hooks.wrap = (client: ValkeyClientType) => {
+      if (!writer) {
+        writer = client;
+        const destroy = client.xGroupDestroy.bind(client);
+        client.xGroupDestroy = async (key, group) => {
+          await sleep(200);
+          return destroy(key, group);
+        };
+      }
+      return trackClient(client);
+    };
+    const { ps, keyPrefix } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    void ps.subscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    const closing = ps.close();
+    await sleep(50);
+    hold.fail(new Error('connect refused'));
+    await closing;
+
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+  });
+
+  // unsubscribe used to wait for the setup, so a clearTopic after it always ran
+  // last. Deleting the stream first lets a late XGROUP CREATE bring it back.
+  it('clearTopic() waits for a cancelled setup so the stream stays deleted (#33468)', async () => {
+    const hold = holdCall('writer', 'xGroupCreate');
+    const { ps, keyPrefix } = createPubSub({ streamIdleTtlMs: 0 });
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    void ps.subscribe(topic, cb);
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    const clearing = ps.clearTopic(topic);
+    await sleep(100);
+    hold.release();
+    await clearing;
+    await sleep(100);
+
+    expect(await admin.command(['EXISTS', `${keyPrefix}:${topic}`])).toBe(0);
+  });
+
+  it('hands fan-out setup to a waiting subscriber when the opener is cancelled (#33468)', async () => {
+    const hold = holdCall('writer', 'xGroupCreate', 'reply');
+    const { ps, keyPrefix } = createPubSub({ streamIdleTtlMs: 0 });
+    const topic = `t-${randomUUID()}`;
+    const first = vi.fn();
+    const second = vi.fn();
+
+    const cancelled = ps.subscribe(topic, first);
+    await hold.reached;
+    const waiting = ps.subscribe(topic, second);
+    await ps.unsubscribe(topic, first);
+    hold.release();
+    await Promise.all([cancelled, waiting]);
+
+    expect(hold.readers).toHaveLength(1);
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toHaveLength(1);
+    await ps.publish(topic, makeEvent());
+    await expect.poll(() => second.mock.calls.length).toBe(1);
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("leaves a replacement subscription alone when a cancelled attempt's setup finishes late (#33468)", async () => {
+    const hold = holdCall('reader', 'connect');
+    const { ps } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const cb = vi.fn();
+
+    const late = ps.subscribe(topic, cb, { group: 'workers' });
+    await hold.reached;
+    await ps.unsubscribe(topic, cb);
+    await ps.subscribe(topic, cb, { group: 'workers' });
+    hold.release();
+    await late;
+
+    expect(hold.readers.map(reader => reader.quits)).toEqual([1, 0]);
+    await ps.publish(topic, makeEvent());
+    await expect.poll(() => cb.mock.calls.length).toBe(1);
+  });
+
+  it('delivers no replayed entry to a fan-out member that unsubscribes mid-join (#33468)', async () => {
+    const hold = holdCall('writer', 'xRange', 'reply');
+    const { ps } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    for (let i = 0; i < 10; i++) await ps.publish(topic, makeEvent());
+    const opener = vi.fn();
+    await ps.subscribe(topic, opener);
+    await expect.poll(() => opener.mock.calls.length).toBe(10);
+
+    // The shared fan-out group has delivered all ten entries, so the joiner replays them.
+    const joiner = vi.fn();
+    const joining = ps.subscribe(topic, joiner);
+    await hold.reached;
+    await ps.unsubscribe(topic, joiner);
+    hold.release();
+    await joining;
+
+    expect(joiner).not.toHaveBeenCalled();
+  });
+
+  it('stops the fan-out reader when its last member leaves through a cancelled join (#33468)', async () => {
+    const hold = holdCall('writer', 'xInfoGroups');
+    const { ps, name, keyPrefix } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const opener = vi.fn();
+    await ps.subscribe(topic, opener);
+
+    const joiner = vi.fn();
+    const joining = ps.subscribe(topic, joiner);
+    await hold.reached;
+    await ps.unsubscribe(topic, opener);
+    await ps.unsubscribe(topic, joiner);
+    hold.release();
+    await joining;
+
+    expect(hold.readers[0]!.quits).toBe(1);
+    expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
+    expect(await settledConnections(name, 1)).toBe(1);
+  });
+
+  it('stops handing buffered entries to a joiner that unsubscribes from one (#33468)', async () => {
+    // The reply is read before anything is published, so the joiner replays
+    // nothing and gets every entry from its buffer.
+    const hold = holdCall('writer', 'xInfoGroups', 'reply');
+    const { ps } = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const opener = vi.fn();
+    await ps.subscribe(topic, opener);
+
+    const joiner = vi.fn(async () => {
+      await ps.unsubscribe(topic, joiner);
+    });
+    const joining = ps.subscribe(topic, joiner);
+    await hold.reached;
+    for (let i = 0; i < 3; i++) await ps.publish(topic, makeEvent());
+    await expect.poll(() => opener.mock.calls.length).toBe(3);
+    hold.release();
+    await joining;
+    expect(joiner).toHaveBeenCalledTimes(1);
+
+    // Its unsubscribe really removed it: the next entry reaches only the opener.
+    await ps.publish(topic, makeEvent());
+    await expect.poll(() => opener.mock.calls.length).toBe(4);
+    expect(joiner).toHaveBeenCalledTimes(1);
+  });
+
   it('close() tears down a subscription registered by an in-flight subscribe', async () => {
     const keyPrefix = `unsub-${randomUUID()}`;
     const publisher = createPubSub({ keyPrefix }).ps;
-    const hold = holdReaderConnect();
+    const hold = holdCall('reader', 'connect');
     const { ps, name } = createPubSub({ keyPrefix });
     const topic = `t-${randomUUID()}`;
     const received: Event[] = [];
@@ -196,7 +442,7 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     };
 
     const subscribing = ps.subscribe(topic, cb);
-    await hold.connecting;
+    await hold.reached;
     const closing = ps.close();
     hold.release();
     await Promise.all([subscribing, closing]);
@@ -209,19 +455,20 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     expect(await groupNames(`${keyPrefix}:${topic}`)).toEqual([]);
   });
 
-  it('resolves unsubscribe and close when the awaited in-flight subscribe rejects', async () => {
-    const hold = holdReaderConnect();
+  it('resolves subscribe, unsubscribe and close when a cancelled setup fails (#33468)', async () => {
+    const hold = holdCall('reader', 'connect');
     const { ps, name, keyPrefix } = createPubSub();
     const topic = `t-${randomUUID()}`;
     const cb = vi.fn();
 
     const subscribing = ps.subscribe(topic, cb);
-    await hold.connecting;
+    await hold.reached;
     const stopping = ps.unsubscribe(topic, cb);
     const closing = ps.close();
     hold.fail(new Error('connect refused'));
 
-    await expect(subscribing).rejects.toThrow('connect refused');
+    // The caller already left, so the late setup error is not theirs.
+    await expect(subscribing).resolves.toBeUndefined();
     await expect(stopping).resolves.toBeUndefined();
     await expect(closing).resolves.toBeUndefined();
     await expect(ps.subscribe(topic, cb)).rejects.toThrow('closed');
@@ -235,7 +482,7 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     { grouped: true, label: 'grouped' },
     { grouped: false, label: 'fan-out' },
   ])('opens one reader for concurrent $label subscribes of the same callback', async ({ grouped }) => {
-    const hold = holdReaderConnect();
+    const hold = holdCall('reader', 'connect');
     const { ps, name, keyPrefix } = createPubSub();
     const topic = `t-${randomUUID()}`;
     const group = grouped ? `workers-${randomUUID()}` : undefined;
@@ -246,7 +493,7 @@ describe('ValkeyStreamsPubSub unsubscribe', () => {
     };
 
     const subscribes = Promise.all([0, 1, 2].map(() => ps.subscribe(topic, cb, group ? { group } : undefined)));
-    await hold.connecting;
+    await hold.reached;
     hold.release();
     await subscribes;
 
