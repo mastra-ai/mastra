@@ -24,13 +24,8 @@ describe('MSSQL evented step deliveries', async () => {
     'concurrent foreach: a step end or step dispatch delivered after the run ended does not advance the run',
     'concurrent foreach before a step: a step end or step dispatch delivered after the run ended does not advance the run',
   ];
-  // Passes or fails by timing. A conditional restart suspends the run twice (the known issue the
-  // case describes), and the second suspend can come after the resume when a delivery's writes take
-  // longer than the 50 ms between two polls.
-  const racesOnSlowWrites =
-    'conditional: suspends a run restarted after one branch finished and the other suspended, then finishes it on resume';
   beforeEach(ctx => {
-    if ([...failsOnV1Foreach, racesOnSlowWrites].includes(ctx.task.name)) ctx.skip();
+    if (failsOnV1Foreach.includes(ctx.task.name)) ctx.skip();
   });
 
   describeFinishedOccurrenceCases({ getStorage, stepGuards: true, connect: () => db.openEventedStore() });
