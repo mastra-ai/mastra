@@ -1,6 +1,6 @@
 # @mastra/cloudflare
 
-Cloudflare KV store for Mastra, providing scalable and serverless storage for threads, messages, workflow snapshots, and evaluations. Supports both Cloudflare Workers KV Bindings and the REST API for flexible deployment in serverless and Node.js environments.
+Cloudflare storage for Mastra. It stores threads, messages, workflow runs, and scores in Durable Objects or in Workers KV.
 
 ## Installation
 
@@ -11,45 +11,27 @@ npm install @mastra/cloudflare
 ## Usage
 
 ```typescript
-import { CloudflareStore } from '@mastra/cloudflare';
+import { DurableObject } from 'cloudflare:workers';
+import { CloudflareDOStorage } from '@mastra/cloudflare/do';
+import { Mastra } from '@mastra/core';
 
-const store = new CloudflareStore({
-  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
-  apiToken: process.env.CLOUDFLARE_API_TOKEN!,
-  namespacePrefix: 'myapp_',
-});
+export class MastraObject extends DurableObject<Env> {
+  private mastra: Mastra;
 
-// Save a thread
-await store.saveThread({
-  thread: {
-    id: 'thread-123',
-    resourceId: 'resource-456',
-    title: 'My Thread',
-    metadata: { key: 'value' },
-    createdAt: new Date(),
-  },
-});
-
-// Add messages
-await store.saveMessages({
-  messages: [
-    {
-      id: 'msg-1',
-      threadId: 'thread-123',
-      content: 'Hello Cloudflare!',
-      role: 'user',
-      createdAt: new Date(),
-    },
-  ],
-});
-
-// Query messages
-const messages = await store.listMessages({ threadId: 'thread-123' });
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.mastra = new Mastra({
+      storage: new CloudflareDOStorage({ storage: ctx.storage }),
+    });
+  }
+}
 ```
+
+The Durable Object needs SQLite storage, so list its class under `new_sqlite_classes` in your Wrangler configuration. Create your agents in the constructor too: objects can share an isolate, and an agent shared by two objects uses the storage of only one of them.
 
 ## Documentation
 
-- [Cloudflare KV integration guide](https://mastra.ai/integrations/databases/cloudflare-kv)
+- [Cloudflare integration guide](https://mastra.ai/integrations/databases/cloudflare-kv)
 - [Storage reference](https://mastra.ai/reference/storage/overview)
 
 ## Changelog

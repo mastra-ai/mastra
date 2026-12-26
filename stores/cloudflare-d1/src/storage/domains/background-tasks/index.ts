@@ -266,6 +266,10 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
       builder = builder.whereAnd('thread_id = ?', filter.threadId);
       countBuilder = countBuilder.whereAnd('thread_id = ?', filter.threadId);
     }
+    if (filter.resourceId) {
+      builder = builder.whereAnd('resource_id = ?', filter.resourceId);
+      countBuilder = countBuilder.whereAnd('resource_id = ?', filter.resourceId);
+    }
     if (filter.runId) {
       builder = builder.whereAnd('run_id = ?', filter.runId);
       countBuilder = countBuilder.whereAnd('run_id = ?', filter.runId);

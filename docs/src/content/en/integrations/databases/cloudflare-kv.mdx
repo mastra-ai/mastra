@@ -1,20 +1,22 @@
 ---
 title: "Cloudflare | Database"
-description: "Configure Mastra storage with Cloudflare KV or Durable Objects, choosing eventual or strong consistency, Worker bindings, REST access, and key namespaces."
+description: "Persist Mastra data in the SQLite database of a Cloudflare Durable Object, or in Workers KV, with Worker bindings and automatic schema initialization."
 packages:
   - "@mastra/cloudflare"
 ---
 
 # Cloudflare
 
-Mastra provides two Cloudflare storage implementations:
+`@mastra/cloudflare` has two stores for Mastra threads, messages, workflow runs, and scores:
 
-- **Cloudflare KV** (`CloudflareKVStorage`): A globally distributed, eventually consistent key-value store
-- **Cloudflare Durable Objects** (`CloudflareDOStorage`): A strongly consistent, SQLite-based storage using Durable Objects
+- [`CloudflareDOStorage`](#cloudflare-durable-objects-storage) uses the SQLite database of a Durable Object. Reads always return the latest write.
+- [`CloudflareKVStorage`](#cloudflare-kv-storage) uses Workers KV, where a write can take a minute to reach other locations.
 
-:::warning[Observability Not Supported]
+For one database that all your Workers share, use [Cloudflare D1](/integrations/databases/cloudflare-d1).
 
-Cloudflare storage **doesn't support the observability domain**. Traces from the `MastraStorageExporter` can't be persisted, and [Studio's](/docs/studio/overview) observability features won't work with Cloudflare as your only storage provider. To enable observability, use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to route observability data to a supported provider like ClickHouse.
+:::warning[Observability isn't supported]
+
+Neither store can keep traces, so [Studio](/docs/studio/overview) shows none with them as the only storage. Use [composite storage](/reference/storage/composite#specialized-storage-for-observability) to keep them in another database, such as ClickHouse.
 
 :::
 
@@ -180,39 +182,125 @@ For Workers deployments, `keyPrefix` is used to isolate data within a namespace;
 
 ## Cloudflare Durable Objects Storage
 
-The Durable Objects storage implementation provides strongly consistent, SQLite-based storage using Cloudflare Durable Objects. This is ideal for applications that require transactional consistency and SQL query capabilities.
+`CloudflareDOStorage` runs inside a Durable Object and keeps its data in that object's own database. An object can't read the threads or runs of another one, so send every request for a thread to the same object.
 
 ### Usage
 
-```typescript
+Bind a Durable Object class with SQLite storage to your Worker. Mastra needs the `nodejs_compat` flag:
+
+```jsonc title="wrangler.jsonc"
+{
+  "name": "my-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "THREADS", "class_name": "ThreadObject" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ThreadObject"] }],
+}
+```
+
+Run `npx wrangler types` to generate the `Env` type.
+
+Objects of one class can share an isolate, and an agent uses the storage of the last Mastra instance it was registered on. Give each object its own agent by exporting a function that creates it. The agent needs [memory](/docs/memory/overview) to remember the thread:
+
+```typescript title="src/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const createAssistant = () =>
+  new Agent({
+    id: 'assistant',
+    name: 'Assistant',
+    instructions: 'You are a helpful assistant.',
+    model: '__ROUTER_OPENAI_MODEL__',
+    memory: new Memory(),
+  })
+```
+
+Create Mastra in the object and pass `ctx.storage` to the store. The Worker names the object after the thread:
+
+```typescript title="src/index.ts"
 import { DurableObject } from 'cloudflare:workers'
 import { CloudflareDOStorage } from '@mastra/cloudflare/do'
+import { Mastra } from '@mastra/core'
+import { createAssistant } from './agents/assistant'
 
-class AgentDurableObject extends DurableObject<Env> {
-  private storage: CloudflareDOStorage
+function createMastra(storage: DurableObjectStorage) {
+  return new Mastra({
+    agents: { assistant: createAssistant() },
+    storage: new CloudflareDOStorage({ storage }),
+  })
+}
 
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env)
-    this.storage = new CloudflareDOStorage({
-      sql: ctx.storage.sql,
-      tablePrefix: 'mastra_', // Optional: prefix for table names
+export class ThreadObject extends DurableObject<Env> {
+  private mastra = createMastra(this.ctx.storage)
+
+  async reply(threadId: string, message: string) {
+    const result = await this.mastra.getAgent('assistant').generate(message, {
+      memory: { thread: threadId, resource: 'user-1' },
     })
-  }
-
-  async run() {
-    const memory = await this.storage.getStore('memory')
-    await memory?.saveThread({
-      thread: {
-        id: 'thread-1',
-        resourceId: 'user-1',
-        title: 'Chat',
-        metadata: {},
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    })
+    return result.text
   }
 }
+
+export default {
+  async fetch(request, env) {
+    const { threadId, message } = await request.json<{ threadId: string; message: string }>()
+    const text = await env.THREADS.getByName(threadId).reply(threadId, message)
+    return Response.json({ text })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+### Verify the setup
+
+Start the Worker with `npx wrangler dev`, then send two messages on one thread:
+
+```bash
+curl http://localhost:8787 -d '{"threadId":"thread-1","message":"My name is Ada."}'
+curl http://localhost:8787 -d '{"threadId":"thread-1","message":"What is my name?"}'
+```
+
+The second reply contains `Ada`, which the agent read from the object's database.
+
+### Durable agents and workflows
+
+[Durable agents](/docs/harness/durable-agents) and [evented workflows](/docs/server/pubsub#evented-workflows-and-agents) can use the object's database:
+
+- A thread has one active run at a time.
+- A [signal](/docs/signals/overview) sent to a running evented agent is stored in the database until the run takes it.
+- An evented step that's delivered twice doesn't save its result twice.
+- Concurrent updates to working memory and thread metadata are merged.
+
+Call `await mastra.startWorkers()` in the object before you start an evented workflow. Without it, the run never finishes. Evented agents don't need the call.
+
+#### Storage version 2
+
+Evented agents save only what changed at each step. To store a workflow's runs the same way, set the experimental [`storageVersion`](/reference/workflows/workflow) option:
+
+```typescript title="src/workflows/report.ts"
+import { createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+
+export const reportWorkflow = createWorkflow({
+  id: 'report',
+  inputSchema: z.object({ region: z.string() }),
+  outputSchema: z.object({ url: z.string() }),
+  options: { storageVersion: 2 },
+})
+```
+
+### Initialization
+
+`Mastra` calls `init()` before it first uses the store, which creates the tables and indexes. Without `Mastra`, call it yourself:
+
+```typescript
+const storage = new CloudflareDOStorage({ storage: ctx.storage })
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
 ```
 
 ### Constructor parameters
@@ -220,52 +308,58 @@ class AgentDurableObject extends DurableObject<Env> {
 <PropertiesTable
   content={[
     {
+      name: 'storage',
+      type: 'DurableObjectStorage',
+      description: 'The `ctx.storage` of a Durable Object with SQLite storage.',
+      isOptional: false,
+    },
+    {
       name: 'sql',
       type: 'SqlStorage',
-      description: 'SqlStorage instance from Durable Objects ctx.storage.sql',
-      isOptional: false,
+      description:
+        "Deprecated: pass `storage`. Takes `ctx.storage.sql` instead, which has no transactions. Evented workflows then throw in `createRun()`, signals aren't stored, and storage version 2 isn't available.",
+      isOptional: true,
     },
     {
       name: 'tablePrefix',
       type: 'string',
       description:
-        'Optional prefix for table names. Must start with a letter or underscore and contain only letters, numbers, and underscores.',
+        'Prefix for all table names. Starts with a letter or underscore, followed by letters, numbers, and underscores.',
       isOptional: true,
     },
     {
       name: 'disableInit',
       type: 'boolean',
       description:
-        'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations run separately.',
+        'Turns off automatic [initialization](#initialization). Call `init()` in each object before it serves requests, and again after you upgrade `@mastra/cloudflare`.',
       isOptional: true,
+      defaultValue: 'false',
     },
   ]}
 />
 
-### Strong consistency
+`DOStore` is a deprecated alias of `CloudflareDOStorage`, and `CloudflareStore` of `CloudflareKVStorage`.
 
-Unlike KV, Durable Objects provide strong consistency guarantees. All reads and writes within a Durable Object are serialized, making it well suited to fast, long-running agents.
+### Managed tables
 
-### SQL capabilities
+`init()` creates these tables, with `tablePrefix` before each name:
 
-Durable Objects storage uses SQLite under the hood, enabling efficient queries, filtering, and pagination that aren't possible with key-value storage.
-
-## Schema management
-
-The Durable Objects storage implementation handles schema creation and updates automatically. It creates tables for each domain it implements, including:
-
-- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Memory threads, messages, and resources
-- `mastra_workflow_snapshot`: Workflow run state
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Threads, messages, and working memory
+- `mastra_workflow_snapshot`: Workflow runs
+- `mastra_workflow_runs` and `mastra_workflow_run_entries`: Workflow runs with storage version 2
+- `mastra_workflow_run_owners` and `mastra_memory_run_fences`: The execution that owns each run
 - `mastra_scorers`: Scores
+- `mastra_background_tasks`: Background tasks
 
-It also creates tables for run fencing and background tasks. When you set `tablePrefix`, it prefixes every table name.
+### Move a thread to another resource
 
-## Deprecated aliases
-
-For backwards compatibility, the following aliases are available:
+`saveThread()` throws when the thread belongs to another resource. Move a thread and its messages with `updateThreadResourceId()`:
 
 ```typescript
-// These are deprecated - use CloudflareKVStorage and CloudflareDOStorage instead
-import { CloudflareStore } from '@mastra/cloudflare/kv' // alias for CloudflareKVStorage
-import { DOStore } from '@mastra/cloudflare/do' // alias for CloudflareDOStorage
+await memoryStore.updateThreadResourceId({ threadId: 'thread-1', resourceId: 'user-2' })
 ```
+
+### Limits
+
+- One message, step result, or workflow state can have up to 8 MB. With storage version 1, the whole workflow run must fit.
+- Thread IDs that start with `mastra-queue:` are reserved.

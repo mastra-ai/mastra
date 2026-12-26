@@ -3,6 +3,7 @@ import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createStorageErrorId, MastraCompositeStore } from '@mastra/core/storage';
 import type { StorageDomains } from '@mastra/core/storage';
 
+import type { DOConnection, DODomainConfig } from './storage/db';
 import { BackgroundTasksStorageDO } from './storage/domains/background-tasks';
 import { MemoryStorageDO } from './storage/domains/memory';
 import { ScoresStorageDO } from './storage/domains/scores';
@@ -14,11 +15,9 @@ export type { DODomainConfig } from './storage/db';
 export { DODB } from './storage/db';
 
 /**
- * Configuration for CloudflareDOStorage using Durable Objects SqlStorage
+ * Configuration for CloudflareDOStorage
  */
-export interface CloudflareDOStorageConfig {
-  /** SqlStorage instance from Durable Objects ctx.storage.sql */
-  sql: SqlStorage;
+export type CloudflareDOStorageConfig = DOConnection & {
   /** Optional prefix for table names */
   tablePrefix?: string;
   /**
@@ -41,12 +40,12 @@ export interface CloudflareDOStorageConfig {
    * // No auto-init, tables must already exist
    */
   disableInit?: boolean;
-}
+};
 
 /**
  * Cloudflare Durable Objects storage adapter for Mastra.
  *
- * Uses the synchronous SqlStorage API available in Durable Objects
+ * Uses the SQLite storage of a Durable Object
  * to provide thread-based memory storage, workflow persistence, and scoring.
  *
  * Access domain-specific storage via `getStore()`:
@@ -61,13 +60,12 @@ export interface CloudflareDOStorageConfig {
  *
  *   constructor(ctx: DurableObjectState, env: Env) {
  *     super(ctx, env);
- *     this.storage = new CloudflareDOStorage({
- *       sql: ctx.storage.sql,
- *       tablePrefix: 'mastra_'
- *     });
+ *     this.storage = new CloudflareDOStorage({ storage: ctx.storage });
  *   }
  *
  *   async run() {
+ *     // `Mastra` calls `init()` for you when you pass it the store
+ *     await this.storage.init();
  *     const memory = await this.storage.getStore('memory');
  *     await memory?.saveThread({ thread: { id: 'thread-1', ... } });
  *   }
@@ -78,9 +76,15 @@ export class CloudflareDOStorage extends MastraCompositeStore {
   stores: StorageDomains;
 
   /**
-   * Creates a new CloudflareDOStorage instance
-   * @param config Configuration for Durable Objects SqlStorage access
+   * @deprecated Pass `storage: ctx.storage` instead of `sql: ctx.storage.sql`. The SQL API alone has no transactions,
+   * so pending signals, storage v2 and evented workflows stay off.
    */
+  constructor(config: Extract<CloudflareDOStorageConfig, { sql: SqlStorage }>);
+  /**
+   * Creates a new CloudflareDOStorage instance
+   * @param config The `ctx.storage` of the Durable Object, and options
+   */
+  constructor(config: CloudflareDOStorageConfig);
   constructor(config: CloudflareDOStorageConfig) {
     try {
       super({ id: 'do-store', name: 'DO', disableInit: config.disableInit });
@@ -91,7 +95,10 @@ export class CloudflareDOStorage extends MastraCompositeStore {
         );
       }
 
-      const domainConfig = { sql: config.sql, tablePrefix: config.tablePrefix };
+      const { tablePrefix } = config;
+      const domainConfig: DODomainConfig = config.storage
+        ? { storage: config.storage, tablePrefix }
+        : { sql: config.sql!, tablePrefix };
 
       this.stores = {
         memory: new MemoryStorageDO(domainConfig),

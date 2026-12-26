@@ -1,38 +1,53 @@
-import { DatabaseSync } from 'node:sqlite';
-import type { SQLInputValue } from 'node:sqlite';
+import { createSignalAdmissionTest, createTestSuite, createWorkflowStepGuardTests } from '@internal/storage-test-utils';
+import { pendingQueueThreadId, queuedQueueThreadId, takenQueueThreadId } from '@mastra/core/storage';
+import { afterAll, beforeEach, describe, vi } from 'vitest';
 
-import { createBackgroundTasksTests, createRunFencingTests } from '@internal/storage-test-utils';
-import { beforeAll, describe, vi } from 'vitest';
+import { startDurableObject } from './__tests__/workerd';
 
-import { CloudflareDOStorage } from '../index';
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+const object = await startDurableObject();
+afterAll(() => object.stop());
 
-/**
- * Stands in for a Durable Object's `ctx.storage.sql` with a real SQLite database. Like workerd's
- * SqlStorage, `exec` runs synchronously and binds only strings, numbers, null and bytes, and
- * transaction statements are refused (workerd only allows `transactionSync()`).
- */
-function createSqlStorage() {
-  const db = new DatabaseSync(':memory:');
-  return {
-    exec(query: string, ...bindings: SQLInputValue[]) {
-      if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(query)) {
-        throw new Error('Durable Object SqlStorage does not allow transaction statements; use transactionSync()');
-      }
-      const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[];
-      return { toArray: () => rows };
+const REPLACES_A_METHOD =
+  'skips the full state when a state write lands after its rebuild, and the next append writes it';
+beforeEach(({ task, skip }) =>
+  skip(
+    task.name === REPLACES_A_METHOD,
+    'replaces a method that the store calls itself, inside the object. D1 runs this case on the same code',
+  ),
+);
+
+const storage = object.createStore('test_');
+const peerStorage = object.createStore('test_', 'peer');
+
+createTestSuite(storage, {}, { peerStorage });
+
+describe('step guards across two stores', () => {
+  createWorkflowStepGuardTests({ storage, peerStorage });
+});
+
+describe('signal admission', () => {
+  createSignalAdmissionTest({
+    storage,
+    peerStorage,
+    inspect: {
+      async signalRows(threadId) {
+        const rows = await object.query<{ id: string; thread_id: string }>(
+          'SELECT id, thread_id FROM test_mastra_messages WHERE thread_id IN (?, ?, ?)',
+          pendingQueueThreadId(threadId),
+          takenQueueThreadId(threadId),
+          queuedQueueThreadId(threadId),
+        );
+        return Object.fromEntries(rows.map(row => [row.id, row.thread_id.replace(threadId, 'T')]));
+      },
+      async fenceGeneration(runId) {
+        const [row] = await object.query<{ generation: number }>(
+          'SELECT generation FROM test_mastra_memory_run_fences WHERE runId = ?',
+          runId,
+        );
+        return row?.generation;
+      },
     },
-  };
-}
-
-describe('CloudflareDOStorage', () => {
-  const storage = new CloudflareDOStorage({ sql: createSqlStorage() as never, tablePrefix: 'test_' });
-
-  beforeAll(async () => {
-    await storage.init();
   });
-
-  createRunFencingTests({ storage });
-  createBackgroundTasksTests({ storage });
 });

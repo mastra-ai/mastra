@@ -1,20 +1,19 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { MastraBase } from '@mastra/core/base';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
-import {
-  createStorageErrorId,
-  getDefaultValue,
-  getSqlType,
-  isRunFenceConflictError,
-  TABLE_WORKFLOW_SNAPSHOT,
-} from '@mastra/core/storage';
+import { createStorageErrorId, getDefaultValue, getSqlType, TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { TABLE_NAMES, StorageColumn } from '@mastra/core/storage';
 import Cloudflare from 'cloudflare';
 import { deserializeValue } from '../domains/utils';
 import { createSqlBuilder } from '../sql-builder';
 import type { SqlParam, SqlQueryOptions } from '../sql-builder';
-import { executeFenced, runFenceGuard } from './run-fencing';
+import type { Row, Statement, TransactionBody, TransactionPlan } from '../transactions/plan';
+import { assertRunFence, runFenceGuard } from './run-fencing';
 import type { RunFenceCheck } from './run-fencing';
+
+/** SQLite reports a malformed JSON path with its text, which names the reason a batch was rolled back. */
+const WRITE_CONFLICT = 'mastra_write_conflict';
+const MAX_TRANSACTION_ATTEMPTS = 50;
 
 export type D1QueryResult = Awaited<ReturnType<Cloudflare['d1']['database']['query']>>['result'];
 
@@ -243,6 +242,80 @@ export class D1DB extends MastraBase {
     return Array.isArray(rows) ? rows.length : 0;
   }
 
+  /**
+   * Whether several statements can be written all or nothing. Cloudflare documents the rollback of a batch only for
+   * the Workers binding, so a REST or custom client doesn't get what is built on `transact`.
+   */
+  get atomic(): boolean {
+    return !!this.binding;
+  }
+
+  /** Runs statements in order as one transaction, and returns the rows of each. */
+  private async batch(statements: Statement[]): Promise<Row[][]> {
+    const binding = this.binding;
+    if (!binding) throw new Error('This operation needs the D1 Workers binding');
+    const results = await binding.batch<Row>(
+      statements.map(({ sql, params }) => {
+        const statement = binding.prepare(sql);
+        return params.length > 0 ? statement.bind(...this.formatSqlParams(params)) : statement;
+      }),
+    );
+    return results.map(result => result.results ?? []);
+  }
+
+  /**
+   * Runs `body` and writes its plan in one batch, behind `check`'s fence. D1 has no transaction that stays open
+   * between a read and a write, so the batch starts with a statement that fails when something the body read has
+   * changed. That rolls the batch back, and the body runs again. Any other error is thrown: after a timeout, for
+   * example, the batch may have been committed.
+   */
+  async transact<T>(check: RunFenceCheck | undefined, body: () => TransactionBody<T>): Promise<T> {
+    const fence = runFenceGuard(check);
+    for (let attempt = 1; ; attempt++) {
+      let plan: TransactionPlan<T>;
+      let reads = 0;
+      try {
+        const steps = body();
+        let step = steps.next();
+        while (!step.done) {
+          reads++;
+          step = steps.next(await this.batch(step.value));
+        }
+        plan = step.value;
+      } catch (error) {
+        // A run that lost its claim must hear that, whatever its body made of the new owner's data.
+        if (check) await assertRunFence(this, check);
+        throw error;
+      }
+
+      const { guards = [], statements = [], result } = plan;
+      // The statements of one read see one snapshot, so on their own they can't disagree.
+      if (!fence && !statements.length && reads < 2) return result([]);
+
+      const conditions = fence ? [fence, ...guards] : guards;
+      if (!conditions.length) return result(await this.batch(statements));
+
+      const guard = {
+        sql: `SELECT json_extract('{}', CASE WHEN ${conditions.map(({ sql }) => `(${sql})`).join(' AND ')} THEN '$' ELSE '${WRITE_CONFLICT}' END)`,
+        params: conditions.flatMap(({ params }) => params),
+      };
+      let rows: Row[][];
+      try {
+        [, ...rows] = await this.batch([guard, ...statements]);
+      } catch (error) {
+        if (!String(error).includes(WRITE_CONFLICT)) throw error;
+        if (check) await assertRunFence(this, check);
+        if (attempt === MAX_TRANSACTION_ATTEMPTS) {
+          throw new Error(`Gave up after ${attempt} attempts that conflicted with concurrent writes`, { cause: error });
+        }
+        // One writer wins each round, so the wait has to grow until the others are spread out.
+        await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(5 * 2 ** attempt, 10_000)));
+        continue;
+      }
+      return result(rows);
+    }
+  }
+
   async executeQuery(options: SqlQueryOptions): Promise<Record<string, any>[] | Record<string, any> | null> {
     if (this.binding) {
       return this.executeWorkersBindingQuery(options);
@@ -346,9 +419,11 @@ export class D1DB extends MastraBase {
   async createTable({
     tableName,
     schema,
+    compositePrimaryKey,
   }: {
     tableName: TABLE_NAMES;
     schema: Record<string, StorageColumn>;
+    compositePrimaryKey?: string[];
   }): Promise<void> {
     try {
       const fullTableName = this.getTableName(tableName);
@@ -365,6 +440,9 @@ export class D1DB extends MastraBase {
       const tableConstraints: string[] = [];
       if (tableName === TABLE_WORKFLOW_SNAPSHOT) {
         tableConstraints.push('UNIQUE (workflow_name, run_id)');
+      }
+      if (compositePrimaryKey) {
+        tableConstraints.push(`PRIMARY KEY (${compositePrimaryKey.join(', ')})`);
       }
 
       const query = createSqlBuilder().createTable(fullTableName, columnDefinitions, tableConstraints);
@@ -443,8 +521,13 @@ export class D1DB extends MastraBase {
           // Nullable columns start out NULL; a type default would give existing rows a value they never had.
           const defaultValue = column.nullable ? 'DEFAULT NULL' : this.getDefaultValue(column.type);
           const sql = `ALTER TABLE ${fullTableName} ADD COLUMN ${columnName} ${sqlType} ${defaultValue}`;
-          await this.executeQuery({ sql });
-          this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          try {
+            await this.executeQuery({ sql });
+            this.logger.debug(`Added column ${columnName} to table ${fullTableName}`);
+          } catch (error) {
+            // Another Worker can add the column between the check above and this statement.
+            if (!/duplicate column name/i.test(String(error))) throw error;
+          }
         }
       }
     } catch (error) {
@@ -580,79 +663,31 @@ export class D1DB extends MastraBase {
   }
 
   /**
-   * Upsert multiple records in a batch operation
-   * @param tableName The table to insert into
-   * @param records The records to insert
-   * @param check Run fence every upsert must hold; a refused upsert throws and stops the batch
+   * One upsert per record, keyed on `id`, for `executeAllFenced`. Columns the table doesn't have are left out.
+   * @param createdAt What `createdAt` becomes when the row exists
+   * @param check Run fence every upsert must hold
    */
-  async batchUpsert({
+  async upserts({
     tableName,
     records,
+    createdAt,
     check,
   }: {
     tableName: TABLE_NAMES;
     records: Record<string, any>[];
+    createdAt: string;
     check?: RunFenceCheck;
-  }): Promise<void> {
-    if (records.length === 0) return;
-
+  }): Promise<Statement[]> {
     const fullTableName = this.getTableName(tableName);
     const guard = runFenceGuard(check);
-
-    try {
-      // Process records in batches for better performance
-      const batchSize = 50; // Adjust based on performance testing
-
-      for (let i = 0; i < records.length; i += batchSize) {
-        const batch = records.slice(i, i + batchSize);
-
-        const recordsToInsert = batch;
-
-        // Filter out columns that don't exist in the actual database table
-        if (recordsToInsert.length > 0) {
-          const filteredRecords = await Promise.all(
-            recordsToInsert.map(r => this.filterRecordToKnownColumns(fullTableName, r || {})),
-          );
-
-          // Create a bulk insert statement - derive columns per-record and skip empties
-          for (const record of filteredRecords) {
-            const columns = Object.keys(record);
-            if (columns.length === 0) continue; // Skip records with no known columns
-
-            const values = columns.map(col => {
-              const value = record[col];
-              return this.serializeValue(value);
-            });
-
-            const recordToUpsert = columns.reduce<Record<string, any>>((acc, col) => {
-              if (col !== 'createdAt') acc[col] = `excluded.${col}`;
-              return acc;
-            }, {});
-
-            const query = createSqlBuilder().insert(fullTableName, columns, values, ['id'], recordToUpsert, guard);
-
-            await executeFenced(this, check, query.build());
-          }
-        }
-
-        this.logger.debug(
-          `Processed batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(records.length / batchSize)}`,
-        );
-      }
-
-      this.logger.debug(`Successfully batch upserted ${records.length} records into ${tableName}`);
-    } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
-      throw new MastraError(
-        {
-          id: createStorageErrorId('CLOUDFLARE_D1', 'BATCH_UPSERT', 'FAILED'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.THIRD_PARTY,
-          text: `Failed to batch upsert into ${tableName}: ${error instanceof Error ? error.message : String(error)}`,
-          details: { tableName },
-        },
-        error,
+    const known = await Promise.all(records.map(record => this.filterRecordToKnownColumns(fullTableName, record)));
+    return known.map(record => {
+      const columns = Object.keys(record);
+      const values = columns.map(column => this.serializeValue(record[column]));
+      const updates = Object.fromEntries(
+        columns.map(column => [column, column === 'createdAt' ? createdAt : `excluded.${column}`]),
       );
-    }
+      return createSqlBuilder().insert(fullTableName, columns, values, ['id'], updates, guard).build();
+    });
   }
 }
