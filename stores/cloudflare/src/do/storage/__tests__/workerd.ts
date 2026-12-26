@@ -108,6 +108,14 @@ export async function startDurableObject() {
       }
       return storage;
     },
+    /** Calls a method once per argument in one request, where the calls can interleave. Separate requests rarely do. */
+    async callTogether(domain: object, method: string, args: object[]): Promise<void> {
+      const calls = args.map(arg => encode({ ...routes.get(domain)!, method, args: [arg] }));
+      for (const reply of (await post({ calls })) as unknown[]) {
+        const decoded: StorageReply = decode(reply);
+        if ('error' in decoded) throw decoded.error;
+      }
+    },
     async query<T>(sql: string, ...params: (string | number)[]): Promise<T[]> {
       return (await post({ sql, params })) as T[];
     },

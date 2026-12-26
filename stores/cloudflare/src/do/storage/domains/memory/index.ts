@@ -331,7 +331,12 @@ export class MemoryStorageDO extends MemoryStorage {
     return this.#insertResource(resource, undefined);
   }
 
-  async #insertResource(resource: StorageResourceType, check: RunFenceCheck | undefined): Promise<StorageResourceType> {
+  /** `overwritten` are the columns written when the resource already exists. */
+  async #insertResource(
+    resource: StorageResourceType,
+    check: RunFenceCheck | undefined,
+    overwritten = ['workingMemory', 'metadata', 'createdAt', 'updatedAt'],
+  ): Promise<StorageResourceType> {
     const fullTableName = this.#db.getTableName(TABLE_RESOURCES);
 
     // Prepare the record for SQL insertion
@@ -349,13 +354,7 @@ export class MemoryStorageDO extends MemoryStorage {
     const columns = Object.keys(processedRecord);
     const values = Object.values(processedRecord);
 
-    // Specify which columns to update on conflict (all except id)
-    const updateMap: Record<string, string> = {
-      workingMemory: 'excluded.workingMemory',
-      metadata: 'excluded.metadata',
-      createdAt: 'excluded.createdAt',
-      updatedAt: 'excluded.updatedAt',
-    };
+    const updateMap = Object.fromEntries(overwritten.map(column => [column, `excluded.${column}`]));
 
     // Use the new insert method with ON CONFLICT
     const query = createSqlBuilder().insert(
@@ -417,6 +416,11 @@ export class MemoryStorageDO extends MemoryStorage {
     const check = this.#runFenceCheck(fence, 'updateResource');
     const existingResource = await this.getResourceById({ resourceId });
 
+    // Only what the caller gave: another write can land after the read above, also one that creates the resource.
+    const columns = ['updatedAt'];
+    if (workingMemory !== undefined) columns.push('workingMemory');
+    if (metadata !== undefined) columns.push('metadata');
+
     if (!existingResource) {
       // Create new resource if it doesn't exist
       const newResource: StorageResourceType = {
@@ -426,7 +430,7 @@ export class MemoryStorageDO extends MemoryStorage {
         createdAt: new Date(),
         updatedAt: new Date(),
       };
-      return this.#insertResource(newResource, check);
+      return this.#insertResource(newResource, check, columns);
     }
 
     const updatedAt = new Date();
@@ -442,13 +446,9 @@ export class MemoryStorageDO extends MemoryStorage {
 
     const fullTableName = this.#db.getTableName(TABLE_RESOURCES);
 
-    // Only what the caller gave: working memory read above can be older than a merge that landed since.
-    const columns = ['metadata', 'updatedAt'];
-    const values = [JSON.stringify(updatedResource.metadata), updatedAt.toISOString()];
-    if (workingMemory !== undefined) {
-      columns.push('workingMemory');
-      values.push(workingMemory);
-    }
+    const values = [updatedAt.toISOString()];
+    if (workingMemory !== undefined) values.push(workingMemory);
+    if (metadata !== undefined) values.push(JSON.stringify(updatedResource.metadata));
 
     const query = createSqlBuilder().update(fullTableName, columns, values).where('id = ?', resourceId);
     const guard = runFenceGuard(check);

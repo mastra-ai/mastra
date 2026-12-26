@@ -127,6 +127,40 @@ describe('writes from two Workers', () => {
     expect(JSON.parse(resource!.workingMemory!)).toEqual(expected);
   });
 
+  it.each(['a stored', 'a new'])('keeps the metadata of %s resource when only working memory is saved', async kind => {
+    const memory = (await store.getStore('memory'))!;
+    const resourceId = randomUUID();
+    if (kind === 'a stored') await memory.updateResource({ resourceId, metadata: { plan: 'free' } });
+
+    // Another Worker changes the metadata between the read and the write of the save.
+    let landed = false;
+    const watched = {
+      prepare: (sql: string) => ({
+        bind: (...params: unknown[]) => {
+          const statement = binding.prepare(sql).bind(...params);
+          return {
+            all: async () => {
+              if (!landed && /^\s*(INSERT|UPDATE)/.test(sql)) {
+                landed = true;
+                await memory.updateResource({ resourceId, metadata: { plan: 'pro' } });
+              }
+              return statement.all();
+            },
+            first: () => statement.first(),
+          };
+        },
+      }),
+    };
+    const writer = new D1Store({ id: 'writer', binding: watched as never, tablePrefix, disableInit: true });
+    await (await writer.getStore('memory'))!.updateResource({ resourceId, workingMemory: 'notes' });
+
+    expect(landed).toBe(true);
+    expect(await memory.getResourceById({ resourceId })).toMatchObject({
+      workingMemory: 'notes',
+      metadata: { plan: 'pro' },
+    });
+  });
+
   it('keeps every foreach result that finishes at the same time', async () => {
     const workflows = (await store.getStore('workflows'))!;
     const other = (await peer.getStore('workflows'))!;

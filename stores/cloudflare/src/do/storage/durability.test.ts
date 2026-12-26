@@ -53,6 +53,23 @@ describe('in a Durable Object', async () => {
     expect(JSON.parse((await memory.getResourceById({ resourceId }))!.workingMemory!)).toEqual(expected);
   });
 
+  it.each(['a stored', 'a new'])('keeps the metadata of %s resource when only working memory is saved', async kind => {
+    const memory = (await store.getStore('memory'))!;
+    const resourceId = randomUUID();
+    if (kind === 'a stored') await memory.updateResource({ resourceId, metadata: { plan: 'free' } });
+
+    // Both read before either writes, and the working memory is written last.
+    await object.callTogether(memory, 'updateResource', [
+      { resourceId, metadata: { plan: 'pro' } },
+      { resourceId, workingMemory: 'notes' },
+    ]);
+
+    expect(await memory.getResourceById({ resourceId })).toMatchObject({
+      workingMemory: 'notes',
+      metadata: { plan: 'pro' },
+    });
+  });
+
   it('saves none of a batch of messages when one of them fails', async () => {
     const memory = (await store.getStore('memory'))!;
     const thread = await memory.saveThread({ thread: createSampleThread() as StorageThreadType });

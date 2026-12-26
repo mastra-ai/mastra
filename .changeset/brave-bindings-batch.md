@@ -29,6 +29,7 @@ With REST credentials or a custom client these features stay off, because Cloudf
 
 **Fixes**
 
+- Saving only working memory no longer undoes a concurrent change to the resource's metadata.
 - `listTasks()` now honors the `resourceId` filter.
 - Working memory that holds JSON is returned as text instead of an object.
 - `listWorkflowRuns()` counts only the runs of the workflow you ask for.

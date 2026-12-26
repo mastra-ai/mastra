@@ -37,7 +37,11 @@ export class StorageObject {
   async fetch(request: Request): Promise<Response> {
     const body = JSON.parse(await request.text());
     if ('sql' in body) return Response.json(this.ctx.storage.sql.exec(body.sql, ...body.params).toArray());
+    if ('calls' in body) return Response.json(await Promise.all(body.calls.map((call: unknown) => this.#answer(call))));
+    return Response.json(await this.#answer(body));
+  }
 
+  async #answer(body: unknown): Promise<unknown> {
     let asked: { given: unknown } | undefined;
     const call: StorageCall = decode(body, () => (given: unknown) => {
       if (call.answer && JSON.stringify(encode(call.answer.given)) === JSON.stringify(encode(given))) {
@@ -60,7 +64,7 @@ export class StorageObject {
     } catch (error) {
       reply = asked ? { callback: asked.given } : { error };
     }
-    return Response.json(encode(reply));
+    return encode(reply);
   }
 }
 

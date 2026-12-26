@@ -32,6 +32,7 @@ The store then writes related rows in one transaction, which adds:
 
 **Fixes**
 
+- Saving only working memory no longer undoes a concurrent change to the resource's metadata.
 - `updateMessages()` now saves a changed `threadId` or `resourceId`.
 - `listMessages()` returns a `total` of 0 with `perPage: 0`, like the other stores, and throws when its query fails instead of returning an empty page.
 - Working memory that holds JSON is returned as text instead of an object.
